@@ -6,6 +6,8 @@
 //   blend   params BlendSpec                                 no inputs
 //   sculpt  params { ops: SculptOp[] }                       input 0: the body
 //   join    params { parts?: { mirror?, subtract? }[] }      inputs: the bodies (each named by its op id)
+//   band    params BandsSpec                                 input 0: the body
+//   recess  params RecessesSpec                              input 0: the body
 //   facet   params FacetBodyOptions                          input 0: the body
 // Every kind works on copies, so cached results never change.
 import type { EvalArgs, EvalOutput, Evaluator } from "../doc/rebuild.ts";
@@ -21,6 +23,10 @@ import type { SculptOp } from "./sculpt.ts";
 import { buildSkin } from "./skin.ts";
 import type { SkinSpec } from "./skin.ts";
 import type { SoftBody } from "./types.ts";
+import { addBands } from "./band.ts";
+import type { BandsSpec } from "./band.ts";
+import { cutRecesses } from "./recess.ts";
+import type { RecessesSpec } from "./recess.ts";
 
 type Kind = (a: EvalArgs<SoftBody>) => EvalOutput<SoftBody>;
 
@@ -97,6 +103,19 @@ export function softKinds(k: MeshKernel): Record<string, Kind> {
         ),
       );
     },
+    band: (a) =>
+      out(
+        addBands(k, inputBody(a, 0), a.op.id, a.params as unknown as BandsSpec),
+      ),
+    recess: (a) =>
+      out(
+        cutRecesses(
+          k,
+          inputBody(a, 0),
+          a.op.id,
+          a.params as unknown as RecessesSpec,
+        ),
+      ),
     facet: (a) =>
       out(
         facetBody(k, inputBody(a, 0), a.params as unknown as FacetBodyOptions),
