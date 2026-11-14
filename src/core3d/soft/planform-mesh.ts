@@ -7,7 +7,6 @@
 // recess. The half is mirrored across x 0 and shares its centre-line points with the mirror.
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
 import { triangulatePolygon, minAngle2 } from "./cdt.ts";
-import { earClip } from "./cap.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import {
   lineDist,
@@ -18,6 +17,22 @@ import {
 } from "./planform-field.ts";
 
 const EPS = 1e-9;
+
+/** The least angle of a 3D triangle, degrees (0 when degenerate). */
+export function triAngle(a: Vec3, b: Vec3, c: Vec3): number {
+  const P = [a, b, c];
+  let m = 180;
+  for (let k = 0; k < 3; k++) {
+    const o = P[k];
+    const u = [0, 1, 2].map((j) => P[(k + 1) % 3][j] - o[j]);
+    const w = [0, 1, 2].map((j) => P[(k + 2) % 3][j] - o[j]);
+    const l = Math.hypot(u[0], u[1], u[2]) * Math.hypot(w[0], w[1], w[2]);
+    if (l < 1e-24) return 0;
+    const cs = (u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / l;
+    m = Math.min(m, (Math.acos(Math.max(-1, Math.min(1, cs))) * 180) / Math.PI);
+  }
+  return m;
+}
 
 /** Signed area of a loop in (x, z). */
 export function area2(p: V2[]): number {
@@ -705,6 +720,19 @@ export interface Lifted {
   /** Per 2D point: its top and bottom vertex. */
   top: number[];
   bot: number[];
+  /** Lines for the reply (a cut built plainer than stated, and why). */
+  notes: string[];
+}
+
+/** Whether segments ab and cd cross at a point inside both. */
+function crossesProper(a: V2, b: V2, c: V2, d: V2): boolean {
+  const o = (p: V2, q: V2, r: V2) =>
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = o(a, b, c);
+  const d2 = o(a, b, d);
+  const d3 = o(c, d, a);
+  const d4 = o(c, d, b);
+  return d1 * d2 < 0 && d3 * d4 < 0;
 }
 
 /** Makes every triangle's winding agree with its neighbours' and the volume positive. */
@@ -775,6 +803,10 @@ export function liftPlan(
   m: PlanMesh2,
   cuts: CutFace[],
   bands: { name: string; pts: V2[]; width: number }[],
+  opts: {
+    /** Walls and cut faces taller than this get points up their sides (a faceted build). */
+    wallStep?: number;
+  } = {},
 ): Lifted {
   const pos: number[] = [];
   const tri: number[] = [];
@@ -791,10 +823,28 @@ export function liftPlan(
     return i;
   };
   const add = (p: Vec3) => pos.push(p[0], p[1], p[2]) / 3 - 1;
+  const warn: string[] = [];
   const isBound = new Uint8Array(m.pts.length);
+  // 1: beside a closing edge (sharp, round), 2: beside a blunt edge (keeps a wall)
+  const closes = new Uint8Array(m.pts.length);
   for (const b of m.bound) {
     isBound[b.u] = 1;
     isBound[b.v] = 1;
+    // the centre line is no edge
+    if (m.pts[b.u][0] <= EPS && m.pts[b.v][0] <= EPS) continue;
+    const k = b.seg.edge.kind;
+    // a designed edge with a low flat side closes at its shoulder; a taller side is a wall, and so
+    // is every designed side of a faceted build (its corners taken from where they turn)
+    const tall =
+      k === "designed" &&
+      ((b.seg.edge.design?.side ?? 0) >= 0.1 || field.designWall > 0);
+    const f =
+      k === "blunt" || tall
+        ? 2
+        : k === "sharp" || k === "round" || k === "designed"
+          ? 1
+          : 0;
+    for (const v of [b.u, b.v]) closes[v] |= f;
   }
   const top: number[] = [];
   const bot: number[] = [];
@@ -808,6 +858,14 @@ export function liftPlan(
       return;
     }
     const h = field.heights(q[0], q[1]);
+    // on a closing edge top and bottom meet in one point (a few millimetres of thickness left by
+    // the edge's steep start would be a wall of slivers)
+    if (isBound[i] && closes[i] === 1) {
+      const t = add([q[0], (h.top + h.bot) / 2, q[1]]);
+      top.push(t);
+      bot.push(t);
+      return;
+    }
     const t = add([q[0], h.top, q[1]]);
     top.push(t);
     if (isBound[i] && q[0] > EPS && h.top - h.bot < 1e-5) bot.push(t);
@@ -818,6 +876,47 @@ export function liftPlan(
     if (a === b || b === c || a === c) return;
     tri.push(a, b, c);
     reg.push(r);
+  };
+  // a border point's column, top to bottom: tall walls get points up their side (so a wall or a
+  // cut face is not a row of needles)
+  const P3v = (v: number): Vec3 => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  const cols = new Map<number, number[]>();
+  const col = (i: number): number[] => {
+    let c = cols.get(i);
+    if (c) return c;
+    c = [top[i]];
+    const step = opts.wallStep ?? 0;
+    if (bot[i] !== top[i]) {
+      const a = P3v(top[i]);
+      const b = P3v(bot[i]);
+      const n = step > 0 ? Math.floor(Math.abs(a[1] - b[1]) / step) : 0;
+      for (let k = 1; k <= n; k++) {
+        const t = k / (n + 1);
+        c.push(add([a[0], a[1] + (b[1] - a[1]) * t, a[2]]));
+      }
+      c.push(bot[i]);
+    }
+    cols.set(i, c);
+    return c;
+  };
+  // the strip between two columns (u before v along the border), each step the triangle with
+  // the larger least angle
+  const zip = (A: number[], B: number[], r: number) => {
+    let i = 0;
+    let j = 0;
+    while (i < A.length - 1 || j < B.length - 1) {
+      const onB =
+        j < B.length - 1 ? triAngle(P3v(A[i]), P3v(B[j]), P3v(B[j + 1])) : -1;
+      const onA =
+        i < A.length - 1 ? triAngle(P3v(A[i]), P3v(B[j]), P3v(A[i + 1])) : -1;
+      if (onB >= onA) {
+        T(A[i], B[j], B[j + 1], r);
+        j++;
+      } else {
+        T(A[i], B[j], A[i + 1], r);
+        i++;
+      }
+    }
   };
   const rTop = R("top");
   const rBot = R("bottom");
@@ -844,8 +943,7 @@ export function liftPlan(
       cutEdges.set(b.seg.cut, l);
       continue;
     }
-    T(top[b.u], top[b.v], bot[b.v], rEdge);
-    T(top[b.u], bot[b.v], bot[b.u], rEdge);
+    zip(col(b.u), col(b.v), rEdge);
   }
   const hard: number[] = [];
   for (const [u, v] of m.hard) hard.push(top[u], top[v]);
@@ -877,21 +975,61 @@ export function liftPlan(
         if (bot[ch[i]] !== top[ch[i]] || bot[ch[i + 1]] !== top[ch[i + 1]])
           hard.push(bot[ch[i]], bot[ch[i + 1]]);
       }
-      if (!(spec.inset > 0 || spec.recess > 0)) {
-        for (let i = 0; i + 1 < ch.length; i++) {
-          T(top[ch[i]], top[ch[i + 1]], bot[ch[i + 1]], rc);
-          T(top[ch[i]], bot[ch[i + 1]], bot[ch[i]], rc);
+      // a quad between two columns of the face split along the diagonal with the larger least angle
+      const P3 = (v: number): Vec3 => [
+        pos[v * 3],
+        pos[v * 3 + 1],
+        pos[v * 3 + 2],
+      ];
+      const quad = (a: number, b: number, c: number, d: number) => {
+        // a, b along the top; d, c below them
+        const q1 = Math.min(
+          triAngle(P3(a), P3(b), P3(c)),
+          triAngle(P3(a), P3(c), P3(d)),
+        );
+        const q2 = Math.min(
+          triAngle(P3(a), P3(b), P3(d)),
+          triAngle(P3(b), P3(c), P3(d)),
+        );
+        if (q1 >= q2) {
+          T(a, b, c, rc);
+          T(a, c, d, rc);
+        } else {
+          T(a, b, d, rc);
+          T(b, c, d, rc);
         }
+      };
+      if (!(spec.inset > 0 || spec.recess > 0)) {
+        for (let i = 0; i + 1 < ch.length; i++)
+          zip(col(ch[i]), col(ch[i + 1]), rc);
         continue;
       }
-      // the face's loop: top rim along, bottom rim back
+      // the face's loop: top rim along, down the end column, bottom rim back, up the first column
+      // (each column's place in it kept)
       const loop: number[] = [];
-      for (const i of ch) loop.push(top[i]);
-      for (let k = ch.length - 1; k >= 0; k--) loop.push(bot[ch[k]]);
+      const loopTop: number[] = [];
+      const loopBot: number[] = [];
+      for (const i of ch) loopTop.push(loop.push(top[i]) - 1);
+      const cEnd = col(ch[ch.length - 1]);
+      for (let k = 1; k + 1 < cEnd.length; k++) loop.push(cEnd[k]);
+      for (let k = ch.length - 1; k >= 0; k--)
+        loopBot[k] = loop.push(bot[ch[k]]) - 1;
+      const cStart = col(ch[0]);
+      for (let k = cStart.length - 2; k >= 1; k--) loop.push(cStart[k]);
       const L: number[] = [];
-      for (const v of loop) if (L[L.length - 1] !== v) L.push(v);
-      while (L.length > 1 && L[0] === L[L.length - 1]) L.pop();
+      const at: number[] = [];
+      for (const v of loop) {
+        if (L[L.length - 1] !== v) L.push(v);
+        at.push(L.length - 1);
+      }
+      while (L.length > 1 && L[0] === L[L.length - 1]) {
+        L.pop();
+        for (let k = 0; k < at.length; k++) if (at[k] === L.length) at[k] = 0;
+      }
       if (L.length < 3) continue;
+      const nc = ch.length;
+      const posTop = ch.map((_, k) => at[loopTop[k]]);
+      const posBot = ch.map((_, k) => at[loopBot[k]]);
       const p3 = (v: number): Vec3 => [
         pos[v * 3],
         pos[v * 3 + 1],
@@ -920,11 +1058,104 @@ export function liftPlan(
         uv.reduce((s, q) => s + q[0], 0) / uv.length,
         uv.reduce((s, q) => s + q[1], 0) / uv.length,
       ];
-      const inV = uv.map((q) => {
-        const d = Math.hypot(q[0] - c[0], q[1] - c[1]);
-        const k = d > spec.inset * 1.5 ? (d - spec.inset) / d : 0.33;
-        return [c[0] + (q[0] - c[0]) * k, c[1] + (q[1] - c[1]) * k] as V2;
-      });
+      // the rim: the face's outline offset inward by `inset` (mitred at its corners, the mitre
+      // held to three times the inset; toward the middle where the face is too thin for it)
+      const sgn = area2(uv) >= 0 ? 1 : -1;
+      // each edge's inward normal and length; a point's direction is the mean of the normals of
+      // the outline within the inset on both sides (at a corner of two long edges the mitre; where
+      // the outline turns in steps smaller than the inset, as down a box's square shoulder, smooth,
+      // so the rim does not fold)
+      const nE = uv.length;
+      const en: V2[] = [];
+      const el: number[] = [];
+      for (let k = 0; k < nE; k++) {
+        const a = uv[k];
+        const b = uv[(k + 1) % nE];
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9;
+        el.push(l);
+        en.push([(-(b[1] - a[1]) / l) * sgn, ((b[0] - a[0]) / l) * sgn]);
+      }
+      const insetAt = (reach: number) =>
+        uv.map((q, k) => {
+          let bx = 0;
+          let by = 0;
+          const parts: [number, number][] = [];
+          for (const dir of [-1, 1]) {
+            let left = reach;
+            let e = dir < 0 ? (k - 1 + nE) % nE : k;
+            for (let s = 0; s < nE && left > 1e-12; s++) {
+              const w = Math.min(left, el[e]);
+              parts.push([e, w]);
+              left -= w;
+              e = (e + dir + nE) % nE;
+            }
+          }
+          for (const [e, w] of parts)
+            ((bx += en[e][0] * w), (by += en[e][1] * w));
+          const bl = Math.hypot(bx, by);
+          const e0 = en[(k - 1 + nE) % nE];
+          if (bl < 1e-6) ((bx = e0[0]), (by = e0[1]));
+          else ((bx /= bl), (by /= bl));
+          let cs = 0;
+          let ws = 0;
+          for (const [e, w] of parts)
+            ((cs += (bx * en[e][0] + by * en[e][1]) * w), (ws += w));
+          const cosh = Math.max(1 / 3, ws > 0 ? cs / ws : 1);
+          let d = spec.inset / cosh;
+          // never past the middle of the face
+          const toC = Math.hypot(q[0] - c[0], q[1] - c[1]);
+          d = Math.min(d, toC * 0.6);
+          return [q[0] + bx * d, q[1] + by * d] as V2;
+        });
+      // the rim folds when the outline bends tighter than the inset (a square shoulder seen from
+      // the front): the spokes and the inner outline must not cross; wider windows, then a
+      // smoothing of the inner outline, then the plain cut
+      const folds = (iv: V2[]): boolean => {
+        const S: [V2, V2, number, number][] = [];
+        for (let k = 0; k < nE; k++) {
+          S.push([uv[k], iv[k], k, -1]);
+          S.push([iv[k], iv[(k + 1) % nE], k, (k + 1) % nE]);
+        }
+        const shares = (a: (typeof S)[number], b: (typeof S)[number]) =>
+          a[2] === b[2] ||
+          a[2] === b[3] ||
+          (a[3] >= 0 && (a[3] === b[2] || a[3] === b[3]));
+        for (let i = 0; i < S.length; i++)
+          for (let j = i + 1; j < S.length; j++) {
+            if (shares(S[i], S[j])) continue;
+            if (crossesProper(S[i][0], S[i][1], S[j][0], S[j][1])) return true;
+          }
+        return area2(iv) * area2(uv) <= 0;
+      };
+      let inV: V2[] | null = null;
+      for (const f of [1, 2, 4]) {
+        const iv = insetAt(Math.max(spec.inset * f, 1e-6));
+        if (!folds(iv)) {
+          inV = iv;
+          break;
+        }
+      }
+      if (!inV) {
+        let iv = insetAt(Math.max(spec.inset * 4, 1e-6));
+        for (let pass = 0; pass < 8 && folds(iv); pass++)
+          iv = iv.map((q, k) => {
+            const a = iv[(k - 1 + nE) % nE];
+            const b = iv[(k + 1) % nE];
+            return [
+              (a[0] + 2 * q[0] + b[0]) / 4,
+              (a[1] + 2 * q[1] + b[1]) / 4,
+            ] as V2;
+          });
+        if (!folds(iv)) inV = iv;
+      }
+      if (!inV) {
+        warn.push(
+          `cut ${spec.name}: its rim folds where the outline bends tighter than the inset ${spec.inset} m; built as a plain cut`,
+        );
+        for (let i = 0; i + 1 < ch.length; i++)
+          quad(top[ch[i]], top[ch[i + 1]], bot[ch[i + 1]], bot[ch[i]]);
+        continue;
+      }
       const at3 = (q: V2, depth: number): Vec3 => [
         A[0] + q[0] * tx - nx * depth,
         q[1],
@@ -943,9 +1174,46 @@ export function liftPlan(
           hard.push(I[k], I[k1], Rr[k], Rr[k1]);
         } else hard.push(I[k], I[k1]);
       }
+      // the floor: a quality triangulation of the inner outline (no fan of long triangles); in
+      // columns when that fails
       const capIdx = spec.recess > 0 ? Rr : I;
-      for (const [a, b, cc] of earClip(inV))
-        T(capIdx[a], capIdx[b], capIdx[cc], rc);
+      const depth = spec.recess > 0 ? spec.recess : 0;
+      const ring =
+        area2(inV) >= 0
+          ? inV.map((_, k) => k)
+          : inV.map((_, k) => inV.length - 1 - k);
+      const cdt = triangulatePolygon(
+        inV,
+        inV.map((q) => at3(q, depth)),
+        [ring],
+        { goal: 25, budget: 3, canSplit: () => false },
+      );
+      if (cdt) {
+        const ids = new Map<number, number>();
+        const id = (k: number) => {
+          if (k < inV.length) return capIdx[k];
+          let v = ids.get(k);
+          if (v === undefined) {
+            v = add(cdt.p3[k]);
+            ids.set(k, v);
+          }
+          return v;
+        };
+        for (const [a, b, cc] of cdt.tris) T(id(a), id(b), id(cc), rc);
+        continue;
+      }
+      const cap = (k: number, top: boolean) =>
+        capIdx[top ? posTop[k] : posBot[k]];
+      for (let k = 0; k + 1 < nc; k++) {
+        const a = cap(k, true);
+        const b = cap(k + 1, true);
+        const c = cap(k + 1, false);
+        const d = cap(k, false);
+        if (a === d && b === c) continue;
+        if (a === d) T(a, b, c, rc);
+        else if (b === c) T(a, b, d, rc);
+        else quad(a, b, c, d);
+      }
     }
   }
   // the mirror across x 0: centre points shared
@@ -971,5 +1239,6 @@ export function liftPlan(
     hard,
     top,
     bot,
+    notes: warn,
   };
 }

@@ -100,9 +100,13 @@ test("lettering: raised and engraved write the height map; the look draws it as 
   };
   const tm = texturedMesh(up.mesh, up.l, up.f);
   assert.ok(tm.texture!.height && tm.texture!.heightRange! > 0.0003);
+  assert.ok(tm.texture!.normal, "no normal map");
   const bumped = await studio.sheet(tm, opts);
   const plain = await studio.sheet(
-    { ...tm, texture: { ...tm.texture!, height: undefined } },
+    {
+      ...tm,
+      texture: { ...tm.texture!, height: undefined, normal: undefined },
+    },
     opts,
   );
   let diff = 0;

@@ -208,7 +208,13 @@ export interface DecalSpec {
    * Outlined letters: a stroke `width_mm` wide along the letters' outline, inside it (default) or
    * outside it; `fill` colours the letters' inside (default: the surface shows through, inside).
    */
-  outline?: { width_mm: number; side?: "inside" | "outside"; fill?: string };
+  outline?: {
+    width_mm: number;
+    side?: "inside" | "outside";
+    fill?: string;
+    /** A second, thin line inside the letters (a double outline): its width and its gap from the outline, mm. */
+    inline?: { width_mm: number; gap_mm?: number };
+  };
   /**
    * Text ink against the face under it: "auto" (default) lightens a light-on-dark ink (or darkens
    * the other way) until the contrast is `min_contrast` (default 3); "keep" leaves it.
@@ -325,7 +331,11 @@ interface Content {
     /** sampled per pixel from a picture: RGB per decal pixel */
     pixels?: (x: number, y: number) => [number, number, number] | null;
     /** Only a band of this width (mm) along the outline, inside or outside it. */
-    ring?: { width: number; side: "inside" | "outside" };
+    ring?: {
+      width: number;
+      side: "inside" | "outside";
+      inline?: { width: number; gap: number };
+    };
     /** The letters of a text. */
     text?: boolean;
   }[];
@@ -1029,7 +1039,11 @@ function lettersContent(
   const n = lines.length;
   const gap = d.line_gap ?? 0.5;
   const align = d.align ?? "center";
-  const fitSize = d.fit?.size_mm;
+  // an outline outside the letters is part of the box the picture shows: the letters fill the rest
+  const ow = d.outline && d.outline.side === "outside" ? d.outline.width_mm : 0;
+  const fitSize: V2 | undefined = d.fit?.size_mm
+    ? [d.fit.size_mm[0] - 2 * ow, d.fit.size_mm[1] - 2 * ow]
+    : undefined;
   if (!fitSize && !(H0 > 0))
     throw new Error(
       `${what}: text needs height_mm (the cap height, millimetres)`,
@@ -1143,7 +1157,7 @@ function lettersContent(
     glyphs,
     cap: H,
     least: leastCapTexels(style),
-    what: `text ${lines.map((l) => `"${l}"`).join(" / ")} in letters ${s.weight ?? "regular"} ${s.width ?? "normal"} ${s.style ?? "upright"}${fitSize ? ` fitted to ${fitSize[0].toFixed(1)} x ${fitSize[1].toFixed(1)} mm (cap ${H.toFixed(2)} mm, spacing ${tr.toFixed(2)}${fitted})` : ""}${d.box ? " in a label box" : ""}`,
+    what: `text ${lines.map((l) => `"${l}"`).join(" / ")} in letters ${s.weight ?? "regular"} ${s.width ?? "normal"} ${base.slant ? `${base.round ? "rounded, " : ""}slanted ${base.slant} degrees` : (s.style ?? "upright")}${fitSize ? ` fitted to ${fitSize[0].toFixed(1)} x ${fitSize[1].toFixed(1)} mm (cap ${H.toFixed(2)} mm, spacing ${tr.toFixed(2)}${fitted})` : ""}${d.box ? " in a label box" : ""}`,
   };
 }
 
@@ -1586,7 +1600,16 @@ function textEffects(
         colour: host.rgbOf(d.outline.fill, what),
         effect: "paint",
       });
-    letters.ring = { width: w, side };
+    const il = d.outline.inline;
+    if (il && !(il.width_mm > 0 && il.width_mm <= 10 && (il.gap_mm ?? w) >= 0))
+      throw new Error(
+        `${what}: outline inline needs width_mm above 0 (at most 10) and gap_mm 0 or more`,
+      );
+    letters.ring = {
+      width: w,
+      side,
+      ...(il ? { inline: { width: il.width_mm, gap: il.gap_mm ?? w } } : {}),
+    };
     if (side === "outside") size = [size[0] + 2 * w, size[1] + 2 * w];
   }
   inks.push(letters);
@@ -1643,28 +1666,49 @@ export function distanceTo(
   return out;
 }
 
-/** Keeps a band `r` pixels wide along the outline of coverage `a` (in place), inside or outside it. */
+/**
+ * Keeps a band `r` pixels wide along the outline of coverage `a` (in place), inside or outside it;
+ * with `inline` also a thin line inside the letters, `gap` pixels in from the band (inside) or from
+ * the outline (outside): a double outline.
+ */
 function ringOf(
   a: Float32Array,
   w: number,
   h: number,
   r: number,
   side: "inside" | "outside",
+  inline?: { width: number; gap: number },
 ) {
   const inside = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) inside[i] = a[i] >= 0.5 ? 1 : 0;
-  if (side === "inside") {
+  const band = (d: number, lo: number, hi: number) =>
+    Math.min(1, Math.max(0, d - lo + 0.5), Math.max(0, hi - d + 0.5));
+  let din: Float32Array | null = null;
+  if (side === "inside" || inline) {
     const outside = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) outside[i] = 1 - inside[i];
-    const din = distanceTo(outside, w, h);
+    din = distanceTo(outside, w, h);
+  }
+  // the inner line: in from the outline by the band (inside) and the gap
+  const inner = new Float32Array(w * h);
+  if (inline && din) {
+    const lo = (side === "inside" ? r : 0) + inline.gap;
     for (let i = 0; i < w * h; i++)
-      if (inside[i]) a[i] *= Math.min(1, Math.max(0, r - din[i] + 0.5));
+      if (inside[i]) inner[i] = a[i] * band(din[i], lo, lo + inline.width);
+  }
+  if (side === "inside") {
+    for (let i = 0; i < w * h; i++)
+      if (inside[i])
+        a[i] = Math.max(
+          a[i] * Math.min(1, Math.max(0, r - din![i] + 0.5)),
+          inner[i],
+        );
   } else {
     const dout = distanceTo(inside, w, h);
     // the band round the letters: what of each pixel is not letter, within r of them
     for (let i = 0; i < w * h; i++)
       a[i] = inside[i]
-        ? 1 - a[i]
+        ? Math.max(1 - a[i], inner[i])
         : (1 - a[i]) * Math.min(1, Math.max(0, r - dout[i] + 0.5));
   }
 }
@@ -1709,7 +1753,17 @@ function rasterise(c: Content, px: number): Raster {
           a[y * w + x] = Math.max(a[y * w + x], s / 16);
         }
     }
-    if (ink.ring) ringOf(a, w, h, ink.ring.width / px, ink.ring.side);
+    if (ink.ring)
+      ringOf(
+        a,
+        w,
+        h,
+        ink.ring.width / px,
+        ink.ring.side,
+        ink.ring.inline
+          ? { width: ink.ring.inline.width / px, gap: ink.ring.inline.gap / px }
+          : undefined,
+      );
     let rgb: Float32Array | null = null;
     if (ink.pixels) {
       rgb = new Float32Array(w * h * 3);

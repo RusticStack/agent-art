@@ -43,6 +43,8 @@ export type Mesh = {
     /** Relief as a grey PNG (0 lowest, 255 highest) over `heightRange` metres: drawn as a bump so the light catches it. */
     height?: Uint8Array;
     heightRange?: number;
+    /** The relief as a tangent-space normal map PNG (glTF: X +u, Y toward -v): drawn instead of the bump. */
+    normal?: Uint8Array;
   };
 };
 
