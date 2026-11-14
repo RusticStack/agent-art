@@ -24,7 +24,7 @@ import { Part } from "../kernel/exact/part.ts";
 import type { LoopSpec, V2 } from "../kernel/exact/section.ts";
 import { cross, nearestNames, partMesh, unit } from "../place/index.ts";
 import type { Vec3 } from "../place/index.ts";
-import { fitRound, renameOp } from "./patterns-wrap.ts";
+import { fitRound, radiusAt, renameOp } from "./patterns-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { addRefLine } from "./refs.ts";
 
@@ -169,7 +169,7 @@ export function roundFace(
       ).join(", ")}`,
       "use one of those names; a round body's side is <id>:round",
     );
-  return fitRound(m, regions, label);
+  return fitRound(m, regions, label, { taper: true });
 }
 
 /** Two unit vectors square to the axis (the same rule as the fitted round). */
@@ -197,9 +197,11 @@ function ringTool(
   profile: RoundProfile,
 ): Part {
   const [e1] = across(R.axis);
-  const r0 = R.radius - depth;
-  const r1 = R.radius + OUT;
   const h = width / 2;
+  // on a cone the face's radius at the ring; the outside reaches past the slope over the width
+  const rs = radiusAt(R, s);
+  const r0 = rs - depth;
+  const r1 = rs + OUT + Math.abs(R.taper ?? 0) * h;
   const tmp = `${op}__tool`;
   const loop: LoopSpec =
     profile === "v"
@@ -215,10 +217,10 @@ function ringTool(
         ? {
             start: [r1, s - h],
             segments: [
-              { to: [R.radius, s - h], name: "out0" },
+              { to: [radiusAt(R, s - h), s - h], name: "out0" },
               {
-                to: [R.radius, s + h],
-                through: [R.radius - Math.min(depth, h), s],
+                to: [radiusAt(R, s + h), s + h],
+                through: [rs - Math.min(depth, h), s],
                 name: "floor",
               },
               { to: [r1, s + h], name: "out1" },
@@ -271,70 +273,85 @@ function axialTool(
   flank = 20,
 ): Part {
   const [e1] = across(R.axis);
-  const r0 = R.radius - depth;
-  const r1 = R.radius + OUT;
-  const p = (r: number, a: number): V2 => [r * Math.cos(a), r * Math.sin(a)];
   const tmp = `${op}__tool`;
-  // the groove in its own frame: k across (tangent), r out from the axis
-  const w = R.radius * Math.sin(half);
-  const c: V2 = [Math.cos(th), Math.sin(th)];
-  const t: V2 = [-Math.sin(th), Math.cos(th)];
-  const q = (r: number, k: number): V2 => [
-    c[0] * r + t[0] * k,
-    c[1] * r + t[1] * k,
-  ];
-  const tan = Math.tan((Math.min(Math.max(flank, 0), 60) * Math.PI) / 180);
-  // trapezoid: walls leaning out by the flank angle, the width at the face kept; a floor
-  // narrower than a tenth of the groove becomes a V
-  const fl = w - depth * tan;
-  const loop: LoopSpec =
-    profile === "v" || (profile === "trapezoid" && fl < w * 0.1)
-      ? {
-          start: p(r0, th),
-          segments: [
-            { to: p(r1, th - half), name: "w0" },
-            { to: p(r1, th + half), name: "out" },
-            { to: p(r0, th), name: "w1" },
-          ],
-        }
-      : profile === "trapezoid"
+  // the groove's section where the face's radius is `rad` (a cone: smaller at one end)
+  const loopAt = (rad: number): LoopSpec => {
+    const r0 = rad - depth;
+    const r1 = rad + OUT;
+    const p = (r: number, a: number): V2 => [r * Math.cos(a), r * Math.sin(a)];
+    // the groove in its own frame: k across (tangent), r out from the axis
+    const w = rad * Math.sin(half);
+    const c: V2 = [Math.cos(th), Math.sin(th)];
+    const t: V2 = [-Math.sin(th), Math.cos(th)];
+    const q = (r: number, k: number): V2 => [
+      c[0] * r + t[0] * k,
+      c[1] * r + t[1] * k,
+    ];
+    const tan = Math.tan((Math.min(Math.max(flank, 0), 60) * Math.PI) / 180);
+    // trapezoid: walls leaning out by the flank angle, the width at the face kept; a floor
+    // narrower than a tenth of the groove becomes a V
+    const fl = w - depth * tan;
+    const loop: LoopSpec =
+      profile === "v" || (profile === "trapezoid" && fl < w * 0.1)
         ? {
-            start: q(r0, -fl),
+            start: p(r0, th),
             segments: [
-              { to: q(r1, -fl - (r1 - r0) * tan), name: "w0" },
-              { to: q(r1, fl + (r1 - r0) * tan), name: "out" },
-              { to: q(r0, fl), name: "w1" },
-              { to: q(r0, -fl), name: "floor" },
+              { to: p(r1, th - half), name: "w0" },
+              { to: p(r1, th + half), name: "out" },
+              { to: p(r0, th), name: "w1" },
             ],
           }
-        : profile === "saw"
-          ? // one wall square to the face, the other ramping from its foot to the next tooth
-            {
-              start: q(r0, -w),
+        : profile === "trapezoid"
+          ? {
+              start: q(r0, -fl),
               segments: [
-                { to: q(r1, -w), name: "w0" },
-                { to: q(r1, -w + (2 * w * (r1 - r0)) / depth), name: "out" },
-                { to: q(r0, -w), name: "w1" },
+                { to: q(r1, -fl - (r1 - r0) * tan), name: "w0" },
+                { to: q(r1, fl + (r1 - r0) * tan), name: "out" },
+                { to: q(r0, fl), name: "w1" },
+                { to: q(r0, -fl), name: "floor" },
               ],
             }
-          : {
-              // straight walls: the groove keeps its width (half of the arc at the face) inward
-              start: q(r0, -w),
-              segments: [
-                { to: q(r1, -w), name: "w0" },
-                { to: q(r1, w), name: "out" },
-                { to: q(r0, w), name: "w1" },
-                { to: q(r0, -w), name: "floor" },
-              ],
-            };
-  const part = Part.extrude(cad, {
-    id: tmp,
-    section: {
-      ...loop,
-      frame: { origin: at3(R, s0), normal: R.axis, xDir: e1 },
-    } as never,
-    distance: s1 - s0,
-  });
+          : profile === "saw"
+            ? // one wall square to the face, the other ramping from its foot to the next tooth
+              {
+                start: q(r0, -w),
+                segments: [
+                  { to: q(r1, -w), name: "w0" },
+                  { to: q(r1, -w + (2 * w * (r1 - r0)) / depth), name: "out" },
+                  { to: q(r0, -w), name: "w1" },
+                ],
+              }
+            : {
+                // straight walls: the groove keeps its width (half of the arc at the face) inward
+                start: q(r0, -w),
+                segments: [
+                  { to: q(r1, -w), name: "w0" },
+                  { to: q(r1, w), name: "out" },
+                  { to: q(r0, w), name: "w1" },
+                  { to: q(r0, -w), name: "floor" },
+                ],
+              };
+    return loop;
+  };
+  // a cone: the groove follows the face from one end to the other (a ruled loft between the
+  // sections at both ends); a cylinder: one extrude
+  const part = R.taper
+    ? Part.loft(cad, {
+        id: tmp,
+        sections: [s0, s1].map((s) => ({
+          ...loopAt(radiusAt(R, s)),
+          frame: { origin: at3(R, s), normal: R.axis, xDir: e1 },
+        })) as never,
+        ruled: true,
+      })
+    : Part.extrude(cad, {
+        id: tmp,
+        section: {
+          ...loopAt(R.radius),
+          frame: { origin: at3(R, s0), normal: R.axis, xDir: e1 },
+        } as never,
+        distance: s1 - s0,
+      });
   renameOp(part, tmp, (role) => {
     const r = role.replace(/^side\./, "").replace(/#\d+$/, "");
     return {
@@ -629,7 +646,12 @@ export function applyKnurl(
     for (const t of tools) t.dispose();
     throw e;
   }
-  cutAll(body, tools);
+  // on a cone the lofted grooves and the rings cross each other inside one compound, which the
+  // boolean drops; cut them in two passes there
+  if (R.taper) {
+    cutAll(body, tools.slice(0, around));
+    cutAll(body, tools.slice(around));
+  } else cutAll(body, tools);
   const line = `knurl on "${s.on}": ${around} V grooves round and ${rows} V rings, ${fmt(pitch)} m pitch, ${fmt(depth)} m deep, over ${fmt(s1 - s0)} m`;
   addRefLine(body, line);
   return line;

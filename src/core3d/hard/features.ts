@@ -13,7 +13,7 @@ import type { Cad } from "../backends/cad.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
-import { resolveSection } from "../kernel/exact/section.ts";
+import { PLANES, resolveSection } from "../kernel/exact/section.ts";
 import { offsetPrims } from "../kernel/exact/loop-clean.ts";
 import type { LoopSpec, Prim, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
@@ -600,10 +600,14 @@ export function applyFeature(
         c,
       );
     prims = shiftPrims(prims, c);
-    const rels = (spec.at ?? []).filter(
-      (r) =>
-        r.rel !== "proud_of" && r.rel !== "flush_with" && r.rel !== "seated_in",
-    );
+    const rels = (spec.at ?? [])
+      .filter(
+        (r) =>
+          r.rel !== "proud_of" &&
+          r.rel !== "flush_with" &&
+          r.rel !== "seated_in",
+      )
+      .map((r) => viewCarried(r, hull, hostSet, host, BIG));
     const placed = place(geo, {
       name: id,
       size: [Math.max(b.size[0], 1e-5), Math.max(b.size[1], 1e-5), 1e-4],
@@ -651,7 +655,7 @@ export function applyFeature(
       `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
       spec.ring
         ? "a ring needs a flat host face; give the face of the opening's side"
-        : 'change the position relations so the centre lies on the face; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }',
+        : `change the position relations so the centre lies on the face; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }${(spec.at ?? []).some((r) => r.rel === "offset_from" && !("view" in r)) ? `; a point read off a picture takes view: "<its view>" (offset_from with view is carried along that view onto the face)` : ""}`,
     );
   const pm = ring
     ? sub(o0, scale(host.normal, dot(sub(o0, host.frame.origin), host.normal)))
@@ -1025,6 +1029,19 @@ export function applyFeature(
         spec.off_face === true && !OFF_FACE_KINDS.includes(kind)
           ? `off_face has no effect on a ${kind} (it works on ${OFF_FACE_KINDS.join(", ")}); `
           : "";
+      const viewHint = (spec.at ?? []).some(
+        (r) =>
+          r.rel === "offset_from" &&
+          !("view" in r) &&
+          Math.abs(
+            dot(
+              sub((r as { point: Vec3 }).point, host.frame.origin),
+              host.normal,
+            ),
+          ) > 5e-4,
+      )
+        ? '; the stated point lies off the face and was carried along the face\'s normal: if it was read off a picture, give it view: "<its view>" to carry it along that view'
+        : "";
       const advice =
         noEffect +
         (ringText
@@ -1033,7 +1050,8 @@ export function applyFeature(
             ? `${moveText}${scaleText ? `; or ${scaleText}` : ""}`
             : scaleText
               ? `${scaleText}${moveText ? `; or ${moveText}` : ", or move it inward"}`
-              : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`);
+              : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`) +
+        viewHint;
       fail(
         "section.zero",
         `${label}: the outline is larger than face ${faceText}: near ${fmtP(mw)} m it reaches ${hits}, ${over ? `${fmtMm(over)} past the face` : "past the face"}${borderText}.`,
@@ -1526,6 +1544,50 @@ function bandAcross(
       `give a smaller ${kindWord} (under half the band's width and its height), or leave across out`,
     );
   return `${kindWord} ${fmtSmall(used)} m across the band${used < size ? ` (${fmtSmall(size)} m refused)` : ""}`;
+}
+
+/**
+ * A picture point (`offset_from` with `view: "<plain view>"`) carried along that view's
+ * direction onto the host face: on a face that is not parallel to the picture (a bevel), the
+ * point lands where the picture shows it, not where the face's own normal would take it.
+ */
+function viewCarried(
+  r: Relation,
+  hull: Hull,
+  hostSet: Set<number>,
+  host: FaceInfo,
+  BIG: number,
+): Relation {
+  const v = (r as { view?: unknown }).view;
+  if (r.rel !== "offset_from" || typeof v !== "string") return r;
+  const fr = (PLANES as Record<string, { normal: number[] } | undefined>)[v];
+  if (!fr)
+    fail(
+      "query.name",
+      `offset_from: view "${v}" is not a plain view.`,
+      "",
+      "give view: front, back, left, right, top or bottom (the view of the picture the point was read from)",
+    );
+  const n = fr!.normal as Vec3;
+  const P = (r as { point: Vec3 }).point;
+  const h = hull.ray(add(P, scale(n, BIG)), scale(n, -1), hostSet)[0];
+  let Q: Vec3;
+  if (h) Q = add(add(P, scale(n, BIG)), scale(n, -h.t));
+  else {
+    // past the face's border: its plane
+    const d = dot(n, host.normal);
+    if (Math.abs(d) < 1e-6)
+      fail(
+        "section.plane",
+        `offset_from ${fmtP(P)} m seen from the ${v}: the face "${host.name}" is edge-on in that view.`,
+        "",
+        "read the point off a picture that sees the face, or give the point on the face",
+      );
+    const t = dot(sub(host.frame.origin, P), host.normal) / d;
+    Q = add(P, scale(n, t));
+  }
+  const { view: _v, ...rest } = r as Relation & { view?: string };
+  return { ...rest, point: Q } as Relation;
 }
 
 function shiftPrims(prims: Prim[], c: V2): Prim[] {
