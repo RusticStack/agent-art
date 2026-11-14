@@ -424,7 +424,7 @@ export class Part {
               () => cad.loft([w0, w1!], true),
               "extrude",
               a.id,
-              "use a smaller draft",
+              `the library refused the sloped walls (draft ${fmt(a.draft ?? 0)} degrees); try half the slope, or slope 0 (straight walls), which always builds`,
             );
             if (validOf(cad, b.solid)) {
               built = b;
@@ -435,7 +435,7 @@ export class Part {
               "extrude.draft",
               `Draft ${fmt(a.draft ?? 0)} degrees on "${a.id}" made an invalid solid.`,
               `extrude "${a.id}"`,
-              "use a smaller draft",
+              "try half the slope, or slope 0 (straight walls)",
             );
           } catch (e) {
             err = e;

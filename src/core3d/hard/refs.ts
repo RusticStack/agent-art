@@ -44,6 +44,8 @@ export interface RefSpec {
   simplify?: number;
   /** Sides shorter than this are merged, metres (default 0.0002). */
   clean?: number;
+  /** A band round the outline (an opening): offset is its width, the opening stays open. */
+  ring?: boolean;
 }
 
 export const isRef = (v: unknown): v is RefSpec =>
@@ -406,6 +408,7 @@ function featureParams(
   p: Params,
   body: Part | undefined,
   notes: string[],
+  kind = "",
 ): Params {
   const out: Params = { ...p };
   const where = `feature "${id}"`;
@@ -468,6 +471,23 @@ function featureParams(
     );
     out.face = h.name;
     out.outline = { loop: mapped };
+    if ((outline as { ring?: unknown }).ring === true) {
+      out.ring = true;
+    }
+    if (
+      (outline as { ring?: unknown }).ring === true &&
+      kind === "texture_cut"
+    ) {
+      // the opening itself, for kinds that keep out of it (a texture on the band)
+      const inner = ctx.loop(
+        { ...(outline as RefSpec), offset: 0, ring: false },
+        where,
+        [],
+      );
+      out.holes = [
+        { loop: mapLoop(inner.loop, (q) => ontoFace(plane, h.f, q)) },
+      ];
+    }
     out.at = [
       ...((Array.isArray(p.at) ? p.at : []) as unknown[]),
       {
@@ -657,6 +677,7 @@ type AnyKind = (
 ) => EvalOutput<unknown> | Promise<EvalOutput<unknown>>;
 
 const FEATURES = new Set([
+  "texture_cut",
   "pocket",
   "step",
   "slot",
@@ -682,7 +703,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
       const body = a.inputs[0]?.value as Part | undefined;
       let q = p;
       if (FEATURES.has(name))
-        q = featureParams(ctx, cad, a.op.id, p, body, notes);
+        q = featureParams(ctx, cad, a.op.id, p, body, notes, name);
       else if (name === "pattern")
         q = patternParams(ctx, cad, a.op.id, p, body, notes);
       else if (name === "stack" || name === "profile")

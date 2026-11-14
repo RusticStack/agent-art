@@ -102,6 +102,10 @@ export interface FeatureSpec {
   width?: number;
   /** Skip the overlap check. */
   allow_overlap?: boolean;
+  /** The outline is a band round an opening (its centre lies in the opening); set by a ref with ring: true. */
+  ring?: boolean;
+  /** A cut whose outline may run past the face's border: it cuts through the edge there. */
+  off_face?: boolean;
 }
 
 export class FeatureError extends KernelError {}
@@ -431,6 +435,18 @@ export function applyFeature(
   // a face in several pieces (a swelled side, a side a cut split) is one host: the piece
   // under the feature's stated point (else the largest) gives the frame, and every piece
   // counts as the face for the checks, so a feature spanning pieces is cut through all
+  // a bare side name ("side_left") is the side of the one body that has it
+  if (!spec.face.includes(":") && !geo.hasFace(spec.face)) {
+    const bases = [
+      ...new Set(
+        geo
+          .faceNames()
+          .map((n) => n.replace(/#\d+$/, ""))
+          .filter((n) => n.endsWith(`:${spec.face}`)),
+      ),
+    ];
+    if (bases.length === 1) spec = { ...spec, face: bases[0]! };
+  }
   const asked = spec.face;
   const piece = hostPiece(geo, mesh, spec);
   if (piece) spec = { ...spec, face: piece };
@@ -584,16 +600,25 @@ export function applyFeature(
         `cut it before the ${fineKind}: moveOp(doc, "${id}", { before: "${op}" }) and swap the two steps' inputs; or move its centre off the ${fineKind} with at: [...]`,
       );
   }
-  if (!h0)
+  // a ring round an opening (outline: { ref, offset, ring: true }): its centre lies in the
+  // opening, so the plane of a flat host face stands in for the face there
+  const ring = spec.ring === true && !h0 && host.planar;
+  if (!h0 && !ring)
     fail(
       "section.plane",
       `${label}: its centre ${fmtP(o0)} m is not on face "${spec.face}".`,
       `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
-      "change the position relations so the centre lies on the face",
+      spec.ring
+        ? "a ring needs a flat host face; give the face of the opening's side"
+        : 'change the position relations so the centre lies on the face; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }',
     );
-  const pm = add(add(o0, scale(host.normal, BIG)), scale(host.normal, -h0!.t));
+  const pm = ring
+    ? sub(o0, scale(host.normal, dot(sub(o0, host.frame.origin), host.normal)))
+    : add(add(o0, scale(host.normal, BIG)), scale(host.normal, -h0!.t));
   // the mesh lies within its tolerance of the face: step onto the exact surface, take its normal
-  const on = body.onFace(mesh.regions[h0!.region]!.name, pm, host.normal);
+  const on = ring
+    ? null
+    : body.onFace(mesh.regions[h0!.region]!.name, pm, host.normal);
   const p0 = on ? on.point : pm;
   const nx: Vec3 | null = on ? on.normal : null;
   const sz = bounds2(outlinePoints(prims)).size;
@@ -701,16 +726,25 @@ export function applyFeature(
       );
   }
   // ----- overlap with earlier features -----
+  let recessNote = "";
   if (!spec.allow_overlap) {
     const reach = raised ? (spec.height ?? spec.rim?.height ?? 0) : 0;
     const dEff = cuts ? (typeof depthSpec === "number" ? depthSpec : BIG) : 0;
     const roleRe = /^(floor|wall\.|top|rim|panel\.|plate\.)/;
+    // a raised part standing on a recess floor may touch that recess's own walls: they bound
+    // the room it stands in, so they are not an overlap (said in the reply)
+    const hostOp = /:floor/.test(host.name) ? host.name.split(":")[0]! : "";
+    const inRecess = raised && hostOp !== "";
     const others = mesh.regions
       .map((r, i) => ({ r, i }))
       .filter(
         ({ r }) =>
-          r.op !== id && roleRe.test(r.name.slice(r.name.indexOf(":") + 1)),
+          r.op !== id &&
+          !(inRecess && r.op === hostOp) &&
+          roleRe.test(r.name.slice(r.name.indexOf(":") + 1)),
       );
+    if (inRecess)
+      recessNote = `stands on the floor of recess "${hostOp}"; touching its walls is allowed`;
     if (others.length) {
       const set = new Set(others.map((o) => o.i));
       for (const s of sites) {
@@ -768,6 +802,7 @@ export function applyFeature(
 
   // ----- per site: face heights under the outline and the solid behind it -----
   const ready: Site[] = [];
+  const offNotes: string[] = [];
   for (const s of sites) {
     const poly = outlinePoints(
       grow
@@ -779,11 +814,16 @@ export function applyFeature(
         : s.prims,
     );
     const sample = (k: number) => [
-      [0, 0] as V2,
+      ...(spec.ring ? [] : [[0, 0] as V2]),
       ...poly.map((q) => [q[0] * k, q[1] * k] as V2),
     ];
     // a twin reads the face under its own centre (the mirrored host)
-    const tw = s.twin ? hitAt(s.o, s.n, null) : undefined;
+    // (a ring's centre lies in the opening: its own outline finds the twin's face)
+    const tw = s.twin
+      ? spec.ring
+        ? hitAt(world(s, poly[0]!), s.n, null)
+        : hitAt(s.o, s.n, null)
+      : undefined;
     const twinFace = tw
       ? mesh.regions[tw.region]!.name.replace(/#\d+$/, "")
       : `the mirror image of "${spec.face}"`;
@@ -795,7 +835,9 @@ export function applyFeature(
         return h ? { q, w, h: BIG - h.t } : null;
       });
     let hs = heights(1);
-    if (!stepped && hs.some((h) => !h)) {
+    // a cut may be let run past the face's border (off_face: true): it cuts through the edge there
+    const offFace = spec.off_face === true && !raised;
+    if (!stepped && !offFace && hs.some((h) => !h)) {
       let lo = 0;
       let hi = 1;
       for (let i = 0; i < 14; i++) {
@@ -816,18 +858,95 @@ export function applyFeature(
       if (fits === askedText) fits = `${r5(cw)} x ${r5(ch)}`;
       const faceText = s.twin
         ? `"${twinFace}" (the mirrored twin's face)`
-        : `"${spec.face}"`;
+        : `"${piece ? asked : spec.face}"`;
+      // what the outline reaches at the miss: another face (a round, a feature) or nothing
+      const mw = world(s, miss);
+      const other = hitAt(mw, s.n, null);
+      const hits = other
+        ? `face "${mesh.regions[other.region]!.name}"${/(^|[:.])(round|fillet|chamfer)/.test(mesh.regions[other.region]!.name) ? " (a round or chamfer of the body)" : ""}`
+        : "nothing (past the body's border)";
+      // the shortest move that fits: 16 directions in the face, each searched for its least
+      // length; that length is also how far the outline reaches past the face
+      let move: { d: V2; len: number } | null = null;
+      {
+        const maxLen = Math.max(g[0], g[1]);
+        const fitsAt = (d: V2, len: number) =>
+          sample(1).every((q) =>
+            hitAt(world(s, [q[0] + d[0] * len, q[1] + d[1] * len]), s.n, only),
+          );
+        for (let a = 0; a < 16; a++) {
+          const d: V2 = [
+            Math.cos((a * Math.PI) / 8),
+            Math.sin((a * Math.PI) / 8),
+          ];
+          if (!fitsAt(d, maxLen)) continue;
+          let lo2 = 0;
+          let hi2 = maxLen;
+          for (let i = 0; i < 16; i++) {
+            const m = (lo2 + hi2) / 2;
+            if (fitsAt(d, m)) hi2 = m;
+            else lo2 = m;
+          }
+          if (!move || hi2 < move.len) move = { d, len: hi2 + 2e-5 };
+        }
+      }
+      const over = move ? move.len : 0;
+      const scaleText =
+        cw > 0 && ch > 0 && (cw < g[0] || ch < g[1])
+          ? `make the outline at most ${fits} m (${Math.round(k * 100)}% of it fits)`
+          : "";
+      const moveText = move
+        ? `move its centre ${fmtSmall(Math.round(move.len * 1e5) / 1e5)} m, to ${fmtP(world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m`
+        : "";
+      // whichever changes the outline less: the move's length against the size lost
+      const lost = Math.max(g[0] - cw, g[1] - ch);
+      // a band round an opening: scaling about its centre (in the opening) means nothing; how
+      // far inward the outline must come where it misses is the band width to take off
+      let ringText = "";
+      if (spec.ring) {
+        let worstIn = 0;
+        let missed = 0;
+        const all = sample(1);
+        all.forEach((q, i) => {
+          if (hs[i]) return;
+          missed++;
+          // step inward (toward the centre) to the first point on the face; the band is
+          // narrow, so the search stops well before the opening's far side
+          const L = Math.hypot(q[0], q[1]) || 1;
+          const u: V2 = [q[0] / L, q[1] / L];
+          let d = 0;
+          while (
+            d < Math.min(0.02, L) &&
+            !hitAt(world(s, [q[0] - u[0] * d, q[1] - u[1] * d]), s.n, only)
+          )
+            d += 0.0001;
+          worstIn = Math.max(worstIn, d);
+        });
+        ringText =
+          worstIn >= 0.0199
+            ? `the band reaches past the face at ${missed} of ${all.length} outline points; there the opening itself meets the face's border, so no narrower band closes round it on this face: give off_face: true (the band cuts through the edge there), or a band per side of the opening`
+            : `the band reaches past the face at ${missed} of ${all.length} outline points, at most ${fmtSmall(Math.ceil(worstIn * 1e5) / 1e5)} m; give an offset that much smaller (a narrower band), or off_face: true (the band cuts through the edge there)`;
+      }
+      const advice = ringText
+        ? ringText
+        : moveText && (!scaleText || move!.len <= lost)
+          ? `${moveText}${scaleText ? `; or ${scaleText}` : ""}`
+          : scaleText
+            ? `${scaleText}${moveText ? `; or ${moveText}` : ", or move it inward"}`
+            : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`;
       fail(
         "section.zero",
-        `${label}: the outline is larger than face ${faceText}: it reaches off the face near ${fmtP(world(s, miss))} m.`,
+        `${label}: the outline is larger than face ${faceText}: near ${fmtP(mw)} m it reaches ${hits}, ${over ? `${fmtSmall(Math.round(over * 1e5) / 1e5)} m past the face` : "past the face"}.`,
         `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m, centre ${fmtP(s.o)} m`,
-        cw > 0 && ch > 0 && (cw < g[0] || ch < g[1])
-          ? `make the outline at most ${fits} m (${Math.round(k * 100)}% of it fits), or move it inward`
-          : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`,
+        advice,
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];
-    if (stepped)
+    if (offFace && hs.some((h) => !h))
+      offNotes.push(
+        `${hs.filter((h) => !h).length} of ${hs.length} outline points lie past the face${s.twin ? " (twin)" : ""}: cut through its edge there (off_face)`,
+      );
+    if (stepped || offFace)
       hs = hs.map(
         (h, i) => h ?? { q: sample(1)[i]!, w: world(s, sample(1)[i]!), h: 0 },
       );
@@ -1187,7 +1306,7 @@ export function applyFeature(
     ready.length > 1
       ? `; mirrored (${id}:*${first.sfx} and ${id}:*${ready[1]!.sfx})`
       : "";
-  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
+  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
   replies.set(body, text);
   return { text, names: [...names].sort() };
 }
