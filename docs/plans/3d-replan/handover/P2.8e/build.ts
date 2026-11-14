@@ -554,6 +554,20 @@ const bolt = (id: string, host: string, x: number, y: number, d: number) =>
   });
 
 if (FEAT) {
+  const faceLoop = (pts: XY[]) => ({
+    loop: {
+      start: at(pts[0]![0], pts[0]![1]),
+      segments: pts.slice(1).map(([x, y]) => ({ to: at(x, y) })),
+      close: true,
+    },
+  });
+  const loopFeat = (
+    id: string,
+    kind: string,
+    host: string,
+    pts: XY[],
+    extra: object,
+  ) => feat(id, kind, host, { face: "left", outline: faceLoop(pts), ...extra });
   // --- step 1: the round group's features ---
   feat("sleeve_win", "windows", "rg", {
     on: "rg:seg1.round",
@@ -622,26 +636,79 @@ if (FEAT) {
   });
 
   // --- step 2: the rear opening: a rounded square recess, the thick lining, the opening through ---
-  pocket("ring_recess", "stock_body", [1042, 503, 162, 160], 0.004);
+  // P2.8e: the opening's true outline from the picture: a flat top and a round bottom (a U), the
+  // thick lining round it with the same flat top, in a larger recess; arcs by picture points
+  loopFeat(
+    "ring_recess",
+    "pocket",
+    "stock_body",
+    [
+      [962, 410],
+      [1138, 410],
+      [1140, 520],
+      [1080, 590],
+      [1010, 592],
+      [992, 560],
+      [965, 500],
+    ],
+    { depth: 0.004, fit: true },
+  );
   feat("lining", "boss", "stock_body", {
-    face: "left",
-    outline: { circle: S(128, 1043, 500, "face") },
-    at: at(1043, 500),
+    face: "ring_recess:floor.left",
+    outline: {
+      loop: {
+        start: at(975, 421),
+        segments: [
+          { to: at(1112, 421) },
+          { to: at(1050, 570), through: at(1128, 505) },
+          { to: at(975, 421), through: at(966, 505) },
+        ],
+        close: true,
+      },
+    },
     height: 0.008,
     across: { round: 0.003 },
-    fit: true,
+    fit: { max_mm: 5 },
   });
   feat("ring_hole", "opening", "stock_body", {
-    face: "left",
-    outline: { circle: S(90, 1043, 500, "face") },
-    at: at(1043, 500),
+    face: "lining:top.left",
+    outline: {
+      loop: {
+        start: at(995, 442),
+        segments: [
+          { to: at(1102, 442) },
+          { to: at(1050, 548), through: at(1110, 510) },
+          { to: at(995, 442), through: at(988, 510) },
+        ],
+        close: true,
+      },
+    },
     depth: "through",
     allow_overlap: true,
   });
+  // P2.8e: the grip's contour: a raised panel from picture points (its front edge along the stock's,
+  // its rear edge curving round the opening), the dimples on its top
+  loopFeat(
+    "grip_panel",
+    "boss",
+    "stock_body",
+    [
+      [888, 466],
+      [937, 466],
+      [956, 500],
+      [978, 555],
+      [986, 595],
+      [980, 610],
+      [936, 614],
+      [918, 590],
+      [900, 520],
+    ],
+    { height: 0.004, slope: 25, fit: true },
+  );
   // the trigger guard pocket and the grip's dimples
   pocket("guard_pocket", "trigger_block", [830, 482, 52, 32], "through");
   feat("grip_dots", "texture_cut", "stock_body", {
-    face: "stock_body:side_left",
+    face: "grip_panel:top.left",
     outline: { rounded: [0.04, 0.07, 0.003] },
     at: at(935, 560),
     turn: -12,
@@ -755,20 +822,6 @@ if (FEAT) {
   // P2.8e: the magazine as a stepped shell: two windows in the frame (the inner body seen in
   // them), the inner body's raised strip in the front window, the label on the rear window's
   // floor, the grip cut with four finger humps on its floor, the lower front corner cut
-  const faceLoop = (pts: XY[]) => ({
-    loop: {
-      start: at(pts[0]![0], pts[0]![1]),
-      segments: pts.slice(1).map(([x, y]) => ({ to: at(x, y) })),
-      close: true,
-    },
-  });
-  const loopFeat = (
-    id: string,
-    kind: string,
-    host: string,
-    pts: XY[],
-    extra: object,
-  ) => feat(id, kind, host, { face: "left", outline: faceLoop(pts), ...extra });
   loopFeat(
     "mag_win_a",
     "pocket",
@@ -906,8 +959,8 @@ if (FEAT) {
   plate("front_tab", "lower_rail", [330, 482, 60, 10], 0.002);
   for (const [k, [x, y, d]] of (
     [
-      [1121, 432, 16],
-      [967, 592, 16],
+      [1131, 428, 16],
+      [1012, 585, 16],
     ] as const
   ).entries())
     bolt(`sb_${k}`, "stock_body", x, y, d);
