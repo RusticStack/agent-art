@@ -20,8 +20,8 @@ import { readImage } from "../../base/image.js";
 import type { AssetDoc, EditResult, JsonObject } from "../doc/types.ts";
 import { setSection } from "../doc/edit.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
-import { FLAT_STUDIO } from "../look/sheet.ts";
-import type { LookLight } from "../look/sheet.ts";
+import { FLAT_STUDIO, HARD_KEY } from "../look/sheet.ts";
+import type { LookLight, LookPreset } from "../look/sheet.ts";
 import { Bvh } from "./bvh.ts";
 import type { GuidePicture, PictureCamera } from "./guide.ts";
 import { projectToPicture } from "./guide.ts";
@@ -137,17 +137,31 @@ export interface StudioLight {
   environment: number;
   /** The mat lies under the model along it; light from above and ambient follow it. Unit. */
   up: V3;
+  /** Every light part times it (the look's exposure, default 1). */
+  exposure: number;
 }
 
 /** The look statement a sheet takes (`look` of `Studio.sheet`). */
 export type LookStatement = Pick<
   LookLight,
-  "key" | "dir" | "top" | "ambient" | "fill" | "rim" | "environment" | "up"
-> & { underside?: string };
+  | "key"
+  | "dir"
+  | "top"
+  | "ambient"
+  | "fill"
+  | "rim"
+  | "environment"
+  | "up"
+  | "exposure"
+> & { underside?: string; preset?: LookPreset };
 
 /** A look (the sheet's option, or a stored statement) as the model's numbers; the preset fills the rest. */
 export function studioLight(look: Partial<LookStatement> = {}): StudioLight {
-  const L = { ...FLAT_STUDIO, ...look } as Required<LookStatement>;
+  const preset = (look as { preset?: string }).preset;
+  const L = {
+    ...(preset === "hard_key" ? HARD_KEY : FLAT_STUDIO),
+    ...look,
+  } as Required<LookStatement>;
   const ug = parseHex(L.underside ?? FLAT_STUDIO.underside).map(toLinear) as V3;
   return {
     key: L.key,
@@ -159,6 +173,7 @@ export function studioLight(look: Partial<LookStatement> = {}): StudioLight {
     rim: L.rim,
     environment: L.environment,
     up: unit(look.up ?? [0, 1, 0]),
+    exposure: look.exposure ?? 1,
   };
 }
 
@@ -245,14 +260,16 @@ export function partsAt(
 const F0 = 0.04;
 /** The light a diffuse albedo multiplies (linear, per channel). */
 export const lightOf = (p: Parts, L: StudioLight, c: number) =>
-  L.key * p.key +
-  L.top * p.top +
-  L.ambient * p.ambient[c] +
-  L.fill * p.fill +
-  L.rim * p.rim +
-  (1 - F0) * L.environment * p.env;
+  (L.exposure ?? 1) *
+  (L.key * p.key +
+    L.top * p.top +
+    L.ambient * p.ambient[c] +
+    L.fill * p.fill +
+    L.rim * p.rim +
+    (1 - F0) * L.environment * p.env);
 /** The environment's reflection on paint, the same on every colour. */
-export const specOf = (p: Parts, L: StudioLight) => F0 * L.environment * p.env;
+export const specOf = (p: Parts, L: StudioLight) =>
+  (L.exposure ?? 1) * F0 * L.environment * p.env;
 
 /** What the studio shows (linear) for a material on a surface with these light parts. */
 export function shade(
@@ -264,7 +281,10 @@ export function shade(
   return [0, 1, 2].map((c) => {
     const lin = toLinear(base[c]);
     const f0 = F0 * (1 - metallic) + lin * metallic;
-    return lin * (1 - metallic) * lightOf(p, L, c) + f0 * L.environment * p.env;
+    return (
+      lin * (1 - metallic) * lightOf(p, L, c) +
+      (L.exposure ?? 1) * f0 * L.environment * p.env
+    );
   }) as V3;
 }
 
@@ -1167,11 +1187,11 @@ export function valuesFromLook(
     });
     const write = !!opts.apply && !C.refused;
     const status = write
-      ? "; WRITTEN as statements (the assignments' base colours, metallic 0; surface.look at this contrast)"
+      ? `; WRITTEN as statements (the assignments' base colours, metallic 0; surface.look ${C.hardKey?.used ? "the hard key look" : "at this contrast"})`
       : C.refused
         ? `; NOT written: ${C.refused}`
         : "; apply: true writes them";
-    const head = `values from the look picture by COLOURS ONLY (${why}): the light kept as stated, key toward [${(C.look.dir ?? []).join(", ")}], contrast ${C.contrast}; each material's base colour set so our studio shows the picture's median value per direction group${status}`;
+    const head = `values from the look picture by COLOURS ONLY (${why}): ${C.hardKey?.used ? `the HARD KEY look proposed and used (key ${C.look.key} toward [${(C.look.dir ?? []).join(", ")}], ambient ${C.look.ambient}, environment ${C.look.environment}, exposure ${C.look.exposure}; steps ${C.stepError.now} -> ${C.stepError.used} levels rms)` : `the light kept as stated, key toward [${(C.look.dir ?? []).join(", ")}], contrast ${C.contrast}`}; each material's base colour set so our studio shows the picture's median value per direction group${status}`;
     const all = {
       ...sp.stages,
       ...stages,
@@ -1671,11 +1691,11 @@ export function applyValues(
 /** The look a sheet takes from the statements: the flat studio with the stored light over it. */
 export function lookOfSurface(
   doc: AssetDoc,
-): LookLight & { preset: "flat_studio" } {
+): LookLight & { preset: LookPreset } {
   const stored =
     (surfaceOf(doc) as { look?: Partial<LookStatement> }).look ?? {};
   return { preset: "flat_studio", ...stored } as LookLight & {
-    preset: "flat_studio";
+    preset: LookPreset;
   };
 }
 

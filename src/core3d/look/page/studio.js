@@ -203,7 +203,13 @@ function setupLook(scene, rig, model, L) {
     c.far = R * 8;
     sk.shadow.bias = -0.0003;
     sk.shadow.normalBias = ((3.2 * R) / mapSize) * 1.5;
-    sk.shadow.radius = 3;
+    // PCF over about three texels; when the map is at its largest and its texel is coarser than a
+    // third of the softness (a hard key), the filter shrinks to the softness (at least one texel)
+    const texel = (3.2 * R) / mapSize;
+    sk.shadow.radius =
+      mapSize >= 4096 && texel > soft / 3
+        ? Math.max(1, Math.min(3, soft / texel))
+        : 3;
   }
   look.soft = soft;
   look.mapSize = mapSize;
@@ -239,6 +245,16 @@ function setupLook(scene, rig, model, L) {
   if (rim) rim.intensity = L.rim ?? 0.2;
   rig.userData.bounce.intensity = 0;
   if (L.environment !== undefined) scene.environmentIntensity = L.environment;
+  // the exposure: every light part times it (no tone curve: a face over white clips)
+  const ex = L.exposure ?? 1;
+  if (ex !== 1) {
+    sk.intensity *= ex;
+    if (look.top) look.top.intensity *= ex;
+    if (look.hemi) look.hemi.intensity *= ex;
+    if (fill) fill.intensity *= ex;
+    if (rim) rim.intensity *= ex;
+    scene.environmentIntensity = (scene.environmentIntensity ?? 1) * ex;
+  }
   model.mesh.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = true;
