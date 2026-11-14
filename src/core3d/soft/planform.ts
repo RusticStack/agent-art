@@ -1,0 +1,993 @@
+// Kind `planform`: one continuous body for a blended craft (hull, wings and pods as one skin),
+// stated the way such aircraft are drawn: one plan outline for the whole body (top view, mirrored)
+// and its thickness across the span by a few lengthwise profiles. Each span station stands at a
+// stated distance from the centre plane (or at a top-view outline's middle) and takes its upper and
+// lower line from a side-view outline of what lies there (the hull's profile at the centre, the
+// pod's at the pod) or a designed wing section over the plan's chords there. Between stations the
+// body is blended across the span (tangents smooth, flat or a crease). The front and rear outlines
+// set the upper and lower envelope across the span (droop and thickness); the reply gives each
+// view's gap and where the views disagree. The plan may be any shape: notches, holes, several
+// chords at one span. Edges follow the plan with a stated section; cut ends are flat faces; crease
+// lines, ridges, spines and steps are edges of the skin. With `facets` the skin is long flat
+// panels: points only where the surface bends, none nearer than the stated size.
+// Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { KernelError } from "../kernel/exact/errors.ts";
+import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
+import { checkMesh } from "../kernel/mesh/validity.ts";
+import { silhouetteGap, type OutlineGap } from "../compare/outlines.ts";
+import type { P2 } from "../compare/project.ts";
+import type { References } from "../ref/refset.ts";
+import { outlinePoints } from "../ref/views.ts";
+import {
+  crossings,
+  poly2,
+  resolve,
+  type OutlineRef,
+  type Resolved,
+} from "./fromviews.ts";
+import { flatFaces } from "./fvloft.ts";
+import {
+  edgeOf,
+  lineDist,
+  PlanField,
+  segDist,
+  wingThickness,
+  type BorderSeg,
+  type EdgeSection,
+  type StationProfile,
+  type V2,
+} from "./planform-field.ts";
+import {
+  area2,
+  clipHalf,
+  constraintLines,
+  edgeRows,
+  triangulates,
+  insidePoly,
+  liftPlan,
+  planMesh,
+  simplifyLoop,
+  type BorderPoint,
+} from "./planform-mesh.ts";
+import type { NamedLine, SoftBody } from "./types.ts";
+
+export type LineSpec = V2[] | OutlineRef;
+
+export interface SpanSpec {
+  /** Distance from the centre plane, metres, or a top-view outline whose middle |x| it is. */
+  at: number | string;
+  name?: string;
+  /** A side-view outline: its upper and lower line at every z. */
+  profile?: OutlineRef;
+  /** Or a designed wing section over the plan's chords at this x. */
+  wing?: { thick: number; y?: number; camber?: number };
+  /** smooth (default), flat (level across the span here: a pod's flat top), crease (a kink here). */
+  tangent?: "smooth" | "flat" | "crease";
+  /** Weight of the front/rear envelope here (default 1; 0 holds this profile). */
+  views?: number;
+}
+
+export interface PlanformSpec {
+  plan: OutlineRef;
+  /** Which half of the plan outline is used and mirrored (default +x). */
+  side?: "+x" | "-x";
+  holes?: OutlineRef[];
+  span: SpanSpec[];
+  /** Front and rear outlines of the blended body: its upper and lower envelope across the span. */
+  views?: {
+    front?: OutlineRef;
+    back?: OutlineRef;
+    side?: OutlineRef;
+    weight?: number;
+  };
+  /** The edge section everywhere (default round, r 0.25 m). */
+  edge?: EdgeSection;
+  /** Edge sections on stretches of the plan edge, between the plan points nearest `from` and `to` ([x, z] m). */
+  edges?: (EdgeSection & { from: V2; to: V2 })[];
+  /** Blunt cut ends: the plan edge between `from` and `to` made straight, a flat face; `inset` a rim, `recess` its depth. */
+  cuts?: { name: string; from: V2; to: V2; inset?: number; recess?: number }[];
+  /** Crease lines: hard edges of the skin; `rise` a ridge (negative: a groove) over `width`. */
+  creases?: {
+    name: string;
+    line?: LineSpec;
+    /** A side-view line carried onto the top surface (where the top falls to its height). */
+    side?: OutlineRef;
+    rise?: number;
+    width?: number;
+    surface?: "top" | "bottom";
+  }[];
+  /** Raised spines along a line: flat top `width` (half), flanks `flank`; top from a side outline or `height` above the skin. */
+  spines?: {
+    name: string;
+    line: LineSpec;
+    width?: number;
+    flank?: number;
+    top?: OutlineRef;
+    height?: number;
+  }[];
+  /** Steps along a line: the skin on one side raised by `height` over `width`. */
+  steps?: {
+    name: string;
+    line: LineSpec;
+    height: number;
+    side?: "left" | "right";
+    width?: number;
+  }[];
+  /** Flat facets: no two points nearer than `size` m, a point only where the skin leaves the facets by over `tol`. */
+  facets?: { size: number; tol?: number; angle?: number };
+  /** Rows along the edge, as shares of the edge's closing distance r (default facets [0.4, 1], smooth [0.12, 0.35, 0.7]). */
+  edge_rows?: number[];
+  /** Smooth skin: largest triangle edge, metres (default length / 60). */
+  spacing?: number;
+  /** Outline check tolerance, metres (default 1 % of the length). */
+  tolerance?: number;
+  origin_px?: Record<string, [number, number]>;
+  /** false: build on the traces, not their fair versions. */
+  fair?: boolean;
+}
+
+export interface PlanformInfo {
+  checks: OutlineGap[];
+  stations: {
+    name: string;
+    x: number;
+    median: number;
+    largest: number;
+    at: number;
+  }[];
+  faces: number;
+  triangles: number;
+  smallest: number;
+  under5: number;
+  views: string[];
+  /** The smooth skin's top and bottom height at a plan point (before facets), and its distance to the plan's edge. */
+  heights: (x: number, z: number) => { top: number; bot: number; d: number };
+}
+
+const fail = (cause: string, place: string, retry: string) =>
+  new KernelError("planform.spec", cause, place, retry);
+
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The fair version of an outline when one exists (and fairing is on). */
+function refOf(refs: References, r: OutlineRef, fair: boolean): OutlineRef {
+  if (!fair) return r;
+  const name = typeof r === "string" ? r : r.ref;
+  const f = refs.outlines.find((o) => o.name === `${name}.fair`);
+  if (!f) return r;
+  return typeof r === "string" ? `${name}.fair` : { ...r, ref: `${name}.fair` };
+}
+
+/** How far past a side profile's end its end section holds, metres. */
+const END_HOLD = 0.05;
+
+/** Upper and lower line of a closed side-view outline, as a table over z. */
+function profileTable(pl: V2[] /* [z, y] */) {
+  const zs = pl.map((p) => p[0]);
+  const z0 = Math.min(...zs);
+  const z1 = Math.max(...zs);
+  const step = Math.max(0.005, (z1 - z0) / 600);
+  const n = Math.max(2, Math.ceil((z1 - z0) / step) + 1);
+  const top = new Float64Array(n);
+  const bot = new Float64Array(n);
+  const sw: V2[] = pl.map((p) => [p[1], p[0]]);
+  let last: { t: number; b: number } | null = null;
+  for (let i = 0; i < n; i++) {
+    const z = Math.min(
+      z1 - 1e-7,
+      Math.max(z0 + 1e-7, z0 + (i * (z1 - z0)) / (n - 1)),
+    );
+    const ys = crossings(sw, z);
+    if (ys.length >= 2) last = { t: ys[ys.length - 1], b: ys[0] };
+    top[i] = last ? last.t : NaN;
+    bot[i] = last ? last.b : NaN;
+  }
+  // a vertical end gives no crossings at its first samples: they take the first found section
+  // (before, they were zero: a cut end at the profile's start collapsed to a lip)
+  const first = top.findIndex((v) => !Number.isNaN(v));
+  for (let i = 0; i < n; i++)
+    if (Number.isNaN(top[i])) {
+      top[i] = first >= 0 ? top[first] : 0;
+      bot[i] = first >= 0 ? bot[first] : 0;
+    }
+  return {
+    z0,
+    z1,
+    at(z: number): { t: number; b: number } | null {
+      // views traced from different pictures end a few pixels apart: the end section is held
+      // that far past the profile's end (a cut end stays full height up to the plan's edge)
+      if (z < z0 - END_HOLD || z > z1 + END_HOLD) return null;
+      z = Math.min(z1, Math.max(z0, z));
+      const f = ((z - z0) / (z1 - z0)) * (n - 1);
+      const k = Math.min(n - 2, Math.floor(f));
+      const u = f - k;
+      return {
+        t: top[k] + (top[k + 1] - top[k]) * u,
+        b: bot[k] + (bot[k + 1] - bot[k]) * u,
+      };
+    },
+  };
+}
+
+/** Chords of the half plan at x: [z from, z to] pairs. */
+function chordsAt(half: V2[], x: number): V2[] {
+  const sw: V2[] = half.map((p) => [p[1], p[0]]);
+  const zs = crossings(sw, Math.max(1e-6, x));
+  const out: V2[] = [];
+  for (let i = 0; i + 1 < zs.length; i += 2) out.push([zs[i], zs[i + 1]]);
+  return out;
+}
+
+/** Envelope (upper, lower) of a front or rear outline at |x|; both sides averaged where traced. */
+function envelopeOf(r: Resolved) {
+  const pl = poly2(r, 1, 0, 1); // [y, x]
+  return (x: number): { t: number; b: number } | null => {
+    const vals: { t: number; b: number }[] = [];
+    for (const s of [1, -1]) {
+      const ys = crossings(pl, s * Math.max(1e-6, x));
+      if (ys.length >= 2) vals.push({ t: ys[ys.length - 1], b: ys[0] });
+    }
+    if (!vals.length) return null;
+    return {
+      t: vals.reduce((a, v) => a + v.t, 0) / vals.length,
+      b: vals.reduce((a, v) => a + v.b, 0) / vals.length,
+    };
+  };
+}
+
+/** Index of the polygon point nearest q. */
+function nearestIdx(p: V2[], q: V2): number {
+  let best = 0;
+  let bd = Infinity;
+  p.forEach((a, i) => {
+    const d = Math.hypot(a[0] - q[0], a[1] - q[1]);
+    if (d < bd) ((bd = d), (best = i));
+  });
+  return best;
+}
+
+/** The indices from i to j along the loop, the shorter way round (both ends included). */
+function stretch(n: number, i: number, j: number): number[] {
+  const fw = (j - i + n) % n;
+  const bw = (i - j + n) % n;
+  const out: number[] = [];
+  if (fw <= bw) for (let k = 0; k <= fw; k++) out.push((i + k) % n);
+  else for (let k = 0; k <= bw; k++) out.push((j + k) % n);
+  return out;
+}
+
+export function buildPlanform(
+  op: string,
+  spec: PlanformSpec,
+  opts: { refs: References },
+): SoftBody & { planform: PlanformInfo } {
+  const refs = opts.refs;
+  const origin = spec.origin_px;
+  const fair = spec.fair !== false;
+  const res = (r: OutlineRef, role: string, views: string[]) =>
+    resolve(refs, refOf(refs, r, fair), origin, op, role, views);
+  if (!spec.plan)
+    throw fail(
+      "a planform needs a plan: the top outline of the whole blended body",
+      op,
+      '{ "plan": "top_body", "span": [{ "at": 0, "profile": "left_hull" }] }',
+    );
+  if (!spec.span?.length)
+    throw fail(
+      "a planform needs span stations: a lengthwise profile at stated distances from the centre",
+      op,
+      '"span": [{ "at": 0, "profile": "left_hull" }, { "at": 2, "wing": { "thick": 0.15 } }, { "at": "top_pod", "profile": "left_pod", "tangent": "flat" }]',
+    );
+  const planR = res(spec.plan, "plan", ["top", "bottom"]);
+  // the plan in (x, z), the chosen half
+  let full = poly2(planR, 0, 2, 1);
+  if (spec.side === "-x") full = full.map((p) => [-p[0], p[1]] as V2);
+  let dense = clipHalf(full);
+  if (dense.length < 3)
+    throw fail(
+      `plan ${planR.o.name} has no part on the ${spec.side ?? "+x"} side`,
+      op,
+      `"side": "${spec.side === "-x" ? "+x" : "-x"}"`,
+    );
+  const zsPlan = dense.map((p) => p[1]);
+  const length = Math.max(...zsPlan) - Math.min(...zsPlan);
+  const span = Math.max(...dense.map((p) => p[0]));
+  const tolerance = spec.tolerance ?? Math.max(0.005, 0.01 * length);
+  const words: string[] = [];
+  // cuts: the stretch made straight, its segment marked
+  const cutMark = new Map<number, string>();
+  const keep = dense.map((p) => p[0] <= 1e-9);
+  for (const c of spec.cuts ?? []) {
+    const i = nearestIdx(dense, c.from);
+    const j = nearestIdx(dense, c.to);
+    const st = stretch(dense.length, i, j);
+    if (st.length < 2)
+      throw fail(
+        `cut ${c.name}: from and to fall on one plan point`,
+        op,
+        "give from and to at the two ends of the cut edge, [x, z] metres",
+      );
+    const A = dense[st[0]];
+    const B = dense[st[st.length - 1]];
+    // the points between go onto the straight line
+    for (let k = 1; k < st.length - 1; k++) {
+      const p = dense[st[k]];
+      const dx = B[0] - A[0];
+      const dz = B[1] - A[1];
+      const L = dx * dx + dz * dz || 1;
+      const t = ((p[0] - A[0]) * dx + (p[1] - A[1]) * dz) / L;
+      dense[st[k]] = [A[0] + t * dx, A[1] + t * dz];
+    }
+    keep[st[0]] = true;
+    keep[st[st.length - 1]] = true;
+    // stretch() runs forward round the loop: segment k starts at st[k]
+    for (let k = 0; k + 1 < st.length; k++) cutMark.set(st[k], c.name);
+    words.push(
+      `cut ${c.name}: the plan edge from [${A.map(r3).join(", ")}] to [${B.map(r3).join(", ")}] m is one flat face (full thickness, sharp rim)${c.inset ? `, rim ${c.inset} m` : ""}${c.recess ? `, recessed ${c.recess} m` : ""}`,
+    );
+  }
+  // edge stretches
+  const baseEdge = edgeOf(spec.edge);
+  const segEdge: Required<EdgeSection>[] = dense.map(() => baseEdge);
+  for (const e of spec.edges ?? []) {
+    const i = nearestIdx(dense, e.from);
+    const j = nearestIdx(dense, e.to);
+    const st = stretch(dense.length, i, j);
+    const ed = edgeOf(e, baseEdge);
+    for (let k = 0; k + 1 < st.length; k++) segEdge[st[k]] = ed;
+    keep[i] = true;
+    keep[j] = true;
+  }
+  // corners of the plan are kept
+  for (let i = 0; i < dense.length; i++) {
+    const a = dense[(i - 3 + dense.length) % dense.length];
+    const b = dense[i];
+    const c = dense[(i + 3) % dense.length];
+    const t1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const t2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+    let t = Math.abs(t2 - t1);
+    if (t > Math.PI) t = 2 * Math.PI - t;
+    if (t > (35 * Math.PI) / 180) keep[i] = true;
+  }
+  const facet = spec.facets;
+  const spacing = spec.spacing ?? Math.max(0.05, length / 60);
+  const simpTol = facet
+    ? Math.max(0.004, (facet.tol ?? facet.size / 12) * 0.6)
+    : Math.min(0.004, spacing / 20);
+  const idx = simplifyLoop(dense, keep, simpTol);
+  const border: BorderPoint[] = idx.map((i, k) => {
+    const j = idx[(k + 1) % idx.length];
+    const centre = dense[i][0] <= 1e-9 && dense[j][0] <= 1e-9;
+    // the segment's edge: the edge of the dense segments it covers (the first non-default)
+    let ed = segEdge[i];
+    let cut: string | undefined = cutMark.get(i);
+    for (let s = i; s !== j; s = (s + 1) % dense.length) {
+      if (segEdge[s] !== baseEdge) ed = segEdge[s];
+      if (!cut && cutMark.get(s)) cut = cutMark.get(s);
+    }
+    if (centre) cut = undefined;
+    return {
+      p: dense[i],
+      seg: { edge: cut ? { ...ed, kind: "cut" } : ed, ...(cut ? { cut } : {}) },
+    };
+  });
+  const segs: BorderSeg[] = [];
+  border.forEach((b, k) => {
+    const n = border[(k + 1) % border.length];
+    if (b.p[0] <= 1e-9 && n.p[0] <= 1e-9) return;
+    segs.push({ a: b.p, b: n.p, ...b.seg });
+  });
+  // holes
+  const holes: BorderPoint[][] = [];
+  for (const h of spec.holes ?? []) {
+    const r = res(h, "hole", ["top", "bottom"]);
+    let pl = poly2(r, 0, 2, 1).map((p) => [Math.abs(p[0]), p[1]] as V2);
+    if (pl.some((p) => p[0] < 1e-6))
+      throw fail(
+        `hole ${r.o.name} touches the centre plane`,
+        op,
+        "trace a hole that lies wholly on one side",
+      );
+    const ii = simplifyLoop(
+      pl,
+      pl.map(() => false),
+      simpTol,
+    );
+    pl = ii.map((i) => pl[i]);
+    if (area2(pl) > 0) pl.reverse();
+    const loop = pl.map((p) => ({ p, seg: { edge: baseEdge } }));
+    holes.push(loop);
+    loop.forEach((b, k) =>
+      segs.push({ a: b.p, b: loop[(k + 1) % loop.length].p, edge: baseEdge }),
+    );
+  }
+  const half = border.map((b) => b.p);
+  const inPlan = (q: V2) =>
+    insidePoly(q, half) &&
+    !holes.some((h) =>
+      insidePoly(
+        q,
+        h.map((b) => b.p),
+      ),
+    );
+  // span stations
+  const xOf = (at: number | string): number => {
+    if (typeof at === "number") return Math.abs(at);
+    const r = res(at, "span station", ["top", "bottom"]);
+    const xs = poly2(r, 0, 2, 1).map((p) => Math.abs(p[0]));
+    return (Math.min(...xs) + Math.max(...xs)) / 2;
+  };
+  const profiles: {
+    st: StationProfile;
+    r?: Resolved;
+    table?: ReturnType<typeof profileTable>;
+  }[] = spec.span.map((s, k) => {
+    const x = xOf(s.at);
+    const name = s.name ?? (typeof s.at === "string" ? s.at : `s${k}`);
+    const tangent = s.tangent ?? "smooth";
+    const views = Math.max(0, Math.min(1, s.views ?? 1));
+    if (s.profile) {
+      const r = res(s.profile, `span station ${name}: profile`, [
+        "left",
+        "right",
+      ]);
+      const table = profileTable(poly2(r, 2, 1, 1));
+      return {
+        r,
+        table,
+        st: {
+          name,
+          x,
+          tangent,
+          views,
+          kind: "outline",
+          z0: table.z0,
+          z1: table.z1,
+          at: (z: number) => {
+            const v = table.at(z);
+            return v
+              ? { m: (v.t + v.b) / 2, h: Math.max(0, (v.t - v.b) / 2) }
+              : null;
+          },
+        },
+      };
+    }
+    if (s.wing) {
+      const ch = chordsAt(half, x);
+      if (!ch.length)
+        throw fail(
+          `span station ${name} at x ${r3(x)} m lies outside the plan`,
+          op,
+          `"at": a distance between 0 and ${r3(span)} m`,
+        );
+      const w = s.wing;
+      return {
+        st: {
+          name,
+          x,
+          tangent,
+          views,
+          kind: "wing",
+          z0: Math.min(...ch.map((c) => c[0])),
+          z1: Math.max(...ch.map((c) => c[1])),
+          at: (z: number) => {
+            const c = ch.find((c) => z >= c[0] - 1e-6 && z <= c[1] + 1e-6);
+            if (!c) return null;
+            const u = (c[1] - z) / Math.max(1e-6, c[1] - c[0]);
+            return {
+              m: (w.y ?? 0) + (w.camber ?? 0) * 4 * u * (1 - u),
+              h: (w.thick / 2) * wingThickness(u),
+            };
+          },
+        },
+      };
+    }
+    throw fail(
+      `span station ${name} needs a profile (a side-view outline) or a wing section`,
+      op,
+      `{ "at": ${JSON.stringify(s.at)}, "profile": "left_pod" } or { "at": ${JSON.stringify(s.at)}, "wing": { "thick": 0.15, "y": 0 } }`,
+    );
+  });
+  const field = new PlanField(
+    profiles.map((p) => p.st),
+    segs,
+  );
+  words.push(
+    `span: ${profiles.length} station${profiles.length > 1 ? "s" : ""}: ${profiles
+      .map(
+        (p) =>
+          `${p.st.name} at x ${r3(p.st.x)} m (${p.r ? `profile ${p.r.o.name}` : "wing section"}, ${p.st.tangent})`,
+      )
+      .join("; ")}`,
+  );
+  // the front and rear envelope
+  const fr = spec.views?.front
+    ? res(spec.views.front, "views.front", ["front"])
+    : null;
+  const br = spec.views?.back
+    ? res(spec.views.back, "views.back", ["back"])
+    : null;
+  const envF = fr ? envelopeOf(fr) : null;
+  const envB = br ? envelopeOf(br) : null;
+  const viewWords: string[] = [];
+  if (envF || envB) {
+    const NX = 64;
+    const xs: number[] = [];
+    for (let i = 0; i <= NX; i++) xs.push((span * i) / NX);
+    const built = xs.map((x) => {
+      let t = -Infinity;
+      let b = Infinity;
+      for (const [z0, z1] of chordsAt(half, x)) {
+        const n = Math.max(4, Math.ceil((z1 - z0) / 0.03));
+        for (let k = 0; k <= n; k++) {
+          const z = z0 + ((z1 - z0) * k) / n;
+          if (!inPlan([x, z])) continue;
+          const { m, h } = field.raw(x, z);
+          const { e } = field.edge(x, z);
+          t = Math.max(t, m + h * e);
+          b = Math.min(b, m - h * e);
+        }
+      }
+      return Number.isFinite(t) ? { t, b } : null;
+    });
+    // contradictions: front against rear
+    if (envF && envB) {
+      let worst = 0;
+      let wx = 0;
+      let wl = "upper";
+      for (const x of xs) {
+        const f = envF(x);
+        const b = envB(x);
+        if (!f || !b) continue;
+        if (Math.abs(f.t - b.t) > worst)
+          ((worst = Math.abs(f.t - b.t)), (wx = x), (wl = "upper"));
+        if (Math.abs(f.b - b.b) > worst)
+          ((worst = Math.abs(f.b - b.b)), (wx = x), (wl = "lower"));
+      }
+      viewWords.push(
+        worst > tolerance
+          ? `the front (${fr!.o.name}) and rear (${br!.o.name}) outlines disagree by up to ${r3(worst)} m (the ${wl} line at x ${r3(wx)} m); the body takes their mean`
+          : `the front and rear outlines agree within ${r3(worst)} m`,
+      );
+    }
+    const target = (x: number) => {
+      const f = envF?.(x) ?? null;
+      const b = envB?.(x) ?? null;
+      if (f && b) return { t: (f.t + b.t) / 2, b: (f.b + b.b) / 2 };
+      return f ?? b;
+    };
+    // smoothed target
+    const tg = xs.map((x) => target(x));
+    const sm = tg.map((v, i) => {
+      if (!v) return null;
+      const near = [tg[i - 1], v, tg[i + 1]].filter(
+        (q): q is { t: number; b: number } => !!q,
+      );
+      return {
+        t: near.reduce((a, q) => a + q.t, 0) / near.length,
+        b: near.reduce((a, q) => a + q.b, 0) / near.length,
+      };
+    });
+    const gw = Math.max(0, Math.min(1, spec.views?.weight ?? 1));
+    const stw = (x: number) => {
+      const st = field.stations;
+      if (x <= st[0].x) return st[0].views;
+      if (x >= st[st.length - 1].x) return st[st.length - 1].views;
+      let i = 0;
+      while (x > st[i + 1].x) i++;
+      const t = (x - st[i].x) / (st[i + 1].x - st[i].x);
+      return st[i].views + (st[i + 1].views - st[i].views) * t;
+    };
+    const s: number[] = [];
+    const lb: number[] = [];
+    const lt: number[] = [];
+    const w: number[] = [];
+    let before = 0;
+    let n = 0;
+    xs.forEach((x, i) => {
+      const B = built[i];
+      const T = sm[i];
+      if (!B || !T || B.t - B.b < 1e-4) {
+        s.push(1);
+        lb.push(0);
+        lt.push(0);
+        w.push(0);
+        return;
+      }
+      before = Math.max(before, Math.abs(B.t - T.t), Math.abs(B.b - T.b));
+      n++;
+      s.push(Math.max(0.2, Math.min(5, (T.t - T.b) / (B.t - B.b))));
+      lb.push(B.b);
+      lt.push(T.b);
+      w.push(gw * stw(x));
+    });
+    field.agree = { xs, s, lb, lt, w };
+    viewWords.unshift(
+      `views: the upper and lower envelope across the span from ${[fr?.o.name, br?.o.name].filter(Boolean).join(" and ")} (weight ${gw}${
+        field.stations.some((q) => q.views < 1)
+          ? `, held at ${field.stations
+              .filter((q) => q.views < 1)
+              .map((q) => `${q.name} ${q.views}`)
+              .join(", ")}`
+          : ""
+      }): before it the stations alone were up to ${r3(before)} m off it over ${n} places`,
+    );
+    // contradictions: each side profile against the front/rear envelope at its station
+    for (const p of profiles) {
+      if (!p.table) continue;
+      const T = target(p.st.x);
+      if (!T) continue;
+      let pt = -Infinity;
+      let pb = Infinity;
+      for (let z = p.table.z0; z <= p.table.z1; z += 0.02) {
+        const v = p.table.at(z);
+        if (v) ((pt = Math.max(pt, v.t)), (pb = Math.min(pb, v.b)));
+      }
+      const dt = pt - T.t;
+      const db = pb - T.b;
+      if (Math.max(Math.abs(dt), Math.abs(db)) > tolerance) {
+        const wv = gw * p.st.views;
+        viewWords.push(
+          `station ${p.st.name} at x ${r3(p.st.x)} m: the side profile ${p.r!.o.name} has top ${r3(pt)} and bottom ${r3(pb)} m, the front/rear envelope there ${r3(T.t)} and ${r3(T.b)} m (gaps ${r3(dt)} and ${r3(db)} m); built at ${r3(pt + (T.t - pt) * wv)} and ${r3(pb + (T.b - pb) * wv)} m (views weight ${wv}); compromise: "views": 0.5 on this station halves both gaps`,
+        );
+      }
+    }
+  }
+  // features
+  const lineOf = (l: LineSpec, role: string): V2[] => {
+    if (Array.isArray(l) && Array.isArray(l[0]))
+      return (l as V2[]).map((p) => [Math.abs(p[0]), p[1]] as V2);
+    const r = res(l as OutlineRef, role, ["top", "bottom"]);
+    return poly2(r, 0, 2, 1).map((p) => [Math.abs(p[0]), p[1]] as V2);
+  };
+  const conLines: V2[][] = [];
+  const bands: { name: string; pts: V2[]; width: number }[] = [];
+  const creaseNames: string[] = [];
+  for (const c of spec.creases ?? []) {
+    let pts: V2[];
+    if (c.side) {
+      const r = res(c.side, `crease ${c.name}: side`, ["left", "right"]);
+      const tb = profileTable(poly2(r, 2, 1, 1));
+      pts = [];
+      for (let z = tb.z0; z <= tb.z1; z += Math.max(0.05, length / 120)) {
+        const y = tb.at(z)?.t;
+        if (y === undefined) continue;
+        let prev: number | null = null;
+        for (let x = 0; x <= span; x += 0.01) {
+          if (!inPlan([x, z])) {
+            if (prev !== null) break;
+            continue;
+          }
+          const { m, h } = field.mapped(x, z);
+          const top = m + h * field.edge(x, z).e;
+          if (prev !== null && prev >= y && top < y) {
+            pts.push([x, z]);
+            break;
+          }
+          prev = top;
+        }
+      }
+      words.push(
+        `crease ${c.name}: carried from ${r.o.name} onto the top surface at ${pts.length} places`,
+      );
+    } else if (c.line) pts = lineOf(c.line, `crease ${c.name}`);
+    else
+      throw fail(
+        `crease ${c.name} needs a line ([x, z] points or a top-view outline) or a side outline`,
+        op,
+        `{ "name": "${c.name}", "line": [[0.3, 4], [2.8, -1.5]] }`,
+      );
+    if (pts.length < 2) {
+      words.push(`warning: crease ${c.name} has no part on the plan; left out`);
+      continue;
+    }
+    conLines.push(pts);
+    creaseNames.push(c.name);
+    if (c.rise)
+      field.ridges.push({
+        name: c.name,
+        pts,
+        rise: c.rise,
+        width: c.width ?? 0.3,
+        surface: c.surface ?? "top",
+      });
+  }
+  const offsetLine = (pts: V2[], d: number): V2[] =>
+    pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const L = Math.hypot(dx, dz) || 1;
+      return [p[0] - (dz / L) * d, p[1] + (dx / L) * d] as V2;
+    });
+  for (const s of spec.spines ?? []) {
+    const pts = lineOf(s.line, `spine ${s.name}`);
+    const width = s.width ?? 0.1;
+    const flank = s.flank ?? width;
+    let topAt: ((z: number) => number | null) | null = null;
+    if (s.top) {
+      const r = res(s.top, `spine ${s.name}: top`, ["left", "right"]);
+      const tb = profileTable(poly2(r, 2, 1, 1));
+      topAt = (z) => tb.at(z)?.t ?? null;
+    }
+    field.spines.push({
+      name: s.name,
+      pts,
+      width,
+      flank,
+      topAt,
+      height: s.height ?? 0.1,
+    });
+    bands.push({ name: s.name, pts, width });
+    const onCentre = pts.every((p) => p[0] < 1e-6);
+    for (const d of [width, width + flank]) {
+      conLines.push(offsetLine(pts, d));
+      if (!onCentre) conLines.push(offsetLine(pts, -d));
+    }
+    words.push(
+      `spine ${s.name}: flat top ${r3(2 * width)} m wide, flanks ${r3(flank)} m, top ${s.top ? `from the side outline's upper line` : `${s.height ?? 0.1} m above the skin`}`,
+    );
+  }
+  for (const s of spec.steps ?? []) {
+    const pts = lineOf(s.line, `step ${s.name}`);
+    const width = s.width ?? 0.03;
+    const side = s.side === "right" ? -1 : 1;
+    field.steps.push({ name: s.name, pts, height: s.height, side, width });
+    conLines.push(pts, offsetLine(pts, side * width * -1));
+    words.push(
+      `step ${s.name}: the skin on its ${s.side ?? "left"} raised ${s.height} m over ${width} m`,
+    );
+  }
+  for (const p of profiles)
+    if (p.st.tangent === "crease")
+      for (const [z0, z1] of chordsAt(half, p.st.x))
+        conLines.push([
+          [p.st.x, z0],
+          [p.st.x, z1],
+        ]);
+  // the mesh
+  const least = facet ? facet.size : spacing / 4;
+  const tol = facet
+    ? (facet.tol ?? facet.size / 12)
+    : Math.min(0.004, spacing / 25);
+  const maxEdge = facet ? facet.size * 4 : spacing;
+  const edgeD = (q: V2) => {
+    let d = Infinity;
+    for (const s of segs) d = Math.min(d, segDist(q, s.a, s.b));
+    return d;
+  };
+  // rows along the edge where it closes: long strips, not scattered triangles
+  const rows = edgeRows(
+    segs,
+    inPlan,
+    edgeD,
+    spec.edge_rows ?? (facet ? [0.4, 1] : [0.12, 0.35, 0.7]),
+    least,
+    Math.max(least, 0.02),
+  );
+  const cl = constraintLines(
+    [...conLines, ...rows.rows],
+    inPlan,
+    edgeD,
+    [...conLines.map(() => Math.max(least * 0.6, 0.01)), ...rows.margins],
+    Math.max(least, 0.02),
+  );
+  let lines = cl.lines;
+  let src = cl.src;
+  if (!triangulates(border, holes, lines)) {
+    // a line that touches the plan's edge or another line badly: kept only the lines that fit
+    const kept: number[] = [];
+    for (let i = 0; i < lines.length; i++)
+      if (
+        triangulates(
+          border,
+          holes,
+          [...kept, i].map((k) => lines[k]),
+        )
+      )
+        kept.push(i);
+    const lost = lines
+      .map((_, i) => i)
+      .filter((i) => !kept.includes(i))
+      .map((i) =>
+        src[i] < creaseNames.length
+          ? `crease ${creaseNames[src[i]]}`
+          : src[i] < conLines.length
+            ? "a spine or step edge"
+            : "a row along the edge",
+      );
+    words.push(
+      `warning: ${lost.length} line${lost.length > 1 ? "s" : ""} left out because they touch the plan's edge or each other: ${[...new Set(lost)].join(", ")}`,
+    );
+    lines = kept.map((k) => lines[k]);
+    src = kept.map((k) => src[k]);
+  }
+  const meshOpts = {
+    tol,
+    least,
+    maxEdge,
+    goal: facet?.angle ?? 20,
+    borderStep: facet ? facet.size * 1.2 : spacing,
+  };
+  const pm = planMesh(field, border, holes, lines, meshOpts);
+  if (!pm)
+    throw fail(
+      "the plan could not be triangulated (the outline crosses itself, or a line touches the edge)",
+      `${op}: plan ${planR.o.name}`,
+      "fair the plan (trace op fair), or keep crease and spine lines inside the plan",
+    );
+  const L = liftPlan(
+    op,
+    field,
+    pm,
+    (spec.cuts ?? []).map((c) => ({
+      name: c.name,
+      inset: c.inset ?? 0,
+      recess: c.recess ?? 0,
+    })),
+    bands,
+  );
+  const mesh: RegionMesh = makeMesh({
+    positions: L.positions,
+    triangles: L.triangles,
+    region: L.region,
+    regionNames: L.regionNames,
+    hardEdges: L.hard,
+  });
+  mesh.check = checkMesh(mesh);
+  // least angle in 3D
+  let smallest = 180;
+  let under5 = 0;
+  {
+    const P = mesh.positions;
+    const T = mesh.triangles;
+    const ang = (a: number, b: number, c: number) => {
+      const u = [
+        P[b * 3] - P[a * 3],
+        P[b * 3 + 1] - P[a * 3 + 1],
+        P[b * 3 + 2] - P[a * 3 + 2],
+      ];
+      const v = [
+        P[c * 3] - P[a * 3],
+        P[c * 3 + 1] - P[a * 3 + 1],
+        P[c * 3 + 2] - P[a * 3 + 2],
+      ];
+      const l = Math.hypot(...u) * Math.hypot(...v);
+      return l > 0
+        ? (Math.acos(
+            Math.max(
+              -1,
+              Math.min(1, (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / l),
+            ),
+          ) *
+            180) /
+            Math.PI
+        : 0;
+    };
+    for (let t = 0; t < T.length; t += 3) {
+      const a = T[t];
+      const b = T[t + 1];
+      const c = T[t + 2];
+      const m = Math.min(ang(a, b, c), ang(b, c, a), ang(c, a, b));
+      smallest = Math.min(smallest, m);
+      if (m < 5) under5++;
+    }
+  }
+  const faces = flatFaces(mesh, 0.5);
+  // named lines: creases and spine edges on the top surface, mirrored
+  const named: NamedLine[] = [];
+  const lift = (pts: V2[], sx: number): Vec3[] =>
+    pts.map((q) => [sx * q[0], field.heights(q[0], q[1]).top, q[1]] as Vec3);
+  lines.forEach((l, i) => {
+    if (src[i] >= conLines.length) return;
+    const nm =
+      src[i] < creaseNames.length
+        ? `crease.${creaseNames[src[i]]}`
+        : `edge.${i}`;
+    named.push({ name: `${op}:${nm}_l`, kind: "crease", points: lift(l, 1) });
+    if (l.some((q) => q[0] > 1e-6))
+      named.push({
+        name: `${op}:${nm}_r`,
+        kind: "crease",
+        points: lift(l, -1),
+      });
+  });
+  // numbers per view
+  const checks: OutlineGap[] = [];
+  const trace = (r: Resolved): Resolved => {
+    // measured against the trace when the body was built on its fair version
+    const nm =
+      r.o.fair_of ??
+      (r.o.name.endsWith(".fair") ? r.o.name.slice(0, -5) : null);
+    if (!nm) return r;
+    const o = refs.outlines.find(
+      (q) => q.name === nm && q.picture === r.o.picture,
+    );
+    return o ? { o, f: r.f } : r;
+  };
+  const gap = (r: Resolved, also: Resolved[] = []) => {
+    const t = trace(r);
+    checks.push(
+      silhouetteGap(mesh, t.f, outlinePoints(t.o, 1) as P2[], {
+        tolerance,
+        outline: t.o.name,
+        also: also.map((a) => outlinePoints(trace(a).o, 1) as P2[]),
+      }),
+    );
+  };
+  gap(planR);
+  // the side silhouette of the blended body, when stated (each station is checked on its own below)
+  if (spec.views?.side)
+    gap(res(spec.views.side, "views.side", ["left", "right"]));
+  if (fr) gap(fr);
+  if (br) gap(br);
+  // each outline station: the built section at its x against its profile
+  const stations: PlanformInfo["stations"] = [];
+  for (const p of profiles) {
+    if (!p.table) continue;
+    const d: { v: number; z: number }[] = [];
+    for (
+      let z = p.table.z0;
+      z <= p.table.z1;
+      z += Math.max(0.02, length / 300)
+    ) {
+      const v = p.table.at(z);
+      if (!v || !inPlan([p.st.x, z])) continue;
+      const h = field.heights(p.st.x, z);
+      d.push({ v: Math.abs(h.top - v.t), z }, { v: Math.abs(h.bot - v.b), z });
+    }
+    if (!d.length) continue;
+    const s = d.map((q) => q.v).sort((a, b) => a - b);
+    const w = d.reduce((a, q) => (q.v > a.v ? q : a));
+    stations.push({
+      name: p.st.name,
+      x: r3(p.st.x),
+      median: r3(s[Math.floor(s.length / 2)]),
+      largest: r3(w.v),
+      at: r3(w.z),
+    });
+  }
+  const tris = mesh.triangles.length / 3;
+  const ok = mesh.check.ok;
+  const report = [
+    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet ? ` (facets: least size ${facet.size} m, aimed within ${r3(tol)} m of the smooth skin; largest gap ${r3(pm.dev.err)} m at plan [${pm.dev.at.map(r3).join(", ")}])` : ""}; smallest angle ${r3(smallest)} deg, ${under5} triangles under 5 deg`,
+    ...checks.map(
+      (g) =>
+        `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m (${g.worst_side}) at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`,
+    ),
+    ...stations.map(
+      (s) =>
+        `station ${s.name} at x ${s.x} m: built section against its profile median ${s.median} m, largest ${s.largest} m at z ${s.at}`,
+    ),
+    ...viewWords,
+    ...words,
+    `edge: ${baseEdge.kind}${baseEdge.kind === "cut" ? "" : `, closing over ${baseEdge.r} m`}${spec.edges?.length ? `; ${spec.edges.length} stretch${spec.edges.length > 1 ? "es" : ""} stated` : ""}`,
+    `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
+    `regions: ${mesh.regions.map((r) => r.name.split(":")[1]).join(", ")}`,
+    ...(ok
+      ? []
+      : [
+          "next: fair the plan, or keep lines away from its edge, and build again",
+        ]),
+  ];
+  return {
+    mesh,
+    lines: named,
+    landmarks: [],
+    report,
+    planform: {
+      checks,
+      stations,
+      faces,
+      triangles: tris,
+      smallest: r3(smallest),
+      under5,
+      views: viewWords,
+      heights: (x: number, z: number) => field.heights(Math.abs(x), z),
+    },
+  };
+}
+
+/** For callers that need it: the half plan's chords at x (several where hull and pod are apart). */
+export { chordsAt, lineDist };

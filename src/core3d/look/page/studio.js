@@ -1421,6 +1421,8 @@ async function sheet(req) {
       overlay:
         !!(ref.mpp || ref.view.camera) && !(extra && extra.overlay === false),
       gap: !(extra && extra.gap === false),
+      // far-side edges in the overlay: "faint" (default), "off" or "full"
+      hidden: (extra && extra.hidden) || "faint",
       outlines: (extra && extra.outlines) || [],
     };
   }
@@ -1544,13 +1546,42 @@ async function sheet(req) {
       const tctx = tmp.getContext("2d");
       tctx.drawImage(lines, 0, 0, W, H, 0, 0, W, H);
       const lp = tctx.getImageData(0, 0, W, H);
+      // the near edges alone: the model's surfaces fill the depth first (drawing nothing), so an
+      // edge behind a surface (a far side seen through the body) fails the depth test
+      const hidden = refRow.hidden;
+      let vis = null;
+      if (hidden !== "full") {
+        const hideMat = new THREE.MeshBasicMaterial({
+          colorWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+        model.mesh.traverse((o) => {
+          if (!o.isMesh) return;
+          const m = new THREE.Mesh(o.geometry, hideMat);
+          m.matrixAutoUpdate = false;
+          m.matrix.copy(o.matrixWorld);
+          m.matrixWorld.copy(o.matrixWorld);
+          m.renderOrder = -1;
+          lineScene.add(m);
+        });
+        r.render(lineScene, t.cam);
+        tctx.clearRect(0, 0, W, H);
+        tctx.drawImage(r.domElement, 0, 0, W, H, 0, 0, W, H);
+        vis = tctx.getImageData(0, 0, W, H);
+      }
       const od = ctx.getImageData(ox, band, W, H);
+      const lit = (d, i) => d.data[i * 4] > 120 && d.data[i * 4 + 1] > 100;
       for (let i = 0; i < W * H; i++) {
-        if (lp.data[i * 4] > 120 && lp.data[i * 4 + 1] > 100) {
-          od.data[i * 4] = 255;
-          od.data[i * 4 + 1] = 216;
-          od.data[i * 4 + 2] = 74;
-        }
+        if (!lit(lp, i)) continue;
+        const near = !vis || lit(vis, i);
+        if (!near && hidden === "off") continue;
+        // far side: faint (a third of the line colour over the picture)
+        const k = near ? 1 : 0.3;
+        od.data[i * 4] = od.data[i * 4] * (1 - k) + 255 * k;
+        od.data[i * 4 + 1] = od.data[i * 4 + 1] * (1 - k) + 216 * k;
+        od.data[i * 4 + 2] = od.data[i * 4 + 2] * (1 - k) + 74 * k;
       }
       if (modelOutline) {
         const oc = modelOutline;

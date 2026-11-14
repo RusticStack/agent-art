@@ -202,6 +202,8 @@ export type Reference = {
   gap?: boolean;
   /** Third tile: the picture dimmed with the model over it (default: when the scale is known). */
   overlay?: boolean;
+  /** Far-side (hidden) edges in the overlay: "faint" (default), "off" or "full". */
+  hidden?: "faint" | "off" | "full";
 };
 
 /** One outline drawn over the reference row: picture pixels, a label, a colour, dashed when missing. */
@@ -926,6 +928,7 @@ export class Studio {
         outlines,
         gap: ref.gap !== false,
         overlay: ref.overlay,
+        hidden: ref.hidden ?? "faint",
       };
       req.reference = {
         data: fs.readFileSync(ref.file).toString("base64"),
