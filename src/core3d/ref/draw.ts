@@ -330,6 +330,37 @@ export async function drawOverlay(
 }
 
 /**
+ * A fair outline over its trace: the trace thin and dashed in orange, the fair line in cyan, its
+ * corners as numbered white rings (C1, C2, ...), the largest distance from the trace ringed in red.
+ */
+export async function drawFair(
+  picture: string,
+  rect: Rect,
+  zoom: number,
+  trace: Pt[],
+  fair: Pt[],
+  closed: boolean,
+  corners: Pt[],
+  worst: Pt,
+  out: string,
+): Promise<{ width: number; height: number }> {
+  const v = { rect, zoom };
+  let s = open(v) + grid(v);
+  s += path(v, trace, closed, "#000", 3);
+  s += path(v, trace, closed, "#ff9500", 1.4, "5 3");
+  s += path(v, fair, closed, "#000", 3.4);
+  s += path(v, fair, closed, "#00e5ff", 1.8);
+  corners.forEach((c, k) => {
+    const x = Number(X(v, c[0]));
+    const y = Number(Y(v, c[1]));
+    s += `<circle cx="${x}" cy="${y}" r="6" fill="none" stroke="#000" stroke-width="3.5"/><circle cx="${x}" cy="${y}" r="6" fill="none" stroke="#fff" stroke-width="1.6"/>`;
+    s += label(x + 8, y - 8, `C${k + 1}`, "#ffffff", 12);
+  });
+  s += warnMark(v, worst, "largest");
+  return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
+}
+
+/**
  * The line store's lines over a crop, each with its number at its middle: `strong` in yellow,
  * `weak` (not chosen, or under the length) in cyan and thinner, `ignored` grey.
  */

@@ -59,7 +59,7 @@ export function largestOutline(
 ): RefOutline | null {
   let best: RefOutline | null = null;
   for (const o of refs.outlines)
-    if (o.picture === picture && o.closed)
+    if (o.picture === picture && o.closed && !o.fair_of)
       if (
         !best ||
         o.bounds_px[2] * o.bounds_px[3] > best.bounds_px[2] * best.bounds_px[3]

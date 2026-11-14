@@ -78,6 +78,16 @@ export type RefOutline = {
   /** The section loop in metres (origin: the outline's own bounds centre), once the picture has a scale. */
   loop?: TracedLoop;
   size_m?: [number, number];
+  /** A fair outline: the traced outline it was drawn over (kept as it is). See fair.ts. */
+  fair_of?: string;
+  /** A fair outline's corners, pieces and distance from the trace, px. */
+  fair?: {
+    tol_px: number;
+    corners_px: [number, number][];
+    pieces: number;
+    dist_px: { max: number; median: number; at: [number, number] };
+    axis_px?: number;
+  };
 };
 
 /** A mask proposed by a picture model: a candidate shown over the picture, never an outline itself. */
@@ -183,6 +193,16 @@ export function setViewFacts(
 
 function put(doc: AssetDoc, refs: References): EditResult {
   return setSection(doc, "references", refs as unknown as JsonObject);
+}
+
+/** Store an outline as it is (replaces one of the same name and picture): a fair outline. */
+export function putOutline(doc: AssetDoc, o: RefOutline): EditResult {
+  const refs = refsOf(doc);
+  refs.outlines = refs.outlines.filter(
+    (x) => !(x.name === o.name && x.picture === o.picture),
+  );
+  refs.outlines.push(o);
+  return put(doc, refs);
 }
 
 /** Add (or replace, by name) a picture. A drawn sheet is added the same way with kind "drawn" or "sheet". */

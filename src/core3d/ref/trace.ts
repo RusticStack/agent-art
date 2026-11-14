@@ -4,6 +4,7 @@
 // JSON in, one line of JSON out, pictures written next to the state file.
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { craftInPicture } from "./craftview.ts";
+import { fairOp } from "./fairop.ts";
 import { basename, dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -355,6 +356,9 @@ Other ops:
       {"op":"view","suggest":true,"marks":{"<feature>":{"<picture>":[x,y],...}}} proposes its elevation from features also marked in true views
  {"op":"station","marks":{"canopy_front":{"left":[x,y],"top":[x,y]},...}}   each mark's line drawn in every other view on one sheet;
       the reply gives per feature and view pair how far apart the views put it (metres)
+ {"op":"fair","outline":"top_pod"}   a fair line over an accepted trace (few corners, straight runs, smooth curves within "tol" px,
+      default 2), stored beside it as "top_pod.fair"; bodies then build on it. "corners":5, "symmetric":true|false, "angle":20;
+      {"op":"fair","outline":"top_pod","move":{"3":[x,y]},"add":[[x,y]],"remove":[2]} corners by number; {"op":"fair","all":true}
  {"op":"scale","from":[x,y],"to":[x,y],"metres":0.12}   one known length on this picture: sizes and section loops in metres
  {"op":"mask","png":"<path>"} or {"op":"mask","polygon":[[x,y],...]}   a mask's border as one more contour
  {"op":"list"}                                  pictures, outlines, the parts ledger, and pending outlines
@@ -3320,6 +3324,27 @@ async function runOp(
         );
       }
     }
+    case "fair": {
+      // a fair line over a traced outline, stored beside it (fairop.ts)
+      const s = st;
+      try {
+        const reply = await fairOp(call, {
+          loadDoc: () => loadDoc(s),
+          saveDoc: (d) => saveDoc(s, d),
+          pictureFile: (name) => {
+            const p = refsOf(loadDoc(s)).pictures.find((x) => x.name === name);
+            return p && existsSync(p.file) ? p.file : s.picture;
+          },
+          out: (kind) => outPath(stateFile, s, kind),
+        });
+        return { st, reply };
+      } catch (e) {
+        throw new Fail(
+          `fair: ${errText(e)}`,
+          '{"op":"fair","outline":"<accepted outline>"} or {"op":"fair","outline":"<name>","move":{"2":[x,y]}}',
+        );
+      }
+    }
     case "points":
       return {
         st,
@@ -3830,7 +3855,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, suggest, lines, facets, compare, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, fair, cutout, part, camera, points, scene, lift, drop, suggest, lines, facets, compare, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }

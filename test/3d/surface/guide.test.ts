@@ -120,7 +120,8 @@ test("the palette per body from two pictures is near the true colours, with its 
   }
   const cls = Object.fromEntries(rows.map((r) => [r.name, r.class]));
   assert.equal(cls.bs, "metal", table);
-  assert.equal(cls.blk, "matte", table);
+  // no texel of the block is at the key's mirror angle in either picture: its finish is "not seen"
+  assert.equal(cls.blk, "not seen", table);
   // the rows, whole or edited, as assignments
   const edited = rows.map((r) =>
     r.name === "pk2" ? { ...r, colour: "#ff0000" } : r,
@@ -209,7 +210,7 @@ test("guides in the document: shown on sheets at their strength, not exported un
     assert.notDeepEqual([...r.sheetColor], [...plain], "the sheet shows it");
     // the palette, whole, assigned: every body gets a material
     const read = readGuides(r, doc, mesh);
-    assert.match(read.text, /^light: key toward \[/);
+    assert.match(read.text, /^picture a: neutral PROPOSED: .* key toward \[/);
     assert.match(read.text, /palette: \d+ rows/);
     const d2 = assignPalette(doc, read.rows).doc;
     const r2 = evaluateSurface(d2, mesh, {}, cache);
