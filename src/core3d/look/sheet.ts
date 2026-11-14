@@ -258,6 +258,12 @@ export type SheetOptions = {
     pad?: number;
     margin?: number;
   };
+  /**
+   * Flat colours: these bodies or regions (a name, a body's op prefix, or a prefix up to a dot)
+   * in a stated colour ("#rrggbb", "#rgb" or [r, g, b] from 0 to 1); the rest stays clay (or keeps
+   * its face colours). Names that match nothing are skipped and listed in `skipped`.
+   */
+  flat?: { region: string | string[]; colour: string | V3 }[];
   marks?: Marks;
   /** Faults from the kernel's validity report (its `faults` list, or the whole report). */
   faults?: FaultLine[] | { faults: FaultLine[] };
@@ -283,6 +289,8 @@ export type Sheet = {
   marks: SheetMark[];
   faults: PlacedFault[];
   close: { min: V3; max: V3 } | null;
+  /** Names of a close-up or a flat colour that match no region: skipped, the sheet still made. */
+  skipped: string[];
   /** How the close-up was framed in perspective views, when it was. */
   closeCamera: string | null;
   /** Where the key light comes from, in words. */
@@ -340,6 +348,67 @@ const PICTURE_MIME: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
 };
+
+/** The names that match a region (as `regionTriangles` matches them) and those that do not. */
+function knownRegions(
+  mesh: Mesh,
+  names: string[],
+): { found: string[]; missing: string[] } {
+  const all = mesh.regionNames ?? [];
+  const hit = (n: string) =>
+    all.some((r) => r === n || r.startsWith(`${n}:`) || r.startsWith(`${n}.`));
+  return {
+    found: names.filter(hit),
+    missing: names.filter((n) => !hit(n)),
+  };
+}
+
+function cssColour(c: string | V3, what: string): V3 {
+  if (Array.isArray(c) && finite(c, 3) && c.every((v) => v >= 0 && v <= 1))
+    return c;
+  const s = typeof c === "string" ? c.trim() : "";
+  const m6 = /^#([0-9a-f]{6})$/i.exec(s);
+  const m3 = /^#([0-9a-f]{3})$/i.exec(s);
+  if (m6)
+    return [0, 2, 4].map(
+      (i) => parseInt(m6[1].slice(i, i + 2), 16) / 255,
+    ) as V3;
+  if (m3)
+    return [0, 1, 2].map((i) => parseInt(m3[1][i].repeat(2), 16) / 255) as V3;
+  throw new Error(
+    `look: ${what} colour ${JSON.stringify(c)} must be "#rrggbb", "#rgb" or [r, g, b] from 0 to 1`,
+  );
+}
+
+/** Face colours with the stated flat colours laid over clay (or the mesh's own colours). */
+function flatColours(
+  mesh: Mesh,
+  flat: NonNullable<SheetOptions["flat"]>,
+  clay: string | undefined,
+  skipped: string[],
+): Float32Array {
+  const T = mesh.indices.length / 3;
+  const out = new Float32Array(T * 3);
+  if (mesh.faceColors) out.set(Array.from(mesh.faceColors));
+  else {
+    let base: V3 = [0.706, 0.706, 0.706];
+    try {
+      if (clay) base = cssColour(clay, "clay");
+    } catch {
+      // a named CSS clay colour: the default grey under the flat colours
+    }
+    for (let t = 0; t < T; t++) out.set(base, t * 3);
+  }
+  for (const f of flat) {
+    const names = Array.isArray(f.region) ? f.region : [f.region];
+    const rgb = cssColour(f.colour, `flat ${names.join(", ")}`);
+    const { found, missing } = knownRegions(mesh, names);
+    skipped.push(...missing.map((n) => `flat ${n}`));
+    if (!found.length) continue;
+    for (const t of regionTriangles(mesh, found)) out.set(rgb, t * 3);
+  }
+  return out;
+}
 
 function closeBox(
   mesh: Mesh,
@@ -431,7 +500,23 @@ export class Studio {
       1,
       Math.min(opts.columns ?? 4, Math.max(1, views.length)),
     );
-    const mode = opts.mode ?? (opts.colors ? "colors" : "clay");
+    let mode = opts.mode ?? (opts.colors ? "colors" : "clay");
+    const skipped: string[] = [];
+    if (opts.flat?.length) {
+      if (!mesh.region || !mesh.regionNames)
+        throw new Error(
+          "look: flat colours by region need a mesh with regions (use fromRegionMesh)",
+        );
+      if (mode === "textured")
+        throw new Error(
+          "look: flat colours are for clay or colors sheets, not textured",
+        );
+      mesh = {
+        ...mesh,
+        faceColors: flatColours(mesh, opts.flat, opts.clay, skipped),
+      };
+      mode = "colors";
+    }
     if (mode === "colors" && !mesh.faceColors)
       throw new Error(
         "look: colors was asked for, but the mesh has no faceColors; leave colors off for clay",
@@ -493,7 +578,15 @@ export class Studio {
         ? `light: key ${keyName} fixed in world axes (as seen in the front view), fill from each view's camera`
         : `light: key ${keyName} of each view's camera${opts.light?.ratio ? `, ratio ${opts.light.ratio}` : ""}`;
 
-    const focus = opts.close ? closeBox(mesh, opts.close) : null;
+    // a close-up on names that match no region: those are skipped (named), the sheet still made
+    let close = opts.close;
+    if (close?.region && !close.box && mesh.regionNames) {
+      const names = Array.isArray(close.region) ? close.region : [close.region];
+      const { found, missing } = knownRegions(mesh, names);
+      skipped.push(...missing.map((n) => `close ${n}`));
+      close = found.length ? { ...close, region: found } : undefined;
+    }
+    const focus = close ? closeBox(mesh, close) : null;
     const margin = opts.close?.margin ?? 0.1;
     if (opts.close && !(margin >= 0 && margin < 0.9))
       throw new Error(
@@ -753,6 +846,10 @@ export class Studio {
       marks,
       faults,
       close: focus,
+      skipped: skipped.map(
+        (s) =>
+          `${s}: no region of that name (regions: ${(mesh.regionNames ?? []).slice(0, 12).join(", ")}${(mesh.regionNames?.length ?? 0) > 12 ? ", ..." : ""})`,
+      ),
       closeCamera,
       light: lightText,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],

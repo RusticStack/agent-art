@@ -33,6 +33,7 @@ import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
 import { resolveThrough, type UnderSpec } from "./through.ts";
+import { buildStepped, type StepSpec } from "./steps.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
 
 export interface SkinSection extends OutlineSpec {
@@ -97,12 +98,16 @@ export interface SkinSpec {
   points?: Record<string, Vec3>;
   /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the length). */
   snap?: number;
+  /** corners_from: points whose z differ by less than this are one station, metres (default: found from the gaps). */
+  group?: number;
   /** With `through`: the top bulges by this height (one more corner line on the centre, "crown"). */
   crown?: number;
   /** With `through`: more corner lines a fraction of the way down and a distance out ("flank1_l", ...). */
   flank?: { at: number; out: number }[];
   /** A plate through a closed lifted outline (sections and spine are made from it). */
   plate?: PlateSpec;
+  /** With `through`: stations where the section changes at once to other lines or stated corners (a wall facing along z). */
+  steps?: StepSpec[];
 }
 
 const fail = (
@@ -328,6 +333,11 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
     b.landmarks = (spec.landmarks ?? []).map((l) => resolveLandmark(b, op, l));
     return b;
   }
+  if (spec.steps?.length) {
+    const b = buildStepped(op, spec, buildSkin);
+    b.landmarks = (spec.landmarks ?? []).map((l) => resolveLandmark(b, op, l));
+    return b;
+  }
   if (spec.through || spec.corners_from) {
     const r = resolveThrough(op, {
       lines: spec.lines ?? {},
@@ -335,6 +345,7 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
       corners_from: spec.corners_from,
       points: spec.points,
       snap: spec.snap,
+      group: spec.group,
       crown: spec.crown,
       flank: spec.flank,
       stations: spec.stations,

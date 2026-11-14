@@ -7,6 +7,7 @@
 import type { Raster } from "../backends/picture.ts";
 import type { Basis } from "./campairs.ts";
 import { gradient } from "./edges.ts";
+import { junctions, straightLines } from "./lines.ts";
 import type { Px } from "./symmetry.ts";
 
 export type CornerCand = { n: number; at: Px; strength: number };
@@ -51,8 +52,20 @@ function window(
 export function suggest(
   r: Raster,
   rect?: [number, number, number, number],
-  opts: { max?: number; spacing?: number; minEdge?: number } = {},
+  opts: {
+    max?: number;
+    spacing?: number;
+    minEdge?: number;
+    /** "facets": edges are the picture's straight borders (faint ones too), longest first. */
+    kind?: "corners" | "facets";
+    /** Facets: 1 (default) to 4 for fainter borders. */
+    sensitivity?: number;
+    /** Facets: shortest edge kept, px (default 12). */
+    min_length?: number;
+  } = {},
 ): { corners: CornerCand[]; edges: EdgeCand[] } {
+  if (opts.kind === "facets" || opts.sensitivity !== undefined)
+    return facetCandidates(r, rect, opts);
   const [rx, ry, rw, rh] = rect ?? [0, 0, r.width, r.height];
   const pad = 6;
   const x0 = Math.max(0, Math.floor(rx) - pad);
@@ -296,4 +309,66 @@ export function twinCandidates(
     .filter((c) => c.off_px <= within && Math.abs(c.along_px) > 2)
     .sort((a, b) => a.off_px - b.off_px);
   return { vp, dir, near };
+}
+
+/**
+ * Candidates on faceted art whose facets differ little in shade: edges are the straight borders
+ * found by region growing (lines.ts), longest first, so short marks rank last and `min_length`
+ * leaves them out; corners are where those borders meet, the structure-tensor corners not near a
+ * junction, and the borders' free ends. Every edge's ends are numbered corners.
+ */
+function facetCandidates(
+  r: Raster,
+  rect: [number, number, number, number] | undefined,
+  opts: { max?: number; sensitivity?: number; min_length?: number },
+): { corners: CornerCand[]; edges: EdgeCand[] } {
+  const lines = straightLines(r, rect, {
+    sensitivity: opts.sensitivity,
+    min_length: opts.min_length,
+  });
+  const base = suggest(r, rect, { max: opts.max });
+  const pts: { at: Px; strength: number }[] = [];
+  const near = (p: Px, d: number) =>
+    pts.find((q) => Math.hypot(q.at[0] - p[0], q.at[1] - p[1]) < d);
+  for (const j of junctions(lines))
+    if (!near(j, 2.5)) pts.push({ at: j, strength: 100 });
+  for (const c of base.corners)
+    if (!near(c.at, 2.5)) pts.push({ at: c.at, strength: c.strength });
+  for (const l of lines)
+    for (const e of [l.a, l.b])
+      if (!near(e, 4)) pts.push({ at: e, strength: 0 });
+  pts.sort(
+    (a, b) =>
+      Math.floor(a.at[1] / 20) - Math.floor(b.at[1] / 20) || a.at[0] - b.at[0],
+  );
+  const corners: CornerCand[] = pts.map((p, i) => ({
+    n: i + 1,
+    at: [Math.round(p.at[0] * 100) / 100, Math.round(p.at[1] * 100) / 100],
+    strength: p.strength,
+  }));
+  const nearest = (p: Px) => {
+    let best = corners[0];
+    let bd = Infinity;
+    for (const c of corners) {
+      const d = Math.hypot(c.at[0] - p[0], c.at[1] - p[1]);
+      if (d < bd) {
+        bd = d;
+        best = c;
+      }
+    }
+    return best;
+  };
+  const edges: EdgeCand[] = lines.map((l, i) => {
+    const a = nearest(l.a);
+    const b = nearest(l.b);
+    return {
+      n: i + 1,
+      a: l.a,
+      b: l.b,
+      from: a.n,
+      to: b.n,
+      contrast: Math.round(l.contrast),
+    };
+  });
+  return { corners, edges };
 }

@@ -33,6 +33,8 @@ export interface ThroughSpec {
   points?: Record<string, Vec3>;
   /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the body's length). */
   snap?: number;
+  /** corners_from: points whose z differ by less than this are one station, metres (default: found from the gaps along z). */
+  group?: number;
   /** The top bulges by this height over its highest corners: one more corner line on the centre, named "crown". */
   crown?: number;
   /** More corner lines on each side: a fraction of the way down the section (0 top, 1 bottom) and a distance out, metres; named "flank1_l", "flank1_r", ... */
@@ -202,6 +204,92 @@ export function autoStations(lines: Vec3[][]): number[] {
 
 type Corner = { name: string; at: V2; assumed?: string };
 
+/**
+ * Single points grouped into stations along z: neighbours closer than `tol` are one station.
+ * Without `tol` it is found from the gaps: the gaps are sorted and the station gap is the first
+ * one at least twice the next smaller (a natural break), and never under 5 % of the span. Returns
+ * each station (the mean z of its points), its points and spread, the tolerance used, and the
+ * points that lie between two stations (farther from their station's mean than a third of the way
+ * to the next one).
+ */
+export function groupStations(
+  pts: { name: string; z: number }[],
+  tol?: number,
+): {
+  groups: { z: number; names: string[]; spread: number }[];
+  tol: number;
+  found: boolean;
+  between: {
+    name: string;
+    z: number;
+    from: number;
+    to: number;
+    alone?: boolean;
+  }[];
+} {
+  const s = pts.slice().sort((a, b) => a.z - b.z);
+  if (!s.length)
+    return { groups: [], tol: tol ?? 0, found: tol === undefined, between: [] };
+  const span = s[s.length - 1].z - s[0].z;
+  let t = tol;
+  if (t === undefined) {
+    const gaps = s
+      .slice(1)
+      .map((p, i) => p.z - s[i].z)
+      .sort((a, b) => b - a);
+    t = 0.05 * span;
+    for (let i = 0; i + 1 < gaps.length; i++)
+      if (gaps[i] >= 2 * Math.max(gaps[i + 1], 1e-6)) {
+        // split at gaps over the break: the tolerance is just under it
+        t = Math.max(t, (gaps[i] + gaps[i + 1]) / 2);
+        break;
+      }
+  }
+  const cl: { name: string; z: number }[][] = [[s[0]]];
+  for (const p of s.slice(1)) {
+    const c = cl[cl.length - 1];
+    if (p.z - c[c.length - 1].z <= t) c.push(p);
+    else cl.push([p]);
+  }
+  const groups = cl.map((c) => {
+    const z = c.reduce((a, p) => a + p.z, 0) / c.length;
+    return {
+      z,
+      names: c.map((p) => p.name),
+      spread: Math.max(...c.map((p) => Math.abs(p.z - z))),
+    };
+  });
+  const between: {
+    name: string;
+    z: number;
+    from: number;
+    to: number;
+    alone?: boolean;
+  }[] = [];
+  const many = groups.filter((g) => g.names.length > 1).length >= 2;
+  groups.forEach((g, i) => {
+    // a lone point between stations of several points: a station of its own, said so
+    if (many && g.names.length === 1 && groups[i - 1] && groups[i + 1]) {
+      between.push({
+        name: g.names[0],
+        z: g.z,
+        from: groups[i - 1].z,
+        to: groups[i + 1].z,
+        alone: true,
+      });
+      return;
+    }
+    for (const n of g.names) {
+      const z = s.find((p) => p.name === n)!.z;
+      const nb = z < g.z ? groups[i - 1] : groups[i + 1];
+      if (!nb) continue;
+      if (Math.abs(z - g.z) > Math.abs(nb.z - g.z) / 3)
+        between.push({ name: n, z, from: g.z, to: nb.z });
+    }
+  });
+  return { groups, tol: t, found: tol === undefined, between };
+}
+
 /** Values clustered where neighbours lie within `frac` of the whole span; the mean of each. */
 function clusterZ(zs: number[], frac: number): number[] {
   if (!zs.length) return [];
@@ -294,10 +382,24 @@ export function resolveThrough(
         if (d > 1e-3) snapped.push(`${p.name} ${metres(d)}`);
       } else own.push(p.at[2]);
     }
-    S = [...base, ...clusterZ(own, 0.05)].sort((a, b) => a - b);
+    const ownPts = singles.filter((p) => own.includes(p.at[2]));
+    const G = groupStations(
+      ownPts.map((p) => ({ name: p.name, z: p.at[2] })),
+      spec.group,
+    );
+    S = [...base, ...G.groups.map((g) => g.z)].sort((a, b) => a - b);
+    void clusterZ;
     if (singles.length && base.length)
       report.push(
         `corners_from: points snap to the nearest station within ${metres(snap)}${spec.snap === undefined ? " (10 % of the body's length; snap: m to change)" : ""}${snapped.length ? `; snapped ${snapped.join(", ")}` : ""}${own.length ? `; ${own.length} farther made stations of their own` : ""}.`,
+      );
+    if (G.groups.length)
+      report.push(
+        `corners_from: ${G.groups.length} station${G.groups.length > 1 ? "s" : ""} from ${ownPts.length} points (points within ${metres(G.tol)} along z are one station${G.found ? ", found from the gaps; group: m to state it" : ", stated"}): ${G.groups.map((g) => `z ${g.z.toFixed(2)} m: ${g.names.join(", ")}${g.names.length > 1 ? ` (spread ${metres(g.spread)})` : ""}`).join("; ")}.`,
+        ...G.between.map(
+          (b) =>
+            `corners_from: ${b.name} at z ${b.z.toFixed(2)} m lies between the stations at ${b.from.toFixed(2)} and ${b.to.toFixed(2)} m: ${b.alone ? "made a station of its own" : `taken at ${b.from.toFixed(2)}`}; state group: m, or move or drop the point.`,
+        ),
       );
   }
   // each single point gives a corner at its nearest station

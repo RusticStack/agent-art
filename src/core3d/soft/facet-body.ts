@@ -24,6 +24,8 @@ import { joinBodies, seededFacetBody } from "./join.ts";
 import type { FacetBodyOptions, JoinPart } from "./join.ts";
 import { blendLines } from "./facet-blend.ts";
 import { mendSeams } from "./seams.ts";
+import { removeSlivers } from "./slivers.ts";
+import { prefixRegions, stitchPieces } from "./steps.ts";
 import type { SoftBody } from "./types.ts";
 
 export type FacetedBody = SoftBody & {
@@ -274,6 +276,17 @@ function structuredSkin(
       });
   }
   const rep = r.report;
+  // slivers in flat ends and sides (a flat end with short chamfer edges) meshed again
+  if ((opts.slivers ?? 5) > 0) {
+    const cleared = removeSlivers(mesh, { minDeg: opts.slivers ?? 5 });
+    if (cleared.before > 0 || cleared.fan > 0) {
+      if (cleared.mesh !== mesh && cleared.mesh.check?.ok) {
+        mesh = cleared.mesh;
+        mesh.tone = facetTone(mesh, opts.light);
+      }
+      notes.push(cleared.reply);
+    }
+  }
   return {
     mesh,
     lines,
@@ -312,6 +325,43 @@ export function facetBody(
       "the structured method takes one size in metres",
     );
   if (st.kind === "skin") return structuredSkin(k, body, opts);
+  if (st.kind === "stepped") {
+    // each piece faceted by its own structure, then stitched again at the steps
+    const parts: SoftBody[] = [];
+    const report: string[] = [];
+    const structured: StructuredReport[] = [];
+    const methods: FacetedBody["methods"] = [];
+    st.parts.forEach((p, i) => {
+      const f = facetBody(k, p, { ...opts, slivers: 0 });
+      parts.push(prefixRegions(f, st.op, i ? st.steps[i - 1].name : ""));
+      report.push(...f.report.slice(0, 1));
+      structured.push(...(f.structured ?? []));
+      methods.push(...f.methods);
+    });
+    const s = stitchPieces(st.op, parts, st.steps);
+    let mesh = s.mesh;
+    const notes: string[] = [];
+    if ((opts.slivers ?? 5) > 0) {
+      const c = removeSlivers(mesh, { minDeg: opts.slivers ?? 5 });
+      if (c.mesh.check?.ok) mesh = c.mesh;
+      notes.push(c.reply);
+    }
+    mesh.tone = facetTone(mesh, opts.light);
+    return {
+      mesh,
+      lines: s.lines,
+      landmarks: landmarksOnto(mesh, body.landmarks),
+      report: [
+        `${st.op}: pieces faceted first, then stitched at ${st.steps.length} steps: ${mesh.triangles.length / 3} triangles, ${mesh.check?.ok ? "closed and valid" : `NOT valid (${mesh.check?.message})`}.`,
+        ...s.report,
+        ...notes,
+        ...report,
+      ],
+      structured,
+      methods,
+      structure: st,
+    };
+  }
   if (st.kind === "plate") {
     // a plate's faces are flat polygons already: kept as built
     const mesh = { ...body.mesh, tone: facetTone(body.mesh, opts.light) };
@@ -344,7 +394,11 @@ export function facetBody(
   report.push(...contact);
   const j = joinBodies(k, st.op, parts);
   const mended = mendSeams(j.mesh, opts.minAngle ?? 12);
-  const mesh = mended.mesh;
+  const cleared =
+    (opts.slivers ?? 5) > 0
+      ? removeSlivers(mended.mesh, { minDeg: opts.slivers ?? 5 })
+      : null;
+  const mesh = cleared ? cleared.mesh : mended.mesh;
   mesh.tone = facetTone(mesh, opts.light);
   let smallest = 180;
   for (let t = 0; t < mesh.triangles.length / 3; t++) {
@@ -359,6 +413,7 @@ export function facetBody(
     report: [
       `${st.op}: bodies faceted first, then joined (seams kept): ${mesh.triangles.length / 3} triangles, smallest angle ${smallest.toFixed(1)} deg, ${mesh.check?.ok ? "closed and valid" : "NOT valid"}.`,
       `seam slivers mended: ${mended.collapses} corners merged along seams and facets, ${mended.flips} edges flipped in flat facets; ${mended.left} triangles left under ${opts.minAngle ?? 12} deg.`,
+      ...(cleared ? [cleared.reply] : []),
       ...report,
       ...j.report.slice(2),
     ],
