@@ -21,6 +21,7 @@ import {
   resolveSection,
   xDirFor,
 } from "../kernel/exact/section.ts";
+import { addRefLine } from "./refs.ts";
 import type {
   CircleSpec,
   LoopSpec,
@@ -603,6 +604,54 @@ function stationFrames(spec: BodySpec, id: string): Frame[] {
 
 const NAME = /^[A-Za-z0-9_]{1,24}$/;
 
+/** A unit axis as a signed axis name ("+Z", "-X"), or its numbers when it is not on an axis. */
+function axisName(v: Vec3): string {
+  const k = [0, 1, 2].find((i) => Math.abs(Math.abs(v[i]) - 1) < 1e-9);
+  if (k === undefined) return `(${v.map((x) => fmt(x)).join(", ")})`;
+  return `${v[k] > 0 ? "+" : "-"}${"XYZ"[k]}`;
+}
+
+/** Display chord and angle the look and feature checks mesh exact faces at. */
+export const DISPLAY_CHORD = 0.0002;
+export const DISPLAY_ANGLE_DEG = 17;
+
+/**
+ * Reply lines of a body: which way its sections' axes run (a wrong-handed section is the
+ * commonest slip with along "x"), and for a round body its true round faces.
+ */
+export function bodyLines(id: string, spec: BodySpec, p: Part): string[] {
+  const out: string[] = [];
+  if (typeof spec.along === "string" && AXIS_PLANE[spec.along]) {
+    const f = planeFrame(AXIS_PLANE[spec.along], 0);
+    out.push(
+      `sections in the ${AXIS_PLANE[spec.along]} plane: section x runs along ${axisName(f.xDir)}, section y along ${axisName(cross3(f.normal, f.xDir))}, stations at along ${spec.along}`,
+    );
+  }
+  const names = new Set(p.names().map((n) => n.replace(/#\d+$/, "")));
+  const rounds = [...names].filter(
+    (n) =>
+      n.startsWith(`${id}:`) && /(^|\.)round$/.test(n.slice(id.length + 1)),
+  );
+  if (rounds.length) {
+    const faces = p.faces({}).items.filter((f) => rounds.includes(f.base));
+    const kinds = [
+      ...new Set(
+        faces.map((f) =>
+          f.surface === "CYLINDRE"
+            ? "cylinder"
+            : f.surface === "CONE"
+              ? "cone"
+              : "curved",
+        ),
+      ),
+    ];
+    out.push(
+      `round: ${rounds.map((n) => `"${n}"`).join(", ")} (${kinds.join(", ")}, exact), ends "${id}:end_a" and "${id}:end_b"; shown at a ${fmt(DISPLAY_CHORD)} m chord and ${DISPLAY_ANGLE_DEG} degrees; patterns go round it (groove_rings, teeth, knurl)`,
+    );
+  }
+  return out;
+}
+
 function buildBody(cad: Cad, id: string, spec: BodySpec, sp: Space): Part {
   const st = spec.stations;
   if (!Array.isArray(st) || st.length < 2)
@@ -639,13 +688,20 @@ function buildBody(cad: Cad, id: string, spec: BodySpec, sp: Space): Part {
       );
   const frames = stationFrames(spec, id).map(sp.frame);
   const ps = st.map((s, i) => prims(s.section, `station "${names[i]}"`));
+  // every station a circle: a round body. The library lofts two circles into one true
+  // cylinder (or cone) face, so it stays round and patterns go round it. (Before, circles
+  // were cut into 12 chords here and the body was a 12-sided prism.) A polygon is drawn only
+  // when the section states one.
+  const round = ps.every((p) => p.length === 1 && p[0].kind === "circle");
   // drawn the same way (same count and kinds): kept as drawn, arcs and all
-  const same = ps.every(
-    (p) =>
-      p.length === ps[0].length &&
-      p.every((q, k) => q.kind === ps[0][k].kind) &&
-      ps[0][0].kind !== "circle",
-  );
+  const same =
+    round ||
+    ps.every(
+      (p) =>
+        p.length === ps[0].length &&
+        p.every((q, k) => q.kind === ps[0][k].kind) &&
+        ps[0][0].kind !== "circle",
+    );
   const sections: SectionSpec[] = same
     ? ps.map((p, i) => ({ ...loopOf(p, sp.uv), frame: frames[i] }))
     : (() => {
@@ -673,16 +729,29 @@ function buildBody(cad: Cad, id: string, spec: BodySpec, sp: Space): Part {
       throw e;
     }
   };
+  // round bodies: the side is `round` (one face per span, `<a>-<b>.round` with more than two
+  // stations unless smooth), the ends `end_a` and `end_b`
+  const one = round && (spec.smooth || st.length === 2);
+  const sideName = (span: string, role: string) =>
+    round
+      ? one
+        ? "round"
+        : `${span}.round`
+      : `${span}.${sideRole(role) ?? role}`;
+  const START = round ? "end_a" : "start";
+  const END = round ? "end_b" : "end";
   if (spec.smooth) {
     const p = loft(sections, false, "smooth");
     relabel(p, (_i, op, role) =>
       op !== id
         ? null
         : role === "cap.start"
-          ? "start"
+          ? START
           : role === "cap.end"
-            ? "end"
-            : sideRole(role),
+            ? END
+            : round
+              ? "round"
+              : sideRole(role),
     );
     return p;
   }
@@ -698,13 +767,13 @@ function buildBody(cad: Cad, id: string, spec: BodySpec, sp: Space): Part {
       relabel(p, (_k, _op, role) =>
         role === "cap.start"
           ? i === 0
-            ? "start"
+            ? START
             : `${span}.inner`
           : role === "cap.end"
             ? i === sections.length - 2
-              ? "end"
+              ? END
               : `${span}.inner`
-            : `${span}.${sideRole(role) ?? role}`,
+            : sideName(span, role),
       );
       spans.push(p);
     }
@@ -1385,11 +1454,15 @@ export function formKinds(cad: Cad) {
     return finishPart(r.part, (sp) => fn(sp).part, r.joins);
   };
   return {
-    body: (a: A) =>
-      make(a, (sp) => ({
+    body: (a: A) => {
+      const r = make(a, (sp) => ({
         part: buildBody(cad, a.op.id, P<BodySpec>(a), sp),
         joins: [],
-      })),
+      }));
+      for (const l of bodyLines(a.op.id, P<BodySpec>(a), r.value))
+        addRefLine(r.value, l);
+      return r;
+    },
     bar: (a: A) => make(a, (sp) => buildBar(cad, a, P<BarSpec>(a), sp)),
     stack: (a: A) => make(a, (sp) => buildStack(cad, a, P<StackSpec>(a), sp)),
     union: (a: A) =>
@@ -1402,7 +1475,7 @@ export function formKinds(cad: Cad) {
 /** Help for the form kinds, one worked example each. */
 export const FORMS_HELP = [
   "Form kinds (metres; sections drawn in their plane's 2D coordinates; faces named <step id>:<role>).",
-  'body: sections along a length. { along: "z", stations: [{ at: 0, name: "a", section: { rect: [0.04, 0.03] } }, { at: 0.12, name: "b", section: { rect: [0.03, 0.02], centre: [0, 0.004] } }] }. along x, y, z draws sections in the left, top, front plane; along { spine: [[x,y,z], ...] } draws them square to the spine (x across the spine\'s plane). Straight between stations; smooth: true for one smooth surface. Sections may differ in point count. Faces: <a>-<b>.<side> per span, start, end.',
+  'body: sections along a length. { along: "z", stations: [{ at: 0, name: "a", section: { rect: [0.04, 0.03] } }, { at: 0.12, name: "b", section: { rect: [0.03, 0.02], centre: [0, 0.004] } }] }. along x, y, z draws sections in the left, top, front plane (section x, y run along -Z, +Y for x; +X, -Z for y; +X, +Y for z; the reply says it); along { spine: [[x,y,z], ...] } draws them square to the spine (x across the spine\'s plane). Straight between stations; smooth: true for one smooth surface. Sections may differ in point count. Faces: <a>-<b>.<side> per span, start, end. All stations circles: a round body, one true cylinder or cone face <id>:round (shown at a 0.0002 m chord), ends end_a and end_b; groove_rings, teeth and knurl go round it.',
   'bar: a section along a path. { section: { rect: [0.02, 0.022], corner: { fillet: 0.004 } }, path: { points: [[0,0,0], [0,0,0.2], [0,0.1,0.25]], radius: 0.03 }, start: { into: "grip:s1-s2.top", blend: 0.003 }, end: "cap" }. Section x runs across the path\'s plane, y in it. An end with into flows into that face of an input and joins it. Faces: <side>.leg<k> and <side>.bend<k>, start, end.',
   'stack: housings joined in one step. { blocks: [{ name: "base", outline: { rect: [0.3, 0.05] }, plane: "left", depth: 0.04 }, { name: "top", outline: { rect: [0.1, 0.03] }, depth: 0.03, seat: "base.top" }, { name: "boss", on: "top.top", outline: { circle: { center: [0, 0], radius: 0.008 } }, height: 0.005 }] }. seat moves a plane-drawn block onto a face; on draws it on the face (offset [across, up]). Faces: <block>.<side>, <block>.start, <block>.end.',
   'union: inputs ["a", "b", "c"] joined into one part; names keep their source step.',

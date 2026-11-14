@@ -224,7 +224,14 @@ function seenFace(
       `the point ${fmtP(at)} m (any depth)`,
       "check the outline is over this part, or name the face",
     );
-  const name = m.regions[h.region].name.replace(/#\d+$/, "");
+  // the face's name; a face in pieces (a swelled side) keeps the piece the view sees there,
+  // whose frame the outline is mapped into (the feature then counts every piece as the face)
+  const exact = m.regions[h.region].name;
+  const baseName = exact.replace(/#\d+$/, "");
+  const pieces = m.regions.filter(
+    (r) => r.name.replace(/#\d+$/, "") === baseName,
+  ).length;
+  const name = pieces > 1 ? exact : baseName;
   const geo = new Geometry(m);
   const f = geo.face(name, where);
   if (dot(f.normal, ax.n) < 0.2)
@@ -303,12 +310,21 @@ export function directionWords(n: Vec3): string {
 /** Every face of a part: name, direction words, size (m), centre (m). One line each. */
 export function faceList(cad: Cad, p: Part): string[] {
   const geo = new Geometry(partMesh(cad, p));
-  const names = [
-    ...new Set(geo.faceNames().map((n) => n.replace(/#\d+$/, ""))),
-  ];
-  return names.map((n) => {
+  const all = geo.faceNames();
+  const bases = [...new Set(all.map((n) => n.replace(/#\d+$/, "")))];
+  const line = (n: string, label = n) => {
     const f = geo.face(n, "faces");
-    return `${n}: ${f.planar ? directionWords(f.normal) : `curved, mostly ${directionWords(f.normal)}`}, ${f.width.toFixed(4)} x ${f.height.toFixed(4)} m, centre ${fmtP(add(add(f.frame.origin, f.frame.across, (f.across[0] + f.across[1]) / 2), f.frame.up, (f.up[0] + f.up[1]) / 2))}`;
+    return `${label}: ${f.planar ? directionWords(f.normal) : `curved, mostly ${directionWords(f.normal)}`}, ${f.width.toFixed(4)} x ${f.height.toFixed(4)} m, centre ${fmtP(add(add(f.frame.origin, f.frame.across, (f.across[0] + f.across[1]) / 2), f.frame.up, (f.up[0] + f.up[1]) / 2))}`;
+  };
+  // a face in pieces: one line for the whole name (features by that name use every piece),
+  // then one per piece, so no name is left out and none throws
+  return bases.flatMap((n) => {
+    const pieces = all.filter((x) => x.replace(/#\d+$/, "") === n);
+    if (pieces.length <= 1 || all.includes(n)) return [line(pieces[0] ?? n, n)];
+    return [
+      `${n}: ${pieces.length} pieces (one face for features: ${pieces.join(", ")})`,
+      ...pieces.map((x) => `  ${line(x)}`),
+    ];
   });
 }
 
@@ -340,13 +356,17 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
   // a name the part knows: the whole face, or each piece of a face a feature split
   const known = new Set(body.names());
   const base = (n: string) => n.replace(/#\d+$/, "");
-  const names = [
-    ...new Set(geo.faceNames().map((n) => (known.has(base(n)) ? base(n) : n))),
-  ];
   const raked = typeof sel === "string" && /raked/.test(sel);
-  const cands = names
-    .map((n) => ({ n, f: geo.face(n, where) }))
-    .filter((x) => x.f.planar)
+  // every piece is measured on its own; a piece of a known face answers with the face's name
+  // (a feature by that name counts every piece). Curved faces count by their mean normal when
+  // they bend little (a traced arc, a swelled side), after flat faces on a tie.
+  const cands = geo
+    .faceNames()
+    .map((x) => ({
+      n: known.has(base(x)) ? base(x) : x,
+      f: geo.face(x, where),
+    }))
+    .filter((x) => x.f.planar || bendsLittle(geo, x.f))
     .filter((x) => !raked || Math.max(...x.f.normal.map(Math.abs)) < 0.97)
     .map((x) => ({ ...x, s: dot(x.f.normal, d) }))
     .filter((x) => x.s > 0.5)
@@ -354,7 +374,7 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
   if (!cands.length)
     throw new KernelError(
       "ref.face",
-      `${where}: no flat face points ${JSON.stringify(sel)}.`,
+      `${where}: no face points ${JSON.stringify(sel)} (flat, or curved by at most about 20 degrees).`,
       "",
       "list the part's faces (faceList) and name one",
     );
@@ -365,6 +385,17 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
   const top = pool.filter((c) => c.s > pool[0].s - 0.1);
   top.sort((a, b) => b.f.area - a.f.area);
   return { name: top[0].n, f: top[0].f, others: top.length - 1 };
+}
+
+/**
+ * A curved face that bends little: its area is at most 1.06 times its extent seen along its
+ * mean normal (a bend of about 20 degrees either way at most; a quarter round is 1.11).
+ */
+function bendsLittle(
+  _geo: Geometry,
+  f: { area: number; width: number; height: number },
+): boolean {
+  return f.area > 0 && f.area <= 1.06 * f.width * f.height;
 }
 
 /** Feature params with refs replaced. */

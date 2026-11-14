@@ -98,8 +98,9 @@ test("taper: widths at the top and bottom as stated, linear between; side names 
   p.dispose();
 });
 
-test("swell: the width along the outline by stations, straight between", () => {
+test("swell, linear: the width along the outline by stations, straight between", () => {
   const p = make({
+    blend: "linear",
     swell: [
       { at: 0, width: 0.02 },
       { at: 0.05, width: 0.04 },
@@ -112,7 +113,12 @@ test("swell: the width along the outline by stations, straight between", () => {
   near(widthAt(p, 2, -0.05), 0.04, 2e-5, "middle station");
   near(widthAt(p, 2, -0.025), 0.03, 2e-5, "between");
   near(widthAt(p, 2, -0.09), 0.024, 2e-5, "near the end");
-  assert.ok(p.names().some((n) => n.startsWith("q:swell.")));
+  // the swelled sides keep the flat sides' names (in pieces)
+  assert.ok(
+    p.names().some((n) => /^q:side_(left|right)/.test(n)),
+    p.names().join(", "),
+  );
+  assert.ok(!p.names().some((n) => n.startsWith("q:swell.")));
   assert.ok(p.names().includes("q:1"));
   p.dispose();
 });
@@ -254,11 +260,7 @@ test("a feature by ref lands on the side face the view sees, on a tapered and on
     assert.ok(m, line);
     assert.match(m![2]!, /left/, line);
     // tapered: the slanted side keeps the flat side's name; swelled: a swell face
-    assert.match(
-      m![1]!,
-      swell ? /^housing:swell\.\d+$/ : /^housing:side_left$/,
-      line,
-    );
+    assert.match(m![1]!, /^housing:side_left(#\d+)?$/, line);
     closed(win);
   }
 });

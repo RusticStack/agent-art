@@ -207,8 +207,12 @@ let loaded: Promise<Cad> | null = null;
  * Loads the library once per process. `importer` maps a package name to its module: the
  * default is a plain import; the 3D tools pass the set-up loader (`load3d` with the home folder).
  */
-export function loadCad(options: { importer?: Importer } = {}): Promise<Cad> {
+export function loadCad(
+  options: { importer?: Importer; fresh?: boolean } = {},
+): Promise<Cad> {
   if (options.importer) return open(options.importer);
+  // a new library instance with its own memory (after one stopped); it becomes the cached one
+  if (options.fresh) return (loaded = open(defaultImporter));
   loaded ??= open(defaultImporter);
   return loaded;
 }
