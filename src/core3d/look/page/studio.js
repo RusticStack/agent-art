@@ -1839,6 +1839,8 @@ async function sheet(req) {
       gap: !(extra && extra.gap === false),
       // far-side edges in the overlay: "faint" (default), "off" or "full"
       hidden: (extra && extra.hidden) || "faint",
+      // our render over the picture at this opacity (with our outline) instead of edges over a dimmed picture
+      opacity: extra && typeof extra.opacity === "number" ? extra.opacity : null,
       outlines: (extra && extra.outlines) || [],
     };
   }
@@ -1924,8 +1926,11 @@ async function sheet(req) {
       // overlay: the reference crop, dimmed, with the model's outline and edges drawn over it
       const ox = 2 * (W + gap);
       drawCrop(ox);
-      ctx.fillStyle = "rgba(0,0,0,0.35)";
-      ctx.fillRect(ox, band, W, H);
+      const over = refRow.opacity;
+      if (over === null) {
+        ctx.fillStyle = "rgba(0,0,0,0.35)";
+        ctx.fillRect(ox, band, W, H);
+      }
       const modelMask = maskPass(model, t.cam, W, H);
       // the gap is measured against the picture only when asked (default); a caller that draws
       // its own outlines turns it off, since lines and labels on the picture would be measured
@@ -1988,8 +1993,17 @@ async function sheet(req) {
         vis = tctx.getImageData(0, 0, W, H);
       }
       const od = ctx.getImageData(ox, band, W, H);
+      if (over !== null) {
+        // our render (the tile beside) over the picture where the model is
+        const ours = ctx.getImageData(W + gap, band, W, H);
+        for (let i = 0; i < W * H; i++)
+          if (modelMask[i])
+            for (let c = 0; c < 3; c++)
+              od.data[i * 4 + c] =
+                od.data[i * 4 + c] * (1 - over) + ours.data[i * 4 + c] * over;
+      }
       const lit = (d, i) => d.data[i * 4] > 120 && d.data[i * 4 + 1] > 100;
-      for (let i = 0; i < W * H; i++) {
+      for (let i = 0; i < W * H && over === null; i++) {
         if (!lit(lp, i)) continue;
         const near = !vis || lit(vis, i);
         if (!near && hidden === "off") continue;
@@ -2027,7 +2041,7 @@ async function sheet(req) {
       label(
         ctx,
         g
-          ? `overlay: largest gap ${(g.px / s).toFixed(1)} px`
+          ? `overlay${over !== null ? ` (ours at ${Math.round(over * 100)} %)` : ""}: largest gap ${(g.px / s).toFixed(1)} px`
           : refRow.gap
             ? "overlay: no outline found"
             : "overlay: model outline (orange) over the picture",
