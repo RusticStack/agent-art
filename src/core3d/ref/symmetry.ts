@@ -255,6 +255,16 @@ export function liftLinePair(
         });
       }
     }
+    if (!hits.length && !opt.closedB) {
+      // an end of the twin within 1.5 px of the line still counts (marks are rounded)
+      const ln = Math.hypot(l[0], l[1]) || 1;
+      for (const [q, k] of [
+        [Bs[0], 0],
+        [Bs[Bs.length - 1], Bs.length - 1],
+      ] as [Px, number][])
+        if (Math.abs(l[0] * q[0] + l[1] * q[1] + l[2]) / ln < 1.5)
+          hits.push({ q, k });
+    }
     if (!hits.length) {
       unmatched++;
       continue;

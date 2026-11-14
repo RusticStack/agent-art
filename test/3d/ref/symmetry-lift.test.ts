@@ -284,3 +284,107 @@ test("a model's silhouette with mirrored pairs: the camera fit takes the pairs a
     );
   }
 });
+
+test("trace ops: points, camera from mirrored pairs, lift a line pair and a point on a stated plane", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { encodePng } = await import("../../../src/core3d/backends/picture.ts");
+  const { run } = await import("../../../src/core3d/ref/trace.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-symlift-"));
+  const pic = path.join(dir, "pic.png");
+  fs.writeFileSync(
+    pic,
+    await encodePng({
+      width: W,
+      height: H,
+      channels: 3,
+      data: new Uint8Array(W * H * 3).fill(90),
+    }),
+  );
+  const state = path.join(dir, "s.json");
+  const M = marks(10, 0);
+  try {
+    let r = await run(state, { op: "open", picture: pic, view: "perspective" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const pts: Record<string, Px> = {};
+    for (const p of M.pairs) {
+      pts[`${p.name}_l`] = p.left;
+      pts[`${p.name}_r`] = p.right;
+    }
+    for (const c of M.centre) pts[c.name] = c.at;
+    r = await run(state, { op: "points", points: pts });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    r = await run(state, {
+      op: "camera",
+      mirror: M.pairs.map((p) => ({
+        name: p.name,
+        left: `${p.name}_l`,
+        right: `${p.name}_r`,
+      })),
+      centre: M.centre.map((c) => c.name),
+      along: [
+        { from: "hull_top_rear", to: "hull_top_front", axis: "z" },
+        { from: "pod_bottom_front", to: "pod_top_front", axis: "y" },
+      ],
+      length: { from: "hull_top_rear", to: "hull_top_front", m: 5 },
+      shift: false,
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.note, undefined, String(r.note));
+    assert.ok(
+      Math.abs((r.angles_deg as { fov: number }).fov - 40) < 0.5,
+      JSON.stringify(r.angles_deg),
+    );
+    // the pod's top outer edge as two traced point lists; a wing point on the plane y = 0.02
+    const edge = (x: number) =>
+      [0, 0.5, 1].map((t) =>
+        projectB(B, [x, 0.15, -2.4 + 3 * t])!.map(
+          (v) => Math.round(v * 10) / 10,
+        ),
+      );
+    r = await run(state, {
+      op: "lift",
+      lines: [{ name: "pod_edge", left: edge(1.9), right: edge(-1.9) }],
+      on_plane: [
+        {
+          point: projectB(B, [1.3, 0.02, -1])!,
+          name: "wing_tip",
+          plane: { point: [0, 0.02 - 0.0, 0], normal: [0, 1, 0] },
+        },
+      ],
+      pairs: [
+        {
+          left: "tail_top_rear_l",
+          right: "tail_top_rear_r",
+          name: "tail_again",
+        },
+      ],
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.inconsistent, undefined, JSON.stringify(r.inconsistent));
+    const lifted = JSON.parse(fs.readFileSync(String(r.file), "utf8")) as {
+      points: Record<string, V3>;
+      lines: Record<string, V3[]>;
+    };
+    // in the solver's frame (origin at the marks' mean): compare shapes, not places
+    const line = lifted.lines.pod_edge;
+    assert.ok(line.length > 10);
+    const len = Math.hypot(
+      ...([0, 1, 2].map((k) => line[line.length - 1][k] - line[0][k]) as V3),
+    );
+    assert.ok(Math.abs(len - 3) < 0.05, `pod edge ${len} m`);
+    assert.ok(Math.abs(line[0][0] - 1.9) < 0.03, `${line[0]}`);
+    const a = lifted.points.tail_again;
+    const b = lifted.points.tail_top_rear;
+    assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 0.01);
+    r = await run(state, {
+      op: "lift",
+      pairs: [{ left: "nope", right: "tail_top_rear_r" }],
+    });
+    assert.equal(r.ok, false);
+    assert.match(String(r.next), /"op":"points"/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
