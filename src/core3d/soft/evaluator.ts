@@ -13,6 +13,7 @@
 //   run_in  params { length, dir?, flare? }                  input 0: the body, input 1: the body it runs into
 //   continue params { length }                               input 0: the body, input 1: the body it continues into
 //   bridge  params BridgeSpec (plan, thickness, from, to)    input 0: the first body, input 1: the second (optional)
+//   craft   params CraftSpec (body list, join, compare)      no inputs (the whole craft in one call)
 // Every kind works on copies, so cached results never change.
 import type { EvalArgs, EvalOutput, Evaluator } from "../doc/rebuild.ts";
 import type { JsonObject } from "../doc/types.ts";
@@ -34,6 +35,7 @@ import { cutRecesses } from "./recess.ts";
 import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildBridge, type BridgeSpec } from "./bridge.ts";
+import { buildCraft, type CraftSpec } from "./craft.ts";
 import { referencesOf, type RefSource } from "../ref/placed.ts";
 import type { RecessesSpec } from "./recess.ts";
 
@@ -155,6 +157,15 @@ export function softKinds(
               : { pictures: [], outlines: [] },
           },
         ),
+      ),
+    craft: (a) =>
+      out(
+        buildCraft(a.op.id, a.params as unknown as CraftSpec, {
+          refs: opts.refs
+            ? referencesOf(opts.refs)
+            : { pictures: [], outlines: [] },
+          kernel: k,
+        }),
       ),
     continue: (a) =>
       out(
