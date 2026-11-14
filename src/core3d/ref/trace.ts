@@ -3354,7 +3354,8 @@ async function runOp(
       return { st, reply: await compareOp(stateFile, st, call) };
     case "second_view":
     case "overlay":
-    case "measure": {
+    case "measure":
+    case "width_table": {
       st.second_views ??= {};
       const s = st;
       try {

@@ -1068,6 +1068,96 @@ export class Part {
   join(other: Part): this {
     return this.combine("join", other);
   }
+
+  /**
+   * Join several parts in one library call (one intersection pass, one validity check), every
+   * part keeping its names. The result is the chain of joins' result; it is refused as `join`
+   * refuses (`boolean.pieces` when it is not one piece, `boolean.failed` when invalid) and
+   * then leaves this part as it was and the tools unchanged. On success the tools' objects are
+   * this part's (do not dispose them). Returns, per tool, the share of its face area left on
+   * the result (0: it adds nothing visible).
+   */
+  joinMany(tools: Part[]): number[] {
+    const t = performance.now();
+    const cad = this.cad;
+    const own = this.cad.scope();
+    let res: { shape: ShapeRef; history: History } | undefined;
+    const ids = tools.map((x) => `"${x.id}"`).join(", ");
+    const where = () =>
+      `parts ${ids} joined to "${this.id}"; together they span ${fmtP(this.cad.bounds(this.shape).min)} to ${fmtP(this.cad.bounds(this.shape).max)} m`;
+    try {
+      own.run(() => {
+        try {
+          res = cad.fuseMany([this.shape, ...tools.map((x) => x.shape)]);
+        } catch (e) {
+          throw translate(
+            e,
+            "join",
+            `join of ${ids} on part "${this.id}"`,
+            "join them one by one to find the part that fails",
+          );
+        }
+        const solids = cad.solidCount(res.shape);
+        if (solids > 1)
+          throw new KernelError(
+            "boolean.pieces",
+            `Join of ${ids} leaves ${solids} separate pieces: some parts do not touch.`,
+            where(),
+            "join them one by one to name the part that does not touch",
+          );
+        if (!validOf(cad, res.shape))
+          throw new KernelError(
+            "boolean.failed",
+            `join of ${ids} on part "${this.id}" made an invalid solid.`,
+            where(),
+            "join them one by one to name the part that fails",
+          );
+      });
+    } catch (e) {
+      own.free();
+      throw e;
+    }
+    // the share of each tool's face area the result keeps a piece of (a face cut by the
+    // others counts whole: 0 means no face of it is left)
+    const shares = own.run(() =>
+      tools.map((x) => {
+        let all = 0;
+        let kept = 0;
+        for (const s of x.sources()) {
+          const a = cad.faceInfo(s.face).area;
+          all += a;
+          if (!res!.history.deleted(s.face)) kept += a;
+        }
+        return all > 0 ? kept / all : 0;
+      }),
+    );
+    const keep = { shape: this.shape, recs: this.recs };
+    this.scope.absorb(own);
+    for (const x of tools) this.scope.absorb(x.scope);
+    this.scope.run(() =>
+      this.adopt(
+        res!.shape,
+        [...this.sources(), ...tools.flatMap((x) => x.sources())],
+        res!.history,
+        [],
+      ),
+    );
+    if (!this.measure().closed) {
+      this.shape = keep.shape;
+      this.recs = keep.recs;
+      this.faceCache = null;
+      this.edgeCache = null;
+      throw new KernelError(
+        "boolean.failed",
+        `join of ${ids} made an invalid solid (found once its edges were read).`,
+        where(),
+        "join them one by one to name the part that fails",
+      );
+    }
+    for (const x of tools) for (const [k, v] of x.fine) this.fine.set(k, v);
+    this.record("join", tools.map((x) => x.id).join("+"), t);
+    return shares;
+  }
   /** Keep only what both parts share; both keep their names. */
   intersect(other: Part): this {
     return this.combine("intersect", other);
@@ -1589,8 +1679,11 @@ export class Part {
    * that does not touch it; halved when that edge is in the list too). Unknown names are refused
    * with `query.name` and the nearest names.
    */
-  limits(edgeNames: string[]): TooShort[] {
-    return this.limitsOf(this.edgeIndex(edgeNames, "use a name from edges()"));
+  limits(edgeNames: string[], cap?: number): TooShort[] {
+    return this.limitsOf(
+      this.edgeIndex(edgeNames, "use a name from edges()"),
+      cap,
+    );
   }
 
   /**
@@ -2182,9 +2275,43 @@ export class Part {
   }
 
   /** Per edge: how large a finish its two faces allow (distance to the nearest edge of each face that does not touch it). */
-  private limitsOf(idx: number[]): TooShort[] {
+  /**
+   * `cap` (metres): only neighbours that could limit an edge below `cap` are measured (their
+   * boxes come nearer than twice `cap`); an edge no neighbour limits that much allows Infinity.
+   * Without it every neighbour is measured.
+   */
+  private limitsOf(idx: number[], cap = Infinity): TooShort[] {
     const table = this.edgeTable();
     const selected = idx.map((i) => table.refs[i]);
+    const byHash = new Map<number, ShapeRef[]>();
+    for (const e of selected) {
+      const h = this.cad.hash(e);
+      byHash.set(h, [...(byHash.get(h) ?? []), e]);
+    }
+    const isSelected = (o: ShapeRef) =>
+      (byHash.get(this.cad.hash(o)) ?? []).some((e) => this.cad.same(e, o));
+    const boxes = new Map<ShapeRef, { min: Vec3; max: Vec3 }>();
+    const box = (e: ShapeRef) => {
+      let b = boxes.get(e);
+      if (!b) {
+        // plain numbers: the box's library objects are freed at once
+        const sc = this.cad.scope();
+        boxes.set(e, (b = sc.run(() => this.cad.bounds(e))));
+        sc.free();
+      }
+      return b;
+    };
+    const boxGap = (
+      a: { min: Vec3; max: Vec3 },
+      b: { min: Vec3; max: Vec3 },
+    ) => {
+      let s = 0;
+      for (let k = 0; k < 3; k++) {
+        const d = Math.max(0, a.min[k] - b.max[k], b.min[k] - a.max[k]);
+        s += d * d;
+      }
+      return Math.sqrt(s);
+    };
     return idx.map((i) => {
       const item = table.items[i];
       const edge = table.refs[i];
@@ -2204,10 +2331,10 @@ export class Part {
             )
           )
             continue;
+          if (cap !== Infinity && boxGap(box(other), box(edge)) >= 2 * cap)
+            continue;
           const gap = this.cad.distance(other, edge);
-          const v = selected.some((e) => this.cad.same(e, other))
-            ? gap / 2
-            : gap;
+          const v = isSelected(other) ? gap / 2 : gap;
           if (v < allows) {
             allows = v;
             near = o.mid;
