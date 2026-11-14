@@ -114,6 +114,11 @@ export interface FeatureSpec {
   off_face?: boolean;
   /** Openings inside the outline a raised band keeps out of (a ring ref gives its opening). */
   holes?: OutlineSpec[];
+  /**
+   * An outline that misses its face by a small move (a bevel edge under it) is moved onto the
+   * face: true (up to 3 mm) or the most metres to move; the reply says how far.
+   */
+  fit?: boolean | number;
   /** Boss: a section across its top edges (a bead): round or chamfer, metres. */
   across?: { round?: number; chamfer?: number };
 }
@@ -1013,6 +1018,42 @@ export function applyFeature(
     // an outline may be let run past the face's border (off_face: true): a cut cuts through
     // the edge there, a boss is clipped to the face there
     const offFace = spec.off_face === true && OFF_FACE_KINDS.includes(kind);
+    // fit: an outline that misses its face (a bevel edge just under it) is moved onto the face
+    // by the shortest move up to the stated metres (true: 3 mm); the reply says how far
+    const fitMax =
+      spec.fit === true ? 0.003 : typeof spec.fit === "number" ? spec.fit : 0;
+    if (fitMax > 0 && !stepped && !offFace && hs.some((h) => !h)) {
+      const fitsAt = (d: V2, len: number) =>
+        sample(1).every((q) =>
+          hitAt(world(s, [q[0] + d[0] * len, q[1] + d[1] * len]), s.n, only),
+        );
+      let best: { d: V2; len: number } | null = null;
+      for (let a = 0; a < 16; a++) {
+        const d: V2 = [
+          Math.cos((a * Math.PI) / 8),
+          Math.sin((a * Math.PI) / 8),
+        ];
+        for (let k = 1; k <= 30; k++) {
+          const len = (fitMax * k) / 30;
+          if (best && len >= best.len) break;
+          if (fitsAt(d, len)) {
+            best = { d, len };
+            break;
+          }
+        }
+      }
+      if (best) {
+        const mv = add(
+          scale(s.x, best.d[0] * best.len),
+          scale(s.y, best.d[1] * best.len),
+        );
+        s.o = add(s.o, mv);
+        hs = heights(1);
+        offNotes.push(
+          `moved ${fmtMm(best.len)} toward ${describeDirection(mv)} onto its face (fit)${s.twin ? " (twin)" : ""}`,
+        );
+      }
+    }
     if (!stepped && !offFace && hs.some((h) => !h)) {
       let lo = 0;
       let hi = 1;
