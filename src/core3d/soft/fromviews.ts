@@ -93,6 +93,12 @@ export interface BumpSpec {
   profile: OutlineRef;
   /** Width of a soft blend round its foot, metres (default 0: a crease). */
   blend?: number;
+  /**
+   * "surface" (default): the bump never goes under the body's surface, so its foot is the surface
+   * under it (no trench round it); "own": its own shape even where that digs into the body (the
+   * reply warns with the groove's depth and place).
+   */
+  foot?: "surface" | "own";
 }
 
 export interface FromViewsSpec {
@@ -1038,6 +1044,8 @@ export function buildFromViews(
   };
 
   const info: FromViewsInfo = { stations: [], centre: c, checks: [], assumed };
+  /** Per bump: points of its own shape that lie under the body's surface (a groove round it). */
+  const grooves = new Map<string, { n: number; depth: number; at: Vec3 }>();
   /** Where each crease sits round the section, per station (two creases that swap places cross). */
   const creaseOrder: {
     z: number;
@@ -1098,6 +1106,11 @@ export function buildFromViews(
       sharp: nh.pts.map(() => true),
     };
     // bumps: raise the top where the bump's plan covers this station
+    const beforeBumps: AbsHalf = {
+      pts: h.pts.map((p) => [p[0], p[1]] as V2),
+      names: [...h.names],
+      sharp: [...h.sharp],
+    };
     for (const [bi, b] of bumps.entries()) {
       const cv = cover[bi];
       const own = cv[si];
@@ -1185,6 +1198,24 @@ export function buildFromViews(
           if (at) insertAt(h, at.i, [q.p[0], at.v], q.n, q.s);
         }
         continue;
+      }
+      // the bump's foot on the body's surface: no point of it under the surface it stands on
+      for (const q of head) {
+        if (q.n === "top" && q.p[0] === 0 && bc !== 0) continue;
+        const ov = upperAt(beforeBumps, Math.min(half * 0.98, q.p[0]))?.v;
+        if (ov === undefined || q.p[1] >= ov - 1e-4) continue;
+        const g = grooves.get(b.spec.name) ?? {
+          n: 0,
+          depth: 0,
+          at: [0, 0, 0] as Vec3,
+        };
+        g.n++;
+        if (ov - q.p[1] > g.depth) {
+          g.depth = ov - q.p[1];
+          g.at = [r3(c + q.p[0]), r3(q.p[1]), r3(z)];
+        }
+        grooves.set(b.spec.name, g);
+        if ((b.spec.foot ?? "surface") === "surface") q.p = [q.p[0], ov];
       }
       const all = [...head, ...tail];
       h.pts = all.map((a) => a.p);
@@ -1645,10 +1676,17 @@ export function buildFromViews(
     report.push(
       `crease ${cr.name}: ${creaseOnEdge.has(cr.name) ? `on the plan's edge at ${creaseOrder.filter((o) => o.name === cr.name && o.outer).length} station(s) (it is the section's outer point there, no wall)${creaseOrder.some((o) => o.name === cr.name && !o.outer) ? `, inside the plan at ${creaseOrder.filter((o) => o.name === cr.name && !o.outer).length}: if the skin is not valid, split it into two creases by z where it leaves the edge` : ""}, ` : ""}on ${creaseHits.get(cr.name) ?? 0} stations (${cr.top && cr.side ? "space curve from top and side" : cr.top ? "top view line carried down onto the skin" : "side view line carried across onto the skin"})${creaseFaded.get(cr.name) ? `; faded out at ${creaseFaded.get(cr.name)} station(s) where the section's half width is under ${m2(cr.fade ?? 0.1 * widestHalf)} m` : ""}`,
     );
-  for (const b of bumps)
+  for (const b of bumps) {
+    const g = grooves.get(b.spec.name);
+    const own = b.spec.foot === "own";
     report.push(
-      `bump ${b.spec.name}: z ${m2(b.z[0])} to ${m2(b.z[1])} m, ${b.spec.blend ? `blend ${b.spec.blend} m` : "creased foot"}`,
+      `bump ${b.spec.name}: z ${m2(b.z[0])} to ${m2(b.z[1])} m, ${b.spec.blend ? `blend ${b.spec.blend} m` : "creased foot"}${g && !own ? `; foot on the body's surface: ${g.n} point(s) of its own shape lay under the surface (at most ${m2(g.depth)} m, at [${g.at.join(", ")}]) and were raised onto it` : ""}`,
     );
+    if (g && own)
+      report.push(
+        `warning: bump ${b.spec.name} leaves a groove round itself: ${g.n} point(s) under the body's surface, deepest ${m2(g.depth)} m at [${g.at.join(", ")}]; foot: "surface" (the default) raises them onto the surface`,
+      );
+  }
   report.push(
     `ends: ${typeof ends.start === "string" ? ends.start : "point"} at the tail, ${typeof ends.end === "string" ? ends.end : "point"} at the nose${endWords.length ? `; ${endWords.join("; ")}` : ""}${steps.length ? `; steps in the outlines kept as corners at z ${steps.map(r3).join(", ")} m` : ""}`,
     `assumed: ${assumed.join("; ")}`,

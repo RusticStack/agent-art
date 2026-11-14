@@ -5,6 +5,7 @@
 // The reply: per body valid or not with its numbers, then the whole model's numbers. Sheets are
 // made by the caller from the outline gaps (compare/outlines.ts, `compareOutlines` with `out`).
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { findWalls, wallWords } from "./walls.ts";
 import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
@@ -72,6 +73,11 @@ export interface CraftSpec {
    * and seams, sized by `size` metres: `{ "method": "seeded", "size": 0.3 }`.
    */
   facets?: SeededLook;
+  /**
+   * Walls: flat faces taller than this (metres, default 0.2) that stand nearly square to the
+   * surface round them and are not stated steps are named in the reply; false: no check.
+   */
+  walls?: number | false;
 }
 
 export interface CraftResult extends SoftBody {
@@ -362,6 +368,10 @@ export function buildCraft(
     }
     mesh = concat(list);
     mesh.check = checkMesh(mesh, { skipSelfIntersection: true, pieces: 1e6 });
+  }
+  if (spec.walls !== false) {
+    const size = spec.walls ?? 0.2;
+    lines.push(...wallWords(findWalls(mesh, { size }), size));
   }
   let gaps: OutlineGap[] = [];
   if (spec.compare !== false && spec.compare !== "none") {
