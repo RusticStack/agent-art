@@ -672,7 +672,7 @@ if (PASS >= 4) {
         at: { ref: n },
         height: 0.0008,
       });
-  // plates: warning plate, tab, fuse label, selector, stock clips
+  // plates: label plate, tab, fuse label, selector, stock clips
   for (const [n, host, h] of [
     ["red_tab", "receiver", 0.0025],
     ["fuse_label", "receiver", 0.0012],
@@ -724,7 +724,7 @@ if (PASS >= 4) {
     ALL.push("ft_pin");
   }
   if (PASS >= 3) texLater();
-  // the warning plate lies on the shroud's top chamfer: a stated plate at the traced centre
+  // the label plate lies on the shroud's top chamfer: a stated plate at the traced centre
   // refused at 0.02 m, then again at the size the refusal advised (0.011 x 0.002 m): left out
   if (process.env.WARN_PLATE && has("warn_plate"))
     feat("p_warn_plate", "boss", "shroud", {
