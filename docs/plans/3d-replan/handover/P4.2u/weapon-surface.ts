@@ -83,10 +83,10 @@ doc = St.setUnwrap(doc, { size: 4096 }, { occlusion: { rays: 12 } }).doc;
 statements++;
 
 const materials = {
-  gunmetal: { colour: "#3c4046", roughness: 0.42, metallic: 0.55 },
-  polymer: { colour: "#2a2c30", roughness: 0.7, metallic: 0 },
+  gunmetal: { colour: "#4c5158", roughness: 0.42, metallic: 0.55 },
+  polymer: { colour: "#25272a", roughness: 0.7, metallic: 0 },
   steel: { colour: "#b4b8be", roughness: 0.25, metallic: 1 },
-  accent: { colour: "#7c2a25", roughness: 0.5, metallic: 0 },
+  accent: { colour: "#76302a", roughness: 0.5, metallic: 0 },
   lining: { colour: "#553226", roughness: 0.9, metallic: 0 },
   rubber: { colour: "#1b1c1f", roughness: 0.92, metallic: 0 },
   brass: { colour: "#c0905a", roughness: 0.35, metallic: 1 },
@@ -98,7 +98,7 @@ const entries = [
     id: "gm",
     material: "gunmetal",
     body: [
-      "band_rear", "barrel", "c_clip_a", "c_clip_b", "cheek", "coil", "cyl_end_1",
+      "band_rear", "barrel", "cheek", "coil", "cyl_end_1",
       "cyl_end_2", "drum", "fore_tube", "front_block", "front_plate", "gun", "housing",
       "lower", "muzzle", "notch_block", "receiver", "shroud", "strut_1", "strut_2",
       "top_strip", "trigger",
@@ -116,7 +116,7 @@ const entries = [
     id: "st",
     material: "steel",
     body: [
-      "cyl", "fastener_13", "fastener_5", "fastener_6", "fg_base", "fg_bracket_rear",
+      "c_clip_a", "c_clip_b", "cyl", "fastener_13", "fastener_5", "fastener_6", "fg_base", "fg_bracket_rear",
       "fp_ring_1", "fp_ring_2", "hcap_a_0", "hcap_a_1", "hcap_b_0", "hcap_b_1", "hinge_0",
       "hinge_1", "mag", "tube",
     ],
@@ -139,7 +139,13 @@ const entries = [
   {
     id: "ln_parts",
     material: "lining",
-    region: ["rim", "fg_hole", "inlay_g", "inlay_g_tex", "pad_ribs"],
+    region: ["rim", "inlay_g", "inlay_g_tex", "pad_ribs"],
+  },
+  { id: "ln_hole", material: "lining", region: "fg_hole", role: "rim" },
+  {
+    id: "st_soft",
+    material: { from: "steel", colour: "#8c9096", roughness: 0.35 },
+    body: ["fg_bracket_rear", "c_clip_a", "c_clip_b"],
   },
   {
     id: "rb_parts",
