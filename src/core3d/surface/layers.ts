@@ -18,7 +18,9 @@ import { placedOutline } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { Bake } from "./bake.ts";
 import { Bvh } from "./bvh.ts";
-import { nearestNames, resolve } from "./select.ts";
+import { materialExtensions, materialOf } from "./materials.ts";
+import type { Assignment, Material, MaterialSpec } from "./materials.ts";
+import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
 import type { Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 
@@ -89,6 +91,10 @@ export interface LayerSpec {
 
 export interface StackContext {
   owners?: Map<string, string>;
+  /** Operation id to its kind, for queries by kind (`opKinds(doc.ops)`). */
+  kinds?: Map<string, string>;
+  /** Where each region name was in the last evaluation (its centre, metres): a lost name is answered with what lies there now. */
+  places?: Map<string, V3>;
   landmarks?: { name: string; at: V3 }[];
   refs?: RefSource;
   origin_px?: V2 | Record<string, V2>;
@@ -98,6 +104,23 @@ export interface StackDefaults {
   colour?: Colour;
   roughness?: number;
   metallic?: number;
+}
+
+/** Materials of the asset: named ones and the assignments, applied under the layers in order. */
+export interface StackMaterials {
+  named?: Record<string, MaterialSpec>;
+  assign?: Assignment[];
+}
+
+export interface AppliedMaterial {
+  id: string;
+  name: string;
+  material: Material;
+  /** Region indices it covers (after later assignments took their share). */
+  regions: number[];
+  texels: number;
+  /** glTF extensions the exporter writes for it. */
+  extensions: string[];
 }
 
 export interface Flattened {
@@ -110,6 +133,12 @@ export interface Flattened {
   emissive: Uint8ClampedArray;
   applied: string[];
   lost: { id: string; why: string }[];
+  /** Materials assigned, in order; empty when none is. */
+  materials: AppliedMaterial[];
+  /** Bodies with no material on any of their texels (they show the default). */
+  bare: string[];
+  /** Per region: index into `materials` of the one on it (-1: none). */
+  materialOfRegion: Int32Array;
   /** Per applied layer: texels it touched (at full strength or part). */
   touched: Record<string, number>;
   notes: string[];
@@ -229,6 +258,7 @@ export function compose(
   layers: LayerSpec[],
   ctx: StackContext = {},
   defaults: StackDefaults = {},
+  mats: StackMaterials = {},
 ): Flattened {
   const t0 = performance.now();
   const S = b.size,
@@ -241,14 +271,61 @@ export function compose(
   const touched: Record<string, number> = {};
   const masks = new Map<string, Float32Array>();
   let bvh: Bvh | null = null;
+  // region centres now, for a lost name answered by place
+  let centres: V3[] | null = null;
+  const centresNow = (): V3[] => {
+    if (centres) return centres;
+    const acc = names.map(() => [0, 0, 0, 0]);
+    const P = mesh.positions,
+      tr = mesh.triangles;
+    for (let t = 0; t < tr.length / 3; t++) {
+      const a = acc[mesh.region[t]];
+      for (let k = 0; k < 3; k++)
+        for (let q = 0; q < 3; q++) a[q] += P[tr[t * 3 + k] * 3 + q];
+      a[3] += 3;
+    }
+    centres = acc.map(
+      (a) => [a[0] / (a[3] || 1), a[1] / (a[3] || 1), a[2] / (a[3] || 1)] as V3,
+    );
+    return centres;
+  };
+  /** Where a lost name was and what lies there now; by spelling only when its place is unknown. */
+  const lostHint = (missing: string, want: string): string => {
+    const kind = missing.slice(0, missing.indexOf(" "));
+    const was: V3[] = [];
+    if (ctx.places && (kind === "region" || kind === "face"))
+      for (const [n, c] of ctx.places)
+        if (
+          n === want ||
+          n.startsWith(`${want}#`) ||
+          (kind === "region" &&
+            (n.startsWith(`${want}:`) || n.startsWith(`${want}.`)))
+        )
+          was.push(c);
+    if (!was.length)
+      return `near by spelling: ${nearestNames(names, want, 3).join(", ")}`;
+    const c = [0, 1, 2].map(
+      (q) => was.reduce((s, p) => s + p[q], 0) / was.length,
+    ) as V3;
+    const now = centresNow()
+      .map((p, i) => ({
+        i,
+        d: Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]),
+      }))
+      .sort((a, b) => a.d - b.d || a.i - b.i)
+      .slice(0, 3);
+    return `it was at [${c.map((v) => +v.toFixed(4)).join(", ")}] m; there now: ${now
+      .map(({ i, d }) => `${names[i]} (${(d * 1000).toFixed(1)} mm)`)
+      .join(", ")}`;
+  };
 
   const faceSet = (sel: Selector, what: string): Uint8Array => {
-    const r = resolve(names, sel, ctx.owners);
+    const r = resolve(names, sel, { owners: ctx.owners, kinds: ctx.kinds });
     if (r.missing.length) {
       const first = r.missing[0];
       const want = first.slice(first.indexOf('"') + 1, -1);
       throw new LostError(
-        `${r.missing.join(", ")} in ${what} is gone (near: ${nearestNames(names, want, 3).join(", ")})`,
+        `${r.missing.join(", ")} in ${what} is gone (${lostHint(first, want)})`,
       );
     }
     const out = new Uint8Array(names.length);
@@ -538,6 +615,77 @@ export function compose(
   metalStack.push(bottom("base", [m0, m0, m0]));
   emitStack.push(bottom("base", [0, 0, 0]));
 
+  // materials, under the layers: each assignment a full-strength fill of its material
+  const materials: AppliedMaterial[] = [];
+  const materialOfRegion = new Int32Array(names.length).fill(-1);
+  (mats.assign ?? []).forEach((a, k) => {
+    const id =
+      a.id ??
+      `${typeof a.material === "string" ? a.material : "material"}-${k + 1}`;
+    const what = `assignment "${id}"`;
+    const m = materialOf(a.material, mats.named ?? {});
+    const { material: _m, id: _id, ...sel } = a;
+    const any =
+      sel.region !== undefined ||
+      sel.face !== undefined ||
+      sel.body !== undefined ||
+      sel.kind !== undefined ||
+      sel.role !== undefined ||
+      sel.name !== undefined;
+    let set: Uint8Array;
+    try {
+      set = any ? faceSet(sel, what) : new Uint8Array(names.length).fill(1);
+    } catch (e) {
+      if (e instanceof LostError) {
+        lost.push({ id, why: e.message });
+        return;
+      }
+      throw e;
+    }
+    const idx = materials.length;
+    for (let r = 0; r < names.length; r++)
+      if (set[r]) materialOfRegion[r] = idx;
+    const cover = new Uint8Array(N);
+    let texels = 0;
+    for (let i = 0; i < N; i++)
+      if (b.face[i] >= 0 && set[b.face[i]]) {
+        cover[i] = 1;
+        texels++;
+      }
+    const fill = (stack: Layer[], rgb: number[]) => {
+      const l = new Layer(id, S, S);
+      for (let i = 0; i < N; i++)
+        if (cover[i]) l.data.set([rgb[0], rgb[1], rgb[2], 255], i * 4);
+      stack.push(l);
+    };
+    fill(baseStack, rgbOf(m.colour, what));
+    const rr = m.roughness * 255,
+      mm = m.metallic * 255;
+    fill(roughStack, [rr, rr, rr]);
+    fill(metalStack, [mm, mm, mm]);
+    if (m.emissive !== undefined) fill(emitStack, rgbOf(m.emissive, what));
+    materials.push({
+      id,
+      name: m.name,
+      material: m,
+      regions: [],
+      texels,
+      extensions: materialExtensions(m),
+    });
+  });
+  materialOfRegion.forEach((k, r) => {
+    if (k >= 0) materials[k].regions.push(r);
+  });
+  const bodyHas = new Map<string, boolean>();
+  for (let r = 0; r < names.length; r++) {
+    const body = bodyOfName(names[r], ctx.owners);
+    bodyHas.set(body, (bodyHas.get(body) ?? false) || materialOfRegion[r] >= 0);
+  }
+  const bare = [...bodyHas]
+    .filter(([, v]) => !v)
+    .map(([k]) => k)
+    .sort();
+
   const seenIds = new Set<string>();
   for (const L of layers) {
     const what = `layer "${L.id}"`;
@@ -749,6 +897,9 @@ export function compose(
     emissive,
     applied,
     lost,
+    materials,
+    bare,
+    materialOfRegion,
     touched,
     notes,
     ms: performance.now() - t0,
@@ -794,6 +945,24 @@ export function shapeCoverage(
         `stamp shape "${shape}" is not one of disc, ring, square, triangle, cross, stripes`,
       );
   }
+}
+
+/** The materials line: what is assigned where, which bodies have none, the export extensions. */
+export function materialsText(f: Flattened): string {
+  if (!f.materials.length)
+    return `materials: NONE assigned; every body shows the default colour. Assign one per body, region, face or query, e.g. { body: "housing", material: "anodised" }`;
+  const ext = [...new Set(f.materials.flatMap((m) => m.extensions))];
+  const parts = f.materials.map(
+    (m) =>
+      `${m.id} = ${m.name} (${typeof m.material.colour === "string" ? m.material.colour : `[${m.material.colour.join(", ")}]`}, rough ${m.material.roughness}, metal ${m.material.metallic}) on ${m.regions.length} faces`,
+  );
+  return (
+    `materials: ${f.materials.length} assigned: ${parts.join("; ")}` +
+    (f.bare.length
+      ? ` | ${f.bare.length} bodies without a material: ${f.bare.slice(0, 8).join(", ")}${f.bare.length > 8 ? ", ..." : ""}`
+      : " | every body has a material") +
+    (ext.length ? ` | export needs ${ext.join(", ")}` : "")
+  );
 }
 
 /** Reply line of a flattened stack. */

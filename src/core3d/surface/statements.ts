@@ -3,7 +3,11 @@
 //   { unwrap: { density?, size?, margin?, angle?, regions? },
 //     bake:   { occlusion?, curvature?, pad? },
 //     defaults: { colour?, roughness?, metallic? },
+//     materials: { <name>: { from?, colour?, roughness?, metallic?, emissive?, glass?, ... } },
+//     assign: [ { id?, material, region? | face? | body? | kind? | role? | name? } ],
 //     layers: [ { id, kind: "fill" | "paint" | "stamp" | "mask", ... } ] }
+//
+// Materials go under the layers, in the order assigned (a later one wins where both apply).
 //
 // Evaluated after the geometry, like the other kinds: the mesh comes from the rebuild, names are
 // matched again each time, so a layer whose region, face, body, landmark or outline is gone is
@@ -18,14 +22,16 @@ import type { RegionMesh } from "../kernel/mesh/types.ts";
 import type { RefSource } from "../ref/placed.ts";
 import { bake, bakeLine } from "./bake.ts";
 import type { Bake, BakeOptions } from "./bake.ts";
-import { compose, LAYER_KINDS, stackLine } from "./layers.ts";
+import { compose, LAYER_KINDS, materialsText, stackLine } from "./layers.ts";
+import { materialOf } from "./materials.ts";
+import type { Assignment, MaterialSpec } from "./materials.ts";
 import type {
   Flattened,
   LayerSpec,
   StackContext,
   StackDefaults,
 } from "./layers.ts";
-import { bodyOwners } from "./select.ts";
+import { bodyOwners, opKinds } from "./select.ts";
 import { unwrap, unwrapLine } from "./unwrap.ts";
 import type { UnwrapOptions, UVLayout } from "./unwrap.ts";
 
@@ -33,6 +39,8 @@ export interface SurfaceSpec {
   unwrap?: Omit<UnwrapOptions, "owners">;
   bake?: Omit<BakeOptions, "owners">;
   defaults?: StackDefaults;
+  materials?: Record<string, MaterialSpec>;
+  assign?: Assignment[];
   layers: LayerSpec[];
 }
 
@@ -76,6 +84,61 @@ const save = (
   const r = setSection(doc, "surface", s as unknown as JsonObject);
   return { doc: r.doc, change: { edit: "surface", ids, text } };
 };
+
+/**
+ * Assigns materials: each entry a material (a starting material's name, a named material of the
+ * asset, or numbers, optionally `from` a name) on what its selector or query names. An entry whose
+ * id is already there replaces it; the others go after (on top of) the earlier ones.
+ */
+export function assign(
+  doc: AssetDoc,
+  entries: Assignment[],
+  named?: Record<string, MaterialSpec>,
+): EditResult {
+  const s = surfaceOf(doc);
+  if (named) s.materials = { ...s.materials, ...named };
+  const list = (s.assign ?? []).map((a) => ({ ...a }));
+  entries.forEach((e, k) => {
+    // the material must make sense now (names are checked when evaluated)
+    try {
+      materialOf(e.material, s.materials ?? {});
+    } catch (err) {
+      throw new DocError(
+        `assign entry ${k + 1}: ${(err as Error).message}`,
+        e.id,
+      );
+    }
+    const id = e.id ?? `m${list.length + 1}`;
+    if (!ID.test(id))
+      throw new DocError(
+        `assign id "${id}" must be a letter, then letters, digits, _ or - (at most 48)`,
+        id,
+      );
+    const at = list.findIndex((a) => a.id === id);
+    if (at >= 0) list[at] = { ...e, id };
+    else list.push({ ...e, id });
+  });
+  s.assign = list;
+  return save(
+    doc,
+    s,
+    `surface: assigned ${entries.map((e) => (typeof e.material === "string" ? e.material : "material")).join(", ")}`,
+    list.slice(-entries.length).map((a) => a.id!),
+  );
+}
+
+/** Removes assignments by id. */
+export function unassign(doc: AssetDoc, ids: string[]): EditResult {
+  const s = surfaceOf(doc);
+  for (const id of ids)
+    if (!(s.assign ?? []).some((a) => a.id === id))
+      throw new DocError(
+        `no assignment "${id}"; assignments: ${(s.assign ?? []).map((a) => a.id).join(", ") || "none"}`,
+        id,
+      );
+  s.assign = (s.assign ?? []).filter((a) => !ids.includes(a.id!));
+  return save(doc, s, `surface: unassigned ${ids.join(", ")}`, ids);
+}
 
 /** Sets the unwrap and bake statements (merged into what is there). */
 export function setUnwrap(
@@ -191,6 +254,28 @@ const meshKey = (m: RegionMesh) =>
 export class SurfaceCache {
   layout?: { key: string; value: UVLayout };
   bake?: { key: string; value: Bake };
+  /** Region centres of the last evaluated mesh: a lost name is answered with what lies there now. */
+  places?: Map<string, [number, number, number]>;
+}
+
+/** Centre of every region name, metres. */
+export function regionPlaces(
+  m: RegionMesh,
+): Map<string, [number, number, number]> {
+  const acc = m.regions.map(() => [0, 0, 0, 0]);
+  for (let t = 0; t < m.triangles.length / 3; t++) {
+    const a = acc[m.region[t]];
+    for (let k = 0; k < 3; k++)
+      for (let q = 0; q < 3; q++)
+        a[q] += m.positions[m.triangles[t * 3 + k] * 3 + q];
+    a[3] += 3;
+  }
+  const out = new Map<string, [number, number, number]>();
+  m.regions.forEach((r, i) => {
+    const a = acc[i];
+    if (a[3]) out.set(r.name, [a[0] / a[3], a[1] / a[3], a[2] / a[3]]);
+  });
+  return out;
 }
 
 /**
@@ -233,21 +318,30 @@ export function evaluateSurface(
     layout,
     baked,
     s.layers,
-    { ...ctx, owners, refs: refs ?? undefined },
+    {
+      ...ctx,
+      owners,
+      kinds: opKinds(doc.ops),
+      places: ctx.places ?? cache.places,
+      refs: refs ?? undefined,
+    },
     s.defaults,
+    { named: s.materials, assign: s.assign },
   );
+  cache.places = regionPlaces(mesh);
   const lines: string[] = [];
   if (maps.lost.length)
     lines.push(
       `surface: ${maps.lost.length} layer${maps.lost.length === 1 ? "" : "s"} LOST after the geometry change, kept in the document: ${maps.lost
         .map((l) => `${l.id} (${l.why})`)
-        .join("; ")}. Fix the names with patchLayers or remove them`,
+        .join("; ")}. Fix the names with patchLayers or assign, or remove them`,
     );
   lines.push(
-    `surface: ${maps.applied.length} of ${s.layers.length} layers on ${layout.size} x ${layout.size} texels at ${Math.round(layout.density)} texels/m (${layout.stats.charts} charts)`,
+    `surface: ${maps.materials.length} materials, ${maps.applied.length} of ${s.layers.length} layers on ${layout.size} x ${layout.size} texels at ${Math.round(layout.density)} texels/m (${layout.stats.charts} charts)`,
   );
   lines.push(unwrapped ? unwrapLine(layout) : "unwrap: cached");
   lines.push(didBake ? bakeLine(baked) : "bake: cached");
+  lines.push(materialsText(maps));
   lines.push(stackLine(maps));
   return {
     layout,
