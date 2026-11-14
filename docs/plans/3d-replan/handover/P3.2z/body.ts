@@ -24,8 +24,7 @@ const craft = JSON.parse(fs.readFileSync(craftFile, "utf8")) as {
   bodies: { name: string; spec: PlanformSpec }[];
 };
 const it = craft.bodies.find((b) => b.name === name) as
-  | { name: string; kind?: string; spec: PlanformSpec & CanopySpec }
-  | undefined;
+  { name: string; kind?: string; spec: PlanformSpec & CanopySpec } | undefined;
 if (!it) throw new Error(`no body ${name}`);
 const t0 = Date.now();
 let b: { mesh: RegionMesh; report: string[] };
