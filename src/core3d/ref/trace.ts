@@ -122,6 +122,7 @@ import {
   type WholeShape,
 } from "./stated.ts";
 import { suggest, twinCandidates } from "./suggest.ts";
+import { rankTwins, twinLine as twinText } from "./twins.ts";
 import {
   drawSuggest,
   drawCrop,
@@ -239,6 +240,10 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       to the nearest corner with "snap":true (4 px) or "snap":<px>, and the reply says how far.
       "twin_of":"<mark>": the line through that mark toward the x vanishing point (pink) and the
       corners within "within" px of it (default 3): the twin is one of them, chosen by number.
+      Marks carry a part ("part":"pod" on points, or the "in" crop's name); twin candidates of the
+      same part (inside the mirrored region of its lifted marks) come first, then other parts, each
+      with the pair residual and lifted place it would give; one already in a pair is said to be.
+      A lifted pair over 3 x the other pairs' rms ("warn":{"pair_x":k}) is named at once.
  {"op":"compare","mesh":"<model>","outline":"<closed outline or mask>","lines":["<traced line>"],
   "parts":[{"picture":"<mask or outline>","model":"<region>"}]}: the model through the picture's
       camera. Its creases (facets meeting at over "crease_deg", default 12) and outline edges against
@@ -2637,6 +2642,7 @@ async function runOp(
       });
       st.suggested = found;
       let twin: ReturnType<typeof twinCandidates> | null = null;
+      let ranked: ReturnType<typeof rankTwins> | null = null;
       let from: [number, number] | null = null;
       if (call.twin_of !== undefined) {
         const B = pictureBasis(st);
@@ -2655,6 +2661,12 @@ async function runOp(
             '"twin_of":"<mark name>" or [x,y]',
           );
         twin = twinCandidates(B, from, found.corners, Number(call.within ?? 3));
+        ranked = rankTwins(
+          st,
+          B,
+          typeof call.twin_of === "string" ? call.twin_of : from,
+          twin.near,
+        );
       }
       const zoom = Math.max(
         1,
@@ -2682,15 +2694,26 @@ async function runOp(
           ...(twin
             ? {
                 twin_line: `through ${String(call.twin_of)} toward the x vanishing point ${twin.vp ? `[${twin.vp.map((x) => Math.round(x)).join(", ")}]` : "(at infinity)"}`,
-                twin_candidates: twin.near.map(
-                  (c) =>
-                    `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
-                ),
+                twin_candidates: ranked
+                  ? ranked.ranked.map(twinText)
+                  : twin.near.map(
+                      (c) =>
+                        `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
+                    ),
+                ...(ranked && !ranked.part
+                  ? {
+                      twin_part: `the mark has no part: mark it with "part":"<name>" (or "in":"<crop>") to rank candidates of the same part first`,
+                    }
+                  : ranked && !ranked.region
+                    ? {
+                        twin_part: `part ${ranked.part}: none of its marks is lifted yet, so no candidate is placed by part`,
+                      }
+                    : {}),
               }
             : {}),
           corner_list: found.corners.map((c) => `${c.n} [${c.at.join(", ")}]`),
           next: twin
-            ? `Open it. The twin is one of the pink corners: {"op":"points","points":{"<name>_r":{"corner":N}}}.`
+            ? `Open it. The twin is one of the pink corners, most likely the first "same part" one with a small residual: {"op":"points","points":{"<name>_r":{"corner":N}}}.`
             : 'Open it. Mark by number: {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed points move to the nearest corner with "snap":true (radius 4 px) or "snap":<px>.',
         },
       };

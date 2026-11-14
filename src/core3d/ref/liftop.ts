@@ -102,6 +102,8 @@ export type LiftState = {
   width: number;
   height: number;
   points?: Record<string, Px>;
+  /** The part each mark belongs to (stated with "part", or the crop it was marked in). */
+  markPart?: Record<string, string>;
   lifted?: LiftStore;
   crops?: Record<string, CropRec>;
   scene?: SceneStore;
@@ -350,6 +352,12 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
     );
   st.points ??= {};
   const added: string[] = [];
+  const part =
+    typeof call.part === "string"
+      ? call.part
+      : call.in !== undefined
+        ? String(call.in)
+        : null;
   let crop: CropRec | null = null;
   if (call.in !== undefined) {
     crop = st.crops?.[String(call.in)] ?? null;
@@ -362,6 +370,7 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (v === null) {
       delete st.points[k];
+      if (st.markPart) delete st.markPart[k];
       continue;
     }
     let at: Px;
@@ -416,6 +425,7 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
     }
     inPicture(st, at, `points.${k}`);
     st.points[k] = at;
+    if (part) (st.markPart ??= {})[k] = part;
     added.push(
       crop || note || (o && typeof o === "object" && !Array.isArray(o))
         ? `${k} [${at.join(", ")}]${note}`
@@ -426,6 +436,7 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
     ok: true,
     marked: Object.keys(st.points).length,
     added,
+    ...(part ? { part } : {}),
     next: '{"op":"camera","mirror":[{"left":"a_l","right":"a_r"},...],"centre":["nose_tip"],"along":[...],"length":{...}} or {"op":"lift",...} once the picture has a camera',
   };
 }
@@ -1145,15 +1156,22 @@ function evaluate(
       `kept statement ${r.kind} ${r.name} no longer lifts: ${(e as Error).message}`,
     );
   }
-  // pairs far over the others are not twins
-  const res = Object.keys(rules.pairs)
-    .map((n) => L.points[n]?.residual_px)
-    .filter((x): x is number => typeof x === "number");
-  const med = median(res);
+  // pairs far over the others are not twins: over a multiple of the rms of every pair (the
+  // camera's and the lifted ones), named as soon as the pair is lifted
+  const res = Object.entries(L.points).filter(([, p]) =>
+    /^pair |mirrored pair \(camera\)/.test(p.from),
+  );
+  const k = L.warn?.pair_x ?? 3;
   for (const n of Object.keys(rules.pairs)) {
     const r = L.points[n]?.residual_px ?? 0;
-    if (fresh.has(`pairs:${n}`) && r > Math.max(3 * med, 4))
-      acc.bad.push(`${n}: residual ${r} px, far over the others: not twins?`);
+    const others = res.filter(([m]) => m !== n).map(([, p]) => p.residual_px);
+    const rms = others.length
+      ? Math.sqrt(others.reduce((a, x) => a + x * x, 0) / others.length)
+      : 0;
+    if (fresh.has(`pairs:${n}`) && r > Math.max(k * rms, 2))
+      acc.bad.push(
+        `${n}: pair residual ${r} px, ${r1(r / (rms || 1))} x the pairs' rms ${r1(rms)} px: not twins? Check its twin with {"op":"suggest","twin_of":"<left mark>"} and drop it or mark it again`,
+      );
   }
   // every lifted point checked: metres per pixel of mark, far outside the pair points, grazing planes
   const checks = liftChecks(B, L.points, sink.sens, sink.planes, L.warn);
@@ -1164,7 +1182,7 @@ function evaluate(
 function warnOf(v: unknown): WarnLimits | undefined {
   if (v === undefined) return undefined;
   const o = v as Record<string, unknown>;
-  const ok = ["m_per_px", "grow", "grazing_deg", "alone"];
+  const ok = ["m_per_px", "grow", "grazing_deg", "alone", "pair_x"];
   if (!o || typeof o !== "object" || Array.isArray(o))
     throw new LiftFail(
       "warn is an object of limits",

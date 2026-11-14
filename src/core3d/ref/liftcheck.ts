@@ -31,6 +31,8 @@ export type WarnLimits = {
   grazing_deg?: number;
   /** A point outside the box is named only when no other point lies within this part of the size (default 0.1). */
   alone?: number;
+  /** A lifted pair over this many times the pairs' rms is named (default 3). */
+  pair_x?: number;
 };
 
 export type PointCheck = {
