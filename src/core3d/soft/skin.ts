@@ -31,6 +31,12 @@ import type { V2 } from "./geom.ts";
 import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
+import {
+  plateSpec,
+  resolveThrough,
+  type PlateSpec,
+  type UnderSpec,
+} from "./through.ts";
 
 export interface SkinSection extends OutlineSpec {
   name?: string;
@@ -68,6 +74,21 @@ export interface SkinSpec {
   /** Mesh spacing, metres. Default: 1/60 of the largest extent. */
   detail?: number;
   landmarks?: LandmarkSpec[];
+  /**
+   * Sections through lifted lines instead of stated sections (`sections` is then left out): the
+   * corners at each station are where these lines cross it (through.ts).
+   */
+  through?: string[];
+  /** Lifted lines by name, metres (with `through`). */
+  lines?: Record<string, Vec3[]>;
+  /** Station positions along z, metres (with `through`); default where the lines end and bend. */
+  stations?: number[];
+  /** The underside one view cannot show (with `through`). */
+  under?: UnderSpec;
+  /** false: the lines are not mirrored (a body off the centre plane). Default true. */
+  mirror?: boolean;
+  /** A plate through a closed lifted outline (sections and spine are made from it). */
+  plate?: PlateSpec;
 }
 
 const fail = (
@@ -288,6 +309,31 @@ export function sideOfNormal(nu: number, nv: number): string {
 }
 
 export function buildSkin(op: string, spec: SkinSpec): SoftBody {
+  if (spec.plate) {
+    const b = buildSkin(op, {
+      ...plateSpec(op, spec.plate),
+      landmarks: spec.landmarks,
+    });
+    b.report.push(
+      `plate: ${spec.plate.outline.length} outline points, thickness ${metres(spec.plate.thickness)}, edge taper ${metres(spec.plate.taper ?? 0)}.`,
+    );
+    return b;
+  }
+  if (spec.through) {
+    const r = resolveThrough(op, {
+      lines: spec.lines ?? {},
+      through: spec.through,
+      stations: spec.stations,
+      under: spec.under,
+      mirror: spec.mirror,
+      between: spec.between,
+      ends: spec.ends,
+      detail: spec.detail,
+    });
+    const b = buildSkin(op, { ...r.spec, landmarks: spec.landmarks });
+    b.report.push(...r.report);
+    return b;
+  }
   const secs = spec.sections;
   if (!Array.isArray(secs) || secs.length < 2)
     throw fail(
