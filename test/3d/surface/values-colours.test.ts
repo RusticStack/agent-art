@@ -85,13 +85,29 @@ test("colours only: a spot-lit picture with highlights and a red mat; base value
   );
   assert.match(v.text, /^values from the look picture by COLOURS ONLY \(asked/);
   assert.match(v.text, /WRITTEN/);
+  // A picture lit unlike the studio fixes the materials' values against each other, not its
+  // exposure: one factor common to all (the picture's exposure under our light, between 0.5 and 2)
+  // is taken out, then each base value is within 12 levels of the truth
+  const lin = (v8: number) => {
+    const c = v8 / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const srgb = (l: number) =>
+    255 *
+    (l <= 0.0031308 ? l * 12.92 : 1.055 * Math.min(1, l) ** (1 / 2.4) - 0.055);
+  const ratios = v.materials
+    .map((m) => lin(lum(rgb(m.base))) / lin(lum(TRUE[m.ids[0].slice(2)])))
+    .sort((a, b) => a - b);
+  const exposure = ratios[ratios.length >> 1];
+  assert.ok(exposure > 0.5 && exposure < 2, `exposure ${exposure}`);
   for (const m of v.materials) {
     const want = TRUE[m.ids[0].slice(2)];
     const got = rgb(m.base);
-    const dv = Math.abs(lum(got) - lum(want));
+    const wantV = srgb(exposure * lin(lum(want)));
+    const dv = Math.abs(lum(got) - wantV);
     assert.ok(
       dv <= 12,
-      `${m.name}: ${m.base} value ${lum(got).toFixed(0)} against ${lum(want).toFixed(0)}`,
+      `${m.name}: ${m.base} value ${lum(got).toFixed(0)} against ${wantV.toFixed(0)} (truth ${lum(want).toFixed(0)} at exposure ${exposure.toFixed(2)})`,
     );
     // hue: each channel's share of the value as the truth's (a red tint would lift R on the greys)
     const share = (c: number[]) => c.map((x) => x / Math.max(1, lum(c)));

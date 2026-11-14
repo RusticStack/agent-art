@@ -118,6 +118,18 @@ export function contrastLight<
 >(L: T, c: number): T {
   let k = Math.sqrt(c);
   let s = 1 / k;
+  // the overall level kept: a typical surface's light (half the key and the light from above,
+  // the ambient and environment, some fill and rim) stays the same, so base colours stay comparable
+  const soft0 =
+    0.5 * (L.top ?? 0) +
+    (L.ambient ?? 0) +
+    0.4 * (L.fill ?? 0) +
+    0.2 * (L.rim ?? 0) +
+    (L.environment ?? 0);
+  const lvl = 0.5 * (L.key ?? 0) + soft0;
+  const g = lvl / Math.max(1e-9, 0.5 * (L.key ?? 0) * k + soft0 * s);
+  k *= g;
+  s *= g;
   const hard = (L.key ?? 0) * k;
   const soft =
     Math.max(
@@ -383,7 +395,19 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
   const now = evalAt(1);
   let bestC = 1,
     best = now;
+  // only contrasts the studio reaches at the same overall level (no light part over 3); beyond
+  // that every base colour would rise to make up the light lost
+  const level = (x: Partial<StudioLight>) =>
+    0.5 * (x.key ?? 0) +
+    0.5 * (x.top ?? 0) +
+    (x.ambient ?? 0) +
+    0.4 * (x.fill ?? 0) +
+    0.2 * (x.rim ?? 0) +
+    (x.environment ?? 0);
+  let reach = 1;
   for (const c of CONTRASTS) {
+    if (level(contrastLight(L, c)) < 0.98 * level(L)) continue;
+    reach = c > 1 ? Math.max(reach, c) : reach;
     const e = evalAt(c);
     if (e.err < best.err - 1e-9) {
       best = e;
@@ -519,7 +543,7 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
         .join(", ")}`,
     );
   lines.push(
-    `value steps between direction groups: ours off the picture's by ${now.err.toFixed(0)} levels rms at the stated light; contrast ${bestC.toFixed(2)} (key ${lc.key}, from above ${lc.top}, ambient ${lc.ambient}, fill ${lc.fill}, rim ${lc.rim}, environment ${lc.environment}) brings it to ${best.err.toFixed(0)}${cUse === 1 ? `; pass contrast: ${bestC.toFixed(2)} (or "fit") to use it` : `; used contrast ${cUse.toFixed(2)}: ${used.err.toFixed(0)} levels rms`}`,
+    `value steps between direction groups: ours off the picture's by ${now.err.toFixed(0)} levels rms at the stated light; contrast ${bestC.toFixed(2)} (key ${lc.key}, from above ${lc.top}, ambient ${lc.ambient}, fill ${lc.fill}, rim ${lc.rim}, environment ${lc.environment}) brings it to ${best.err.toFixed(0)} (the studio reaches contrast ${reach.toFixed(2)} at the same overall level; past that every light part would be over 3)${cUse === 1 ? `; pass contrast: ${bestC.toFixed(2)} (or "fit") to use it` : `; used contrast ${cUse.toFixed(2)}: ${used.err.toFixed(0)} levels rms`}`,
   );
   if (kept.length)
     lines.push(
