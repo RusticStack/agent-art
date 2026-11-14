@@ -177,7 +177,10 @@ if (camFile) {
   if (cam.fit || !fs.existsSync(cam.basis)) {
     const c = await craftCamera(r.mesh, cam.picture, {
       outline,
-      parts: cam.parts.map((p) => ({ body: p.body, mask: union(p.polygons, W, H) })),
+      parts: cam.parts.map((p) => ({
+        body: p.body,
+        mask: union(p.polygons, W, H),
+      })),
       side: "above",
       sheet: path.join(out, "camera-fit.png"),
     });
@@ -214,7 +217,9 @@ if (camFile) {
         for (let x = 0; x < q.width; x++)
           for (let c = 0; c < 3; c++)
             data[3 * (y * Wt + x0 + x) + c] =
-              q.data[q.channels * (y * q.width + x) + Math.min(c, q.channels - 1)]!;
+              q.data[
+                q.channels * (y * q.width + x) + Math.min(c, q.channels - 1)
+              ]!;
       x0 += q.width;
     }
     return { width: Wt, height: H, channels: 3, data };
