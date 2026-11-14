@@ -1,0 +1,12 @@
+{
+  "bodies": [
+    { "name": "cb", "kind": "from_views", "sheet": true, "outlines": ["top_cb", "left_cb"],
+      "spec": { "plan": "top_cb", "profile": "left_cb", "centre": "plane", "section": { "ref": "front_cb_sec" },
+        "sections": [ { "at": 6, "ref": "front_cb_nose" }, { "at": 1, "ref": "front_cb_sec" } ],
+        "creases": [ { "name": "spine", "top": "top_spine_f", "side": "left_cb" } ],
+        "bumps": [ { "name": "canopy", "plan": "top_canopy2", "profile": "left_canopy3" } ],
+        "ends": { "rear": "flat" }, "facets": 0.3 } }
+  ],
+  "join": true
+}
+
