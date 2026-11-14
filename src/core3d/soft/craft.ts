@@ -223,6 +223,28 @@ function fitBody(
   };
 }
 
+/**
+ * The bodies welded (directly or through another) into the named ones: left out of a join with
+ * them, since they would float.
+ */
+export function weldedInto(
+  bodies: Pick<CraftBody, "name" | "weld">[],
+  out: string[],
+): string[] {
+  const left = new Set(out);
+  const added: string[] = [];
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const it of bodies)
+      if (!left.has(it.name) && it.weld && left.has(it.weld.into)) {
+        left.add(it.name);
+        added.push(it.name);
+        grew = true;
+      }
+  }
+  return added;
+}
+
 /** Evaluate a craft document (see the module comment). */
 export function buildCraft(
   op: string,
@@ -393,9 +415,19 @@ export function buildCraft(
     const left = spec.bodies.filter(
       (it) => !(bodies.find((b) => b.name === it.name) as { ok: boolean }).ok,
     );
+    const notValid = left.map((b) => b.name);
+    for (const n of weldedInto(spec.bodies, notValid))
+      left.push(spec.bodies.find((b) => b.name === n)!);
     if (left.length)
       lines.push(
-        `left out of the join (not valid): ${left.map((b) => b.name).join(", ")}`,
+        `left out of the join (not valid): ${notValid.join(", ")}${
+          left.length > notValid.length
+            ? `; with them, welded into them: ${left
+                .filter((b) => !notValid.includes(b.name))
+                .map((b) => b.name)
+                .join(", ")}`
+            : ""
+        }`,
       );
     const parts: JoinPart[] = spec.bodies
       .filter((it) => !left.includes(it))

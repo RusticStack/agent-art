@@ -17,7 +17,12 @@ import { weldMap } from "../kernel/mesh/validity.ts";
 import type { SeededOptions, SeededReport } from "../kernel/mesh/seeded.ts";
 import { boxOf, dist, metres, PointGrid, pointOf } from "./geom.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
-import { closestBetween, weldPiece, type Closest } from "./weld.ts";
+import {
+  closestBetween,
+  nearestOnMesh,
+  weldPiece,
+  type Closest,
+} from "./weld.ts";
 import type { CornerRule, StationRule } from "./facet-skin.ts";
 
 export interface JoinPart {
@@ -315,6 +320,21 @@ export function joinBodies(
     mesh = k.combineMany("difference", [mesh, ...cuts], op, { pieces: 1 });
   if (mesh === adds[0])
     mesh = { ...mesh, hardEdges: Uint32Array.from(mesh.hardEdges) };
+  // a sliver shell of no volume where two bodies only graze each other is left out
+  const sliverWords: string[] = [];
+  if (mesh.check && !mesh.check.ok) {
+    const d = dropSliverShells(mesh, (n) => {
+      const i = regionBody.get(n);
+      return i === undefined ? n.slice(0, n.indexOf(":")) : bodies[i].name;
+    });
+    if (d.dropped.length) {
+      mesh = d.mesh;
+      mesh.check = k.check(mesh, { pieces: 1 });
+      sliverWords.push(
+        `slivers left out of the union: ${d.dropped.map((s) => `${s.triangles} triangles of no volume (${s.volume.toExponential(1)} m3, ${metres(s.size)} across) where ${s.bodies.join(" and ")} graze at (${s.at.map((x) => x.toFixed(2)).join(", ")}) m`).join("; ")}`,
+      );
+    }
+  }
   // seams: edges where triangles of two bodies meet
   const weld = weldMap(mesh);
   const V = mesh.positions.length / 3;
@@ -396,6 +416,7 @@ export function joinBodies(
         ? `seams: ${report.seams.map((s) => `${s.name.slice(op.length + 1)} ${metres(s.length)}`).join("; ")}.`
         : "seams: none (the bodies do not touch).",
       ...(welds.length ? [`welds: ${welds.join("; ")}.`] : []),
+      ...sliverWords.map((w) => `${w}.`),
     ],
     join: report,
     structure: {
@@ -425,16 +446,164 @@ export function joinBodies(
           : `move ${gaps[0].name} onto ${gaps[0].other}, or weld it: { name: "${gaps[0].name}", into: "${gaps[0].other}", weld: 0.05 }`,
       );
     }
+    // the bodies at the fault: the region's own body and the nearest other body there
+    const bodyOfRegion = (n: string) => {
+      const i = regionBody.get(n);
+      return i === undefined ? null : i;
+    };
+    const own = f ? bodyOfRegion(f.region) : null;
+    let other: { name: string; d: number } | null = null;
+    if (f && own !== null)
+      for (let i = 0; i < bodies.length; i++) {
+        if (i === own || bodies[i].cut || bodies[i].owner) continue;
+        const d = nearestDist(bodies[i].body.mesh, f.at as Vec3);
+        if (!other || d < other.d) other = { name: bodies[i].name, d };
+      }
+    const pair =
+      own !== null && other
+        ? `${bodies[own].name} and ${other.name} (${metres(other.d)} from it)`
+        : null;
     throw fail(
       "join.union",
-      `the union of ${bodies.map((b) => b.name).join(", ")} is not valid: ${c?.message}`,
+      `the union of ${bodies.map((b) => b.name).join(", ")} is not valid: ${c?.message}${pair ? `; the fault lies where ${pair} meet` : ""}`,
       f
         ? `${op}, region ${f.region} at (${f.at.map((x) => x.toFixed(3)).join(", ")}) m`
         : op,
-      "move the bodies so they overlap clearly (not just touch) where they meet, or join fewer at once",
+      pair && other
+        ? `move ${other.name} at least 0.03 m further into ${bodies[own!].name} there, or out of it, so they overlap clearly or not at all (they graze); or join without ${other.name} to check`
+        : "move the bodies so they overlap clearly (not just touch) where they meet, or join fewer at once",
     );
   }
   return out;
+}
+
+const nearestDist = (m: RegionMesh, p: Vec3): number => nearestOnMesh(m, p).d;
+
+/**
+ * Shells of a union that hold no volume: where two bodies graze, the union can leave a separate
+ * shell of a few triangles whose volume is nil (under 1 cm3 and under 5 cm across). They are left
+ * out; the largest shell is always kept. `bodyOf` names the body of a region.
+ */
+export function dropSliverShells(
+  mesh: RegionMesh,
+  bodyOf: (region: string) => string,
+): {
+  mesh: RegionMesh;
+  dropped: {
+    triangles: number;
+    volume: number;
+    size: number;
+    at: Vec3;
+    bodies: string[];
+  }[];
+} {
+  const weld = weldMap(mesh);
+  const T = mesh.triangles;
+  const P = mesh.positions;
+  const nT = T.length / 3;
+  const parent = new Int32Array(nT).map((_, i) => i);
+  const root = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const byVert = new Map<number, number>();
+  for (let t = 0; t < nT; t++)
+    for (let e = 0; e < 3; e++) {
+      const w = weld[T[t * 3 + e]];
+      const o = byVert.get(w);
+      if (o === undefined) byVert.set(w, t);
+      else parent[root(t)] = root(o);
+    }
+  const shells = new Map<
+    number,
+    { tris: number[]; vol: number; lo: Vec3; hi: Vec3 }
+  >();
+  for (let t = 0; t < nT; t++) {
+    const r = root(t);
+    let s = shells.get(r);
+    if (!s) {
+      s = {
+        tris: [],
+        vol: 0,
+        lo: [Infinity, Infinity, Infinity],
+        hi: [-Infinity, -Infinity, -Infinity],
+      };
+      shells.set(r, s);
+    }
+    s.tris.push(t);
+    const [a, b, c] = [0, 1, 2].map((k) => pointOf(P, T[t * 3 + k]));
+    s.vol +=
+      (a[0] * (b[1] * c[2] - b[2] * c[1]) -
+        a[1] * (b[0] * c[2] - b[2] * c[0]) +
+        a[2] * (b[0] * c[1] - b[1] * c[0])) /
+      6;
+    for (const p of [a, b, c])
+      for (let k = 0; k < 3; k++) {
+        s.lo[k] = Math.min(s.lo[k], p[k]);
+        s.hi[k] = Math.max(s.hi[k], p[k]);
+      }
+  }
+  if (shells.size < 2) return { mesh, dropped: [] };
+  const list = [...shells.values()].sort(
+    (x, y) => y.tris.length - x.tris.length,
+  );
+  const drop = new Set<number>();
+  const dropped: ReturnType<typeof dropSliverShells>["dropped"] = [];
+  for (const s of list.slice(1)) {
+    const size = Math.hypot(
+      s.hi[0] - s.lo[0],
+      s.hi[1] - s.lo[1],
+      s.hi[2] - s.lo[2],
+    );
+    if (Math.abs(s.vol) >= 1e-6 || size >= 0.05) continue;
+    for (const t of s.tris) drop.add(t);
+    dropped.push({
+      triangles: s.tris.length,
+      volume: Math.abs(s.vol),
+      size,
+      at: [0, 1, 2].map((k) => (s.lo[k] + s.hi[k]) / 2) as Vec3,
+      bodies: [
+        ...new Set(
+          s.tris.map((t) => bodyOf(mesh.regions[mesh.region[t]].name)),
+        ),
+      ],
+    });
+  }
+  if (!drop.size) return { mesh, dropped };
+  const tri: number[] = [];
+  const reg: number[] = [];
+  for (let t = 0; t < nT; t++) {
+    if (drop.has(t)) continue;
+    tri.push(T[t * 3], T[t * 3 + 1], T[t * 3 + 2]);
+    reg.push(mesh.region[t]);
+  }
+  // only the vertices the kept triangles use
+  const used = new Int32Array(P.length / 3).fill(-1);
+  const pos: number[] = [];
+  for (const v of tri)
+    if (used[v] < 0) {
+      used[v] = pos.length / 3;
+      pos.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+    }
+  const hard: number[] = [];
+  for (let i = 0; i + 1 < mesh.hardEdges.length; i += 2) {
+    const a = used[mesh.hardEdges[i]];
+    const b = used[mesh.hardEdges[i + 1]];
+    if (a >= 0 && b >= 0) hard.push(a, b);
+  }
+  return {
+    mesh: {
+      positions: Float64Array.from(pos),
+      triangles: Uint32Array.from(tri, (v) => used[v]),
+      region: Uint32Array.from(reg),
+      regions: mesh.regions,
+      hardEdges: Uint32Array.from(hard),
+    },
+    dropped,
+  };
 }
 
 /**
