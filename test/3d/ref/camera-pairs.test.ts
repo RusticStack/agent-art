@@ -9,12 +9,9 @@ import {
   projectPoint,
   type CamPair,
   type CamParams,
-  type FitMesh,
 } from "../../../src/core3d/ref/camera.ts";
 import { groupRender } from "../../../src/core3d/ref/campairs.ts";
 import { craft } from "./craft.ts";
-
-type V3 = [number, number, number];
 
 const W = 640;
 const H = 400;
