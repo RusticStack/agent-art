@@ -24,6 +24,7 @@ import { silhouetteGap, type OutlineGap } from "../compare/outlines.ts";
 import type { P2 } from "../compare/project.ts";
 import type { References, RefOutline } from "../ref/refset.ts";
 import { segsFromPx } from "../ref/refset.ts";
+import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
 import {
   findOutline,
   outlinePoints,
@@ -196,6 +197,13 @@ export interface FromViewsSpec {
   facets?: number | { size: number; tol?: number } | SeededLook | PanelLook;
   /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
   origin_px?: Record<string, V2>;
+  /**
+   * true (default): an outline with a fair version (trace op `fair`) is built from that version,
+   * and stations go at its corners and where it bends; false: the traces as they are.
+   */
+  fair?: boolean;
+  /** "even": stations at the even spacing also on fair outlines. */
+  stations?: "even";
 }
 
 /**
@@ -242,6 +250,40 @@ const fail = (cause: string, place: string, retry: string) =>
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const m2 = (v: number) => `${r3(v)}`;
+
+/** Every outline name a from_views spec refers to (for the reply's fair outline line). */
+export function specOutlineNames(spec: FromViewsSpec): string[] {
+  const out: string[] = [];
+  const add = (r: unknown) => {
+    if (typeof r === "string") out.push(r);
+    else if (r && typeof r === "object") {
+      const o = r as { ref?: unknown; offset_from?: unknown };
+      if (typeof o.ref === "string") out.push(o.ref);
+      if (o.offset_from) add(o.offset_from);
+    }
+  };
+  add(spec.plan);
+  add(spec.profile);
+  add(spec.envelope);
+  add(spec.edge);
+  if (typeof spec.thickness !== "number") add(spec.thickness);
+  if (typeof spec.cant !== "number") add(spec.cant);
+  for (const s of [spec.section, ...(spec.sections ?? [])])
+    if (s) {
+      add(s.ref);
+      add(s.front);
+      add(s.rear);
+    }
+  for (const b of spec.bumps ?? []) {
+    add(b.plan);
+    add(b.profile);
+  }
+  for (const c of spec.creases ?? []) {
+    add(c.top);
+    add(c.side);
+  }
+  return out;
+}
 
 // ---------- outlines in world terms ----------
 
@@ -862,14 +904,17 @@ export function buildFromViews(
   spec: FromViewsSpec,
   opts: FromViewsOptions,
 ): SoftBody & { views?: FromViewsInfo } {
-  const refs = opts.refs;
-  if (!refs || !refs.pictures?.length)
+  const rawRefs = opts.refs;
+  if (!rawRefs || !rawRefs.pictures?.length)
     throw new KernelError(
       "from_views.refs",
       "from_views needs the reference set, and none was given",
       op,
       "give the evaluator the tracing document: softKinds(kernel, { refs: <document or reference set> })",
     );
+  // the fair outlines stand for their traces unless "fair": false (fairop.ts)
+  const fairUse = spec.fair === false ? null : fairRefs(rawRefs);
+  const refs = fairUse ? fairUse.refs : rawRefs;
   if (spec.along && spec.along !== "z") {
     if (spec.along !== "x" && spec.along !== "y")
       throw fail(
@@ -1108,13 +1153,63 @@ export function buildFromViews(
   const stationsZ: number[] = [];
   /** The z where a station reads the outlines (a step's two stations read just before and after it). */
   const probeZ: number[] = [];
+  // on fair outlines, stations go where the outlines bend, not at an even count: between two fixed
+  // stations one more goes where the half width, top or bottom leaves the straight line between
+  // them by more than half the tolerance (a straight run is one panel)
+  const fairPlan = !!fairUse?.used.some(
+    (u) => u.name === plan.o.name || u.name === prof.o.name,
+  );
+  const bend =
+    fairPlan && spec.spacing === undefined && spec.stations !== "even";
+  const valsAt = (z: number): number[] | null => {
+    const xs = crossings(P, z);
+    const ys = crossings(S, z);
+    if (xs.length < 2 || ys.length < 2) return null;
+    return [(xs[xs.length - 1] - xs[0]) / 2, ys[0], ys[ys.length - 1]];
+  };
+  const bendTol = Math.min(0.5 * tol, 0.5 * pxFloor);
+  const fillBend = (a: number, b: number, depth: number, out: number[]) => {
+    if (b - a < 2 * minGap || depth > 12) return;
+    const va = valsAt(a + 1e-6);
+    const vb = valsAt(b - 1e-6);
+    if (!va || !vb) return;
+    let worst = 0;
+    let at = (a + b) / 2;
+    for (let k = 1; k < 8; k++) {
+      const z = a + ((b - a) * k) / 8;
+      const v = valsAt(z);
+      if (!v) continue;
+      const t = k / 8;
+      const d = Math.max(
+        ...v.map((x, j) => Math.abs(x - (va[j] + t * (vb[j] - va[j])))),
+      );
+      if (d > worst) {
+        worst = d;
+        at = z;
+      }
+    }
+    if (worst <= bendTol && b - a <= length / 3) return;
+    at = Math.min(b - minGap, Math.max(a + minGap, at));
+    fillBend(a, at, depth + 1, out);
+    out.push(at);
+    fillBend(at, b, depth + 1, out);
+  };
   for (let i = 0; i < fixedZ.length; i++) {
     if (i > 0) {
       const gap = fixedZ[i] - fixedZ[i - 1];
-      const n = Math.ceil(gap / spacing - 1e-9);
-      for (let k = 1; k < n; k++) {
-        stationsZ.push(fixedZ[i - 1] + (gap * k) / n);
-        probeZ.push(stationsZ[stationsZ.length - 1]);
+      if (bend) {
+        const mid: number[] = [];
+        fillBend(fixedZ[i - 1], fixedZ[i], 0, mid);
+        for (const z of mid) {
+          stationsZ.push(z);
+          probeZ.push(z);
+        }
+      } else {
+        const n = Math.ceil(gap / spacing - 1e-9);
+        for (let k = 1; k < n; k++) {
+          stationsZ.push(fixedZ[i - 1] + (gap * k) / n);
+          probeZ.push(stationsZ[stationsZ.length - 1]);
+        }
       }
     }
     if (steps.includes(fixedZ[i])) {
@@ -1817,6 +1912,7 @@ export function buildFromViews(
     };
   // the check: the result's outline against plan, profile and envelope
   const checks: OutlineGap[] = [];
+  const traceWords: string[] = [];
   for (const r of [plan, prof, ...(env ? [env] : [])]) {
     if (r === env && env.f.elevation) {
       // an elevated view sees the top surface too: its numbers are still drawn through its frame
@@ -1835,6 +1931,24 @@ export function buildFromViews(
       });
     const g = gapOf(body.mesh);
     checks.push(g);
+    // built on a fair line: also the distance to the trace it was drawn over
+    const rawO = fairUse?.used.some(
+      (u) => u.name === r.o.name && u.picture === r.o.picture,
+    )
+      ? rawRefs.outlines.find(
+          (o) => o.name === r.o.name && o.picture === r.o.picture,
+        )
+      : undefined;
+    if (rawO) {
+      const t = silhouetteGap(body.mesh, r.f, outlinePoints(rawO, 1), {
+        tolerance: tol,
+        outline: rawO.name,
+        ...(also.length ? { also } : {}),
+      });
+      traceWords.push(
+        `${t.view} ${rawO.name} as traced: largest ${t.worst_m} m at [${t.worst_at.join(", ")}], median ${t.median_m} m`,
+      );
+    }
     if (plainMesh) {
       const b = gapOf(plainMesh);
       lookWords.push(
@@ -1862,8 +1976,20 @@ export function buildFromViews(
       `z ${m2(from)}..${m2(info.stations[info.stations.length - 1].z)} ${prev}`,
     );
   const report: string[] = [
-    `from_views ${op}: ${info.stations.length} stations z ${m2(info.stations[0].z)} to ${m2(zEnd)} m (outline corners, spacing at most ${m2(spacing)} m), ${valid ? "closed and valid" : `NOT valid: ${body.mesh.check?.message ?? ""}`}`,
+    `from_views ${op}: ${info.stations.length} stations z ${m2(info.stations[0].z)} to ${m2(zEnd)} m (${bend ? `fair outline corners and where the outlines bend more than ${m2(bendTol)} m` : `outline corners, spacing at most ${m2(spacing)} m`}), ${valid ? "closed and valid" : `NOT valid: ${body.mesh.check?.message ?? ""}`}`,
     ...checks.map(fmtCheck),
+    ...(fairUse
+      ? [
+          fairUsedLine(
+            fairUse.used,
+            specOutlineNames(spec),
+            (pic) =>
+              rawRefs.pictures.find((p) => p.name === pic)?.scale
+                ?.metres_per_px,
+          ),
+        ].filter((x): x is string => !!x)
+      : []),
+    ...traceWords,
     ...(valid
       ? []
       : [

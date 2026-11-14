@@ -31,7 +31,12 @@ import {
   viewFrame,
 } from "../ref/views.ts";
 import { buildBridge, type BridgeSpec } from "./bridge.ts";
-import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
+import {
+  buildFromViews,
+  specOutlineNames,
+  type FromViewsSpec,
+} from "./fromviews.ts";
+import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
 import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
@@ -151,6 +156,8 @@ export interface CraftBody {
    * `{ "outline": "front_pod" }`; `"keep": ["x"]` holds an axis.
    */
   place?: { outline: string; picture?: string; keep?: ("x" | "y" | "z")[] };
+  /** false: this body builds on the traces as they are, not on their fair versions. */
+  fair?: boolean;
 }
 
 /** A body moved so its silhouette's middle in one view meets an outline's (see CraftBody.place). */
@@ -237,6 +244,12 @@ export interface CraftSpec {
    * surface round them and are not stated steps are named in the reply; false: no check.
    */
   walls?: number | false;
+  /**
+   * true (default): every outline with a fair version (trace op `fair`) is built from that version;
+   * "auto": outlines without one are faired with the defaults first; false: the traces as they are.
+   * The numbers are always measured against the traces.
+   */
+  fair?: boolean | "auto";
 }
 
 export interface CraftResult extends SoftBody {
@@ -411,6 +424,11 @@ export function buildCraft(
   opts: { refs: References; kernel?: MeshKernel },
 ): CraftResult {
   const refs = opts.refs;
+  // the bodies build on the fair outlines; every number is measured against the traces (refs)
+  const fair =
+    spec.fair === false ? null : fairRefs(refs, { auto: spec.fair === "auto" });
+  const refsFor = (it: CraftBody): References =>
+    fair && it.fair !== false ? fair.refs : refs;
   if (!spec.bodies?.length)
     throw fail(
       "a craft needs a body list",
@@ -432,6 +450,7 @@ export function buildCraft(
   };
   const buildOne = (it: CraftBody, s: Record<string, unknown>): SoftBody => {
     let b: SoftBody;
+    const refs = refsFor(it);
     switch (it.kind) {
       case "from_views":
         b = buildFromViews(
@@ -439,6 +458,7 @@ export function buildCraft(
           {
             ...(origin ? { origin_px: origin } : {}),
             ...s,
+            ...(it.fair === false || !fair ? { fair: false } : {}),
           } as unknown as FromViewsSpec,
           { refs, bodies: built },
         );
@@ -504,7 +524,7 @@ export function buildCraft(
       s = { ...s, facets: spec.facets };
     let fitWords: string[] = [];
     if (it.fit) {
-      const f = fitBody(it, s, buildOne, refs, origin, spec.tolerance);
+      const f = fitBody(it, s, buildOne, refsFor(it), origin, spec.tolerance);
       s = f.spec;
       fitWords = f.lines;
     }
@@ -512,7 +532,7 @@ export function buildCraft(
     if (fitWords.length)
       b.report = [b.report[0], ...fitWords, ...b.report.slice(1)];
     if (it.place) {
-      const w = placeByView(refs, b, it, origin);
+      const w = placeByView(refsFor(it), b, it, origin);
       b.report = [b.report[0], w, ...b.report.slice(1)];
     }
     if (it.continue)
@@ -559,8 +579,25 @@ export function buildCraft(
     }
     bodies.push({ name: it.name, ok, message: msg, gaps });
     lines.push(
-      `${it.name} (${it.kind}${it.mirror ? ", mirrored" : ""}): ${ok ? "valid" : `NOT valid: ${msg}`}, ${b.mesh.triangles.length / 3} triangles${gaps.length ? `; ${gaps.map((g) => `${g.view} ${g.outline} median ${g.median_m} m, ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`).join("; ")} (this body's own triangles as finished in the craft${it.kind === "bridge" ? ", ends moved onto their bodies" : ""}${it.mirror ? ", the copy on the outline's side only" : ""}; its own reply measured it as first built)` : ""}`,
+      `${it.name} (${it.kind}${it.mirror ? ", mirrored" : ""}): ${ok ? "valid" : `NOT valid: ${msg}`}, ${b.mesh.triangles.length / 3} triangles${gaps.length ? `; ${gaps.map((g) => `${g.view} ${g.outline} median ${g.median_m} m, largest ${g.worst_m} m, ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`).join("; ")} (this body's own triangles as finished in the craft${it.kind === "bridge" ? ", ends moved onto their bodies" : ""}${it.mirror ? ", the copy on the outline's side only" : ""}; its own reply measured it as first built)` : ""}`,
     );
+    // the fair outlines this body was built from
+    if (fair && it.fair !== false) {
+      const names =
+        it.kind === "from_views" || it.kind === "bridge"
+          ? specOutlineNames(it.spec as unknown as FromViewsSpec)
+          : [
+              (it.spec as { outline?: unknown }).outline,
+              (it.spec as { droop?: unknown }).droop,
+            ].filter((x): x is string => typeof x === "string");
+      const l = fairUsedLine(
+        fair.used,
+        names,
+        (pic) =>
+          refs.pictures.find((p) => p.name === pic)?.scale?.metres_per_px,
+      );
+      if (l) lines.push(`  ${it.name}: ${l}`);
+    }
     // the fitted numbers, before and after
     for (const l of b.report.filter((l) => l.startsWith("fit: ")))
       lines.push(`  ${it.name}: ${l}`);
