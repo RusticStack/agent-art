@@ -1,0 +1,382 @@
+// Baked maps on a UV layout, our own (technology.md section 5a): region id, face id, position,
+// normal (object space), occlusion (rays from each texel) and curvature (from the angles between
+// faces: convex edges positive, concave negative). Seams are padded: every map is grown past the
+// chart borders by `pad` texels, so a texture filtered at a border does not pick up the backdrop.
+
+import type { RegionMesh } from "../kernel/mesh/types.ts";
+import { Bvh } from "./bvh.ts";
+import { cover, dilate, dilateLabels } from "./raster.ts";
+import { bodyOf } from "./select.ts";
+import { topology } from "./topology.ts";
+import type { Topology } from "./topology.ts";
+import type { UVLayout } from "./unwrap.ts";
+
+export interface BakeOptions {
+  /** Rays per texel (default 16), how far they look (metres, default a tenth of the model's diagonal), and one sample per `step` x `step` texels (default 1, 2 above 2048 texels). false: no occlusion map. */
+  occlusion?: { rays?: number; distance?: number; step?: number } | false;
+  /** How far an edge counts, metres (default 2.5 texels). */
+  curvature?: { radius?: number };
+  /** Padding past chart borders, texels (default half the margin, at least 2). */
+  pad?: number;
+  /** Body owners from the recipe, for the region (body) map. */
+  owners?: Map<string, string>;
+  /** Seed of the ray directions (default 1). */
+  seed?: number;
+}
+
+export interface Bake {
+  size: number;
+  /** Per texel: 1 where a triangle covers its centre. */
+  covered: Uint8Array;
+  /** Per texel: 1 where a map has a value (covered or padding). */
+  filled: Uint8Array;
+  /** Per texel: triangle (nearest, in the padding), -1 outside. */
+  tri: Int32Array;
+  /** Per texel: face, the mesh's region index (-1 outside). */
+  face: Int32Array;
+  /** Per texel: body index into `bodies` (-1 outside). */
+  region: Int32Array;
+  bodies: string[];
+  faceNames: string[];
+  /** Metres, 3 per texel. */
+  position: Float32Array;
+  /** Unit, 3 per texel, object space; smooth inside a face, sharp across face borders. */
+  normal: Float32Array;
+  /** 1 open, 0 closed in. Empty when not baked. */
+  occlusion: Float32Array;
+  /** -1 (concave) to 1 (convex). */
+  curvature: Float32Array;
+  pad: number;
+  ms: Record<string, number>;
+  /** Triangles too thin to hold a texel centre (given one texel each). */
+  thin: number;
+  /** Texel centres in two triangles (0 for a valid layout). */
+  overlaps: number;
+}
+
+/** Normals per triangle corner: averaged over the corner's neighbours in the same face within 50 degrees. */
+export function cornerNormals(m: RegionMesh, topo: Topology): Float32Array {
+  const T = m.triangles.length / 3;
+  const R = m.regions.length;
+  const acc = new Map<number, number[]>();
+  for (let t = 0; t < T; t++)
+    for (let k = 0; k < 3; k++) {
+      const key = topo.weld[m.triangles[t * 3 + k]] * R + m.region[t];
+      let a = acc.get(key);
+      if (!a) acc.set(key, (a = [0, 0, 0]));
+      for (let i = 0; i < 3; i++) a[i] += topo.normal[t * 3 + i] * topo.area[t];
+    }
+  const out = new Float32Array(T * 9);
+  const cosLimit = Math.cos((50 * Math.PI) / 180);
+  for (let t = 0; t < T; t++)
+    for (let k = 0; k < 3; k++) {
+      const a = acc.get(topo.weld[m.triangles[t * 3 + k]] * R + m.region[t])!;
+      const l = Math.hypot(a[0], a[1], a[2]);
+      const n = topo.normal.subarray(t * 3, t * 3 + 3);
+      const ok =
+        l > 0 && (a[0] * n[0] + a[1] * n[1] + a[2] * n[2]) / l > cosLimit;
+      for (let i = 0; i < 3; i++) out[t * 9 + k * 3 + i] = ok ? a[i] / l : n[i];
+    }
+  return out;
+}
+
+function hash(i: number, seed: number): number {
+  let h = (i * 374761393 + seed * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+export function bake(
+  m: RegionMesh,
+  layout: UVLayout,
+  opts: BakeOptions = {},
+): Bake {
+  const ms: Record<string, number> = {};
+  let t0 = performance.now();
+  const S = layout.size;
+  const N = S * S;
+  const topo = topology(m);
+  const cov = cover(layout);
+  const tri = cov.tri;
+  const covered = new Uint8Array(N);
+  for (let i = 0; i < N; i++) covered[i] = tri[i] >= 0 ? 1 : 0;
+  const bodies = [
+    ...new Set(m.regions.map((r) => bodyOf(r.name, opts.owners))),
+  ].sort();
+  const bodyIndex = new Map(bodies.map((b, i) => [b, i]));
+  const bodyOfRegion = m.regions.map((r) =>
+    bodyIndex.get(bodyOf(r.name, opts.owners))!,
+  );
+  ms.cover = performance.now() - t0;
+
+  // position and normal
+  t0 = performance.now();
+  const position = new Float32Array(N * 3);
+  const normal = new Float32Array(N * 3);
+  const cn = cornerNormals(m, topo);
+  const P = m.positions;
+  const tr = m.triangles;
+  for (let i = 0; i < N; i++) {
+    const t = tri[i];
+    if (t < 0) continue;
+    const w1 = cov.b1[i],
+      w2 = cov.b2[i],
+      w0 = 1 - w1 - w2;
+    const a = tr[t * 3] * 3,
+      b = tr[t * 3 + 1] * 3,
+      c = tr[t * 3 + 2] * 3;
+    let nl = 0;
+    for (let k = 0; k < 3; k++) {
+      position[i * 3 + k] = P[a + k] * w0 + P[b + k] * w1 + P[c + k] * w2;
+      const n =
+        cn[t * 9 + k] * w0 + cn[t * 9 + 3 + k] * w1 + cn[t * 9 + 6 + k] * w2;
+      normal[i * 3 + k] = n;
+      nl += n * n;
+    }
+    nl = Math.sqrt(nl) || 1;
+    for (let k = 0; k < 3; k++) normal[i * 3 + k] /= nl;
+  }
+  ms.position = performance.now() - t0;
+
+  // occlusion
+  t0 = performance.now();
+  const diag = Math.hypot(
+    topo.max[0] - topo.min[0],
+    topo.max[1] - topo.min[1],
+    topo.max[2] - topo.min[2],
+  );
+  let occlusion = new Float32Array(0);
+  if (opts.occlusion !== false) {
+    const o = opts.occlusion ?? {};
+    const rays = Math.max(1, Math.round(o.rays ?? 16));
+    const dist = o.distance ?? diag / 10;
+    const step = Math.max(1, Math.round(o.step ?? (S > 2048 ? 2 : 1)));
+    if (!(dist > 0))
+      throw new Error(
+        `bake: occlusion distance ${dist} must be metres above 0`,
+      );
+    occlusion = new Float32Array(N);
+    const bvh = new Bvh(m.positions, m.triangles);
+    const eps = diag * 1e-5 + 1e-7;
+    const seed = opts.seed ?? 1;
+    // cosine-weighted directions on a spiral, turned per texel
+    const dirs: number[] = [];
+    for (let r = 0; r < rays; r++) {
+      const u = (r + 0.5) / rays;
+      const rad = Math.sqrt(u);
+      const phi = r * 2.399963229728653;
+      dirs.push(rad * Math.cos(phi), rad * Math.sin(phi), Math.sqrt(1 - u));
+    }
+    const sample = (i: number): number => {
+      const px = position[i * 3],
+        py = position[i * 3 + 1],
+        pz = position[i * 3 + 2];
+      const nx = normal[i * 3],
+        ny = normal[i * 3 + 1],
+        nz = normal[i * 3 + 2];
+      // tangent frame: a = normalize(h x n), h = x axis (y axis when n is near x)
+      const hx = Math.abs(nx) < 0.9 ? 1 : 0,
+        hy = 1 - hx;
+      let ax = hy * nz,
+        ay = -hx * nz,
+        az = hx * ny - hy * nx;
+      const al = Math.hypot(ax, ay, az) || 1;
+      ax /= al;
+      ay /= al;
+      az /= al;
+      const bx = ny * az - nz * ay,
+        by = nz * ax - nx * az,
+        bz = nx * ay - ny * ax;
+      const turn = hash(i, seed) * Math.PI * 2;
+      const cs = Math.cos(turn),
+        sn = Math.sin(turn);
+      const ox = px + nx * eps,
+        oy = py + ny * eps,
+        oz = pz + nz * eps;
+      let open = 0;
+      for (let r = 0; r < rays; r++) {
+        const u = dirs[r * 3] * cs - dirs[r * 3 + 1] * sn;
+        const v = dirs[r * 3] * sn + dirs[r * 3 + 1] * cs;
+        const w = dirs[r * 3 + 2];
+        const dx = ax * u + bx * v + nx * w,
+          dy = ay * u + by * v + ny * w,
+          dz = az * u + bz * v + nz * w;
+        if (!bvh.anyHit(ox, oy, oz, dx, dy, dz, dist)) open++;
+      }
+      return open / rays;
+    };
+    if (step === 1) {
+      for (let i = 0; i < N; i++) if (covered[i]) occlusion[i] = sample(i);
+    } else {
+      // one sample per chart in each step x step block, shared by the block's texels of that chart
+      for (let by0 = 0; by0 < S; by0 += step)
+        for (let bx0 = 0; bx0 < S; bx0 += step) {
+          const done = new Map<number, number>();
+          for (let y = by0; y < Math.min(S, by0 + step); y++)
+            for (let x = bx0; x < Math.min(S, bx0 + step); x++) {
+              const i = y * S + x;
+              if (!covered[i]) continue;
+              const ch = layout.chartOf[tri[i]];
+              let v = done.get(ch);
+              if (v === undefined) {
+                v = sample(i);
+                done.set(ch, v);
+              }
+              occlusion[i] = v;
+            }
+        }
+    }
+  }
+  ms.occlusion = performance.now() - t0;
+
+  // curvature from the edges between faces
+  t0 = performance.now();
+  const curvature = new Float32Array(N);
+  const radius = opts.curvature?.radius ?? 2.5 / layout.density;
+  if (!(radius > 0))
+    throw new Error(`bake: curvature radius ${radius} must be metres above 0`);
+  {
+    const T = tr.length / 3;
+    const segs: number[] = [];
+    const ang: number[] = [];
+    const minAngle = (2 * Math.PI) / 180;
+    for (let t = 0; t < T; t++)
+      for (let k = 0; k < 3; k++) {
+        const q = topo.nb[t * 3 + k];
+        if (q < t) continue; // each edge once (borders have q = -1)
+        const d = topo.dihedral[t * 3 + k];
+        if (Math.abs(d) < minAngle) continue;
+        const a = tr[t * 3 + k] * 3,
+          b = tr[t * 3 + ((k + 1) % 3)] * 3;
+        segs.push(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2]);
+        ang.push(d);
+      }
+    const E = ang.length;
+    const cell = radius;
+    const grid = new Map<number, number[]>();
+    const key = (i: number, j: number, k: number) =>
+      (Math.imul(i, 73856093) ^
+        Math.imul(j, 19349663) ^
+        Math.imul(k, 83492791)) |
+      0;
+    for (let e = 0; e < E; e++) {
+      const len = Math.hypot(
+        segs[e * 6 + 3] - segs[e * 6],
+        segs[e * 6 + 4] - segs[e * 6 + 1],
+        segs[e * 6 + 5] - segs[e * 6 + 2],
+      );
+      const n = Math.max(1, Math.ceil(len / (cell * 0.5)));
+      let last = NaN;
+      for (let s = 0; s <= n; s++) {
+        const f = s / n;
+        const x = segs[e * 6] + (segs[e * 6 + 3] - segs[e * 6]) * f;
+        const y = segs[e * 6 + 1] + (segs[e * 6 + 4] - segs[e * 6 + 1]) * f;
+        const z = segs[e * 6 + 2] + (segs[e * 6 + 5] - segs[e * 6 + 2]) * f;
+        const k = key(
+          Math.floor(x / cell),
+          Math.floor(y / cell),
+          Math.floor(z / cell),
+        );
+        if (k === last) continue;
+        last = k;
+        let l = grid.get(k);
+        if (!l) grid.set(k, (l = []));
+        if (l[l.length - 1] !== e) l.push(e);
+      }
+    }
+    const mark = new Int32Array(E).fill(-1);
+    const norm = Math.PI / 4;
+    for (let i = 0; i < N; i++) {
+      if (!covered[i]) continue;
+      const x = position[i * 3],
+        y = position[i * 3 + 1],
+        z = position[i * 3 + 2];
+      const ci = Math.floor(x / cell),
+        cj = Math.floor(y / cell),
+        ck = Math.floor(z / cell);
+      let sum = 0;
+      for (let di = -1; di <= 1; di++)
+        for (let dj = -1; dj <= 1; dj++)
+          for (let dk = -1; dk <= 1; dk++) {
+            const l = grid.get(key(ci + di, cj + dj, ck + dk));
+            if (!l) continue;
+            for (const e of l) {
+              if (mark[e] === i) continue;
+              mark[e] = i;
+              const ax = segs[e * 6],
+                ay = segs[e * 6 + 1],
+                az = segs[e * 6 + 2];
+              const ex = segs[e * 6 + 3] - ax,
+                ey = segs[e * 6 + 4] - ay,
+                ez = segs[e * 6 + 5] - az;
+              const L2 = ex * ex + ey * ey + ez * ez;
+              let f =
+                L2 > 0
+                  ? ((x - ax) * ex + (y - ay) * ey + (z - az) * ez) / L2
+                  : 0;
+              f = f < 0 ? 0 : f > 1 ? 1 : f;
+              const d = Math.hypot(
+                x - ax - ex * f,
+                y - ay - ey * f,
+                z - az - ez * f,
+              );
+              if (d < radius) sum += ang[e] * (1 - d / radius);
+            }
+          }
+      const c = sum / norm;
+      curvature[i] = c > 1 ? 1 : c < -1 ? -1 : c;
+    }
+  }
+  ms.curvature = performance.now() - t0;
+
+  // ids and padding
+  t0 = performance.now();
+  const pad = Math.max(
+    0,
+    Math.round(opts.pad ?? Math.max(2, layout.margin / 2)),
+  );
+  const triPad = tri.slice();
+  dilateLabels(triPad, S, pad);
+  const face = new Int32Array(N).fill(-1);
+  const region = new Int32Array(N).fill(-1);
+  for (let i = 0; i < N; i++) {
+    const t = triPad[i];
+    if (t < 0) continue;
+    face[i] = m.region[t];
+    region[i] = bodyOfRegion[m.region[t]];
+  }
+  const filled = dilate(position, 3, covered, S, pad);
+  dilate(normal, 3, covered, S, pad);
+  if (occlusion.length) dilate(occlusion, 1, covered, S, pad);
+  dilate(curvature, 1, covered, S, pad);
+  ms.pad = performance.now() - t0;
+  return {
+    size: S,
+    covered,
+    filled,
+    tri: triPad,
+    face,
+    region,
+    bodies,
+    faceNames: m.regions.map((r) => r.name),
+    position,
+    normal,
+    occlusion,
+    curvature,
+    pad,
+    ms,
+    thin: cov.thin,
+    overlaps: cov.overlaps,
+  };
+}
+
+/** The reply line. */
+export function bakeLine(b: Bake): string {
+  const total = Object.values(b.ms).reduce((s, v) => s + v, 0);
+  let cov = 0;
+  for (let i = 0; i < b.covered.length; i++) cov += b.covered[i];
+  const parts = Object.entries(b.ms)
+    .map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`)
+    .join(", ");
+  return `bake: ${b.size} x ${b.size} texels, ${cov} covered, ${b.bodies.length} bodies, ${b.faceNames.length} faces, padded ${b.pad} texels, ${(total / 1000).toFixed(1)} s (${parts})${b.occlusion.length ? "" : ", no occlusion"}`;
+}
