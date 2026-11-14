@@ -145,17 +145,20 @@ if (cfg.second && s.stands_for === "left" && !rep.error) {
   ).perspective;
   const O = sv.flat.origin as V2;
   const drop = new Set((process.env.DROP ?? "").split(","));
-  const carried = sv.pairs.filter((p: { name: string }) => !drop.has(p.name)).map(
-    (p: { name: string; model: V3; picture: V2; px?: V2 }) => {
+  const carried = sv.pairs
+    .filter((p: { name: string }) => !drop.has(p.name))
+    .map((p: { name: string; model: V3; picture: V2; px?: V2 }) => {
       const [x, y, z] = p.model;
       const px: V2 = p.px ?? [O[0] - z / sv.flat.mpp, O[1] - y / sv.flat.mpp];
       const q = planePoint(rec.basis, "left", Math.abs(x), px)!;
       return { name: p.name, picture: p.picture, model: [x, q[1], -q[0]] };
-    },
-  );
+    });
   const { solvePointCamera } =
     await import("../../../../../src/core3d/ref/depth.ts");
-  fs.writeFileSync(path.join(cfg.state_dir, "pairs-carried.json"), JSON.stringify(carried));
+  fs.writeFileSync(
+    path.join(cfg.state_dir, "pairs-carried.json"),
+    JSON.stringify(carried),
+  );
   for (const [k, ps] of [
     ["flat", sv.pairs.filter((p: { name: string }) => !drop.has(p.name))],
     ["carried", carried],
