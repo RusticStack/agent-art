@@ -555,6 +555,28 @@ function patternParams(
       delete p.face;
     }
   }
+  // a row by its first and last copy: { row: { first, last, count, view } }, each end a traced
+  // outline's name ({ ref }) or a point [u, v] in metres in the view's plane (as outlines are placed)
+  const row = (p.row ?? layout.row) as Params | undefined;
+  if (row && typeof row === "object" && "first" in row) {
+    const { row: _rw, ...prest } = p;
+    const { row: _lrw, ...lrest } = layout;
+    return patternParams(
+      ctx,
+      cad,
+      id,
+      {
+        ...prest,
+        layout: lrest,
+        refs: [row.first, row.last].map((e) =>
+          Array.isArray(e) ? { point: e, view: row.view } : e,
+        ),
+        count: row.count,
+      },
+      body,
+      notes,
+    );
+  }
   if (!Array.isArray(refs)) return p;
   if (!(body instanceof Part))
     throw new KernelError(
@@ -564,8 +586,25 @@ function patternParams(
       'give inputs: ["<body step>"]',
     );
   const count = (p.count ?? layout.count) as number | undefined;
-  const pos = refs.map((r) =>
-    ctx.lookup(typeof r === "string" ? { ref: r } : (r as RefSpec), where),
+  const pos = refs.map(
+    (r, k): Pick<PlacedOutline, "name" | "plane" | "view" | "centre"> => {
+      const pt = (r as { point?: unknown }).point;
+      if (Array.isArray(pt)) {
+        const view = String((r as { view?: unknown }).view ?? "");
+        if (!(view in PLANES) || pt.length !== 2)
+          throw new KernelError(
+            "ref.view",
+            `${where}: point ${k + 1} needs [u, v] metres and view: one of ${Object.keys(PLANES).join(", ")}.`,
+            "",
+            'give row: { first: [u, v], last: [u, v], count: 7, view: "left" }',
+          );
+        return { name: `point ${k + 1}`, plane: view, view, centre: pt as V2 };
+      }
+      return ctx.lookup(
+        typeof r === "string" ? { ref: r } : (r as RefSpec),
+        where,
+      );
+    },
   );
   if (!pos.length)
     throw new KernelError(
