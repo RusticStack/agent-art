@@ -10,6 +10,15 @@
 // (a free point first, then a row or line point, never a corner), and is triangulated again.
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
 import { triangulatePolygon, minAngle2 } from "./cdt.ts";
+import {
+  chooseStations,
+  fanTip,
+  hitsAtX,
+  loopCrossings,
+  stripDiagonals,
+  stripKnuckles,
+  type StationChoice,
+} from "./strips.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import {
   segDist,
@@ -24,6 +33,10 @@ import {
 } from "./planform-mesh.ts";
 
 const EPS = 1e-9;
+/** With strips, a face under this angle (degrees) loses a point; thinner panels are reported. */
+const STRIP_LEAST = 5;
+/** Knuckle tolerance along a strip, degrees: a facet turning back by more than this is one. */
+export const KNUCKLE = 5;
 /** A row share standing for the line where a designed edge's smaller corner meets its flat. */
 export const CORNER_ROW = -1;
 const DEG = 180 / Math.PI;
@@ -39,6 +52,12 @@ export interface LayoutLine {
   /** Its own point spacing (default the panel size) and its points never taken out (a sculpted rim). */
   step?: number;
   fixed?: boolean;
+  /** A lengthwise column (a station line at a stated x): with strips it ends on the stations. */
+  col?: boolean;
+  /** It ends on the centre line (x 0): with strips it is not held off it. */
+  toCentre?: boolean;
+  /** Its name in the reply (a crease, a spine's edge, a hollow's rim). */
+  name?: string;
 }
 
 export interface PanelOptions {
@@ -56,6 +75,42 @@ export interface PanelOptions {
   roundOnly?: number;
   /** Widest panel across the span, metres (default 2 x size). */
   wide?: number;
+  /** Per cut end, its recess and inset, metres: with strips a station stands that far behind it. */
+  cutDepth?: Record<string, number>;
+  /** Panels in strips between lengthwise lines, stations across them (default false here). */
+  strips?: boolean;
+}
+
+/** A layout line's kind (for pictures of the layout). */
+export type LayoutKind = "hard" | "station" | "column" | "row" | "soft";
+
+/** The strip layout's numbers for the reply. */
+export interface StripStats {
+  stations: number;
+  bent: number;
+  snapped: number;
+  columns: number;
+  strips: number;
+  /** Panels (quads) per strip: least, median, most. */
+  perStrip: [number, number, number];
+  turned: number;
+  kept: number;
+  /** Fans at tips: where, triangles, points left out. */
+  fans: { at: V2; tris: number; dropped: number }[];
+  /** Mitre lines carried from inner corners. */
+  mitres: V2[];
+  /** Knuckles: facets turning back along a strip by over `knuckleTol` degrees. */
+  knuckles: number;
+  knuckleStrips: number;
+  knuckleTol: number;
+  knuckleAt: V2[];
+  /** Largest and smallest panel (a strip quad or a lone triangle), m^2 of the top skin, and where. */
+  largest: { area: number; at: V2 };
+  smallest: { area: number; at: V2 };
+  /** Triangles under 15 degrees: where and the lines meeting there. */
+  thin: { deg: number; at: V2; lines: string[] }[];
+  /** Height error left between two stations, metres. */
+  err: number;
 }
 
 export interface PanelStats {
@@ -78,6 +133,8 @@ export interface PanelStats {
   crossings: number;
   /** How near a line must run to another to take its points, metres. */
   snap: number;
+  /** The strip layout (with `strips`). */
+  strip?: StripStats;
 }
 
 type Kind = "corner" | "border" | "row" | "line" | "grid" | "added";
@@ -169,11 +226,89 @@ export function panelMesh(
   | (PlanMesh2 & {
       stats: PanelStats;
       hardChains: { src: number; pts: V2[] }[];
+      layout: { kind: LayoutKind; pts: V2[] }[];
     })
   | null {
   const size = opts.size;
   const minGap = Math.max(0.01, size * 0.3);
   const aim = opts.angle ?? 12;
+  const strips = !!opts.strips;
+  const long0 = opts.long ?? size * 4;
+  // strips: stations across the length first (the loops take a point where a station crosses them)
+  let stationChoice: StationChoice | null = null;
+  // cut ends running across: [z, how far behind them no station stands]
+  const cutBands: [number, number][] = [];
+  const mitres: V2[] = [];
+  if (strips) {
+    const o0 = border0.map((b) => b.p);
+    const h0 = holes0.map((l) => l.map((b) => b.p));
+    const inP = (q: V2) =>
+      insidePoly(q, o0) && !h0.some((h) => insidePoly(q, h));
+    const zs0 = o0.map((p) => p[1]);
+    // corners that turn by over 30 degrees (a pod's corners, a notch, a wing root) are stations
+    const req: number[] = [];
+    let area2 = 0;
+    for (let i = 0; i < o0.length; i++) {
+      const a = o0[i];
+      const b = o0[(i + 1) % o0.length];
+      area2 += a[0] * b[1] - b[0] * a[1];
+    }
+    const turnSign = area2 >= 0 ? 1 : -1;
+    for (const L of [o0, ...h0])
+      for (let i = 0; i < L.length; i++) {
+        const a = L[(i - 1 + L.length) % L.length];
+        const b = L[i];
+        const c = L[(i + 1) % L.length];
+        if (b[0] <= EPS && (a[0] <= EPS || c[0] <= EPS)) continue;
+        const t1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        const t2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+        let t = t2 - t1;
+        while (t > Math.PI) t -= 2 * Math.PI;
+        while (t < -Math.PI) t += 2 * Math.PI;
+        if (Math.abs(t) * DEG > 30) req.push(b[1]);
+        // an inner corner (the loop turns right on a counter-clockwise loop): its station is the
+        // mitre line, carried from the corner along its bisector through the rows
+        if (L === o0 && t * turnSign * DEG < -30) mitres.push(b);
+      }
+    // a cut end running across the length: a station behind it, past its recess, so the long panels
+    // beside it do not run into the recess
+    border0.forEach((b, i) => {
+      if (!b.seg.cut) return;
+      const c = border0[(i + 1) % border0.length].p;
+      if (Math.abs(c[1] - b.p[1]) > Math.abs(c[0] - b.p[0])) return;
+      const z = (b.p[1] + c[1]) / 2;
+      const x = (b.p[0] + c[0]) / 2;
+      const depth = opts.cutDepth?.[b.seg.cut] ?? 0;
+      if (!(depth > 0)) return;
+      const back = Math.max(0.6 * size, depth + 0.3 * size);
+      for (const s of [1, -1])
+        if (inP([x, z + s * 0.02])) {
+          req.push(z + s * back);
+          cutBands.push([z, back]);
+        }
+    });
+    const ends = lines0.flatMap((l) =>
+      l.pts.length ? [l.pts[0][1], l.pts[l.pts.length - 1][1]] : [],
+    );
+    // measured on the skin under the sculpting (ridges, spines, steps and hollows have their own
+    // lines) and inside the edge's closing band (the rows follow the edge there)
+    stationChoice = chooseStations(
+      (x, z) => field.baseHeights(x, z),
+      (q) => inP(q) && field.edge(q[0], q[1]).e > 0.999,
+      Math.max(...o0.map((p) => p[0])),
+      Math.min(...zs0),
+      Math.max(...zs0),
+      req,
+      [...zs0, ...ends],
+      { size, tol: opts.tol, long: long0, snapGap: minGap },
+    );
+  }
+  const stZ = (stationChoice?.zs ?? []).filter(
+    (z) =>
+      !cutBands.some(
+        ([c, b]) => Math.abs(z - c) > 1e-6 && Math.abs(z - c) < b - 1e-6,
+      ),
+  );
   const pts: Pt[] = [];
   const keyOf = new Map<string, number>();
   const kOf = (q: V2) => `${Math.round(q[0] * 1e6)},${Math.round(q[1] * 1e6)}`;
@@ -224,14 +359,80 @@ export function panelMesh(
       }
       if (done) break;
     }
+    // strips: points of the traced loop that hardly turn go (the loop stays within half the
+    // tolerance of itself), so the edge's points are the stations' and the real corners
+    if (strips)
+      for (let guard = 0; guard < 2000 && l.length > 3; guard++) {
+        let bi = -1;
+        let bd = opts.tol * 0.5;
+        for (let i = 0; i < l.length; i++) {
+          if (prot(i)) continue;
+          const a = l[(i - 1 + l.length) % l.length].p;
+          const c = l[(i + 1) % l.length].p;
+          if (dist(a, c) > long0) continue;
+          const d = segDist(l[i].p, a, c);
+          if (d < bd) ((bd = d), (bi = i));
+        }
+        if (bi < 0) break;
+        l = l.filter((_, k) => k !== bi);
+      }
     return l;
   };
+  // strips: lines stated to reach the centre line end on a point of it there
+  const centreZ = strips
+    ? lines0.flatMap((l) =>
+        l.toCentre
+          ? [l.pts[0], l.pts[l.pts.length - 1]]
+              .filter((p) => p[0] <= EPS)
+              .map((p) => p[1])
+          : [],
+      )
+    : [];
+  // strips: the loop points that stand on a station (key -> the station's z)
+  const stationKeys = new Map<string, number>();
   const resLoop = (loop: BorderPoint[]): { p: V2; seg: Seg; kind: Kind }[] => {
     const out: { p: V2; seg: Seg; kind: Kind }[] = [];
     for (let i = 0; i < loop.length; i++) {
       const a = loop[i];
       const b = loop[(i + 1) % loop.length];
       out.push({ p: a.p, seg: a.seg, kind: "corner" });
+      if (strips) {
+        // a point where a station crosses the segment; a segment running across the length also
+        // every panel size
+        const dz = b.p[1] - a.p[1];
+        const dx = b.p[0] - a.p[0];
+        const ts: { t: number; kind: Kind; z?: number }[] = [];
+        // (on the centre line also where a line stated to reach it ends: a spine's square end)
+        const onC = a.p[0] <= EPS && b.p[0] <= EPS;
+        for (const z of onC ? [...stZ, ...centreZ] : stZ) {
+          const t = (z - a.p[1]) / (dz || 1e-300);
+          if (!(t > 0 && t < 1)) continue;
+          const L = Math.hypot(dx, dz);
+          if (t * L < minGap * 0.5 || (1 - t) * L < minGap * 0.5) continue;
+          if (ts.some((s) => Math.abs(s.t - t) * L < minGap * 0.5)) continue;
+          ts.push({ t, kind: "corner", z });
+        }
+        if (Math.abs(dz) < Math.abs(dx)) {
+          const n = Math.max(1, Math.round(dist(a.p, b.p) / size));
+          for (let k = 1; k < n; k++) {
+            const t = k / n;
+            if (ts.some((s) => Math.abs(s.t - t) * dist(a.p, b.p) < minGap))
+              continue;
+            ts.push({ t, kind: "border" });
+          }
+        }
+        ts.sort((u, w) => u.t - w.t);
+        for (const s of ts)
+          if (s.z !== undefined)
+            stationKeys.set(kOf([a.p[0] + s.t * dx, s.z]), s.z);
+        for (const s of ts)
+          out.push({
+            p: [a.p[0] + s.t * dx, s.z ?? a.p[1] + s.t * dz],
+            seg: a.seg,
+            kind: s.kind,
+          });
+        continue;
+      }
       const n = Math.max(1, Math.round(dist(a.p, b.p) / size));
       for (let k = 1; k < n; k++)
         out.push({
@@ -261,7 +462,8 @@ export function panelMesh(
         L[(i - 1 + L.length) % L.length].seg,
         L[i].seg,
       );
-      if (t * DEG < 4 && !segChange && b[0] > EPS) L[i].kind = "border";
+      if (t * DEG < 4 && !segChange && b[0] > EPS && !stationKeys.has(kOf(b)))
+        L[i].kind = "border";
     }
   // segments of the plan's edge (centre excluded) for distances
   const allSegs: (BorderSeg & { off: number[] })[] = [];
@@ -485,12 +687,104 @@ export function panelMesh(
     }
     flush();
   }
+  // strips: a station line (rib) per chord of the plan at each station: from the loop's point on
+  // the station through that point's row points (so the band along the edge is quads), straight
+  // across, and back out through the other end's row points to the loop
+  const ribRuns: LayoutLine[] = [];
+  const rowPtSet = new Set<string>();
+  for (const c of rowPts) for (const q of c) rowPtSet.add(kOf(q));
+  if (strips) {
+    const rIdx = new Map<string, [number, number]>();
+    loopsR.forEach((L, li) => L.forEach((b, i) => rIdx.set(kOf(b.p), [li, i])));
+    const nL = loopsR.length;
+    const rowsAt = (q: V2): V2[] => {
+      const at = rIdx.get(kOf(q));
+      if (!at) return [];
+      const [li, i] = at;
+      const L = loopsR[li];
+      const n = L.length;
+      const A = L[(i - 1 + n) % n];
+      const B = L[i];
+      const C = L[(i + 1) % n];
+      const out: { q: V2; o: number }[] = [];
+      opts.rows.forEach((f, fi) => {
+        const p = rowPolys[fi * nL + li]?.pts[i];
+        if (!p || !rowPtSet.has(kOf(p))) return;
+        const o = Math.max(
+          offOf(A.seg, A.p, B.p, f),
+          offOf(B.seg, B.p, C.p, f),
+        );
+        if (o > 0 && dist(p, B.p) > minGap * 0.5) out.push({ q: p, o });
+      });
+      out.sort((u, w) => u.o - w.o);
+      const res: V2[] = [];
+      for (const r of out)
+        if (!res.some((s) => dist(s, r.q) < minGap * 0.5)) res.push(r.q);
+      return res;
+    };
+    const loopsP = loopsF.map((L) => L.map((b) => b.p));
+    const nearestV = (q: V2): V2 | null => {
+      let best: V2 | null = null;
+      let bd = minGap;
+      for (const L of loopsP)
+        for (const p of L) {
+          const d = dist(p, q);
+          if (d < bd) ((bd = d), (best = p));
+        }
+      return best;
+    };
+    for (const z of stZ) {
+      const cr = loopsP
+        .flatMap((L) => loopCrossings(L, z).map((c) => c.p))
+        .sort((a, b) => a[0] - b[0]);
+      if (cr.length % 2) continue;
+      for (let k = 0; k + 1 < cr.length; k += 2) {
+        const A = nearestV(cr[k]);
+        const B = nearestV(cr[k + 1]);
+        if (!A || !B || dist(A, B) < minGap * 2) continue;
+        let rA = rowsAt(A);
+        let rB = rowsAt(B);
+        // the row points must run from A to B in order along the chord
+        const ux = (B[0] - A[0]) / dist(A, B);
+        const uz = (B[1] - A[1]) / dist(A, B);
+        const pr = (q: V2) => (q[0] - A[0]) * ux + (q[1] - A[1]) * uz;
+        const okOrder = () => {
+          const seq = [A, ...rA, ...rB.slice().reverse(), B];
+          for (let i = 1; i < seq.length; i++)
+            if (pr(seq[i]) - pr(seq[i - 1]) < minGap * 0.5) return false;
+          return seq.every((q, i) =>
+            i === 0 || i === seq.length - 1 ? true : inPlan(q),
+          );
+        };
+        for (let g = 0; g < 8 && !okOrder(); g++) {
+          if (rA.length >= rB.length && rA.length) rA = rA.slice(0, -1);
+          else if (rB.length) rB = rB.slice(0, -1);
+          else break;
+        }
+        if (!okOrder()) continue;
+        ribRuns.push({
+          pts: [A, ...rA, ...rB.slice().reverse(), B],
+          hard: false,
+          src: -2,
+          snap: false,
+          fixed: true,
+          name: `station z ${Math.round(z * 1000) / 1000}`,
+        });
+      }
+    }
+  }
   // 3. layout lines: kept a little inside the edge (they cross the rows, sharing the crossing),
   // corners kept, resampled at the panel size
-  const lineChains: { ids: number[]; hard: boolean; src: number }[] = [];
+  const lineChains: {
+    ids: number[];
+    hard: boolean;
+    src: number;
+    name?: string;
+  }[] = [];
   const margin = size * 0.35;
-  const lineClear = (q: V2) => {
-    if (!inPlan(q) || q[0] < Math.min(size * 0.3, 0.05)) return false;
+  const lineClear = (q: V2, toCentre = false) => {
+    if (!inPlan(q) || (!toCentre && q[0] < Math.min(size * 0.3, 0.05)))
+      return false;
     // clear of the edge and of the outermost row
     for (const s of allSegs)
       if (
@@ -544,13 +838,17 @@ export function panelMesh(
       cur = [];
     };
     for (const q of dense) {
-      if (lineClear(q)) cur.push(q);
+      if (lineClear(q, strips && !!ln.toCentre)) cur.push(q);
       else flush();
     }
     flush();
   }
   const resRuns = lineRuns
-    .map((r) => ({ ...r, pts: resampleKeepCorners(r.pts, r.step ?? size) }))
+    // (strips: a line's points are its corners and where the stations cross it)
+    .map((r) => ({
+      ...r,
+      pts: resampleKeepCorners(r.pts, r.step ?? (strips ? Infinity : size)),
+    }))
     .filter(
       (r) =>
         r.pts.length > 1 && dist(r.pts[0], r.pts[r.pts.length - 1]) > minGap,
@@ -592,76 +890,6 @@ export function panelMesh(
     }
   for (let j = resRuns.length - 1; j >= 0; j--)
     if (resRuns[j].pts.length < 2) resRuns.splice(j, 1);
-  // crossings shared: line with line, line with row
-  const polys: V2[][] = [...resRuns.map((r) => r.pts), ...rowPts];
-  let snappedCrossings = 0;
-  const nLines = resRuns.length;
-  for (let i = 0; i < nLines; i++)
-    for (let j = i + 1; j < polys.length; j++) {
-      for (let guard = 0; guard < 60; guard++) {
-        let hit = false;
-        const A = polys[i];
-        const B = polys[j];
-        outer: for (let a = 0; a + 1 < A.length; a++)
-          for (let c = 0; c + 1 < B.length; c++) {
-            if (!segsCross(A[a], A[a + 1], B[c], B[c + 1])) continue;
-            const r: V2 = [A[a + 1][0] - A[a][0], A[a + 1][1] - A[a][1]];
-            const s: V2 = [B[c + 1][0] - B[c][0], B[c + 1][1] - B[c][1]];
-            const den = r[0] * s[1] - r[1] * s[0];
-            const t =
-              ((B[c][0] - A[a][0]) * s[1] - (B[c][1] - A[a][1]) * s[0]) / den;
-            const x: V2 = [A[a][0] + t * r[0], A[a][1] + t * r[1]];
-            // a crossing beside a point of the first line (nearer than the least gap) takes that
-            // point: the second line bends through it, so no two points sit a sliver apart
-            const v = [A[a], A[a + 1]].find(
-              (q) => dist(q, x) < minGap && dist(q, x) > 1e-9,
-            );
-            if (v) {
-              B.splice(c + 1, 0, [v[0], v[1]]);
-              snappedCrossings++;
-            } else {
-              A.splice(a + 1, 0, x);
-              B.splice(c + 1, 0, [x[0], x[1]]);
-            }
-            hit = true;
-            break outer;
-          }
-        if (!hit) break;
-      }
-    }
-  // a row yields to a line that runs beside it: its points near the line go (the crossings stay)
-  const lineSegs: [V2, V2][] = [];
-  for (const r of resRuns)
-    for (let i = 0; i + 1 < r.pts.length; i++)
-      lineSegs.push([r.pts[i], r.pts[i + 1]]);
-  const crossKeys = new Set<string>();
-  for (const r of resRuns) for (const q of r.pts) crossKeys.add(kOf(q));
-  for (let k = 0; k < rowPts.length; k++)
-    rowPts[k] = rowPts[k].filter(
-      (q) =>
-        crossKeys.has(kOf(q)) ||
-        keyOf.has(kOf(q)) ||
-        !lineSegs.some(([a, b]) => segDist(q, a, b) < size * 0.4),
-    );
-  for (const c of rowPts) {
-    const ids: number[] = [];
-    for (const q of c) {
-      const onBorder = keyOf.get(kOf(q));
-      const i = onBorder !== undefined ? onBorder : addPt(q, "row");
-      if (ids.length && ids[ids.length - 1] === i) continue;
-      ids.push(i);
-    }
-    if (ids.length > 1) rowChains.push(ids);
-  }
-  for (const r of resRuns) {
-    const ids: number[] = [];
-    for (const q of r.pts) {
-      const i = addPt(q, r.fixed ? "corner" : "line");
-      if (ids.length && ids[ids.length - 1] === i) continue;
-      ids.push(i);
-    }
-    if (ids.length > 1) lineChains.push({ ids, hard: r.hard, src: r.src });
-  }
   // 4. columns and rows across the length inside the innermost row
   const xMax = Math.max(...outer.map((p) => p[0]));
   const zs = outer.map((p) => p[1]);
@@ -736,6 +964,166 @@ export function panelMesh(
     devCol,
   );
   const lrows = split([z0, z1], long, devRow);
+  // strips: the columns (stated station lines and the bisected columns) run from station to
+  // station, ending on a station line; the station lines join the layout last
+  let nCols = 0;
+  if (strips) {
+    const ribs = ribRuns.map((r) => r.pts);
+    const hardPar: [V2, V2][] = [];
+    for (const r of resRuns)
+      if (r.hard)
+        for (let i = 0; i + 1 < r.pts.length; i++) {
+          const a = r.pts[i];
+          const b = r.pts[i + 1];
+          const l = dist(a, b);
+          if (l > 0 && Math.abs(b[1] - a[1]) / l > 0.8) hardPar.push([a, b]);
+        }
+    const trim = (x: number, lo: number, hi: number): V2[] | null => {
+      const hz = ribs
+        .flatMap((p) => hitsAtX(p, x))
+        .filter((z) => z >= lo - 1e-6 && z <= hi + 1e-6)
+        .sort((a, b) => a - b);
+      if (hz.length < 2 || hz[hz.length - 1] - hz[0] < size) return null;
+      return [
+        [x, hz[0]],
+        [x, hz[hz.length - 1]],
+      ];
+    };
+    // a column piece: where it is clear of the edge and of a hard line running beside it
+    const pieces = (x: number): [number, number][] => {
+      const out: [number, number][] = [];
+      let lo: number | null = null;
+      let last = 0;
+      for (let z = z0; z <= z1 + 1e-9; z += size / 10) {
+        const q: V2 = [x, z];
+        const ok =
+          lineClear(q) &&
+          !hardPar.some(([a, b]) => segDist(q, a, b) < size * 0.3);
+        if (ok && lo === null) lo = z;
+        if (!ok && lo !== null) {
+          out.push([lo, last]);
+          lo = null;
+        }
+        if (ok) last = z;
+      }
+      if (lo !== null) out.push([lo, last]);
+      return out;
+    };
+    const colXs: number[] = [];
+    for (let j = resRuns.length - 1; j >= 0; j--) {
+      const r = resRuns[j];
+      if (!r.col) continue;
+      const zsR = r.pts.map((p) => p[1]);
+      const t = trim(r.pts[0][0], Math.min(...zsR), Math.max(...zsR));
+      if (t) {
+        resRuns[j] = { ...r, pts: t };
+        colXs.push(r.pts[0][0]);
+      } else resRuns.splice(j, 1);
+    }
+    for (const x of cols) {
+      if (x <= minGap || x >= xMax - minGap) continue;
+      if (colXs.some((c) => Math.abs(c - x) < size * 0.5)) continue;
+      for (const [lo, hi] of pieces(x)) {
+        const t = trim(x, lo, hi);
+        if (t)
+          resRuns.push({
+            pts: t,
+            hard: false,
+            src: -3,
+            snap: false,
+            col: true,
+          });
+      }
+      colXs.push(x);
+    }
+    nCols = new Set(colXs).size;
+    resRuns.push(...ribRuns);
+  }
+  // crossings shared: line with line, line with row
+  const polys: V2[][] = [...resRuns.map((r) => r.pts), ...rowPts];
+  let snappedCrossings = 0;
+  const nLines = resRuns.length;
+  for (let i = 0; i < nLines; i++)
+    for (let j = i + 1; j < polys.length; j++) {
+      for (let guard = 0; guard < 60; guard++) {
+        let hit = false;
+        const A = polys[i];
+        const B = polys[j];
+        outer: for (let a = 0; a + 1 < A.length; a++)
+          for (let c = 0; c + 1 < B.length; c++) {
+            if (!segsCross(A[a], A[a + 1], B[c], B[c + 1])) continue;
+            const r: V2 = [A[a + 1][0] - A[a][0], A[a + 1][1] - A[a][1]];
+            const s: V2 = [B[c + 1][0] - B[c][0], B[c + 1][1] - B[c][1]];
+            const den = r[0] * s[1] - r[1] * s[0];
+            const t =
+              ((B[c][0] - A[a][0]) * s[1] - (B[c][1] - A[a][1]) * s[0]) / den;
+            const x: V2 = [A[a][0] + t * r[0], A[a][1] + t * r[1]];
+            // a crossing beside a point of the first line (nearer than the least gap) takes that
+            // point: the second line bends through it, so no two points sit a sliver apart
+            const v = [A[a], A[a + 1]].find(
+              (q) => dist(q, x) < minGap && dist(q, x) > 1e-9,
+            );
+            // a station line or column (laid out last) keeps its own point beside the crossing:
+            // the earlier line bends through it (unless that line's points are fixed)
+            const w =
+              strips &&
+              j < nLines &&
+              resRuns[j].src <= -2 &&
+              !resRuns[i].fixed &&
+              !v
+                ? [B[c], B[c + 1]].find(
+                    (q) => dist(q, x) < minGap && dist(q, x) > 1e-9,
+                  )
+                : undefined;
+            if (w) A.splice(a + 1, 0, [w[0], w[1]]);
+            else if (v) {
+              B.splice(c + 1, 0, [v[0], v[1]]);
+              snappedCrossings++;
+            } else {
+              A.splice(a + 1, 0, x);
+              B.splice(c + 1, 0, [x[0], x[1]]);
+            }
+            hit = true;
+            break outer;
+          }
+        if (!hit) break;
+      }
+    }
+  // a row yields to a line that runs beside it: its points near the line go (the crossings stay)
+  const lineSegs: [V2, V2][] = [];
+  for (const r of resRuns)
+    if (r.src > -2)
+      for (let i = 0; i + 1 < r.pts.length; i++)
+        lineSegs.push([r.pts[i], r.pts[i + 1]]);
+  const crossKeys = new Set<string>();
+  for (const r of resRuns) for (const q of r.pts) crossKeys.add(kOf(q));
+  for (let k = 0; k < rowPts.length; k++)
+    rowPts[k] = rowPts[k].filter(
+      (q) =>
+        crossKeys.has(kOf(q)) ||
+        keyOf.has(kOf(q)) ||
+        !lineSegs.some(([a, b]) => segDist(q, a, b) < size * 0.4),
+    );
+  for (const c of rowPts) {
+    const ids: number[] = [];
+    for (const q of c) {
+      const onBorder = keyOf.get(kOf(q));
+      const i = onBorder !== undefined ? onBorder : addPt(q, "row");
+      if (ids.length && ids[ids.length - 1] === i) continue;
+      ids.push(i);
+    }
+    if (ids.length > 1) rowChains.push(ids);
+  }
+  for (const r of resRuns) {
+    const ids: number[] = [];
+    for (const q of r.pts) {
+      const i = addPt(q, r.fixed ? "corner" : "line");
+      if (ids.length && ids[ids.length - 1] === i) continue;
+      ids.push(i);
+    }
+    if (ids.length > 1)
+      lineChains.push({ ids, hard: r.hard, src: r.src, name: r.name });
+  }
   const allChainPts = (): V2[] => pts.map((p) => p.p);
   const near = (q: V2, r: number) => allChainPts().some((p) => dist(p, q) < r);
   const chainSegs = (): [V2, V2][] => {
@@ -745,7 +1133,7 @@ export function panelMesh(
         out.push([pts[c[i]].p, pts[c[i + 1]].p]);
     return out;
   };
-  {
+  if (!strips) {
     const cs = chainSegs();
     for (const x of cols)
       for (const z of lrows) {
@@ -761,8 +1149,13 @@ export function panelMesh(
   for (const l of loopIds)
     for (let i = 0; i < l.length; i++)
       loopSegs.push([l[i], l[(i + 1) % l.length]]);
-  const chosen: { ids: number[]; hard: boolean; src: number; row: boolean }[] =
-    [];
+  const chosen: {
+    ids: number[];
+    hard: boolean;
+    src: number;
+    row: boolean;
+    name?: string;
+  }[] = [];
   const taken: [number, number][] = [...loopSegs];
   const candidates = [
     ...lineChains.filter((l) => l.hard).map((l) => ({ ...l, row: false })),
@@ -951,6 +1344,64 @@ export function panelMesh(
     }
     return m * DEG;
   };
+  // strips: a triangle whose neighbour across its longest edge lies in its plane (within 0.5 deg,
+  // top and bottom) is half of one flat panel; the panel's corners are what is seen, so its angle
+  // is the least corner angle of the quad (else its own least angle)
+  const panelAngles = (ts: number[][]): number[] => {
+    const own = ts.map((t) => angles(t[0], t[1], t[2]));
+    if (!strips) return own;
+    const ek = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
+    const by = new Map<string, number[]>();
+    ts.forEach((t, i) => {
+      for (let e = 0; e < 3; e++) {
+        const k = ek(t[e], t[(e + 1) % 3]);
+        const l = by.get(k);
+        if (l) l.push(i);
+        else by.set(k, [i]);
+      }
+    });
+    return ts.map((t, i) => {
+      let best = -1;
+      let bl = -1;
+      for (let e = 0; e < 3; e++) {
+        const l = dist(pts[t[e]].p, pts[t[(e + 1) % 3]].p);
+        if (l > bl) ((bl = l), (best = e));
+      }
+      const u = t[best];
+      const v = t[(best + 1) % 3];
+      const o = (by.get(ek(u, v)) ?? []).find((j) => j !== i);
+      if (o === undefined) return own[i];
+      const w = t[(best + 2) % 3];
+      const d = ts[o].find((x) => x !== u && x !== v)!;
+      if (bend(t, ts[o]) > 0.5) return own[i];
+      // the quad w, u, d, v: its corner angles, top and bottom
+      const cyc = [w, u, d, v];
+      let q1 = 180;
+      for (const s of ["top", "bot"] as const)
+        for (let k = 0; k < 4; k++) {
+          const at = (j: number) => {
+            const x = cyc[(k + j + 4) % 4];
+            return [pts[x].p[0], hOf(x)[s], pts[x].p[1]];
+          };
+          const o = at(0);
+          const a = at(-1).map((x, j) => x - o[j]);
+          const b = at(1).map((x, j) => x - o[j]);
+          const l = Math.hypot(...a) * Math.hypot(...b);
+          q1 = Math.min(
+            q1,
+            l > 0
+              ? Math.acos(
+                  Math.max(
+                    -1,
+                    Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / l),
+                  ),
+                ) * DEG
+              : 0,
+          );
+        }
+      return Math.max(own[i], q1);
+    });
+  };
   const holeTest = (q: V2) => holeP.some((h) => insidePoly(q, h));
   let flips = 0;
   const triangulate = (): {
@@ -988,7 +1439,7 @@ export function panelMesh(
         for (let i = 0; i + 1 < k.length; i++) pairs.push([k[i], k[i + 1]]);
       }
       for (const [u, v] of pairs) {
-        if (banned.has(fk(u, v))) continue;
+        if (banned.has(fk(u, v)) || fixed.has(fk(u, v)) || u === v) continue;
         segs.push([use(u), use(v)]);
         fixed.add(fk(u, v));
       }
@@ -1137,7 +1588,8 @@ export function panelMesh(
     return { err: best, at };
   };
   let added = 0;
-  for (let round = 0; round < 6; round++) {
+  // (strips: the stations and columns are chosen for the tolerance; no scattered points)
+  for (let round = 0; round < (strips ? 0 : 6); round++) {
     const cand: { q: V2; err: number }[] = [];
     for (const t of res.tris) {
       const g = gapOf(t);
@@ -1169,7 +1621,7 @@ export function panelMesh(
   {
     const thinCount = (ts: number[][]) =>
       ts.filter((t) => angles(t[0], t[1], t[2]) < aim).length;
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < (strips ? 0 : 3); round++) {
       let gained = 0;
       const cs = chainSegs();
       const thin = res.tris.filter((t) => angles(t[0], t[1], t[2]) < aim);
@@ -1220,18 +1672,71 @@ export function panelMesh(
       if (!gained) break;
     }
   }
+  const nrm = (t: number[]) =>
+    (["top", "bot"] as const).map(
+      (s) => normal(t[0], t[1], t[2], s) as [number, number, number],
+    );
+  // the hard lines' edges as they stand
+  const hardEdges = (fixed: Set<string>): Set<string> => {
+    const out = new Set<string>();
+    for (const c of chosen)
+      if (c.hard) {
+        const k = c.ids.filter((i) => !removed.has(i));
+        for (let i = 0; i + 1 < k.length; i++) {
+          const key =
+            k[i] < k[i + 1] ? `${k[i]},${k[i + 1]}` : `${k[i + 1]},${k[i]}`;
+          if (fixed.has(key)) out.add(key);
+        }
+      }
+    return out;
+  };
+  // the station lines' edges as they stand (a soft line breaks where it lost a point)
+  const stationEdges = (fixed: Set<string>): Set<string> => {
+    const ek = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
+    const out = new Set<string>();
+    for (const c of chosen)
+      if (c.src === -2)
+        for (let i = 0; i + 1 < c.ids.length; i++) {
+          if (removed.has(c.ids[i]) || removed.has(c.ids[i + 1])) continue;
+          const key = ek(c.ids[i], c.ids[i + 1]);
+          if (fixed.has(key)) out.add(key);
+        }
+    return out;
+  };
+  // strips: the flatter diagonals first, then one diagonal per strip
+  const settle = (r: {
+    tris: [number, number, number][];
+    fixed: Set<string>;
+  }) => {
+    optimise(r.tris, r.fixed);
+    stripDiagonals(
+      pts.map((p) => p.p),
+      r.tris,
+      r.fixed,
+      stationEdges(r.fixed),
+      angles,
+      bend,
+      aim,
+      nrm,
+      KNUCKLE,
+      hardEdges(r.fixed),
+    );
+  };
   // thin triangles lose a point
   const stuck = new Set<string>();
   const tkey = (t: number[]) => [...t].sort((a, b) => a - b).join(",");
+  if (strips) settle(res);
   for (let it = 0; it < 400; it++) {
     let worst = 180;
     let wt: [number, number, number] | null = null;
-    for (const t of res.tris) {
-      if (stuck.has(tkey(t))) continue;
-      const a = angles(t[0], t[1], t[2]);
+    const pa = panelAngles(res.tris);
+    res.tris.forEach((t, ti) => {
+      if (stuck.has(tkey(t))) return;
+      const a = pa[ti];
       if (a < worst) ((worst = a), (wt = t));
-    }
-    if (!wt || worst >= aim) break;
+    });
+    // (strips: only slivers under the strip least angle go; thinner panels in a strip are reported)
+    if (!wt || worst >= (strips ? STRIP_LEAST : aim)) break;
     // the candidates: the obtuse corner of a cap, or the two ends of the shortest edge of a needle
     const [a, b, c] = wt;
     const P = [a, b, c].map((i) => pts[i].p);
@@ -1290,20 +1795,21 @@ export function panelMesh(
       let better = !!r2;
       if (r2) {
         const o = r2.tris.map((t) => t.slice()) as [number, number, number][];
-        optimise(o, r2.fixed);
+        settle({ tris: o, fixed: r2.fixed });
         let m = 180;
-        for (const t of o)
-          if (t.some((i) => near.has(i)))
-            m = Math.min(m, angles(t[0], t[1], t[2]));
+        const po = panelAngles(o);
+        o.forEach((t, ti) => {
+          if (t.some((i) => near.has(i))) m = Math.min(m, po[ti]);
+        });
         // or fewer thin triangles over the whole layout
         const thin = (ts: number[][]) =>
-          ts.filter((t) => angles(t[0], t[1], t[2]) < aim).length;
+          panelAngles(ts).filter((a) => a < aim).length;
         better = m > worst + 1e-6 || thin(o) < thin(res.tris);
         if (better) r2.tris = o;
       }
       if (r2 && better) {
         res = r2;
-        optimise(res.tris, res.fixed);
+        if (!strips) optimise(res.tris, res.fixed);
         done = true;
         break;
       }
@@ -1311,6 +1817,190 @@ export function panelMesh(
     }
     // nothing to remove: the triangle is kept (stated in the reply)
     if (!done) stuck.add(tkey(wt));
+  }
+  // the layout's lines as built (for pictures of the layout): kind and plan points
+  const layout = chosen.map((c) => ({
+    kind: (c.hard
+      ? "hard"
+      : c.src === -2
+        ? "station"
+        : c.src === -3
+          ? "column"
+          : c.row
+            ? "row"
+            : "soft") as LayoutKind,
+    pts: c.ids.filter((i) => !removed.has(i)).map((i) => pts[i].p),
+  }));
+  // strips: one diagonal per strip, a fan at each tip, the numbers for the reply
+  let strip: StripStats | undefined;
+  if (strips && stationChoice) {
+    const P = pts.map((p) => p.p);
+    const ek = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
+    const hardE = new Set<string>();
+    for (const c of chosen) {
+      const k = c.hard ? c.ids.filter((i) => !removed.has(i)) : c.ids;
+      for (let i = 0; i + 1 < k.length; i++) {
+        if (removed.has(k[i]) || removed.has(k[i + 1])) continue;
+        const key = ek(k[i], k[i + 1]);
+        if (!res.fixed.has(key)) continue;
+        if (c.hard) hardE.add(key);
+      }
+    }
+    const sd = stripDiagonals(
+      P,
+      res.tris,
+      res.fixed,
+      stationEdges(res.fixed),
+      angles,
+      bend,
+      aim,
+      nrm,
+      KNUCKLE,
+      hardEdges(res.fixed),
+    );
+    // fans at the tips the plan tapers to (a corner under 75 degrees at the far ends)
+    const fans: StripStats["fans"] = [];
+    const loop0 = loopIds[0].filter((i) => !removed.has(i));
+    for (const dir of [1, -1] as const) {
+      let ti = -1;
+      for (const i of loop0)
+        if (ti < 0 || (P[i][1] - P[ti][1]) * dir > 0) ti = i;
+      const k = loop0.indexOf(ti);
+      const a = P[loop0[(k - 1 + loop0.length) % loop0.length]];
+      const c = P[loop0[(k + 1) % loop0.length]];
+      const b = P[ti];
+      const u = [a[0] - b[0], a[1] - b[1]];
+      const w = [c[0] - b[0], c[1] - b[1]];
+      const cosA =
+        (u[0] * w[0] + u[1] * w[1]) /
+        (Math.hypot(u[0], u[1]) * Math.hypot(w[0], w[1]) || 1);
+      if (Math.acos(Math.max(-1, Math.min(1, cosA))) * DEG > 75) continue;
+      const inside = stZ.filter((z) => (b[1] - z) * dir > minGap);
+      if (!inside.length) continue;
+      const zLast = dir > 0 ? Math.max(...inside) : Math.min(...inside);
+      const f = fanTip(P, res.tris, ti, zLast, dir, hardE);
+      if (!f) continue;
+      res.tris = f.tris;
+      fans.push({ at: b, tris: f.fan, dropped: f.dropped });
+    }
+    // knuckles along each strip, top and bottom skin
+    let kn = 0;
+    let knS = 0;
+    const knAt: V2[] = [];
+    for (const s of ["top", "bot"] as const) {
+      const r = stripKnuckles(
+        sd.order,
+        (t) => normal(t[0], t[1], t[2], s) as [number, number, number],
+        KNUCKLE,
+        (t) => [
+          (P[t[0]][0] + P[t[1]][0] + P[t[2]][0]) / 3,
+          (P[t[0]][1] + P[t[1]][1] + P[t[2]][1]) / 3,
+        ],
+      );
+      kn += r.count;
+      knAt.push(...r.at);
+      knS = Math.max(knS, r.strips);
+    }
+    // panels: a strip's quads and the lone triangles, by their top area
+    const area = (t: number[]) => {
+      const Q = t.map((i) => [P[i][0], hOf(i).top, P[i][1]]);
+      const u = Q[1].map((v, j) => v - Q[0][j]);
+      const w = Q[2].map((v, j) => v - Q[0][j]);
+      return (
+        Math.hypot(
+          u[1] * w[2] - u[2] * w[1],
+          u[2] * w[0] - u[0] * w[2],
+          u[0] * w[1] - u[1] * w[0],
+        ) / 2
+      );
+    };
+    const mid = (ts: number[][]): V2 => {
+      const vs = ts.flat();
+      return [
+        vs.reduce((s, i) => s + P[i][0], 0) / vs.length,
+        vs.reduce((s, i) => s + P[i][1], 0) / vs.length,
+      ];
+    };
+    const tk = (t: number[]) => [...t].sort((x, y) => x - y).join(",");
+    const inStrip = new Set<string>();
+    const panelsA: { area: number; at: V2 }[] = [];
+    const live = new Set(res.tris.map(tk));
+    for (const seq of sd.order)
+      for (let i = 0; i + 1 < seq.length; i += 2) {
+        if (!live.has(tk(seq[i])) || !live.has(tk(seq[i + 1]))) continue;
+        inStrip.add(tk(seq[i]));
+        inStrip.add(tk(seq[i + 1]));
+        panelsA.push({
+          area: area(seq[i]) + area(seq[i + 1]),
+          at: mid([seq[i], seq[i + 1]]),
+        });
+      }
+    for (const t of res.tris)
+      if (!inStrip.has(tk(t))) panelsA.push({ area: area(t), at: mid([t]) });
+    panelsA.sort((x, y) => x.area - y.area);
+    // the lines through each point, for naming where thin triangles lie
+    const names = new Map<number, Set<string>>();
+    const nameOn = (i: number, n: string) => {
+      const s = names.get(i) ?? new Set<string>();
+      s.add(n);
+      names.set(i, s);
+    };
+    for (const l of loopIds)
+      for (const i of l) {
+        const sg = segOfId.get(i);
+        nameOn(i, sg?.cut ? `cut ${sg.cut}` : "the plan's edge");
+      }
+    for (const c of chosen)
+      for (const i of c.ids)
+        nameOn(
+          i,
+          c.name ??
+            (c.row
+              ? "a row along the edge"
+              : c.src === -3
+                ? "a column"
+                : c.hard
+                  ? "a hard line"
+                  : "a soft line"),
+        );
+    const thin: StripStats["thin"] = [];
+    for (const t of res.tris) {
+      const a = angles(t[0], t[1], t[2]);
+      if (a >= 15) continue;
+      const count = new Map<string, number>();
+      for (const i of t)
+        for (const n of names.get(i) ?? [])
+          count.set(n, (count.get(n) ?? 0) + 1);
+      const ls = [...count.entries()]
+        .sort((x, y) => y[1] - x[1])
+        .map(([n]) => n)
+        .slice(0, 2);
+      thin.push({ deg: a, at: mid([t]), lines: ls });
+    }
+    thin.sort((x, y) => x.deg - y.deg);
+    const per = sd.cells.slice().sort((x, y) => x - y);
+    strip = {
+      stations: stZ.length,
+      bent: stationChoice.bent,
+      snapped: stationChoice.snapped,
+      columns: nCols,
+      strips: sd.strips,
+      perStrip: per.length
+        ? [per[0], per[Math.floor(per.length / 2)], per[per.length - 1]]
+        : [0, 0, 0],
+      turned: sd.turned,
+      kept: sd.kept,
+      fans,
+      mitres,
+      knuckles: kn,
+      knuckleStrips: knS,
+      knuckleTol: KNUCKLE,
+      knuckleAt: knAt,
+      largest: panelsA[panelsA.length - 1] ?? { area: 0, at: [0, 0] },
+      smallest: panelsA[0] ?? { area: 0, at: [0, 0] },
+      thin,
+      err: stationChoice.err,
+    };
   }
   // the result in the shape the lift takes
   const used = new Map<number, number>();
@@ -1388,6 +2078,7 @@ export function panelMesh(
     bound,
     hard,
     hardChains,
+    layout,
     smallest2,
     rounds: 0,
     dev,
@@ -1407,6 +2098,7 @@ export function panelMesh(
       snapped,
       crossings: snappedCrossings,
       snap: Math.min(size * 0.3, 0.05),
+      ...(strip ? { strip } : {}),
     },
   };
 }

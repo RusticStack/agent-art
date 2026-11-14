@@ -95,7 +95,7 @@ test("section numbers proposed from the front view", () => {
 
 test("box pods with panels: no triangle under 10 degrees", () => {
   const spec = {
-    ...planformSpec({ size: 0.25 }),
+    ...planformSpec({ size: 0.25, strips: false }),
     sections: [{ name: "pod", span: "top_pod", ...BOX }],
   };
   const b = buildPlanform("body", spec as never, { refs: refs() });

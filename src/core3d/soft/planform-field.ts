@@ -119,6 +119,16 @@ function across(p: V2, pts: V2[]): { d: number; beyond: number } {
   return { d: out, beyond };
 }
 
+/** The end of a polyline nearer to p. */
+function nearestEnd(p: V2, pts: V2[]): V2 {
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  return Math.hypot(p[0] - a[0], p[1] - a[1]) <=
+    Math.hypot(p[0] - b[0], p[1] - b[1])
+    ? a
+    : b;
+}
+
 /** A hollow (depth > 0) or raised panel (depth < 0) inside a closed plan loop. */
 export interface Hollow {
   name: string;
@@ -425,6 +435,14 @@ export class PlanField {
     return this.raw(q1[0], q1[1]).h >= this.raw(q2[0], q2[1]).h ? q1 : q2;
   }
 
+  /** Top and bottom before ridges, spines, steps and hollows (the skin those stand on). */
+  baseHeights(x: number, z: number): { top: number; bot: number } {
+    const [hx, hz] = this.held(x, z);
+    const { m, h } = this.mapped(hx, hz);
+    const { top, bot } = this.close([x, z], m, h);
+    return { top: Math.max(top, bot), bot };
+  }
+
   heights(x: number, z: number): { top: number; bot: number; d: number } {
     const [hx, hz] = this.held(x, z);
     const { m, h } = this.mapped(hx, hz);
@@ -440,11 +458,18 @@ export class PlanField {
       else bot -= k;
     }
     for (const s of this.spines) {
-      const { d: ds } = lineDist(p, s.pts);
-      if (ds >= s.width + s.flank) continue;
-      const H = s.topAt ? s.topAt(z) : this.spineBase(s, z) + s.height;
+      // a square end: past the line's ends the top ends on a line across it and falls over the
+      // flank's width as one sloped face (the flanks meet that face along a hip line)
+      const a = across(p, s.pts);
+      if (a.d >= s.width + s.flank || a.beyond >= s.flank) continue;
+      const end = a.beyond > 0 ? nearestEnd(p, s.pts) : null;
+      const zt = end ? end[1] : z;
+      const H = s.topAt ? s.topAt(zt) : this.spineBase(s, zt) + s.height;
       if (H === null || H <= top) continue;
-      const k = ds <= s.width ? 1 : 1 - (ds - s.width) / s.flank;
+      const k = Math.min(
+        a.d <= s.width ? 1 : 1 - (a.d - s.width) / s.flank,
+        1 - a.beyond / s.flank,
+      );
       top = top + (H - top) * k;
     }
     for (const s of this.steps) {

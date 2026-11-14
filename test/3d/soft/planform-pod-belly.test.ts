@@ -28,7 +28,7 @@ for (const [label, refs, fair] of [
     const b = buildPlanform(
       "body",
       {
-        ...planformSpec({ size: 0.25 }),
+        ...planformSpec({ size: 0.25, strips: false }),
         sections: [{ name: "pod", span: "top_pod", ...BOX }],
         fair,
       } as never,
