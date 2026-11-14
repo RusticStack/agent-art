@@ -9,6 +9,11 @@ import {
   buildPlanform,
   type PlanformSpec,
 } from "../../../../../src/core3d/soft/planform.ts";
+import {
+  buildCanopy,
+  type CanopySpec,
+} from "../../../../../src/core3d/soft/canopy.ts";
+import type { RegionMesh } from "../../../../../src/core3d/kernel/mesh/types.ts";
 import { Studio } from "../../../../../src/core3d/look/sheet.ts";
 import { fromRegionMesh } from "../../../../../src/core3d/look/mesh.ts";
 
@@ -18,10 +23,19 @@ const { refs, origin_px } = loadRefs(docFile, viewsFile, tracesFile);
 const craft = JSON.parse(fs.readFileSync(craftFile, "utf8")) as {
   bodies: { name: string; spec: PlanformSpec }[];
 };
-const it = craft.bodies.find((b) => b.name === name);
+const it = craft.bodies.find((b) => b.name === name) as
+  | { name: string; kind?: string; spec: PlanformSpec & CanopySpec }
+  | undefined;
 if (!it) throw new Error(`no body ${name}`);
 const t0 = Date.now();
-const b = buildPlanform(name, { origin_px, ...it.spec }, { refs });
+let b: { mesh: RegionMesh; report: string[] };
+if (it.kind === "canopy") {
+  // a bubble: its planform body built first, then the bubble on its top
+  const on = craft.bodies.find((x) => x.name === it.spec.on);
+  if (!on) throw new Error(`no body ${it.spec.on}`);
+  const base = buildPlanform(on.name, { origin_px, ...on.spec }, { refs });
+  b = buildCanopy(name, it.spec, (x, z) => base.planform.heights(x, z).top);
+} else b = buildPlanform(name, { origin_px, ...it.spec }, { refs });
 console.log(`built in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 console.log(b.report.join("\n"));
 if (out) {
