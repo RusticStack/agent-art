@@ -47,7 +47,7 @@ import {
 import type { OutlineSpec } from "./features-outline.ts";
 import { facesByWay } from "./face-words.ts";
 import { roundFrame } from "./round-features.ts";
-import { checking } from "./check-mode.ts";
+import { checking, notePrint } from "./check-mode.ts";
 import { turnedAxis } from "./turned.ts";
 import type { RoundFrame } from "./round-features.ts";
 
@@ -928,6 +928,27 @@ export function applyFeature(
       "",
       'give depth: 0.005, "through", or {up_to: "<face>"}',
     );
+  // check mode: the box this feature reaches (its outline with its depth or height)
+  if (checking()) {
+    const below = cuts
+      ? typeof depthSpec === "number"
+        ? depthSpec
+        : hull.diag
+      : 0;
+    const above = raised ? (spec.height ?? spec.rim?.height ?? 0) : 0;
+    notePrint(
+      id,
+      sites.map((s) => ({
+        o: s.o,
+        x: s.x,
+        y: s.y,
+        n: s.n,
+        poly: outlinePoints(s.prims),
+        below: below + grow,
+        above: above + grow,
+      })),
+    );
+  }
 
   if (kind === "framed") {
     const rim = spec.rim!;

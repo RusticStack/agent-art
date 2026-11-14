@@ -212,6 +212,64 @@ function hitRegions(
   return best < Infinity ? add(r.o, d, best) : null;
 }
 
+/**
+ * The piece of a face (`<base>` or `<base>#k`) whose triangles come nearest the ray (distance
+ * from the ray's line to each triangle's edges); null when the face has none.
+ */
+function nearestPiece(m: RegionMesh, r: Ray, base: string): string | null {
+  const P = m.positions;
+  const T = m.triangles;
+  const L = Math.hypot(...r.d) || 1;
+  const d: Vec3 = [r.d[0] / L, r.d[1] / L, r.d[2] / L];
+  const lineOff = (q: Vec3) => {
+    const s = sub(q, r.o);
+    return Math.hypot(...sub(s, scale3(d, dot(s, d))));
+  };
+  // a segment's nearest approach to the ray's line (sampled finely enough for a choice of piece)
+  const segOff = (a: Vec3, b: Vec3) => {
+    let k = Infinity;
+    for (let i = 0; i <= 16; i++) {
+      const w = i / 16;
+      k = Math.min(
+        k,
+        lineOff([
+          a[0] + (b[0] - a[0]) * w,
+          a[1] + (b[1] - a[1]) * w,
+          a[2] + (b[2] - a[2]) * w,
+        ]),
+      );
+    }
+    return k;
+  };
+  const off = (q: Vec3) => lineOff(q);
+  let best = Infinity;
+  let name: string | null = null;
+  for (let t = 0; t < T.length / 3; t++) {
+    const n = m.regions[m.region[t]!]!.name;
+    if (n.replace(/#\d+$/, "") !== base) continue;
+    const v = (i: number): Vec3 => [
+      P[T[t * 3 + i]! * 3]!,
+      P[T[t * 3 + i]! * 3 + 1]!,
+      P[T[t * 3 + i]! * 3 + 2]!,
+    ];
+    const a = v(0);
+    const b = v(1);
+    const c = v(2);
+    const mid: Vec3 = [
+      (a[0] + b[0] + c[0]) / 3,
+      (a[1] + b[1] + c[1]) / 3,
+      (a[2] + b[2] + c[2]) / 3,
+    ];
+    const k = Math.min(off(mid), segOff(a, b), segOff(b, c), segOff(c, a));
+    if (k < best) {
+      best = k;
+      name = n;
+    }
+  }
+  return name;
+}
+const scale3 = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
+
 /** A face's name and its part, from `on`. */
 function faceOf(
   env: PointEnv,
@@ -315,16 +373,18 @@ export function pictureWorld(
   const geo = new Geometry(m);
   const base = f.name.replace(/#\d+$/, "");
   // a face in pieces named by its plain name: the ray meets any piece; the plane is the first's
-  const piece0 = geo.faceNames().find((n) => n.replace(/#\d+$/, "") === base);
-  const info = geo.faceNames().includes(f.name)
-    ? geo.face(f.name, where)
-    : geo.face(piece0 ?? f.name, where);
   const hit = hitRegions(
     m,
     r,
     (n) => n === f.name || n.replace(/#\d+$/, "") === base,
   );
   if (hit) return hit.map(r6) as Vec3;
+  // missed every piece: the plane of the piece nearest the ray (not the one the name picked,
+  // which can change when a cut elsewhere makes another piece the largest)
+  const piece = nearestPiece(m, r, base) ?? f.name;
+  const info = geo.faceNames().includes(piece)
+    ? geo.face(piece, where)
+    : geo.face(f.name, where);
   const n = info.normal as Vec3;
   const centre = add(
     add(

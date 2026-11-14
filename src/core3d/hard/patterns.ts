@@ -53,7 +53,7 @@ import { applyWrappedRibs } from "./ribs-wrap.ts";
 import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { facesByWay } from "./face-words.ts";
-import { checking } from "./check-mode.ts";
+import { checking, notePrint } from "./check-mode.ts";
 import { applyFlatsPattern, isFlatsLayout } from "./flats.ts";
 
 export type { Layout };
@@ -1255,6 +1255,28 @@ export function applyPattern(
       sites.push(s);
     }
   }
+
+  // check mode: the box the copies reach (outline with depth or height)
+  if (checking())
+    notePrint(
+      id,
+      sites.map((s) => {
+        const d = s.feat.depth;
+        return {
+          o: s.o,
+          x: s.x,
+          y: s.y,
+          n: s.n,
+          poly: outlinePoints(s.prims),
+          below: isCut(s.feat.kind)
+            ? typeof d === "number"
+              ? d
+              : s.thickMax
+            : s.sink,
+          above: s.feat.height ?? 0,
+        };
+      }),
+    );
 
   // ----- tools: united, then one cut and one join -----
   const tBuild = performance.now();

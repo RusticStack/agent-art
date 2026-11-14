@@ -42,7 +42,8 @@ import {
   buildStoreDir,
 } from "./build-store.ts";
 import type { StoredMeta } from "./build-store.ts";
-import { withChecking } from "./check-mode.ts";
+import { dropPrint, hasPrint, printGap, withChecking } from "./check-mode.ts";
+import { fmtMm } from "./features.ts";
 import { buildEvaluator } from "./evaluator.ts";
 import type { HardValue, RefOptions } from "./evaluator.ts";
 import {
@@ -58,7 +59,7 @@ import { turnedAxis } from "./turned.ts";
 
 /** What check mode cannot foresee: said in its reply. */
 export const CHECK_LIMITS =
-  "check mode places and sizes every statement on the bodies as built, without cutting or joining: it cannot foresee refusals that depend on an earlier feature's cut (a face it makes, a face it splits, an overlap with it), unions, finishes, or the library refusing a cut";
+  "check mode places and sizes every statement on the bodies as built, without cutting or joining, with the same tests as the build: a refusal within 1 mm of an earlier change on its body that it did not cut, or a statement that overlaps one, is a caution (cannot tell without a build); it cannot foresee unions, finishes, or the library refusing a cut";
 
 /** The class of an entry in the refusal list. */
 export type RefusalClass =
@@ -71,7 +72,15 @@ export type RefusalClass =
   /** Its faces are all gone from the last part: cut away or covered by a later statement. */
   | "unseen"
   /** Check mode could not check it (it stands on what an unchecked cut would make). */
-  | "unchecked";
+  | "unchecked"
+  /**
+   * Check mode: its checks failed, but an earlier change it stands near was not cut, so only a
+   * build can tell (never counted as a refusal).
+   */
+  | "caution";
+
+/** Check mode: an uncut change within this many metres of a refused statement makes it a caution. */
+export const NEAR = 0.001;
 
 export interface Refusal {
   /** The statement's id. */
@@ -337,17 +346,33 @@ export class HardBuilder {
     const refused = new Set<string>();
     /** Statements check mode left uncut (their faces do not exist). */
     const uncut = new Set<string>();
+    /** An unchecked statement stands on a face of this one: its footprint stands in. */
+    const standIn = new Map<string, string>();
     let stopped: { id: string; why: string } | null = null;
     const opById = new Map(doc.ops.map((o) => [o.id, o]));
-    /** Uncut changes up the chain of first inputs before `op` (check mode). */
-    const uncutBefore = (op: Operation): number => {
-      let k = 0;
+    /**
+     * Uncut changes up the chain of first inputs before `op` that come within NEAR of it, or
+     * whose footprint is not known (check mode). A statement refused before it was placed (no
+     * footprint: its own sizes, its count on the face) is refused alike in the build.
+     */
+    const nearUncut = (
+      op: Operation,
+      limit: number,
+      knownToo = true,
+    ): string[] => {
+      const out: string[] = [];
+      if (!hasPrint(op.id)) return out;
       let c = opById.get(refOwner(op.inputs[0] ?? ""));
       while (c) {
-        if (uncut.has(c.id)) k++;
+        if (uncut.has(c.id)) {
+          let w = c.id;
+          while (!hasPrint(w) && standIn.has(w)) w = standIn.get(w)!;
+          const g = printGap(op.id, w);
+          if (g === null || (knownToo && g < limit)) out.push(c.id);
+        }
         c = opById.get(refOwner(c.inputs[0] ?? ""));
       }
-      return k;
+      return out.reverse();
     };
     // who takes each statement's result (lean frees it after the last; the disk keeps the
     // parts a union takes)
@@ -540,6 +565,7 @@ export class HardBuilder {
             waits: waitsOn,
           });
           uncut.add(op.id);
+          standIn.set(op.id, waitsOn);
           continue;
         }
         const v = await ensure(refOwner(op.inputs[0] ?? ""));
@@ -606,6 +632,7 @@ export class HardBuilder {
       else {
         for (const r of op.inputs) if (!parts.has(r)) await ensure(refOwner(r));
         if (usedDisk) await this.makeAxes(op, opById, results, parts);
+        if (check) dropPrint(op.id);
         entry0 = await this.runOne(op, results, parts, check);
         entry0.key = key;
         this.cache.set(key, entry0);
@@ -621,23 +648,53 @@ export class HardBuilder {
       entry = entry0;
       entry.used = n;
       meta.set(op.id, entry);
-      // check mode: a refusal on a body that earlier uncut changes would have changed (a cut
-      // that splits or moves the face it stands on) may not stand in the full build
-      const before = check ? uncutBefore(op) : 0;
-      refusals.push(
-        ...(before
-          ? entry.refusals.map((x) =>
-              x.class === "refused"
-                ? {
-                    ...x,
-                    cause: `${x.cause} (check mode: ${before} earlier change(s) on this body were not cut; the full build may place it otherwise)`,
-                  }
-                : x,
-            )
-          : entry.refusals),
+      // check mode: a refusal near an earlier uncut change on its body (a cut that would split,
+      // move or cover the face it stands on) cannot be told without the cut: a caution, not a
+      // refusal. Far from every uncut change it stands as the full build gives it.
+      const failed = entry.refusals.some(
+        (x) => x.class === "refused" && x.id === op.id,
       );
+      // a refusal: any uncut change within NEAR; a pass: one it overlaps (a gap leaves the
+      // build's overlap test nothing to find)
+      // (a pass that allows overlaps: only an uncut change whose footprint is not known)
+      const allows =
+        (op.params as { allow_overlap?: unknown }).allow_overlap === true;
+      const near = check
+        ? nearUncut(op, failed ? NEAR : 1e-6, failed || !allows)
+        : [];
+      const nearText = `it ${failed ? `stands within ${fmtMm(NEAR)} of` : "may overlap"} ${near
+        .slice(0, 3)
+        .map((u) => `"${u}"`)
+        .join(
+          ", ",
+        )}${near.length > 3 ? ` and ${near.length - 3} more` : ""}, not cut in check mode`;
+      const mine: Refusal[] = entry.refusals.map((x) =>
+        near.length && x.class === "refused" && x.id === op.id
+          ? {
+              ...x,
+              class: "caution" as const,
+              cause: `cannot tell without a build: ${nearText}; as the body stands uncut: ${x.cause}`,
+              fix: `build it (only: ["${op.id}"]) to know; if the build refuses it: ${x.fix}`,
+            }
+          : x,
+      );
+      // passed its checks, but next to an uncut change (an overlap with it, a face it splits):
+      // also only a build can tell
+      if (near.length && !mine.some((r) => r.id === op.id))
+        mine.push({
+          id: op.id,
+          kind: op.kind,
+          class: "caution",
+          code: "check.near",
+          cause: `cannot tell without a build: ${nearText}; it passed its checks on the body as it stands uncut`,
+          place: "",
+          fix: `build it (only: ["${op.id}"]) to know`,
+        });
+      refusals.push(...mine);
       notes.push(...entry.notes);
-      if (entry.refusals.some((r) => r.id === op.id && r.class === "refused")) {
+      if (mine.some((r) => r.id === op.id && r.class === "caution"))
+        uncut.add(op.id);
+      else if (mine.some((r) => r.id === op.id && r.class === "refused")) {
         refused.add(op.id);
         if (entry.refusals.some((r) => r.code === "library.lost"))
           stopped = {
@@ -716,7 +773,7 @@ export class HardBuilder {
     } else this.evict(n);
     if (check) notes.push(CHECK_LIMITS);
     const report: BuildReport = {
-      ok: !refusals.length,
+      ok: !refusals.some((x) => x.class !== "caution"),
       check,
       statements: doc.ops.length,
       built,
@@ -1327,7 +1384,7 @@ const one = (s: string) => s.replace(/\s+/g, " ").trim();
 export function buildReply(r: BuildReport): string[] {
   const by = (c: RefusalClass) => r.refusals.filter((x) => x.class === c);
   const counts = (
-    ["refused", "skipped", "buried", "unseen", "unchecked"] as const
+    ["refused", "skipped", "buried", "unseen", "unchecked", "caution"] as const
   )
     .map((c) => [c, by(c).length] as const)
     .filter(([, k]) => k)
