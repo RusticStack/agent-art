@@ -26,6 +26,7 @@ import type { PerspRecord, Side } from "../ref/perspective.ts";
 import { referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { RefPicture } from "../ref/refset.ts";
+import { nearStations } from "./near-stations.ts";
 
 type Params = Record<string, unknown>;
 
@@ -490,6 +491,24 @@ export function resolvePicturePoints(
 ): Params {
   let used = 0;
   const where = `${kind} "${id}"`;
+  // a turned body's stations read on its near surface (or with a shared view and on)
+  if (kind === "turned" && p.stations !== undefined)
+    p = nearStations(
+      {
+        ray: (spec, px) => rayFor(env, spec, px, where),
+        world: (spec) => pictureWorld(env, spec, where, []),
+        span: (spec) => pictureSpan(env, spec, where, []),
+        isPoint: isPicturePoint,
+        isSpan: isPictureSpan,
+        pixel: (spec, X) =>
+          env.src
+            ? (pictureOfWorld(env.src, spec, X, env.origin_px)?.px ?? null)
+            : null,
+      },
+      p,
+      where,
+      notes,
+    );
   const along = typeof p.along === "string" ? (p.along as string) : null;
   const profilePlane = (p.plane as PlaneName | undefined) ?? "left";
   const walk = (v: unknown, path: string[]): unknown => {
