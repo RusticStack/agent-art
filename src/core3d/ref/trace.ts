@@ -41,6 +41,7 @@ import { basisFromLook, trianglesNamed } from "./campairs.ts";
 import {
   LiftFail,
   liftOp,
+  relift,
   pointsOp,
   sceneOp,
   symmetryCamera,
@@ -213,6 +214,14 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       named as assumed in the reply and drawn as a purple diamond.
       "chains":{"pod_top":["a","b","c"]}: a lifted line through lifted points in order (first name
       repeated at the end: closed), for skins ("through", plate outlines).
+      A plane's "point" may be a lifted point's name. "through" of 5 or more points with one off the rest:
+      that point is dropped and named, the plane is fitted through the others. "same" on two axes
+      ({"z":"a","y":"b"}): those two coordinates exactly, the third from the ray; refused when the
+      ray misses that line by more than "tolerance_px" (default 3).
+      Statements are kept: every lift is made again from its marks and statements after each lift
+      and each camera solve, so results do not depend on the order of calls.
+ {"op":"lift","drop":["pod_front","wing_"]} or {"op":"drop","names":[...]}: remove lifted points,
+      lines, planes and their statements by name, or by prefix when no name matches.
  "show":true on points, camera, scene and lift: the marks picture (marks numbered, twin lines toward
       the vanishing point, red when one misses it, scene groups toward theirs and the horizon, lifted
       lines drawn back, axes and a ground grid); "crop": "<crop name>" or [x,y,w,h] for a close one;
@@ -2540,6 +2549,12 @@ async function runOp(
         } as unknown as JsonObject).doc;
         saveDoc(st, d);
         reply.file = liftedFile(stateFile);
+        // lifts of the earlier camera are made again from their marks and statements
+        const B2 = pictureBasis(st);
+        if (B2) {
+          const again = relift(st, B2, outlineOfState(st));
+          if (again.length) reply.relifted = again;
+        }
         writeLifted(st, reply.file as string);
         reply.next = `The camera is stored on the picture. Lift more with {"op":"lift","pairs":[...],"lines":[{"name":"chine","left":"<outline>","right":"<outline>"}]}; check it with a look sheet over the picture.`;
         return { st, reply: await showMarks(stateFile, st, call, reply) };
@@ -2555,6 +2570,14 @@ async function runOp(
         st,
         reply: await showMarks(stateFile, st, call, sceneOp(st, call)),
       };
+    case "drop":
+      // a drop is a lift call that only removes
+      return runOp(
+        stateFile,
+        "lift",
+        { op: "lift", drop: call.names ?? call.drop },
+        st,
+      );
     case "lift": {
       const B = pictureBasis(st);
       if (!B)
@@ -2940,7 +2963,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, points, scene, lift, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
