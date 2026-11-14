@@ -45,6 +45,7 @@ import {
   transformPrims,
 } from "./features-outline.ts";
 import type { OutlineSpec } from "./features-outline.ts";
+import { facesByWay } from "./face-words.ts";
 
 export type { OutlineSpec };
 
@@ -495,8 +496,8 @@ export function applyFeature(
     fail(
       "query.name",
       `${label}: no face is named "${spec.face}".`,
-      `nearest faces: ${nearestNames(spec.face, geo.faceNames()).join(", ")}`,
-      "use one of those names",
+      `nearest faces: ${nearestNames(spec.face, geo.faceNames()).join(", ")}; the faces by the way they face: ${facesByWay(geo)}`,
+      'use one of those names, or a direction word (face: "top")',
     );
   const host: FaceInfo = geo.face(spec.face, label);
   const hostSet = hull.regionsOf(

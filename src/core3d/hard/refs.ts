@@ -28,6 +28,7 @@ import {
 import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
 import { resolvePicturePoints } from "./picture-points.ts";
+import { facesByWay } from "./face-words.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
 /** Evaluator options for traced outlines. */
@@ -1232,23 +1233,27 @@ export function withRefs<K extends Record<string, AnyKind>>(
       };
       const p1 = q;
       const seen: PlacedOutline[] = [];
-      if (FEATURES.has(name))
-        q = featureParams(ctx, cad, a.op.id, p1, body, notes, name, seen);
-      else if (name === "pattern")
-        q = patternParams(ctx, cad, a.op.id, p1, body, notes);
-      else if (name === "stack" || name === "profile")
-        q = formParams(ctx, name, a.op.id, p1, notes);
-      else if (name === "union" && ctx.active && p1.weld === undefined)
-        q = { ...p1, weld: opts.weld ?? 0.0005 };
-      if (q === p && !notes.length) {
-        const r0 = fn(a);
-        return r0 instanceof Promise ? r0.then(keep) : keep(r0);
-      }
       let res: ReturnType<typeof fn>;
       try {
-        res = fn({ ...a, params: q as typeof a.params });
+        if (FEATURES.has(name))
+          q = featureParams(ctx, cad, a.op.id, p1, body, notes, name, seen);
+        else if (name === "pattern")
+          q = patternParams(ctx, cad, a.op.id, p1, body, notes);
+        else if (name === "stack" || name === "profile")
+          q = formParams(ctx, name, a.op.id, p1, notes);
+        else if (name === "union" && ctx.active && p1.weld === undefined)
+          q = { ...p1, weld: opts.weld ?? 0.0005 };
+        if (q === p && !notes.length) {
+          const r0 = fn(a);
+          return r0 instanceof Promise ? r0.then(keep) : keep(r0);
+        }
+        try {
+          res = fn({ ...a, params: q as typeof a.params });
+        } catch (e) {
+          throw withPixels(e, seen);
+        }
       } catch (e) {
-        throw withPixels(e, seen);
+        throw withWays(cad, e, host);
       }
       const tag = (r: EvalOutput<unknown>) => {
         joinAfter(r);
@@ -1284,6 +1289,31 @@ export function withRefs<K extends Record<string, AnyKind>>(
     };
   }
   return out as K;
+}
+
+/**
+ * A refusal for a name that is no face: the largest face each way is added (a wrong name for the
+ * top of a rail is answered with the top's own name).
+ */
+function withWays(cad: Cad, e: unknown, host: Part | undefined): unknown {
+  if (
+    !(e instanceof Error) ||
+    !host ||
+    !/no face is named/.test(e.message) ||
+    /by the way they face/.test(e.message)
+  )
+    return e;
+  try {
+    const ways = facesByWay(new Geometry(partMesh(cad, host)));
+    if (ways)
+      e.message = e.message.replace(
+        /no face is named ("[^"]*")\./,
+        `no face is named $1 (the faces by the way they face: ${ways}; or name one by direction, "top").`,
+      );
+  } catch {
+    // the list is a hint only
+  }
+  return e;
 }
 
 /** A world point in a placed outline's picture: pixels (the inverse of the outline's placing). */

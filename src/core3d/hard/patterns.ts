@@ -52,6 +52,7 @@ import { addRefLine } from "./refs.ts";
 import { applyWrappedRibs } from "./ribs-wrap.ts";
 import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
+import { facesByWay } from "./face-words.ts";
 
 export type { Layout };
 
@@ -773,8 +774,8 @@ function hostOf(
     fail(
       "query.name",
       `${label}: no face is named "${name}".`,
-      `nearest faces: ${nearestNames(name, geo.faceNames()).join(", ")}`,
-      "use one of those names",
+      `nearest faces: ${nearestNames(name, geo.faceNames()).join(", ")}; the faces by the way they face: ${facesByWay(geo)}`,
+      'use one of those names, or a direction word (on: "top")',
     );
   const info = geo.face(name, label);
   const set = rays.regionsOf(whole ?? name);
