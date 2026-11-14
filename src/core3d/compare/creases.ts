@@ -33,6 +33,8 @@ export type CreaseOptions = {
   min_piece?: number;
   /** The subject's traced outline (closed, picture px) for the outline compare. */
   outline?: Px[];
+  /** Draw the model's outline on the sheet and count the picture lines inside and outside it. */
+  model_outline?: boolean;
   /** Only model pieces inside this rectangle [x, y, w, h] (px, both ends) are counted: a part's own creases. */
   within?: [number, number, number, number];
 };
@@ -63,6 +65,8 @@ export type LineResult = {
   matched: boolean;
   /** Inside the model's silhouette (grown by near_px): only these are judged. */
   inside: boolean;
+  /** Share of the line inside the silhouette (grown by near_px). */
+  inShare: number;
 };
 
 export type OutlineGap = {
@@ -79,6 +83,8 @@ export type CreaseCompare = {
   reply: string[];
   /** Picture lines inside the silhouette with no crease, longest first. */
   missing: LineResult[];
+  /** With model_outline: points along the model's silhouette border, px. */
+  silhouette?: Px[];
 };
 
 const D = 180 / Math.PI;
@@ -400,6 +406,7 @@ export function compareCreases(
       covered: c / S.length,
       matched: c / S.length >= 0.5,
       inside: inn / S.length >= 0.8,
+      inShare: inn / S.length,
     };
   });
   const missing = res
@@ -493,7 +500,20 @@ export function compareCreases(
         ]
       : []),
   ];
-  return { pieces, lines: res, outline, reply, missing };
+  let silhouette: Px[] | undefined;
+  if (opts.model_outline) {
+    const bm = border(sil, W, H);
+    silhouette = [];
+    let k = 0;
+    for (let i = 0; i < W * H; i++)
+      if (bm[i] && k++ % 2 === 0) silhouette.push([i % W, (i / W) | 0]);
+    const inn = res.filter((r) => r.inShare >= 0.8).length;
+    const out = res.filter((r) => r.inShare <= 0.2).length;
+    reply.push(
+      `model outline: ${inn} picture lines lie inside it, ${out} outside, ${res.length - inn - out} cross it (of ${res.length}; cyan on the sheet)`,
+    );
+  }
+  return { pieces, lines: res, outline, reply, missing, silhouette };
 }
 
 /** SVG overlay of a crease compare at `zoom` (picture px times zoom, `top` px of title band). */
@@ -534,13 +554,17 @@ export function creaseSvg(
       `<text x="${X(m[0])}" y="${Y(m[1])}" font-family="sans-serif" font-size="12" fill="${MAGENTA}" stroke="#000" stroke-width="3" paint-order="stroke">${r.line.name.replace(/[<>&"]/g, "")}</text>`,
     );
   });
+  for (const p of c.silhouette ?? [])
+    out.push(
+      `<rect x="${X(p[0])}" y="${Y(p[1])}" width="${Math.max(1, zoom * 1.5).toFixed(1)}" height="${Math.max(1, zoom * 1.5).toFixed(1)}" fill="#36e0ff"/>`,
+    );
   for (const w of c.outline?.worst ?? [])
     out.push(
       `<circle cx="${X(w.at[0])}" cy="${Y(w.at[1])}" r="12" fill="none" stroke="#ff2a2a" stroke-width="2.5"/>`,
     );
   out.push(
     `<text x="6" y="17" font-family="sans-serif" font-size="15" fill="#eee">${title.replace(/[<>&"]/g, "")}</text>`,
-    `<text x="6" y="${top - 7}" font-family="sans-serif" font-size="13" fill="#ccc">green: crease on a picture line; orange: crease with none (dashed: outline); magenta: picture line with no crease; red rings: worst outline gaps</text>`,
+    `<text x="6" y="${top - 7}" font-family="sans-serif" font-size="13" fill="#ccc">green: crease on a picture line; orange: crease with none (dashed: outline); magenta: picture line with no crease; red rings: worst outline gaps${c.silhouette ? "; cyan: the model's outline" : ""}</text>`,
   );
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(W * zoom)}" height="${Math.round(H * zoom) + top}">${out.join("")}</svg>`;
 }

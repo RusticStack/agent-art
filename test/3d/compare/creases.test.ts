@@ -289,3 +289,27 @@ test("compare can be counted: fixed line numbers, a part's rectangle, ignored li
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the model's outline drawn: picture lines inside and outside it are counted", async () => {
+  const c0 = compareCreases(truth, B, W, H, lines, { model_outline: true });
+  // a model shrunk to 80 % about its middle leaves the picture's outer lines outside its outline
+  const small = {
+    ...truth,
+    positions: Float64Array.from(truth.positions, (v) => v * 0.8),
+  };
+  const c1 = compareCreases(small, B, W, H, lines, { model_outline: true });
+  await sheet("creases-model-outline", c1);
+  const count = (c: typeof c0) => {
+    const m =
+      /model outline: (\d+) picture lines lie inside it, (\d+) outside, (\d+) cross it/.exec(
+        c.reply.join("\n"),
+      )!;
+    return m.slice(1).map(Number);
+  };
+  const [in0, out0] = count(c0);
+  const [in1, out1, cross1] = count(c1);
+  assert.ok(in0 > in1, `${in0} vs ${in1}`);
+  assert.ok(out1 + cross1 > out0, `${out1 + cross1} vs ${out0}`);
+  assert.ok((c1.silhouette ?? []).length > 100);
+  assert.match(creaseSvg(c1, W, H, 1, 44, "t"), /#36e0ff/);
+});

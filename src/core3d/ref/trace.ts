@@ -2503,7 +2503,8 @@ async function compareOp(
   }
   // the subject's outline: an accepted closed outline or a mask
   let outline: Pt[] | undefined;
-  if (call.outline !== undefined) {
+  // "outline":true draws the model's outline and counts the picture lines inside and outside it
+  if (call.outline !== undefined && call.outline !== true) {
     const want = String(call.outline);
     const o = st.outlines.find(
       (x) => x.accepted && x.name === want && x.closed && x.segments,
@@ -2528,6 +2529,7 @@ async function compareOp(
     angle_deg: num("angle_deg"),
     min_length: minLen,
     outline: outline as [number, number][] | undefined,
+    model_outline: call.outline === true || call.model_outline === true,
     ...(within ? { within } : {}),
   });
   const reply: Reply = { ok: true, creases: c.reply };
