@@ -13,7 +13,27 @@
         "facets": 0.25 } },
     { "name": "wing", "kind": "bridge", "mirror": true, "sheet": true, "outlines": ["top_ow"],
       "spec": { "plan": "top_ow", "thickness": "front_wing", "section": { "family": "wing" },
-        "from": { "body": "cb", "blend": 0.6 }, "to": { "body": "pod", "blend": 0.4 }, "clamp": true } }
+        "from": { "body": "cb", "blend": 0.6 }, "to": { "body": "pod", "blend": 0.4 }, "clamp": true } },
+    { "name": "noz1", "kind": "from_views", "mirror": true, "weld": { "into": "pod", "depth": 0.05 },
+      "spec": { "plan": "top_noz1", "profile": "left_noz", "centre": "own", "section": { "family": "hex" }, "ends": { "end": "flat", "start": "flat" }, "facets": 0.2 } },
+    { "name": "noz2", "kind": "from_views", "mirror": true, "weld": { "into": "pod", "depth": 0.05 },
+      "spec": { "plan": "top_noz2", "profile": "left_noz", "centre": "own", "section": { "family": "hex" }, "ends": { "end": "flat", "start": "flat" }, "facets": 0.2 } },
+    { "name": "nacelle", "kind": "from_views", "mirror": true, "weld": { "into": "cb", "depth": 0.08 },
+      "spec": { "plan": "top_nacelle", "profile": "left_nac_box", "centre": "own", "section": { "family": "lens" }, "facets": 0.25 } },
+    { "name": "rear", "kind": "from_views", "sheet": true, "outlines": ["top_rear", "left_rear"], "weld": { "into": "cb", "depth": 0.05 },
+      "spec": { "plan": "top_rear", "profile": "left_rear", "centre": "plane", "section": { "ref": "back_rear_sec" },
+        "ends": { "end": "flat", "start": "flat" }, "facets": 0.3 } },
+    { "name": "engine", "kind": "steps", "weld": { "into": "rear", "depth": 0.08 },
+      "spec": { "sections": [], "through": ["top", "side", "bottom"], "detail": 0.25,
+        "lines": { "top": [[0, 0.95, -10.6], [0, 1.1, -9.6], [0, 1.15, -8.5]],
+                   "side": [[0.1, 0.78, -10.6], [0.35, 0.85, -9.6], [0.4, 0.85, -8.5]],
+                   "bottom": [[0, 0.6, -10.6], [0, 0.5, -9.6], [0, 0.5, -8.5]] },
+        "ends": { "end": "flat", "start": "point" },
+        "steps": [ { "at": -9.6, "name": "housing", "corners": [[0, 1.35], [0.45, 1.25], [0.62, 0.85], [0.45, 0.35], [0, 0.25]] } ] } },
+    { "name": "fin", "kind": "plate", "mirror": true, "run_in": { "into": "rear", "length": 0.3, "clamp": true }, "weld": { "into": "rear", "depth": 0.05 },
+      "spec": { "outline": "top_fin", "y": 0.5, "dihedral": -22, "thickness": 0.1, "edge": { "taper": 0.03 } } },
+    { "name": "blade", "kind": "plate", "weld": { "into": "rear", "depth": 0.1 },
+      "spec": { "outline": "left_blade", "x": 0, "thickness": 0.08, "edge": { "taper": 0.02 } } }
   ],
   "join": true
 }
