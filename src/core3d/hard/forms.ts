@@ -1395,6 +1395,29 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
     const acc = parts[0];
     const boxes = parts.map((p) => p.measure().bounds);
     const buried: string[] = [];
+    // every part in one library call: one intersection pass and one validity check instead
+    // of a chain that checks and keeps every partial result; when it is refused (parts that do
+    // not touch, an invalid result), the chain below names the parts and welds gaps
+    if (parts.length > 2) {
+      try {
+        const shares = acc.joinMany(parts.slice(1));
+        const all = acc.measure().bounds;
+        shares.forEach((s, k) => {
+          // no face of it left (under 0.2 % of its area): it lies inside the others
+          if (s < 0.002)
+            buried.push(buriedLine(a.op.inputs[k + 1]!, boxes[k + 1]!, all));
+        });
+        weldsOf.set(acc, welds);
+        for (const l of buried) addRefLine(acc, l);
+        return acc;
+      } catch (e) {
+        if (!(
+          e instanceof KernelError &&
+          (e.code === "boolean.pieces" || e.code === "boolean.failed")
+        ))
+          throw e;
+      }
+    }
     const pending = parts
       .slice(1)
       .map((p, k) => ({ p, ref: a.op.inputs[k + 1], welded: false }));
