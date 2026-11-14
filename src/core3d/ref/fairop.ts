@@ -42,6 +42,8 @@ export interface FairCall {
   angle?: number;
   /** true: about the view's middle line; false: never; default: when the trace is close to its mirror. */
   symmetric?: boolean | number;
+  /** The view's middle line, px (default: the picture's world origin). */
+  axis?: number;
   /** Names of other outlines on the same picture whose lines ends and corners stay on (default: all, for an open line). */
   touch?: string[];
 }
@@ -90,7 +92,7 @@ function symmetryAxis(
   }
   let axis: number;
   try {
-    axis = viewFrame(refs, o.picture).origin[0];
+    axis = call.axis ?? viewFrame(refs, o.picture).origin[0];
   } catch {
     const b = o.bounds_px;
     axis = b[0] + b[2] / 2;

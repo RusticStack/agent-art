@@ -1021,7 +1021,9 @@ function pruneCorners(
         Math.PI;
       if (
         (both.dev <= tol && both.pieces <= left.pieces + right.pieces) ||
-        (kink < 10 && both.dev <= tol)
+        (kink < 10 &&
+          both.dev <= tol &&
+          both.pieces <= left.pieces + right.pieces + 2)
       ) {
         idx = idx.filter((_, j) => j !== k);
         pts = pts.filter((_, j) => j !== k);

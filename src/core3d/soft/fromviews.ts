@@ -26,6 +26,16 @@ import type { References, RefOutline } from "../ref/refset.ts";
 import { segsFromPx } from "../ref/refset.ts";
 import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
 import {
+  clampParams,
+  describeParams,
+  designedHalf,
+  halfDistance,
+  paramsAt,
+  proposeParams,
+  type DesignKey,
+  type DesignParams,
+} from "./designed.ts";
+import {
   findOutline,
   outlinePoints,
   viewFrame,
@@ -40,7 +50,14 @@ import { footBody, footSpec, placeBase, type FootSpec } from "./foot.ts";
 type V2 = [number, number];
 
 export type Family =
-  "box" | "chamfer" | "lens" | "diamond" | "hex" | "spine" | "hollow";
+  | "box"
+  | "chamfer"
+  | "lens"
+  | "diamond"
+  | "hex"
+  | "spine"
+  | "hollow"
+  | "designed";
 export const FAMILIES: Family[] = [
   "box",
   "chamfer",
@@ -49,6 +66,7 @@ export const FAMILIES: Family[] = [
   "hex",
   "spine",
   "hollow",
+  "designed",
 ];
 
 /** An accepted outline by name, or by name and picture. */
@@ -86,6 +104,18 @@ export interface SectionShape {
    */
   front?: string;
   rear?: string;
+  /**
+   * family "designed" (designed.ts): flat top half width `top`, flat bottom `belly`, widest point
+   * at `shoulder`, flat side `side` high, corner sharpness `n` and `n_bottom`. With `keys`, each
+   * key station holds its numbers (stated, or proposed from a traced section `ref`) and the numbers
+   * are blended smoothly between them.
+   */
+  top?: number;
+  belly?: number;
+  n?: number;
+  n_bottom?: number;
+  side?: number;
+  keys?: DesignKey[];
 }
 
 export interface StatedSection extends SectionShape {
@@ -383,8 +413,28 @@ export function cornerZ(r: Resolved, zAxis: 0 | 1 | 2, deg: number): number[] {
 /** Half a section from the top on the centre line, over the +u side, to the bottom on the centre line: u, v in 0..1. */
 type Half = { pts: V2[]; names: string[] };
 
+/** The designed family's numbers stated on a section (the rest default). */
+export function designParamsOf(
+  s: SectionShape | DesignKey,
+): Partial<DesignParams> {
+  const out: Partial<DesignParams> = {};
+  for (const k of [
+    "shoulder",
+    "top",
+    "belly",
+    "n",
+    "n_bottom",
+    "side",
+  ] as const) {
+    const v = (s as Record<string, unknown>)[k];
+    if (typeof v === "number") out[k] = v;
+  }
+  return out;
+}
+
 export function familyHalf(s: SectionShape): Half {
   const fam = s.family ?? "chamfer";
+  if (fam === "designed") return designedHalf(designParamsOf(s));
   switch (fam) {
     case "box":
       return {
@@ -1293,7 +1343,59 @@ export function buildFromViews(
       ? `ref ${spec.section.ref}`
       : describeFamily(spec.section)
     : "chamfer (default)";
+  // designed sections with key stations: numbers stated or proposed from a traced section,
+  // blended smoothly between the keys
+  const designWords: string[] = [];
+  const designKeys: { z: number; p: DesignParams }[] = [];
+  if (spec.section?.keys?.length) {
+    const zLo = stationsZ[0];
+    const zHi = stationsZ[stationsZ.length - 1];
+    for (const [i, k] of spec.section.keys.entries()) {
+      const z = k.at === "front" ? zHi : k.at === "rear" ? zLo : Number(k.at);
+      if (!Number.isFinite(z))
+        throw fail(
+          `section key ${i + 1} needs "at": metres along z, "front" or "rear"`,
+          op,
+          '{ "family": "designed", "keys": [{ "at": "front", "ref": "front_pod" }, { "at": "rear", "ref": "back_pod" }] }',
+        );
+      const held = designParamsOf(k);
+      let p = clampParams(held);
+      if (k.ref) {
+        const r = resolve(
+          refs,
+          { ref: k.ref, picture: k.picture },
+          origin,
+          op,
+          `section key ${i + 1}`,
+          ["front", "back"],
+        );
+        const traced = outlineHalf(r);
+        const xs = crossings(P, z);
+        const ys = crossings(S, z);
+        const hw = xs.length >= 2 ? (xs[xs.length - 1] - xs[0]) / 2 : 1;
+        const H = ys.length >= 2 ? ys[ys.length - 1] - ys[0] : 1;
+        const pr = proposeParams(traced.pts, held, hw / (H || 1));
+        p = pr.params;
+        designWords.push(
+          `section key ${i + 1} at z ${m2(z)}: proposed from ${k.ref}: ${describeParams(p)}; matches ${k.ref} with median ${m2(pr.median * H)} m, largest ${m2(pr.max * H)} m (at this station's size ${m2(2 * hw)} x ${m2(H)} m)`,
+        );
+      } else
+        designWords.push(
+          `section key ${i + 1} at z ${m2(z)}: ${describeParams(p)}`,
+        );
+      designKeys.push({ z, p });
+    }
+    designKeys.sort((a, b) => a.z - b.z);
+  }
+  void halfDistance;
   const shapeAt = (z: number): { half: Half; label: string } => {
+    if (designKeys.length) {
+      const p = paramsAt(designKeys, z);
+      return {
+        half: designedHalf(p),
+        label: `designed (${designKeys.length} key${designKeys.length > 1 ? "s" : ""})`,
+      };
+    }
     if (!stated.length) return { half: defHalf, label: defLabel };
     if (z <= stated[0].at)
       return { half: stated[0].half, label: stated[0].label };
@@ -2004,6 +2106,7 @@ export function buildFromViews(
         ]),
     ...warnings,
     `sections: ${groups.join("; ")}`,
+    ...designWords,
     ...baseWords,
     ...lookWords,
   ];

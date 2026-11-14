@@ -714,7 +714,9 @@ export function buildCraft(
   if (spec.compare !== false && spec.compare !== "none") {
     const req: OutlineRequest[] = [];
     for (const p of refs.pictures) {
-      const own = refs.outlines.filter((o) => o.picture === p.name && o.closed);
+      const own = refs.outlines.filter(
+        (o) => o.picture === p.name && o.closed && !o.fair_of,
+      );
       if (!own.length) continue;
       const sil =
         own.find((o) => o.name === "silhouette") ??
