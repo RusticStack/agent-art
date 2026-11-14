@@ -20,6 +20,8 @@ export interface BridgeEnd {
   line?: string;
   /** Blend length, metres (default a quarter of the span). */
   blend?: number;
+  /** How far the end goes into the body past its surface, metres (default 0.02; a join needs overlap, not touch). */
+  into?: number;
 }
 
 export interface BridgeSpec extends Omit<
@@ -32,7 +34,7 @@ export interface BridgeSpec extends Omit<
   along?: "x" | "y";
   from?: BridgeEnd;
   to?: BridgeEnd;
-  /** true: a blend length that is not valid is cut to the longest that is. */
+  /** true: a blend too short for the end's move is lengthened to the shortest that keeps the stations in order. */
   clamp?: boolean;
 }
 
@@ -179,8 +181,9 @@ export function buildBridge(
         P[i + hAx] += w * dy;
         most = Math.max(most, Math.abs(w * dy));
       }
+      const ck = checkMesh(cur.mesh);
       words.push(
-        `${e.key} end follows ${l.name} (middle moved at most ${r3(most)} m)`,
+        `${e.key} end follows ${l.name} (middle moved at most ${r3(most)} m)${ck.ok ? "" : `; NOT valid after this step: ${ck.message}`}`,
       );
     }
     // the end onto the body's surface along the span: one move per chord position (the upper and
@@ -219,6 +222,9 @@ export function buildBridge(
       const z = Math.round(P[i + 2] * 1e5) / 1e5;
       byZ.set(z, Math.max(byZ.get(z) ?? -Infinity, t));
     }
+    // past the surface by the stated depth, so a join overlaps instead of touching
+    const sink = e.end.into ?? 0.02;
+    for (const [z, t] of byZ) byZ.set(z, t + sink);
     const zs = [...byZ.keys()].sort((a, b) => a - b);
     if (!zs.length)
       throw new KernelError(
@@ -239,20 +245,51 @@ export function buildBridge(
         }
       return 0;
     };
+    // a move into the body extends the end only (over the gap to the next station, so the plan
+    // stays as drawn: the stations move apart and never fold); a move back out of the body fades
+    // over the blend, which must be at least 1.6 times that move (the blend's steepest slope is
+    // 1.5): the shortest valid blend is stated, and used when clamp is true
+    let gap = Infinity;
+    for (let i = sAx; i < P.length; i += 3) {
+      const d = Math.abs(P[i] - e.s);
+      if (d > 1e-5) gap = Math.min(gap, d);
+    }
+    const Lin = Math.min(L, gap * 0.999);
+    let deepest = 0;
+    for (const z of zs) deepest = Math.max(deepest, byZ.get(z) as number);
+    let need = 0;
+    for (const z of zs) need = Math.max(need, -1.6 * (byZ.get(z) as number));
+    let Lu = L;
+    if (L < need) {
+      const fit = Math.min(need, span * 0.95);
+      if (spec.clamp) {
+        Lu = fit;
+        words.push(
+          `the ${e.key} end's blend of ${r3(L)} m is shorter than backing ${r3(need / 1.6)} m out of the body allows (stations fold over each other below ${r3(need)} m); lengthened to ${r3(fit)} m`,
+        );
+      } else
+        words.push(
+          `warning: the ${e.key} end's blend of ${r3(L)} m is shorter than backing ${r3(need / 1.6)} m out of the body allows; the shortest that keeps the stations in order is ${r3(fit)} m (clamp: true uses it)`,
+        );
+    }
     let most = 0;
     let moved = 0;
     for (let i = 0; i < P.length; i += 3) {
       const d = Math.abs(P[i + sAx] - e.s);
-      if (d >= L) continue;
-      const w = 1 - smooth(d / L);
-      const t = moveAt(P[i + 2]) * w;
+      // into the body: the whole end by its largest move (one straight extension; different moves
+      // along the chord warp the long side faces of a thin section into each other)
+      const m0 = moveAt(P[i + 2]);
+      const m = m0 >= 0 ? deepest : m0;
+      const Lv = m >= 0 ? Lin : Lu;
+      if (d >= Lv) continue;
+      const t = m * (1 - smooth(d / Lv));
       P[i + sAx] += sign * t;
       most = Math.max(most, Math.abs(t));
       if (Math.abs(t) > 1e-6) moved++;
     }
     cur.mesh.check = checkMesh(cur.mesh);
     words.push(
-      `${e.key} end onto ${e.body.mesh.regions[0]?.op ?? "the body"}'s surface over ${r3(L)} m: ${moved} vertices moved, most ${r3(most)} m${missed ? `, ${missed} end vertices miss it (the end is wider than the body there)` : ""}`,
+      `${e.key} end onto ${e.body.mesh.regions[0]?.op ?? "the body"}'s surface (into it over ${r3(Lin)} m, out of it over ${r3(Lu)} m): ${moved} vertices moved, most ${r3(most)} m${missed ? `, ${missed} end vertices miss it (the end is wider than the body there)` : ""}`,
     );
   }
   delete cur.structure;

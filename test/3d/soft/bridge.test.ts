@@ -68,7 +68,8 @@ test("bridge: inner end on the hull's chine and surface, outer end on the pod, o
   assert.ok(
     b.report.some((l) => /from end follows hull:chine\.chine_l/.test(l)),
   );
-  // the end caps: no vertex stands off the body (no gap), and they lie on its surface (not buried)
+  // the end caps: no vertex stands off the body (no gap), and they are not buried deep (the end goes
+  // in by one straight move, its deepest, plus 0.02 m so a join overlaps)
   const capVerts = (role: string): Vec3[] => {
     const ri = b.mesh.regions.findIndex((r) => r.name === `wing:${role}`);
     const vs = new Set<number>();
@@ -92,7 +93,7 @@ test("bridge: inner end on the hull's chine and surface, outer end on the pod, o
     );
     const gaps = vs.map((p) => gapX(body, p)).sort((a, c) => a - c);
     const med = gaps[Math.floor(gaps.length / 2)];
-    assert.ok(med < 0.06, `${role}: median depth ${med} m`);
+    assert.ok(med < 0.15, `${role}: median depth ${med} m`);
   }
 });
 

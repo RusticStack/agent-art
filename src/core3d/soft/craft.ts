@@ -220,20 +220,36 @@ export function buildCraft(
     const msg = b.mesh.check?.message ?? "";
     let gaps: OutlineGap[] = [];
     if (it.outlines?.length) {
-      const m = it.mirror
-        ? concat([b.mesh, mirrorPair(it.name, b)[1].mesh])
-        : b.mesh;
-      gaps = outlineNumbers(
-        m,
-        refs,
-        it.outlines.map((o) => ({ outline: o })),
-        { tolerance: spec.tolerance, origin_px: origin },
-      ).gaps;
+      // an outline traces one side: a mirrored body is measured on the side the outline is on
+      // (the copy on the other side is not counted)
+      const num = (m: RegionMesh) =>
+        outlineNumbers(
+          m,
+          refs,
+          it.outlines!.map((o) => ({ outline: o })),
+          { tolerance: spec.tolerance, origin_px: origin },
+        ).gaps;
+      gaps = num(b.mesh);
+      if (it.mirror) {
+        const g2 = num(mirrorPair(it.name, b)[1].mesh);
+        gaps = gaps.map((g, i) =>
+          g2[i] && g2[i].overlap > g.overlap ? g2[i] : g,
+        );
+      }
     }
     bodies.push({ name: it.name, ok, message: msg, gaps });
     lines.push(
       `${it.name} (${it.kind}${it.mirror ? ", mirrored" : ""}): ${ok ? "valid" : `NOT valid: ${msg}`}, ${b.mesh.triangles.length / 3} triangles${gaps.length ? `; ${gaps.map((g) => `${g.view} ${g.outline} median ${g.median_m} m, ${Math.round(g.within * 100)} % within, overlap ${Math.round(g.overlap * 100)} %`).join("; ")}` : ""}`,
     );
+    // a body that is not valid: its own reply's first lines, which say where and what to change
+    if (!ok)
+      for (const l of b.report.slice(0, 4)) lines.push(`  ${it.name}: ${l}`);
+    // a bridge: how far each end moved onto its body, and any blend it lengthened
+    else if (it.kind === "bridge")
+      for (const l of b.report.filter((l) =>
+        /^(from|to|the from|the to|warning)/.test(l),
+      ))
+        lines.push(`  ${it.name}: ${l}`);
   }
   // the whole model
   let mesh: RegionMesh;
