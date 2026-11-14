@@ -10,6 +10,7 @@
 // against the plan and the thickness profile in their views.
 // Axes: metres, Y up, the craft faces +Z, its left is +X. The chord runs along z (leading edge at
 // the larger z).
+import { isSeededLook, seededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
@@ -634,6 +635,17 @@ export function buildAlongSpan(
     // the moved root is no longer the outline's: lines along the body follow the mesh
     delete body.structure;
   }
+  // the seeded look: irregular flat facets (after the foot is placed)
+  const lookWords: string[] = [];
+  let plainMesh: RegionMesh | null = null;
+  if (isSeededLook(spec.facets)) {
+    const l = seededLook(op, body, spec.facets);
+    lookWords.push(...l.words);
+    if (l.ok) {
+      plainMesh = m as RegionMesh;
+      body.mesh = l.body.mesh;
+    }
+  }
   // checks: plan and thickness profile
   const tol = Math.max(
     spec.tolerance ??
@@ -647,13 +659,22 @@ export function buildAlongSpan(
   const checkRefs = [plan, ...(thickRef ? [thickRef] : [])];
   for (const r of [cantRef, envRef])
     if (r && !checkRefs.some((q) => q.o.name === r.o.name)) checkRefs.push(r);
-  for (const r of checkRefs)
-    checks.push(
-      silhouetteGap(m as RegionMesh, r.f, outlinePoints(r.o, 1), {
+  for (const r of checkRefs) {
+    const g = silhouetteGap(body.mesh, r.f, outlinePoints(r.o, 1), {
+      tolerance: tol,
+      outline: r.o.name,
+    });
+    checks.push(g);
+    if (plainMesh) {
+      const b = silhouetteGap(plainMesh, r.f, outlinePoints(r.o, 1), {
         tolerance: tol,
         outline: r.o.name,
-      }),
-    );
+      });
+      lookWords.push(
+        `facets: ${g.view} ${g.outline} median ${b.median_m} -> ${g.median_m} m, ${Math.round(b.within * 100)} -> ${Math.round(g.within * 100)} % within ${g.tolerance} m (lofted -> faceted)`,
+      );
+    }
+  }
   const first = rows[0].info;
   const last = rows[rows.length - 1].info;
   const sweep =
@@ -699,6 +720,7 @@ export function buildAlongSpan(
     `chord ${r3(first.le - first.te)} m at the root to ${r3(last.le - last.te)} m at the tip; leading edge sweep ${r1(sweep)} deg; ${along === "x" ? "dihedral" : "cant"} ${r1(dihedral)} deg (${dih !== undefined || cantDeg !== undefined ? "stated" : cantRef ? `from ${cantRef.o.name}` : thickRef ? `from ${thickRef.o.name}` : "none stated"})`,
     `thickness: ${thickM ? `stated, ${r3(thickM.root)} m at the root, ${r3(thickM.tip ?? thickM.root)} m at the tip` : thickRef ? `from ${thickRef.o.name} (${r3(2 * first.half)} m at the root, ${r3(2 * last.half)} m at the tip)` : `${r3(2 * first.half)} m at the root, ${r3(2 * last.half)} m at the tip (fraction of the chord)`}; section ${famName}`,
     ...footWords,
+    ...lookWords,
     steps.length
       ? `steps in the plan kept as corners at ${along} ${steps.map(r3).join(", ")} m (a flat face between two stations at the same span)`
       : "no step in the plan",

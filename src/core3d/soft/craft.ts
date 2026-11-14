@@ -5,6 +5,7 @@
 // The reply: per body valid or not with its numbers, then the whole model's numbers. Sheets are
 // made by the caller from the outline gaps (compare/outlines.ts, `compareOutlines` with `out`).
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
@@ -66,6 +67,11 @@ export interface CraftSpec {
   compare?: boolean | "none";
   tolerance?: number;
   origin_px?: Record<string, V2>;
+  /**
+   * The whole joined craft as flat facets of irregular triangles and quads between kept creases
+   * and seams, sized by `size` metres: `{ "method": "seeded", "size": 0.3 }`.
+   */
+  facets?: SeededLook;
 }
 
 export interface CraftResult extends SoftBody {
@@ -330,6 +336,22 @@ export function buildCraft(
       joined = null;
     }
   }
+  // the faceted look on the whole joined craft
+  let plain: RegionMesh | null = null;
+  if (joined && spec.facets) {
+    if (!isSeededLook(spec.facets))
+      throw fail(
+        'craft facets takes { "method": "seeded", "size": <metres> }',
+        op,
+        '{ "facets": { "method": "seeded", "size": 0.3 } }',
+      );
+    const l = seededLook(op, joined, spec.facets);
+    lines.push(...l.words.map((w) => `craft ${w}`));
+    if (l.ok) {
+      plain = joined.mesh;
+      joined.mesh = l.body.mesh;
+    }
+  }
   if (joined) mesh = joined.mesh;
   else {
     const list: RegionMesh[] = [];
@@ -360,6 +382,15 @@ export function buildCraft(
       tolerance: spec.tolerance,
       origin_px: origin,
     }).gaps;
+    if (plain) {
+      const before = outlineNumbers(plain, refs, req, {
+        tolerance: spec.tolerance,
+        origin_px: origin,
+      }).gaps;
+      lines.push(
+        `craft facets, outline numbers joined -> faceted: ${gaps.map((g, i) => `${g.view} median ${before[i]?.median_m} -> ${g.median_m} m, ${Math.round((before[i]?.within ?? 0) * 100)} -> ${Math.round(g.within * 100)} % within`).join("; ")}`,
+      );
+    }
   }
   const ok = bodies.every((b) => b.ok);
   const report = [

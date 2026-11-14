@@ -8,6 +8,7 @@
 // Faceting of the joined hull: the seeded faceting with chines and seams kept as lines; by
 // default region borders inside one body are not forced (only the borders between bodies), and
 // every facet takes the region of the dense triangle under it, so the names survive.
+import { facet as facetMesh } from "../kernel/mesh/facet.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { swapSide } from "../kernel/mesh/mirror.ts";
@@ -521,7 +522,7 @@ export { facetBody } from "./facet-body.ts";
  * region of the dense triangle under them.
  */
 export function seededFacetBody(
-  k: MeshKernel,
+  k: MeshKernel | null,
   body: SoftBody,
   opts: FacetBodyOptions,
 ): SoftBody & { facet: SeededReport } {
@@ -561,7 +562,10 @@ export function seededFacetBody(
     ...seeded
   } = opts;
   void [_b, _m, _c, _s, _u, _t];
-  const r = k.facet(input, { method: "seeded", ...seeded });
+  // the seeded method needs no library: without the kernel it runs as the kernel's own route
+  const r = k
+    ? k.facet(input, { method: "seeded", ...seeded })
+    : facetMesh(null as never, input, { method: "seeded", ...seeded });
   const fm = r.mesh;
   // carry the dense regions onto the facets: nearest dense triangle centroid to each facet centroid
   let mesh = fm;

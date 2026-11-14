@@ -7,6 +7,7 @@
 // A blend length that would make the body not valid is reported with the longest valid length,
 // and used when `clamp` is true.
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
+import { isSeededLook, seededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
@@ -256,10 +257,12 @@ export function buildBridge(
     spec.from?.blend ?? Infinity,
     spec.to?.blend ?? Infinity,
   );
+  const look = isSeededLook(spec.facets) ? spec.facets : null;
   const base = buildFromViews(
     op,
     {
       ...spec,
+      facets: undefined,
       along,
       ...(Number.isFinite(shortest) && spec.spacing === undefined
         ? { spacing: shortest / 3 }
@@ -481,6 +484,12 @@ export function buildBridge(
   }
   delete cur.structure;
   delete cur.param;
+  // the seeded look after the ends are on their bodies
+  if (look) {
+    const l = seededLook(op, cur, look);
+    words.push(...l.words);
+    if (l.ok) cur.mesh = l.body.mesh;
+  }
   cur.report = [
     `bridge ${op}: ${cur.mesh.check?.ok ? "closed and valid" : `NOT valid: ${cur.mesh.check?.message ?? ""}`}; inner end on the first body${to ? ", outer end on the second" : ""}`,
     ...words,

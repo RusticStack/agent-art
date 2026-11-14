@@ -11,6 +11,7 @@
 // plane (x 0, or the plan's own middle for a mass off the centre plane), and its outline is checked
 // against the plan, the profile and the envelope in their views.
 // Axes: metres, Y up, the body faces +Z, its left is +X.
+import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import { silhouetteGap, type OutlineGap } from "../compare/outlines.ts";
@@ -166,7 +167,7 @@ export interface FromViewsSpec {
    * bump ends and where the surface bends more than `tol` (default 3 % of the size); flat bands
    * between corners become one face across stations. Without it the body is the plain loft.
    */
-  facets?: number | { size: number; tol?: number };
+  facets?: number | { size: number; tol?: number } | SeededLook;
   /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
   origin_px?: Record<string, V2>;
 }
@@ -1501,7 +1502,7 @@ export function buildFromViews(
     op,
     lrows,
     ends as { start: LoftEnd; end: LoftEnd },
-    spec.facets
+    spec.facets && !isSeededLook(spec.facets)
       ? {
           facet:
             typeof spec.facets === "number"
@@ -1542,7 +1543,17 @@ export function buildFromViews(
     );
     baseWords.push(...placed.words);
   }
-  if (spec.facets)
+  // the seeded look: irregular flat facets between kept lines (after the base is placed)
+  const lookWords: string[] = [];
+  let plainMesh: SoftBody["mesh"] | null = null;
+  if (isSeededLook(spec.facets)) {
+    const l = seededLook(op, body, spec.facets);
+    lookWords.push(...l.words);
+    if (l.ok) {
+      plainMesh = body.mesh;
+      body.mesh = l.body.mesh;
+    }
+  } else if (spec.facets)
     // a faceted from_views body keeps its faces when faceted again
     body.structure = {
       kind: "facets",
@@ -1561,13 +1572,20 @@ export function buildFromViews(
         .filter((x) => x.f.picture === r.f.picture)
         .map((x) => outlinePoints(x.o, 1)),
     );
-    checks.push(
-      silhouetteGap(body.mesh, r.f, outlinePoints(r.o, 1), {
+    const gapOf = (mesh: SoftBody["mesh"]) =>
+      silhouetteGap(mesh, r.f, outlinePoints(r.o, 1), {
         tolerance: tol,
         outline: also.length ? `${r.o.name} + bumps` : r.o.name,
         ...(also.length ? { also } : {}),
-      }),
-    );
+      });
+    const g = gapOf(body.mesh);
+    checks.push(g);
+    if (plainMesh) {
+      const b = gapOf(plainMesh);
+      lookWords.push(
+        `facets: ${g.view} ${g.outline} median ${b.median_m} -> ${g.median_m} m, ${Math.round(b.within * 100)} -> ${Math.round(g.within * 100)} % within ${g.tolerance} m (lofted -> faceted)`,
+      );
+    }
   }
   info.checks = checks;
   const valid = body.mesh.check?.ok ?? false;
@@ -1606,6 +1624,7 @@ export function buildFromViews(
     ...warnings,
     `sections: ${groups.join("; ")}`,
     ...baseWords,
+    ...lookWords,
   ];
   const offTol = checks.filter((g) => g.median_m > tol);
   if (offTol.length)
