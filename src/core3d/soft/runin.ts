@@ -77,7 +77,7 @@ export function runIn(
   op: string,
   body: SoftBody,
   into: SoftBody,
-  opts: { length: number; dir?: Vec3; flare?: number; name?: string },
+  opts: RunInOptions,
 ): SoftBody {
   const L = Number(opts.length);
   if (!(L > 0))
@@ -87,6 +87,57 @@ export function runIn(
       op,
       '{ "run_in": { "into": "hull", "length": 0.6 } }',
     );
+  const first = runInOnce(op, body, into, { ...opts, length: L });
+  if (first.mesh.check?.ok) return first;
+  // the stated length fails: the longest length that stays valid (halving, then a finer search)
+  let good = 0;
+  let goodBody: SoftBody | null = null;
+  let bad = L;
+  for (let k = 0; k < 10; k++) {
+    const t = good ? (good + bad) / 2 : bad / 2;
+    if (t < 0.02 * L) break;
+    const b = runInOnce(op, body, into, { ...opts, length: t });
+    if (b.mesh.check?.ok) {
+      good = t;
+      goodBody = b;
+    } else bad = t;
+    if (good && bad - good < 0.05 * L) break;
+  }
+  const words = goodBody
+    ? `the longest length that stays valid is ${r3(good)} m`
+    : "no shorter length stays valid either (the end itself crosses the other body)";
+  if (opts.clamp && goodBody) {
+    goodBody.report = [
+      `${goodBody.report[0]} (clamped: the stated ${r3(L)} m was not valid; ${words})`,
+      ...goodBody.report.slice(1),
+    ];
+    return goodBody;
+  }
+  first.report = [
+    `${first.report[0]}; ${words}${goodBody ? ": give that length, or clamp: true" : ""}`,
+    ...first.report.slice(1),
+  ];
+  return first;
+}
+
+export interface RunInOptions {
+  length: number;
+  dir?: Vec3;
+  flare?: number;
+  name?: string;
+  /** true: an end already inside the other body moves back out onto its surface (no buried end). */
+  onto?: boolean;
+  /** true: when the stated length makes the body not valid, use the longest length that is valid. */
+  clamp?: boolean;
+}
+
+function runInOnce(
+  op: string,
+  body: SoftBody,
+  into: SoftBody,
+  opts: RunInOptions,
+): SoftBody {
+  const L = opts.length;
   const out = copyBody(body);
   const m = out.mesh;
   const P = m.positions;
@@ -131,6 +182,14 @@ export function runIn(
         // an odd number of crossings: the vertex is already inside the other body
         inside++;
         t = 0;
+        if (opts.onto) {
+          const behind = rayCast(into.mesh, p, [
+            p[0] - d[0] * reach,
+            p[1] - d[1] * reach,
+            p[2] - d[2] * reach,
+          ]);
+          if (behind.length) t = -behind[0].distance;
+        }
       }
     }
     if (t === null) {
@@ -142,14 +201,14 @@ export function runIn(
       const radial = p[a] - zc[a] - d[a] * (s - dot(zc, d));
       P[i * 3 + a] = p[a] + d[a] * t * w + radial * k;
     }
-    if (t * w > 1e-6) moved++;
-    most = Math.max(most, t * w);
+    if (Math.abs(t * w) > 1e-6) moved++;
+    most = Math.max(most, Math.abs(t * w));
   }
   m.check = checkMesh(m);
   const dirName =
     AXES.find(([v]) => dot(v, d) > 0.999)?.[1] ?? `[${d.map(r3).join(", ")}]`;
   out.report = [
-    `run_in ${opts.name ?? op}: end grows ${dirName} over ${r3(L)} m to the other body's surface; ${moved} vertices moved, most ${r3(most)} m${inside ? `, ${inside} already inside it` : ""}${missed ? `, ${missed} miss it (the body's end is wider than the other there)` : ""}${flare ? `, flare ${flare}` : ""}; ${m.check?.ok ? "closed and valid" : `NOT valid: ${m.check?.message ?? ""}`}`,
+    `run_in ${opts.name ?? op}: end grows ${dirName} over ${r3(L)} m to the other body's surface; ${moved} vertices moved, most ${r3(most)} m${inside ? `, ${inside} already inside it${opts.onto ? " (moved back out onto its surface)" : ""}` : ""}${missed ? `, ${missed} miss it (the body's end is wider than the other there)` : ""}${flare ? `, flare ${flare}` : ""}; ${m.check?.ok ? "closed and valid" : `NOT valid: ${m.check?.message ?? ""}`}`,
     ...body.report,
   ];
   // the structure no longer matches the moved mesh: faceting takes the mesh

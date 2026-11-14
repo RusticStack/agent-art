@@ -12,6 +12,7 @@
 //   from_views params FromViewsSpec (outlines of the reference set by name; the set is an evaluator option)
 //   run_in  params { length, dir?, flare? }                  input 0: the body, input 1: the body it runs into
 //   continue params { length }                               input 0: the body, input 1: the body it continues into
+//   bridge  params BridgeSpec (plan, thickness, from, to)    input 0: the first body, input 1: the second (optional)
 // Every kind works on copies, so cached results never change.
 import type { EvalArgs, EvalOutput, Evaluator } from "../doc/rebuild.ts";
 import type { JsonObject } from "../doc/types.ts";
@@ -31,7 +32,8 @@ import { addBands } from "./band.ts";
 import type { BandsSpec } from "./band.ts";
 import { cutRecesses } from "./recess.ts";
 import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
-import { continueInto, runIn } from "./runin.ts";
+import { continueInto, runIn, type RunInOptions } from "./runin.ts";
+import { buildBridge, type BridgeSpec } from "./bridge.ts";
 import { referencesOf, type RefSource } from "../ref/placed.ts";
 import type { RecessesSpec } from "./recess.ts";
 
@@ -137,7 +139,21 @@ export function softKinds(
           a.op.id,
           inputBody(a, 0),
           inputBody(a, 1),
-          a.params as unknown as { length: number },
+          a.params as unknown as RunInOptions,
+        ),
+      ),
+    bridge: (a) =>
+      out(
+        buildBridge(
+          a.op.id,
+          a.params as unknown as BridgeSpec,
+          inputBody(a, 0),
+          a.inputs[1] ? inputBody(a, 1) : null,
+          {
+            refs: opts.refs
+              ? referencesOf(opts.refs)
+              : { pictures: [], outlines: [] },
+          },
         ),
       ),
     continue: (a) =>

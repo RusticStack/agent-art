@@ -108,6 +108,8 @@ export function spanHalf(s: SpanSection): { t: number; h: number }[] {
       pts = [
         { t: 0, h: 0 },
         { t: 0.08, h: 1 },
+        { t: 0.36, h: 1 },
+        { t: 0.64, h: 1 },
         { t: 0.92, h: 1 },
         { t: 1, h: 0 },
       ];
@@ -264,7 +266,13 @@ export function buildAlongSpan(
       `root middle at ${along === "x" ? "y" : "x"} 0 (no height stated, no thickness profile)`,
     );
   // steps: plan sides across the span (inside the span ends)
-  const eps = Math.max(1e-4, 0.002 * span);
+  const eps = Math.max(1e-4, 0.002 * span, 3 * plan.f.mpp);
+  let maxChord = 0;
+  for (let k = 1; k < 40; k++) {
+    const cs = crossings(P, s0 + (span * k) / 40);
+    if (cs.length >= 2)
+      maxChord = Math.max(maxChord, cs[cs.length - 1] - cs[0]);
+  }
   const steps: number[] = [];
   {
     const w2 = (p: V2): V2 => {
@@ -280,7 +288,17 @@ export function buildAlongSpan(
       const sm = (a[1] + b[1]) / 2;
       if (
         ds < Math.max(0.004 * span, 3 * plan.f.mpp, 0.06 * dc) &&
-        dc > 4 * eps &&
+        dc > Math.max(4 * eps, 0.05 * maxChord) &&
+        (() => {
+          // a real step: the chord just before and just after differs by most of the side's length
+          const a2 = crossings(P, sm - eps);
+          const b2 = crossings(P, sm + eps);
+          if (a2.length < 2 || b2.length < 2) return false;
+          const d =
+            Math.abs(a2[0] - b2[0]) +
+            Math.abs(a2[a2.length - 1] - b2[b2.length - 1]);
+          return d > 0.5 * dc;
+        })() &&
         sm > s0 + 3 * eps &&
         sm < s1 - 3 * eps &&
         !steps.some((x) => Math.abs(x - sm) < 3 * eps)
@@ -289,8 +307,13 @@ export function buildAlongSpan(
     }
   }
   // stations: span ends, plan and profile corners, steps, spacing
-  const lo = s0 + 0.001 * span;
-  const hi = s1 - 0.001 * span;
+  // the end stations sit two picture pixels in from the outlines' ends (a traced end is not square)
+  const inset = Math.max(
+    0.001 * span,
+    2 * Math.max(plan.f.mpp, thickRef?.f.mpp ?? 0),
+  );
+  const lo = s0 + inset;
+  const hi = s1 - inset;
   const zs: number[] = [lo, hi];
   const push = (z: number) => {
     if (z > lo && z < hi && !steps.some((x) => Math.abs(x - z) < 3 * eps))
