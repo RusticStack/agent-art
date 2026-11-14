@@ -218,6 +218,8 @@ export type OutlineRequest = {
   picture?: string;
   /** Model names (op ids or region names) to compare; all regions when left out. */
   body?: string | string[];
+  /** Only the triangles on this side of the centre plane (a one-sided outline of a mirrored body). */
+  side?: "+x" | "-x";
 };
 
 /**
@@ -255,7 +257,16 @@ export function outlineNumbers(
         : Array.isArray(q.body)
           ? q.body
           : [q.body];
-    const tris = trianglesNamed(mesh, names);
+    let tris = trianglesNamed(mesh, names);
+    if (q.side) {
+      const s = q.side === "+x" ? 1 : -1;
+      const P = mesh.positions;
+      const T = mesh.triangles;
+      tris = tris.filter(
+        (t) =>
+          s * (P[T[t * 3] * 3] + P[T[t * 3 + 1] * 3] + P[T[t * 3 + 2] * 3]) > 0,
+      );
+    }
     if (!tris.length)
       throw new Error(
         `outline numbers: no model region matches body ${JSON.stringify(q.body)}; give an op id or a region name of the model`,

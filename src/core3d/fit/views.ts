@@ -2,7 +2,8 @@
 // an offset, a fin's tilt, a section fraction) move until the bodies' silhouettes lie on their
 // traced outlines in all the views given. The caller builds the mesh from the handle values; the
 // solver only reads outline numbers (compare/outlines.ts), so any body kind can be fitted.
-import type { RegionMesh } from "../kernel/mesh/types.ts";
+import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
+import { rayCast } from "../kernel/mesh/query.ts";
 import type { References } from "../ref/refset.ts";
 import {
   outlineNumbers,
@@ -19,6 +20,65 @@ export interface ViewHandle {
   max: number;
   /** "m" (default) or "deg", for the reply. */
   unit?: "m" | "deg";
+  /** The body this handle moves (its op id or region prefix): a value that hides it inside the other bodies is refused. */
+  body?: string;
+  /** true: the body may end up hidden inside the others (stated, so not refused). */
+  hidden?: boolean;
+}
+
+/** An outline for the fit: by body (that body's silhouette alone); `mirrored`: the body has a mirror copy and the outline traces one side (the copy is not counted). */
+export type FitOutline = OutlineRequest & { mirrored?: boolean };
+
+/** Share of a body's vertices inside the other bodies (each other body by its region prefix, ray parity). */
+export function hiddenShare(
+  mesh: RegionMesh,
+  body: string,
+  samples = 120,
+): number {
+  const prefix = (n: string) => n.split(":")[0].replace(/\.m$/, "");
+  const groups = new Map<string, number[]>();
+  const mine: number[] = [];
+  for (let t = 0; t < mesh.region.length; t++) {
+    const r = mesh.regions[mesh.region[t]];
+    const g = prefix(r?.name ?? "");
+    if (g === body || r?.op === body) mine.push(t);
+    else (groups.get(g) ?? groups.set(g, []).get(g)!).push(t);
+  }
+  if (!mine.length || !groups.size) return 0;
+  const sub = (tris: number[]): RegionMesh => {
+    const T = new Uint32Array(tris.length * 3);
+    tris.forEach((t, i) =>
+      T.set(mesh.triangles.subarray(t * 3, t * 3 + 3), i * 3),
+    );
+    return { ...mesh, triangles: T, region: new Uint32Array(tris.length) };
+  };
+  const others = [...groups.values()].map(sub);
+  const verts = [
+    ...new Set(
+      mine.flatMap((t) => [0, 1, 2].map((k) => mesh.triangles[t * 3 + k])),
+    ),
+  ];
+  const step = Math.max(1, Math.floor(verts.length / samples));
+  let n = 0;
+  let inside = 0;
+  for (let i = 0; i < verts.length; i += step) {
+    const v = verts[i];
+    const p: Vec3 = [
+      mesh.positions[v * 3],
+      mesh.positions[v * 3 + 1],
+      mesh.positions[v * 3 + 2],
+    ];
+    const far: Vec3 = [p[0] + 1e4, p[1] + 1.23, p[2] + 4.57];
+    n++;
+    if (
+      others.some(
+        (o) =>
+          rayCast(o, p, far).filter((h) => h.distance > 1e-7).length % 2 === 1,
+      )
+    )
+      inside++;
+  }
+  return n ? inside / n : 0;
 }
 
 export interface ViewFitResult {
@@ -45,7 +105,7 @@ export function fitToViews(opts: {
   handles: ViewHandle[];
   build: (values: Record<string, number>) => RegionMesh;
   refs: References;
-  outlines: OutlineRequest[];
+  outlines: FitOutline[];
   tolerance?: number;
   origin_px?: P2 | Record<string, P2>;
   maxEvaluations?: number;
@@ -54,21 +114,63 @@ export function fitToViews(opts: {
   const vals: Record<string, number> = {};
   for (const h of opts.handles) vals[h.name] = h.value;
   let evaluations = 0;
-  const measure = (v: Record<string, number>) => {
+  // a one-sided outline of a mirrored body: the side it traces, chosen once at the start values
+  const sideOf: (OutlineRequest["side"] | undefined)[] = opts.outlines.map(
+    () => undefined,
+  );
+  {
+    const m0 = opts.build(vals);
+    opts.outlines.forEach((q, i) => {
+      if (!q.mirrored) return;
+      const num = (side: "+x" | "-x") => {
+        try {
+          return outlineNumbers(m0, opts.refs, [{ ...q, side }], {
+            tolerance: opts.tolerance,
+            origin_px: opts.origin_px,
+          }).gaps[0].overlap;
+        } catch {
+          return -1;
+        }
+      };
+      sideOf[i] = num("+x") >= num("-x") ? "+x" : "-x";
+    });
+  }
+  const requests = opts.outlines.map((q, i) => ({
+    outline: q.outline,
+    ...(q.picture ? { picture: q.picture } : {}),
+    ...(q.body !== undefined ? { body: q.body } : {}),
+    ...(sideOf[i] ? { side: sideOf[i] } : {}),
+  }));
+  const refused: Record<string, number> = {};
+  const hiddenAt = (m: RegionMesh, v: Record<string, number>) => {
+    for (const h of opts.handles)
+      if (h.body && !h.hidden && hiddenShare(m, h.body) > 0.9) {
+        refused[h.name] = (refused[h.name] ?? 0) + 1;
+        return h;
+      }
+    void v;
+    return null;
+  };
+  const measure = (v: Record<string, number>, check = true) => {
     evaluations++;
-    return outlineNumbers(opts.build(v), opts.refs, opts.outlines, {
+    const m = opts.build(v);
+    const gaps = outlineNumbers(m, opts.refs, requests, {
       tolerance: opts.tolerance,
       origin_px: opts.origin_px,
     }).gaps;
+    return check && hiddenAt(m, v) ? null : gaps;
   };
-  const before = measure(vals);
+  const before = measure(vals, false) as OutlineGap[];
   let best = cost(before);
   const g = (Math.sqrt(5) - 1) / 2;
   for (let sweep = 0; sweep < 3; sweep++) {
     let moved = false;
     for (const h of opts.handles) {
       if (evaluations >= budget) break;
-      const f = (x: number) => cost(measure({ ...vals, [h.name]: x }));
+      const f = (x: number) => {
+        const g = measure({ ...vals, [h.name]: x });
+        return g ? cost(g) : Infinity;
+      };
       // a coarse scan first (the cost has plateaus at pixel steps), then golden section
       const N = 8;
       let bi = -1;
@@ -119,7 +221,7 @@ export function fitToViews(opts: {
     }
     if (!moved) break;
   }
-  const after = measure(vals);
+  const after = measure(vals, false) as OutlineGap[];
   const r = (v: number) => Math.round(v * 1000) / 1000;
   const changes = opts.handles.map((h) => ({
     name: h.name,
@@ -135,8 +237,12 @@ export function fitToViews(opts: {
     ),
     ...after.map((a, i) => {
       const b = before[i];
-      return `${a.view} ${a.outline}${a.body ? ` vs ${a.body}` : ""}: median ${b.median_m} -> ${a.median_m} m, overlap ${Math.round(b.overlap * 100)} -> ${Math.round(a.overlap * 100)} %`;
+      return `${a.view} ${a.outline}${a.body ? ` vs ${a.body}` : ""}${sideOf[i] ? ` (${sideOf[i]} side only: the mirror copy not counted)` : ""}: median ${b.median_m} -> ${a.median_m} m, overlap ${Math.round(b.overlap * 100)} -> ${Math.round(a.overlap * 100)} %`;
     }),
+    ...Object.entries(refused).map(
+      ([n, c]) =>
+        `${n}: ${c} value(s) refused that hide ${opts.handles.find((h) => h.name === n)?.body} inside the other bodies (state hidden: true on the handle to allow it)`,
+    ),
   ];
   return {
     values: Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, r(v)])),
