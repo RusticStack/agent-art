@@ -612,9 +612,9 @@ if (FEAT) {
   });
   feat("collar_win", "pocket", "rg", {
     face: "collar_panel.3:top",
-    outline: { rounded: [S(40, 634, 398, "face"), 0.012, 0.002] },
+    outline: { rounded: [0.034, 0.012, 0.002] },
     // P2.8e: placed at the picture's window (centred on the panel it sat 20 px forward)
-    at: at(634, 398),
+    at: at(618, 402),
     depth: 0.006,
   });
   feat("knurl_a", "flutes", "rg", {
