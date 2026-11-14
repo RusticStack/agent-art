@@ -187,7 +187,7 @@ export async function drawMarks(
     label(
       6,
       H - 8,
-      `ground grid at y = ${r1(gy * 10) / 10} m (lowest lifted point), ${g} m squares`,
+      `ground grid at y = ${Math.round(gy * 100) / 100} m (lowest lifted point), ${g} m squares`,
       "#cfd3d6",
       12,
     );
