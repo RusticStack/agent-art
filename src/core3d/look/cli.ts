@@ -22,12 +22,16 @@
 //   --ref picture.png --crop x,y,w,h --ref-view 0:0 [--ref-flip] [--ref-mpp 0.0005 | --ref-length ax,ay,bx,by,metres] [--ref-origin x,y | --ref-at x,y]
 //   --ref-origin x,y: the picture pixel of the world origin (what a tracing state knows)
 //   --ref-at x,y: the picture pixel of the model's bounding-box centre (not of the origin)
+//   --ref-state doc.asset.json [--ref-picture name] [--crop x,y,w,h]: a perspective picture of a
+//                                    tracing document; the model is drawn beside and over it through
+//                                    the picture's own camera, the gap in the picture's pixels
 // Prints the picture path first and the facts; exits 1 with a message on failure.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Studio, sheetLine } from "./sheet.ts";
 import type { Camera, SheetOptions } from "./sheet.ts";
+import { perspectiveReference } from "../ref/persp-sheet.ts";
 
 const nums = (s: string, n: number, what: string): number[] => {
   const v = s.split(",").map(Number);
@@ -75,6 +79,8 @@ export function parseArgs(argv: string[]): {
     refLength: number[] | undefined,
     refAt: number[] | undefined,
     refOrigin: number[] | undefined,
+    refState: string | undefined,
+    refPicture: string | undefined,
     camera: Camera | undefined,
     faultsFile: string | undefined;
   for (let i = 0; i < argv.length; i++) {
@@ -142,6 +148,8 @@ export function parseArgs(argv: string[]): {
     else if (a === "--ref-length") refLength = nums(val(), 5, "--ref-length");
     else if (a === "--ref-at") refAt = nums(val(), 2, "--ref-at");
     else if (a === "--ref-origin") refOrigin = nums(val(), 2, "--ref-origin");
+    else if (a === "--ref-state") refState = val();
+    else if (a === "--ref-picture") refPicture = val();
     else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else pos.push(a);
   }
@@ -150,6 +158,33 @@ export function parseArgs(argv: string[]): {
   if (crop && (crop.length !== 4 || crop.some((v) => !Number.isFinite(v))))
     throw new Error("--crop needs x,y,w,h in pixels");
   if (camera) opts.views = [{ name: "camera", camera }];
+  if (refState) {
+    // a perspective picture of a tracing document: the sheet drawn through its camera
+    if (ref || refMpp || refLength || refAt || refOrigin || refView)
+      throw new Error(
+        "--ref-state takes the picture and its camera from the document: leave out --ref, --ref-view, --ref-mpp, --ref-length, --ref-at and --ref-origin",
+      );
+    const doc = JSON.parse(fs.readFileSync(refState, "utf8"));
+    const names = (doc.references?.pictures ?? [])
+      .filter((p: { perspective?: unknown }) => p.perspective)
+      .map((p: { name: string }) => p.name);
+    const name = refPicture ?? names[0];
+    if (!name)
+      throw new Error(
+        `${refState} has no picture with a perspective camera; solve one with the trace op perspective`,
+      );
+    const r = perspectiveReference(
+      doc,
+      name,
+      crop as [number, number, number, number] | undefined,
+    );
+    opts.reference = {
+      file: r.file,
+      ...(r.crop ? { crop: r.crop } : {}),
+      view: { name: "picture camera", camera: r.camera },
+    };
+    return { mesh: pos[0], out: pos[1], opts, faultsFile };
+  }
   if (ref) {
     opts.reference = {
       file: ref,
@@ -178,7 +213,7 @@ export function parseArgs(argv: string[]): {
 }
 
 const USAGE =
-  "usage: node src/core3d/look/cli.ts <mesh.obj|.glb|.stl|.json> <out.png> [--views a,b] [--tile 760] [--scale shared] [--key upper_front_left --ratio 6] [--camera fov=35,az=30,el=15,distance=2] [--close-region name | --close-box x0,y0,z0,x1,y1,z1 [--close-margin 0.1]] [--key-world x,y,z] [--marks regions] [--faults report.json] [--ref pic --crop x,y,w,h --ref-view az:el --ref-mpp m [--ref-origin x,y (world origin) | --ref-at x,y (model box centre)]]";
+  "usage: node src/core3d/look/cli.ts <mesh.obj|.glb|.stl|.json> <out.png> [--views a,b] [--tile 760] [--scale shared] [--key upper_front_left --ratio 6] [--camera fov=35,az=30,el=15,distance=2] [--close-region name | --close-box x0,y0,z0,x1,y1,z1 [--close-margin 0.1]] [--key-world x,y,z] [--marks regions] [--faults report.json] [--ref pic --crop x,y,w,h --ref-view az:el --ref-mpp m [--ref-origin x,y (world origin) | --ref-at x,y (model box centre)]] [--ref-state <tracing doc .asset.json> [--ref-picture name] [--crop x,y,w,h]: a perspective picture, the model drawn through its camera]";
 
 export async function main(argv: string[]): Promise<number> {
   let studio: Studio | null = null;
