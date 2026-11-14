@@ -24,6 +24,17 @@ import { silhouetteGap, type OutlineGap } from "../compare/outlines.ts";
 import type { P2 } from "../compare/project.ts";
 import type { References, RefOutline } from "../ref/refset.ts";
 import { segsFromPx } from "../ref/refset.ts";
+import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
+import {
+  clampParams,
+  describeParams,
+  designedHalf,
+  halfDistance,
+  paramsAt,
+  proposeParams,
+  type DesignKey,
+  type DesignParams,
+} from "./designed.ts";
 import {
   findOutline,
   outlinePoints,
@@ -39,7 +50,14 @@ import { footBody, footSpec, placeBase, type FootSpec } from "./foot.ts";
 type V2 = [number, number];
 
 export type Family =
-  "box" | "chamfer" | "lens" | "diamond" | "hex" | "spine" | "hollow";
+  | "box"
+  | "chamfer"
+  | "lens"
+  | "diamond"
+  | "hex"
+  | "spine"
+  | "hollow"
+  | "designed";
 export const FAMILIES: Family[] = [
   "box",
   "chamfer",
@@ -48,6 +66,7 @@ export const FAMILIES: Family[] = [
   "hex",
   "spine",
   "hollow",
+  "designed",
 ];
 
 /** An accepted outline by name, or by name and picture. */
@@ -85,6 +104,18 @@ export interface SectionShape {
    */
   front?: string;
   rear?: string;
+  /**
+   * family "designed" (designed.ts): flat top half width `top`, flat bottom `belly`, widest point
+   * at `shoulder`, flat side `side` high, corner sharpness `n` and `n_bottom`. With `keys`, each
+   * key station holds its numbers (stated, or proposed from a traced section `ref`) and the numbers
+   * are blended smoothly between them.
+   */
+  top?: number;
+  belly?: number;
+  n?: number;
+  n_bottom?: number;
+  side?: number;
+  keys?: DesignKey[];
 }
 
 export interface StatedSection extends SectionShape {
@@ -196,6 +227,13 @@ export interface FromViewsSpec {
   facets?: number | { size: number; tol?: number } | SeededLook | PanelLook;
   /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
   origin_px?: Record<string, V2>;
+  /**
+   * true (default): an outline with a fair version (trace op `fair`) is built from that version,
+   * and stations go at its corners and where it bends; false: the traces as they are.
+   */
+  fair?: boolean;
+  /** "even": stations at the even spacing also on fair outlines. */
+  stations?: "even";
 }
 
 /**
@@ -242,6 +280,40 @@ const fail = (cause: string, place: string, retry: string) =>
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const m2 = (v: number) => `${r3(v)}`;
+
+/** Every outline name a from_views spec refers to (for the reply's fair outline line). */
+export function specOutlineNames(spec: FromViewsSpec): string[] {
+  const out: string[] = [];
+  const add = (r: unknown) => {
+    if (typeof r === "string") out.push(r);
+    else if (r && typeof r === "object") {
+      const o = r as { ref?: unknown; offset_from?: unknown };
+      if (typeof o.ref === "string") out.push(o.ref);
+      if (o.offset_from) add(o.offset_from);
+    }
+  };
+  add(spec.plan);
+  add(spec.profile);
+  add(spec.envelope);
+  add(spec.edge);
+  if (typeof spec.thickness !== "number") add(spec.thickness);
+  if (typeof spec.cant !== "number") add(spec.cant);
+  for (const s of [spec.section, ...(spec.sections ?? [])])
+    if (s) {
+      add(s.ref);
+      add(s.front);
+      add(s.rear);
+    }
+  for (const b of spec.bumps ?? []) {
+    add(b.plan);
+    add(b.profile);
+  }
+  for (const c of spec.creases ?? []) {
+    add(c.top);
+    add(c.side);
+  }
+  return out;
+}
 
 // ---------- outlines in world terms ----------
 
@@ -341,8 +413,28 @@ export function cornerZ(r: Resolved, zAxis: 0 | 1 | 2, deg: number): number[] {
 /** Half a section from the top on the centre line, over the +u side, to the bottom on the centre line: u, v in 0..1. */
 type Half = { pts: V2[]; names: string[] };
 
+/** The designed family's numbers stated on a section (the rest default). */
+export function designParamsOf(
+  s: SectionShape | DesignKey,
+): Partial<DesignParams> {
+  const out: Partial<DesignParams> = {};
+  for (const k of [
+    "shoulder",
+    "top",
+    "belly",
+    "n",
+    "n_bottom",
+    "side",
+  ] as const) {
+    const v = (s as Record<string, unknown>)[k];
+    if (typeof v === "number") out[k] = v;
+  }
+  return out;
+}
+
 export function familyHalf(s: SectionShape): Half {
   const fam = s.family ?? "chamfer";
+  if (fam === "designed") return designedHalf(designParamsOf(s));
   switch (fam) {
     case "box":
       return {
@@ -862,14 +954,17 @@ export function buildFromViews(
   spec: FromViewsSpec,
   opts: FromViewsOptions,
 ): SoftBody & { views?: FromViewsInfo } {
-  const refs = opts.refs;
-  if (!refs || !refs.pictures?.length)
+  const rawRefs = opts.refs;
+  if (!rawRefs || !rawRefs.pictures?.length)
     throw new KernelError(
       "from_views.refs",
       "from_views needs the reference set, and none was given",
       op,
       "give the evaluator the tracing document: softKinds(kernel, { refs: <document or reference set> })",
     );
+  // the fair outlines stand for their traces unless "fair": false (fairop.ts)
+  const fairUse = spec.fair === false ? null : fairRefs(rawRefs);
+  const refs = fairUse ? fairUse.refs : rawRefs;
   if (spec.along && spec.along !== "z") {
     if (spec.along !== "x" && spec.along !== "y")
       throw fail(
@@ -1108,13 +1203,63 @@ export function buildFromViews(
   const stationsZ: number[] = [];
   /** The z where a station reads the outlines (a step's two stations read just before and after it). */
   const probeZ: number[] = [];
+  // on fair outlines, stations go where the outlines bend, not at an even count: between two fixed
+  // stations one more goes where the half width, top or bottom leaves the straight line between
+  // them by more than half the tolerance (a straight run is one panel)
+  const fairPlan = !!fairUse?.used.some(
+    (u) => u.name === plan.o.name || u.name === prof.o.name,
+  );
+  const bend =
+    fairPlan && spec.spacing === undefined && spec.stations !== "even";
+  const valsAt = (z: number): number[] | null => {
+    const xs = crossings(P, z);
+    const ys = crossings(S, z);
+    if (xs.length < 2 || ys.length < 2) return null;
+    return [(xs[xs.length - 1] - xs[0]) / 2, ys[0], ys[ys.length - 1]];
+  };
+  const bendTol = Math.min(0.5 * tol, 0.5 * pxFloor);
+  const fillBend = (a: number, b: number, depth: number, out: number[]) => {
+    if (b - a < 2 * minGap || depth > 12) return;
+    const va = valsAt(a + 1e-6);
+    const vb = valsAt(b - 1e-6);
+    if (!va || !vb) return;
+    let worst = 0;
+    let at = (a + b) / 2;
+    for (let k = 1; k < 8; k++) {
+      const z = a + ((b - a) * k) / 8;
+      const v = valsAt(z);
+      if (!v) continue;
+      const t = k / 8;
+      const d = Math.max(
+        ...v.map((x, j) => Math.abs(x - (va[j] + t * (vb[j] - va[j])))),
+      );
+      if (d > worst) {
+        worst = d;
+        at = z;
+      }
+    }
+    if (worst <= bendTol && b - a <= length / 3) return;
+    at = Math.min(b - minGap, Math.max(a + minGap, at));
+    fillBend(a, at, depth + 1, out);
+    out.push(at);
+    fillBend(at, b, depth + 1, out);
+  };
   for (let i = 0; i < fixedZ.length; i++) {
     if (i > 0) {
       const gap = fixedZ[i] - fixedZ[i - 1];
-      const n = Math.ceil(gap / spacing - 1e-9);
-      for (let k = 1; k < n; k++) {
-        stationsZ.push(fixedZ[i - 1] + (gap * k) / n);
-        probeZ.push(stationsZ[stationsZ.length - 1]);
+      if (bend) {
+        const mid: number[] = [];
+        fillBend(fixedZ[i - 1], fixedZ[i], 0, mid);
+        for (const z of mid) {
+          stationsZ.push(z);
+          probeZ.push(z);
+        }
+      } else {
+        const n = Math.ceil(gap / spacing - 1e-9);
+        for (let k = 1; k < n; k++) {
+          stationsZ.push(fixedZ[i - 1] + (gap * k) / n);
+          probeZ.push(stationsZ[stationsZ.length - 1]);
+        }
       }
     }
     if (steps.includes(fixedZ[i])) {
@@ -1198,7 +1343,59 @@ export function buildFromViews(
       ? `ref ${spec.section.ref}`
       : describeFamily(spec.section)
     : "chamfer (default)";
+  // designed sections with key stations: numbers stated or proposed from a traced section,
+  // blended smoothly between the keys
+  const designWords: string[] = [];
+  const designKeys: { z: number; p: DesignParams }[] = [];
+  if (spec.section?.keys?.length) {
+    const zLo = stationsZ[0];
+    const zHi = stationsZ[stationsZ.length - 1];
+    for (const [i, k] of spec.section.keys.entries()) {
+      const z = k.at === "front" ? zHi : k.at === "rear" ? zLo : Number(k.at);
+      if (!Number.isFinite(z))
+        throw fail(
+          `section key ${i + 1} needs "at": metres along z, "front" or "rear"`,
+          op,
+          '{ "family": "designed", "keys": [{ "at": "front", "ref": "front_pod" }, { "at": "rear", "ref": "back_pod" }] }',
+        );
+      const held = designParamsOf(k);
+      let p = clampParams(held);
+      if (k.ref) {
+        const r = resolve(
+          refs,
+          { ref: k.ref, picture: k.picture },
+          origin,
+          op,
+          `section key ${i + 1}`,
+          ["front", "back"],
+        );
+        const traced = outlineHalf(r);
+        const xs = crossings(P, z);
+        const ys = crossings(S, z);
+        const hw = xs.length >= 2 ? (xs[xs.length - 1] - xs[0]) / 2 : 1;
+        const H = ys.length >= 2 ? ys[ys.length - 1] - ys[0] : 1;
+        const pr = proposeParams(traced.pts, held, hw / (H || 1));
+        p = pr.params;
+        designWords.push(
+          `section key ${i + 1} at z ${m2(z)}: proposed from ${k.ref}: ${describeParams(p)}; matches ${k.ref} with median ${m2(pr.median * H)} m, largest ${m2(pr.max * H)} m (at this station's size ${m2(2 * hw)} x ${m2(H)} m)`,
+        );
+      } else
+        designWords.push(
+          `section key ${i + 1} at z ${m2(z)}: ${describeParams(p)}`,
+        );
+      designKeys.push({ z, p });
+    }
+    designKeys.sort((a, b) => a.z - b.z);
+  }
+  void halfDistance;
   const shapeAt = (z: number): { half: Half; label: string } => {
+    if (designKeys.length) {
+      const p = paramsAt(designKeys, z);
+      return {
+        half: designedHalf(p),
+        label: `designed (${designKeys.length} key${designKeys.length > 1 ? "s" : ""})`,
+      };
+    }
     if (!stated.length) return { half: defHalf, label: defLabel };
     if (z <= stated[0].at)
       return { half: stated[0].half, label: stated[0].label };
@@ -1817,6 +2014,7 @@ export function buildFromViews(
     };
   // the check: the result's outline against plan, profile and envelope
   const checks: OutlineGap[] = [];
+  const traceWords: string[] = [];
   for (const r of [plan, prof, ...(env ? [env] : [])]) {
     if (r === env && env.f.elevation) {
       // an elevated view sees the top surface too: its numbers are still drawn through its frame
@@ -1835,6 +2033,24 @@ export function buildFromViews(
       });
     const g = gapOf(body.mesh);
     checks.push(g);
+    // built on a fair line: also the distance to the trace it was drawn over
+    const rawO = fairUse?.used.some(
+      (u) => u.name === r.o.name && u.picture === r.o.picture,
+    )
+      ? rawRefs.outlines.find(
+          (o) => o.name === r.o.name && o.picture === r.o.picture,
+        )
+      : undefined;
+    if (rawO) {
+      const t = silhouetteGap(body.mesh, r.f, outlinePoints(rawO, 1), {
+        tolerance: tol,
+        outline: rawO.name,
+        ...(also.length ? { also } : {}),
+      });
+      traceWords.push(
+        `${t.view} ${rawO.name} as traced: largest ${t.worst_m} m at [${t.worst_at.join(", ")}], median ${t.median_m} m`,
+      );
+    }
     if (plainMesh) {
       const b = gapOf(plainMesh);
       lookWords.push(
@@ -1862,8 +2078,20 @@ export function buildFromViews(
       `z ${m2(from)}..${m2(info.stations[info.stations.length - 1].z)} ${prev}`,
     );
   const report: string[] = [
-    `from_views ${op}: ${info.stations.length} stations z ${m2(info.stations[0].z)} to ${m2(zEnd)} m (outline corners, spacing at most ${m2(spacing)} m), ${valid ? "closed and valid" : `NOT valid: ${body.mesh.check?.message ?? ""}`}`,
+    `from_views ${op}: ${info.stations.length} stations z ${m2(info.stations[0].z)} to ${m2(zEnd)} m (${bend ? `fair outline corners and where the outlines bend more than ${m2(bendTol)} m` : `outline corners, spacing at most ${m2(spacing)} m`}), ${valid ? "closed and valid" : `NOT valid: ${body.mesh.check?.message ?? ""}`}`,
     ...checks.map(fmtCheck),
+    ...(fairUse
+      ? [
+          fairUsedLine(
+            fairUse.used,
+            specOutlineNames(spec),
+            (pic) =>
+              rawRefs.pictures.find((p) => p.name === pic)?.scale
+                ?.metres_per_px,
+          ),
+        ].filter((x): x is string => !!x)
+      : []),
+    ...traceWords,
     ...(valid
       ? []
       : [
@@ -1878,6 +2106,7 @@ export function buildFromViews(
         ]),
     ...warnings,
     `sections: ${groups.join("; ")}`,
+    ...designWords,
     ...baseWords,
     ...lookWords,
   ];
