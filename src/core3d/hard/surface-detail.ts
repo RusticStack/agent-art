@@ -29,6 +29,7 @@ import {
 } from "./features-outline.ts";
 import { applyPattern } from "./patterns.ts";
 import { addRefLine } from "./refs.ts";
+import { checking, hasPrint } from "./check-mode.ts";
 
 export const TEXTURE_MAX = 300;
 /** A diamond cell's half sizes along u and v, as shares of the pitch. */
@@ -229,6 +230,12 @@ export function applyPaddedRim(
     .filter(
       (n) => n === rim || n.startsWith(`${rim}.`) || n.startsWith(`${rim}#`),
     );
+  // check mode places the frame but does not cut it: the round waits for the build
+  if (!rimFaces.length && checking() && hasPrint(s.opening)) {
+    const line = `padded_rim ${id}: checked: "${s.opening}" is a frame check mode placed but did not cut; its top is rounded in the build`;
+    addRefLine(body, line);
+    return line;
+  }
   if (!rimFaces.length)
     bad(
       `${label}: "${s.opening}" has no frame (faces ${rim}...).`,
@@ -236,7 +243,9 @@ export function applyPaddedRim(
       'give opening: the id of a framed step (kind "framed" with rim)',
     );
   // the edges of the frame's top: where the rim meets its outer and inner slopes
-  const top = new RegExp(`^${s.opening}:rim(\\.left|\\.right)?(#\\d+)?$`);
+  const top = new RegExp(
+    `^${s.opening}:rim(\\.left|\\.right|\\.far)?(#\\d+)?$`,
+  );
   const tops = body.names().filter((n) => top.test(n));
   const edges = body
     .edges({ faces: tops })
