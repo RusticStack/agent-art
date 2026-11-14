@@ -12,6 +12,11 @@ import { shortNames } from "../../../src/core3d/hard/face-names.ts";
 import { featureReply } from "../../../src/core3d/hard/features.ts";
 import type { Part } from "../../../src/core3d/kernel/exact/part.ts";
 
+/** With PROOF set, a reply is printed (the proof run keeps the output). */
+const show = (title: string, lines: string[]) => {
+  if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
+};
+
 const cad = await loadCad();
 // a plain left view, 1 mm a pixel, its middle (500, 300) at the origin
 const refs = {
@@ -132,6 +137,7 @@ test("a feature's face by a plain name it lacks: its names and the nearest", asy
     ]),
   );
   const lines = buildReply(r, { faces: true });
+  show("a face by a name it lacks", lines);
   const all = lines.join("\n");
   for (const id of ["b1", "b2"]) {
     const x = r.refusals.find((e) => e.id === id && e.class === "refused");

@@ -19,6 +19,11 @@ import { project } from "../../../src/core3d/ref/perspective.ts";
 import type { V2, V3 } from "../../../src/core3d/ref/perspective.ts";
 import { H0, W0, lookAt } from "../ref/perspective-scene.ts";
 
+/** With PROOF set, a reply is printed (the proof run keeps the output). */
+const show = (title: string, lines: string[]) => {
+  if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
+};
+
 const cad = await loadCad();
 // a camera on the left, high and in front, looking back along the body
 const B = lookAt([0.32, 0.14, 0.34], [0, 0, 0.02], 0, 50);
@@ -205,6 +210,7 @@ test("stations read on the near surface of a perspective render land within 1 px
     const p = r.results.get("t") as Part;
     if (on === "near") {
       const l = refLines(p).join("\n");
+      show("near stations", refLines(p));
       assert.match(
         l,
         /station 1-2 \([\d.]+, [\d.]+\) px on the near surface \(r 35\.0 mm\): at [\d.]+ m along the axis; read on the axis plane it was [\d.]+ m/,

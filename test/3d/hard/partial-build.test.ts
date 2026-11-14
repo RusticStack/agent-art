@@ -16,6 +16,11 @@ import {
   partialDoc,
 } from "../../../src/core3d/hard/build.ts";
 
+/** With PROOF set, a reply is printed (the proof run keeps the output). */
+const show = (title: string, lines: string[]) => {
+  if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
+};
+
 const cad = await loadCad();
 type S = { id: string; kind: string; inputs: string[]; params: unknown };
 const box = (id: string, z0: number, z1: number, w: number): S => ({
@@ -101,6 +106,7 @@ test("only: the statements and what they depend on; the reply says what was left
   const b = new HardBuilder(cad);
   const r = await b.build(docOf(STEPS), { only: ["b_on"] });
   const lines = buildReply(r);
+  show("only: [b_on]", lines);
   assert.ok(r.ok, lines.join("\n"));
   assert.deepEqual(
     r.ran.map((x) => x.id),
@@ -174,6 +180,13 @@ test("the disk cache serves a partial build in a new builder", async () => {
     const r2 = await b2.build(docOf(steps), { only: ["b_on"] });
     assert.equal(r2.ran.length, 0, buildReply(r2).join("\n"));
     assert.ok(performance.now() - t < 5000);
+    // an earlier statement: what ran is not also counted as reused
+    const r3 = await b2.build(docOf(steps), { only: ["p1"] });
+    const m = /; (\d+) ran.*?, (\d+) reused from the cache/.exec(
+      buildReply(r3)[0]!,
+    );
+    assert.ok(m, buildReply(r3)[0]);
+    assert.equal(Number(m[1]) + Number(m[2]), r3.statements, buildReply(r3)[0]);
     b2.dispose();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

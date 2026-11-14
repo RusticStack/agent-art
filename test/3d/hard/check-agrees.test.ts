@@ -16,6 +16,11 @@ import { project } from "../../../src/core3d/ref/perspective.ts";
 import type { V3 } from "../../../src/core3d/ref/perspective.ts";
 import { CAMERAS, H0, W0 } from "../ref/perspective-scene.ts";
 
+/** With PROOF set, a reply is printed (the proof run keeps the output). */
+const show = (title: string, lines: string[]) => {
+  if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
+};
+
 const cad = await loadCad();
 const B = CAMERAS.high_front!;
 const px = (X: V3) => project(B, X)!.map((v) => Math.round(v * 10) / 10);
@@ -251,6 +256,8 @@ test("check mode and the build name the same refusals; near an uncut change it i
   const r = await b.build(doc);
   const cl = buildReply(c).join("\n");
   const rl = buildReply(r).join("\n");
+  show("check mode", buildReply(c));
+  show("build", buildReply(r));
   const faulty = STEPS.filter((s) => s.faulty)
     .map((s) => s.id)
     .sort();

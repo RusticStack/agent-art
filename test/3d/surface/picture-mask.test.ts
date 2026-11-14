@@ -14,6 +14,11 @@ import type { References } from "../../../src/core3d/ref/refset.ts";
 import { H0, W0, lookAt } from "../ref/perspective-scene.ts";
 import { block } from "./solids.ts";
 
+/** With PROOF set, a reply is printed (the proof run keeps the output). */
+const show = (title: string, lines: string[]) => {
+  if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
+};
+
 type V3 = [number, number, number];
 const { mesh } = await block();
 const layout = unwrap(mesh, { density: 2000 });
@@ -83,6 +88,7 @@ function check(base: Uint8ClampedArray) {
 test("a mask by picture points on a perspective reference picture colours the panel it outlines", () => {
   const f = compose(mesh, layout, maps, [panel("P")], { refs: REFS });
   const c = check(f.baseColor);
+  show("a perspective mask on the top panel", [JSON.stringify(c)]);
   assert.ok(c.inside > 100, JSON.stringify(c));
   assert.equal(c.insideRed, c.inside, JSON.stringify(c));
   assert.equal(c.outsideRed, 0, JSON.stringify(c));
@@ -208,6 +214,11 @@ test("stripes take stripe width and gap separately", () => {
   assert.match(thin.decals[0]!.what, /2 mm stripes with 6 mm gaps/);
   const a = ink(half.baseColor);
   const b = ink(thin.baseColor);
+  show("stripes", [
+    half.decals[0]!.what,
+    thin.decals[0]!.what,
+    `ink texels: ${a} (4 mm, half ink), ${b} (2 mm stripes, 6 mm gaps)`,
+  ]);
   // a quarter of the run is ink against a half: about half as much ink
   assert.ok(a > 200 && b > 0.3 * a && b < 0.7 * a, `${b} against ${a}`);
 });

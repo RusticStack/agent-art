@@ -1486,7 +1486,12 @@ export function buildReply(
     .map((c) => [c, by(c).length] as const)
     .filter(([, k]) => k)
     .map(([c, k]) => `${k} ${c}`);
-  const head = `${r.check ? "check" : "build"}: ${r.statements} statement(s), ${r.built} ${r.check ? "checked" : "built"}${counts.length ? `; ${counts.join(", ")}` : "; nothing refused"}; ${r.ran.length} ran, ${r.reused.length} reused from the cache, ${(r.ms / 1000).toFixed(1)} s${r.last ? `; the model is "${r.last}"` : ""}.`;
+  // a statement found in the cache whose part was not kept (on disk only its record) runs
+  // again when a later one needs it: counted once, as ran
+  const ranIds = new Set(r.ran.map((x) => x.id));
+  const again = r.reused.filter((id) => ranIds.has(id)).length;
+  const kept = r.reused.length - again;
+  const head = `${r.check ? "check" : "build"}: ${r.statements} statement(s), ${r.built} ${r.check ? "checked" : "built"}${counts.length ? `; ${counts.join(", ")}` : "; nothing refused"}; ${r.ran.length} ran${again ? ` (${again} found in the cache ran again: their parts were not kept)` : ""}, ${kept} reused from the cache, ${(r.ms / 1000).toFixed(1)} s${r.last ? `; the model is "${r.last}"` : ""}.`;
   const lines = [head];
   r.refusals.forEach((x, i) =>
     lines.push(
@@ -1495,9 +1500,10 @@ export function buildReply(
       ),
     ),
   );
-  if (r.reused.length)
+  const reusedOnly = r.reused.filter((id) => !ranIds.has(id));
+  if (reusedOnly.length)
     lines.push(
-      `reused: ${r.reused.length} statement(s) unchanged since the last build (${r.reused.slice(0, 6).join(", ")}${r.reused.length > 6 ? ", ..." : ""})`,
+      `reused: ${reusedOnly.length} statement(s) unchanged since the last build (${reusedOnly.slice(0, 6).join(", ")}${reusedOnly.length > 6 ? ", ..." : ""})`,
     );
   if (r.disk)
     lines.push(

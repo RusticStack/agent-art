@@ -8,6 +8,11 @@ import { addOps, createDoc } from "../../../src/core3d/doc/index.ts";
 import type { JsonObject } from "../../../src/core3d/doc/index.ts";
 import { HardBuilder, buildReply } from "../../../src/core3d/hard/build.ts";
 
+/** With PROOF set, a reply is printed (the proof run keeps the output). */
+const show = (title: string, lines: string[]) => {
+  if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
+};
+
 const cad = await loadCad();
 const refs = {
   references: {
@@ -92,6 +97,7 @@ test("an overlap says which way, how far and with what; the advised centre build
     docOf([slab, p1, pocketAt("p2", [0.02, 0.03, 0.022])]),
   );
   const all = buildReply(r).join("\n");
+  show("an overlap", buildReply(r));
   const x = r.refusals.find((e) => e.id === "p2")!;
   assert.equal(x?.class, "refused", all);
   assert.match(x.cause, /overlaps feature "p1"/);
@@ -132,6 +138,8 @@ test("the same moves in the picture's pixels when the place was a picture point"
   assert.ok(ok.ok, buildReply(ok).join("\n"));
   // past the face's border: the move in the outline's axes and in pixels too
   const r2 = await b.build(docOf([slab, pocketAt("p3", pp(410, 300), 0.03)]));
+  show("an overlap from a picture point", buildReply(r));
+  show("past the face from a picture point", buildReply(r2));
   const y = r2.refusals.find((e) => e.id === "p3")!;
   assert.equal(y?.class, "refused", buildReply(r2).join("\n"));
   assert.match(y.fix, /in the outline's own axes/);
