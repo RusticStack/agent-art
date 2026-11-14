@@ -23,14 +23,12 @@ const pod: SkinSpec = {
   detail: 0.02,
 };
 
-const cornersOf = (s: string) => Number(/sections (\d+) corners/.exec(s)?.[1]);
-
 test("a skin is faceted from its sections: valid, regions carried, sizes differ, the reply says what the size decided", () => {
   const body = buildSkin("pod", pod);
   const a = facetBody(k, body, { size: 0.6 });
   const b = facetBody(k, body, { size: 0.1 });
   for (const f of [a, b]) {
-    assert.ok(f.mesh.check?.ok, f.mesh.check?.message);
+    assert.ok(f.mesh.check?.ok, f.mesh.check?.message ?? "");
     assert.equal(f.methods[0].method, "structured");
     const want = new Set(body.mesh.regions.map((r) => r.name));
     for (const r of f.mesh.regions) assert.ok(want.has(r.name), r.name);
@@ -264,7 +262,7 @@ test("a join of skins facets each body first and joins them again: valid, seams 
   ]);
   for (const size of [0.4, 0.15]) {
     const f = facetBody(k, j, { size });
-    assert.ok(f.mesh.check?.ok, f.mesh.check?.message);
+    assert.ok(f.mesh.check?.ok, f.mesh.check?.message ?? "");
     assert.deepEqual(
       new Set(f.methods.map((m) => m.method)),
       new Set(["structured"]),
