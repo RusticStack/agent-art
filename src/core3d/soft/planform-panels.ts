@@ -57,6 +57,8 @@ export interface LayoutLine {
   col?: boolean;
   /** It ends on the centre line (x 0): with strips it is not held off it. */
   toCentre?: boolean;
+  /** A stated panel line (a canopy's foot): never bent onto a line beside it. */
+  keep?: boolean;
   /** Its name in the reply (a crease, a spine's edge, a hollow's rim). */
   name?: string;
 }
@@ -796,6 +798,7 @@ export function panelMesh(
     hard: boolean;
     src: number;
     name?: string;
+    keep?: boolean;
   }[] = [];
   const margin = size * 0.35;
   const lineClear = (q: V2, toCentre = false) => {
@@ -874,7 +877,12 @@ export function panelMesh(
   const snapped: { src: number; onto: number; points: number }[] = [];
   for (let j = 0; j < resRuns.length; j++)
     for (let i = 0; i < j; i++) {
-      if (resRuns[i].snap === false || resRuns[j].snap === false) continue;
+      if (
+        resRuns[i].snap === false ||
+        resRuns[j].snap === false ||
+        resRuns[j].keep
+      )
+        continue;
       const A = resRuns[i].pts;
       let n = 0;
       const B = resRuns[j].pts.map((q) => {
@@ -1156,12 +1164,23 @@ export function panelMesh(
               j < nLines &&
               resRuns[j].src <= -2 &&
               !resRuns[i].fixed &&
+              !resRuns[i].keep &&
               !v
                 ? [B[c], B[c + 1]].find(
                     (q) => dist(q, x) < minGap && dist(q, x) > 1e-9,
                   )
                 : undefined;
-            if (w) A.splice(a + 1, 0, [w[0], w[1]]);
+            // a stated panel line (a canopy's foot) is never bent: the other line goes through its
+            // point beside the crossing, or both take the crossing
+            const keepB = j < nLines && !!resRuns[j].keep && !resRuns[i].keep;
+            const w2 = keepB
+              ? [B[c], B[c + 1]].find((q) => dist(q, x) < minGap)
+              : undefined;
+            if (keepB && w2) A.splice(a + 1, 0, [w2[0], w2[1]]);
+            else if (keepB) {
+              A.splice(a + 1, 0, x);
+              B.splice(c + 1, 0, [x[0], x[1]]);
+            } else if (w) A.splice(a + 1, 0, [w[0], w[1]]);
             else if (v) {
               B.splice(c + 1, 0, [v[0], v[1]]);
               snappedCrossings++;
@@ -1208,7 +1227,13 @@ export function panelMesh(
       ids.push(i);
     }
     if (ids.length > 1)
-      lineChains.push({ ids, hard: r.hard, src: r.src, name: r.name });
+      lineChains.push({
+        ids,
+        hard: r.hard,
+        src: r.src,
+        name: r.name,
+        keep: r.keep,
+      });
   }
   const allChainPts = (): V2[] => pts.map((p) => p.p);
   const near = (q: V2, r: number) => allChainPts().some((p) => dist(p, q) < r);
@@ -1241,6 +1266,7 @@ export function panelMesh(
     src: number;
     row: boolean;
     name?: string;
+    keep?: boolean;
   }[] = [];
   const taken: [number, number][] = [...loopSegs];
   const candidates = [
@@ -1879,6 +1905,8 @@ export function panelMesh(
         return ch.ids.filter((i) => !removed.has(i)).length <= 2;
       });
       if (short && pts[v].kind === "line") continue;
+      // a stated panel line another body sits on keeps its points (its chords are that body's foot)
+      if (chosen.some((ch) => ch.keep && ch.ids.includes(v))) continue;
       // its neighbours: the taking-out must leave their triangles better than the worst one
       const near = new Set<number>();
       for (const t of res.tris)
@@ -2028,6 +2056,8 @@ export function panelMesh(
         if (run.length > 1) {
           chains.push({
             ids: run,
+            free: !c.hard,
+            stay: !!c.keep,
             name:
               c.name ??
               (c.row
@@ -2059,6 +2089,8 @@ export function panelMesh(
     // pinned: the plan's true corners (turning by over 30 degrees), where the centre line meets
     // the edge, and where the edge changes kind (a cut's ends)
     const pinned = new Set<number>();
+    // (and every point of a stated panel line another body sits on)
+    for (const c of chosen) if (c.keep) for (const i of c.ids) pinned.add(i);
     for (const l of loopIds) {
       const k = l.filter((i) => !removed.has(i));
       k.forEach((i, j) => {
@@ -2102,11 +2134,16 @@ export function panelMesh(
       pts.push({ p: P2[i], kind: onLoop ? "border" : "line" });
       keyOf.set(kOf(P2[i]), i);
       if (onLoop) {
-        const k = onLoop.ids.indexOf(i);
-        const prev =
-          onLoop.ids[(k - 1 + onLoop.ids.length) % onLoop.ids.length];
-        const sg = segOfId.get(prev);
-        if (sg) segOfId.set(i, sg);
+        // the segment of the nearest older point before it on the edge
+        const L = onLoop.ids;
+        const k = L.indexOf(i);
+        for (let s = 1; s < L.length; s++) {
+          const prev = L[(k - s + L.length) % L.length];
+          if (prev >= n0) continue;
+          const sg = segOfId.get(prev);
+          if (sg) segOfId.set(i, sg);
+          break;
+        }
       }
     }
     // the lines back: loops in place, each chosen line as its runs

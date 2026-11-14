@@ -30,6 +30,10 @@ export interface NetChain {
   closed?: boolean;
   /** Its name in the reply. */
   name: string;
+  /** A generated line (station, row, column): it may bend by more than `tol` where a point merges. */
+  free?: boolean;
+  /** A stated panel line another body sits on (a canopy's foot): never bent or turned. */
+  stay?: boolean;
   /** The plan's edge: a point leaves it only into a neighbour on it, within `tol` of the edge. */
   loop?: boolean;
 }
@@ -293,6 +297,20 @@ export function clearThin(
           }
         }
         if (c.ids.length < (c.closed ? 3 : 2)) return null;
+        // the line moves by no more than the tolerance where u stood (a line without a height
+        // feature, a canopy's foot, would otherwise be bent freely)
+        if (!c.loop && !c.free) {
+          const m = c.ids.length;
+          const j = adj ? Math.min(k, m - 1) : k;
+          const nb = [c.ids[j - 1], c.ids[j], c.ids[j + 1]].filter(
+            (x) => x !== undefined,
+          );
+          let d = Infinity;
+          for (let q = 0; q + 1 < nb.length; q++)
+            d = Math.min(d, segDist(pts[u], pts[nb[q]], pts[nb[q + 1]]));
+          if (nb.length < 2) d = dist(pts[u], pts[v]);
+          if (d > opts.tol) return null;
+        }
       }
       // a loop point never moves off the loop into the inside
       if (cu.some((ci) => chains[ci].loop)) {
@@ -365,7 +383,9 @@ export function clearThin(
       const ci = ce.get(ek(u, v));
       if (ci !== undefined) {
         const c = newChains[ci];
-        if (c.loop || c.ids.includes(w)) return null;
+        if (c.loop || c.stay || c.ids.includes(w)) return null;
+        // a stated line goes through the point only when it stands within the tolerance of it
+        if (!c.free && segDist(pts[w], pts[u], pts[v]) > opts.tol) return null;
         const n = c.ids.length;
         const k = c.ids.indexOf(u);
         const after = c.ids[(k + 1) % n] === v;
@@ -442,8 +462,9 @@ export function clearThin(
       c: number,
     ) => {
       // the needle a, b, c: a-b short; b-c a line's edge, a-c the cell's diagonal to d
-      const onLine = (u: number, v: number) =>
+      const onLine = (u: number, v: number, stay = false) =>
         chs.some((ch) => {
+          if (stay && !ch.stay) return false;
           const n = ch.ids.length;
           for (let i = 0; i < (ch.closed ? n : n - 1); i++) {
             const p = ch.ids[i];
@@ -459,6 +480,8 @@ export function clearThin(
       if (!other) return null;
       const d = other.find((y) => y !== a && y !== c)!;
       if (d === b) return null;
+      // (a line another body sits on is not split: its new point would leave the chord)
+      if (onLine(b, c, true) || onLine(a, d, true)) return null;
       const mid = (p: number, q: number): V2 => [
         (pts[p][0] + pts[q][0]) / 2,
         (pts[p][1] + pts[q][1]) / 2,

@@ -1013,6 +1013,8 @@ export function buildPlanform(
   const conLines: V2[][] = [];
   // each layout line's name in the reply (where a thin panel lies, the lines meeting there)
   const lineName = new Map<V2[], string>();
+  // lines stated as panel lines (a canopy's foot): never bent onto a line beside them
+  const keepLines = new Set<V2[]>();
   // lines that end on the centre line (a centred spine's square ends)
   const toCentre = new Set<V2[]>();
   const bands: { name: string; pts: V2[]; width: number }[] = [];
@@ -1307,6 +1309,7 @@ export function buildPlanform(
     const pts = l.pts.map((p) => [Math.abs(p[0]), p[1]] as V2);
     conLines.push(pts);
     lineName.set(pts, l.name);
+    keepLines.add(pts);
     if (pts[0][0] < 1e-6 || pts[pts.length - 1][0] < 1e-6) toCentre.add(pts);
     words.push(
       `panel line ${l.name}: ${pts.length} points (${r3(polyLen(pts))} m), a hard panel line`,
@@ -1361,6 +1364,7 @@ export function buildPlanform(
             snap: !noSnap.has(pts),
             name: lineName.get(pts),
             toCentre: toCentre.has(pts),
+            keep: keepLines.has(pts),
             ...(noSnap.has(pts) ? { step: noSnap.get(pts), fixed: true } : {}),
           })),
           ...softLines.map((pts) => ({
