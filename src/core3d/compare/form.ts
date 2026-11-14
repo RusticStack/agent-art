@@ -9,7 +9,7 @@
 // - side slope: the outboard side's lean from vertical, degrees (+: wider at the top);
 // - belly: the lowest point, y metres.
 // No picture outline shows crumple, so the model alone gets a roughness over the region: the
-// area-weighted median angle between each facet's normal and a smooth (quadric) fit of the skin
+// area-weighted mean angle between each facet's normal and a smooth (quadric) fit of the skin
 // round it; a facet that lies in a flat panel filling a good share of its neighbourhood counts as
 // on it, so long clean panels score low and a crumpled or noisy skin high.
 // One reply table, a few lines per region, and one line naming the worst region and term.
@@ -472,7 +472,7 @@ function solve(A: number[][], b: number[]): number[] | null {
  * Roughness of the skin over `tris`: per facet the angle between its normal and the normal of a
  * quadric fitted to the facet centres within `radius` (same side of the skin only); a facet in a
  * flat panel that fills at least 30 % of its neighbourhood's area counts as on it. Area-weighted
- * median in degrees, and the share of the area over 10 degrees.
+ * mean in degrees, and the share of the area over 10 degrees.
  */
 export function roughness(
   mesh: RegionMesh,
@@ -584,19 +584,12 @@ export function roughness(
     devs.push({ d: Math.acos(Math.max(-1, Math.min(1, cos))) * DEG, a: f.a });
   }
   if (!devs.length) return null;
-  devs.sort((p, q) => p.d - q.d);
+  // the mean, not the median: on a panel skin most of the area lies in clean panels (0), and the
+  // crumpled share is what the number must show
   const A = devs.reduce((s, x) => s + x.a, 0);
-  let acc = 0;
-  let med = devs[devs.length - 1].d;
-  for (const x of devs) {
-    acc += x.a;
-    if (acc >= A / 2) {
-      med = x.d;
-      break;
-    }
-  }
+  const mean = devs.reduce((s, x) => s + x.d * x.a, 0) / A;
   const over = devs.filter((x) => x.d > 10).reduce((s, x) => s + x.a, 0) / A;
-  return { deg: med, over10: over, facets: devs.length };
+  return { deg: mean, over10: over, facets: devs.length };
 }
 
 /** The pictures of the four flat views that give a section or profile, first of each view. */
@@ -827,8 +820,8 @@ export function formMeasure(
       scores.push({
         term: "roughness",
         view: "model",
-        score: Math.max(0, rough.deg - 2) / 4,
-        text: `model: ${r2(rough.deg)} deg median facet off a smooth fit within ${r2(radius)} m, ${pc(rough.over10)} % of the area over 10 deg`,
+        score: Math.max(0, rough.deg - 1) / 3,
+        text: `model: ${r2(rough.deg)} deg mean facet off a smooth fit within ${r2(radius)} m, ${pc(rough.over10)} % of the area over 10 deg`,
       });
     scores.sort((a, b) => b.score - a.score);
     const worst = scores[0] ?? null;
@@ -885,7 +878,7 @@ export function formMeasure(
     if (be) lines.push(`  belly (lowest, m): ${be}`);
     if (rough)
       lines.push(
-        `  roughness (model): ${r2(rough.deg)} deg median facet off a smooth fit within ${r2(radius)} m, ${pc(rough.over10)} % of the area over 10 deg`,
+        `  roughness (model): ${r2(rough.deg)} deg mean facet off a smooth fit within ${r2(radius)} m, ${pc(rough.over10)} % of the area over 10 deg`,
       );
     if (!views.length)
       lines.push(

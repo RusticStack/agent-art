@@ -14,9 +14,24 @@ import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { perspectiveGaps, type PerspectiveGap } from "../compare/outlines.ts";
 import type { Basis } from "./campairs.ts";
 import { craftCamera, type PictureMask } from "./craftcam.ts";
-import { depthRender, meshEdges, overlaySvg, shadedRender } from "./depth.ts";
+import {
+  depthRender,
+  meshEdges,
+  overlaySvg,
+  projectBasis,
+  shadedRender,
+} from "./depth.ts";
 import { maskFromPolygon } from "./mask.ts";
+import { maskLoops } from "./maskborder.ts";
 import type { Pt } from "./contour.ts";
+import type { References } from "./refset.ts";
+import {
+  formMeasure,
+  regionOf,
+  type FormOptions,
+  type FormRegion,
+} from "../compare/form.ts";
+import { fillTriangles, type P2 } from "../compare/project.ts";
 
 export type CraftPictureSpec = {
   /** The perspective picture (file). */
@@ -35,7 +50,95 @@ export type CraftPictureSpec = {
   /** Sheet files: the picture and the craft beside it, the craft's edges over the picture. */
   beside?: string;
   over?: string;
+  /**
+   * Regions by name (a box in metres or a body, as the form measure takes them): each is drawn on
+   * the beside sheet, on the picture and on the craft, as the outline of its triangles through the
+   * camera, with its name. With `form`, the form measure's rows for the same regions are added.
+   */
+  regions?: FormRegion[];
+  form?: {
+    refs: References;
+    origin_px?: P2 | Record<string, P2>;
+  } & FormOptions;
 };
+
+const REGION_COLOURS = [
+  "#ffd84a",
+  "#36e0ff",
+  "#ff6bd6",
+  "#7dff6b",
+  "#ff8c1a",
+  "#b48cff",
+];
+
+/** The svg of the regions' outlines through the camera, on the picture and on the craft beside it. */
+function regionSvg(
+  mesh: RegionMesh,
+  regions: FormRegion[],
+  basis: Basis,
+  W: number,
+  H: number,
+  tiles: number[],
+): { svg: string; lines: string[] } {
+  const g = { x0: 0, y0: 0, k: 1, w: W, h: H };
+  const P = mesh.positions;
+  const T = mesh.triangles;
+  const parts: string[] = [];
+  const lines: string[] = [];
+  regions.forEach((r, k) => {
+    const col = REGION_COLOURS[k % REGION_COLOURS.length];
+    const { tris } = regionOf(mesh, r);
+    const proj: P2[][] = [];
+    let cx = 0;
+    let cy = 0;
+    let n = 0;
+    for (const t of tris) {
+      const q: P2[] = [];
+      for (let c = 0; c < 3; c++) {
+        const v = T[t * 3 + c] * 3;
+        const p = projectBasis(basis, [P[v], P[v + 1], P[v + 2]]);
+        if (!p) break;
+        q.push(p as P2);
+      }
+      if (q.length < 3) continue;
+      proj.push(q);
+      for (const p of q) ((cx += p[0]), (cy += p[1]), n++);
+    }
+    if (!n) {
+      lines.push(
+        `region ${r.name}: not seen through the camera (no triangles in it)`,
+      );
+      return;
+    }
+    const m = fillTriangles(g, proj);
+    const loops = maskLoops(
+      { width: W, height: H, a: m.map((v) => (v ? 255 : 0)) },
+      20,
+    );
+    let top = Infinity;
+    let at: P2 = [cx / n, cy / n];
+    for (const dx of tiles) {
+      for (const l of loops)
+        parts.push(
+          `<path d="M${l.pts.map((p) => `${(p[0] + dx).toFixed(1)},${p[1].toFixed(1)}`).join("L")}Z" fill="none" stroke="${col}" stroke-width="3"${l.hole ? ' stroke-dasharray="6 4"' : ""}/>`,
+        );
+    }
+    for (const l of loops)
+      for (const p of l.pts)
+        if (p[1] < top) ((top = p[1]), (at = [p[0], p[1]]));
+    for (const dx of tiles)
+      parts.push(
+        `<text x="${(at[0] + dx).toFixed(1)}" y="${Math.max(18, at[1] - 8).toFixed(1)}" font-family="sans-serif" font-size="22" fill="${col}" stroke="#000" stroke-width="4" paint-order="stroke">${r.name.replace(/[<>&"]/g, "")}</text>`,
+      );
+    lines.push(
+      `region ${r.name}: drawn (${tris.length} triangles, ${loops.length} outline${loops.length === 1 ? "" : "s"} through the camera, hidden parts included)`,
+    );
+  });
+  return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${tiles.length * W}" height="${H}">${parts.join("")}</svg>`,
+    lines,
+  };
+}
 
 async function maskOf(
   m: string | PictureMask | undefined,
@@ -156,7 +259,27 @@ export async function craftInPicture(
               ]!;
       x0 += q.width;
     }
-    await encodePng({ width: Wt, height: H, channels: 3, data }, spec.beside);
+    const raster = { width: Wt, height: H, channels: 3, data };
+    if (spec.regions?.length) {
+      const rs2 = regionSvg(mesh, spec.regions, basis, W, H, [0, pic.width]);
+      lines.push(...rs2.lines);
+      await renderCrop(
+        await encodePng(raster),
+        { x: 0, y: 0, w: Wt, h: H },
+        1,
+        { left: 0, top: 0 },
+        rs2.svg,
+        spec.beside,
+      );
+    } else await encodePng(raster, spec.beside);
+  }
+  if (spec.form && spec.regions?.length) {
+    const { refs, origin_px, ...fo } = spec.form;
+    const f = formMeasure(mesh, refs, spec.regions, {
+      ...fo,
+      ...(origin_px ? { origin_px } : {}),
+    });
+    lines.push("form measure (per region: picture / model):", ...f.lines);
   }
   return { basis, fov, gaps: g.gaps, lines };
 }
