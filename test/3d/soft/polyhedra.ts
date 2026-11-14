@@ -150,7 +150,9 @@ export function halfHull(front = 0.5): Poly {
  * ridge, 1..4 the near half (x > cx: shoulder, crease, low outer, chamfer foot), 5..8 their mirror
  * images. Faces: the strips between stations, the front and the rear.
  */
-export function sideBody(o: { cx?: number; yb?: number } = {}): Poly {
+export function sideBody(
+  o: { cx?: number; yb?: number; rear?: number } = {},
+): Poly {
   const cx = o.cx ?? 2;
   const yb = o.yb ?? -0.5;
   const half: [number, number][] = [
@@ -169,7 +171,7 @@ export function sideBody(o: { cx?: number; yb?: number } = {}): Poly {
   const st: [string, number, number][] = [
     ["f", 1.6, 0.55],
     ["m", 0, 1],
-    ["r", -2, 0.9],
+    ["r", -2, o.rear ?? 0.9],
   ];
   const corners: Record<string, V3> = {};
   for (const [t, z, s] of st)

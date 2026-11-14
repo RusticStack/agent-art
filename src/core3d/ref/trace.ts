@@ -281,7 +281,8 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       counts against the last compare of the same part. Reply: creases on a line (count, share of
       length), picture lines inside the silhouette with no crease (longest first, ends as corner
       numbers for marks), creases with no line, the outline's worst gaps, each part's gap. Sheet:
-      green on a line, orange no line, magenta line with no crease.
+      green on a line, orange no line, magenta line with no crease. "outline":true draws the model's
+      outline (cyan) and counts the picture lines inside it, outside it and across it.
  {"op":"suggest",...,"kind":"facets"} (or "sensitivity":1 to 4): edges are the picture's straight
       borders, faint ones too, longest first ("min_length" px leaves short marks out); corners are
       where they meet and their free ends.
@@ -2230,7 +2231,11 @@ async function showMarks(
     const rods = (fac?.edges ?? [])
       .filter(([a, b]) => at.has(a) && at.has(b))
       .map(([a, b]) => [at.get(a)!, at.get(b)!] as [V3, V3]);
-    reply.model_picture = await partSheet(outPath(stateFile, st, "part3d"), pts, rods);
+    reply.model_picture = await partSheet(
+      outPath(stateFile, st, "part3d"),
+      pts,
+      rods,
+    );
     reply.model_marks = `marks on the sheet: ${pts.map((p, i) => `${i + 1}=${p.name}`).join(" ")}`;
   } else if (call.show3d === true && st.lifted) {
     const file = stateFile.replace(/\.json$/i, "") + "-lifted-mesh.json";
