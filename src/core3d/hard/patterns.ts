@@ -34,7 +34,7 @@ import {
   unit,
 } from "../place/index.ts";
 import type { FaceInfo, Relation, Vec3 } from "../place/index.ts";
-import { FeatureError } from "./features.ts";
+import { FeatureError, hostPiece } from "./features.ts";
 import type { FeatureSpec, OutlineSpec } from "./features.ts";
 import {
   bounds2,
@@ -755,6 +755,10 @@ function hostOf(
   label: string,
   wantRound: boolean,
 ): Host {
+  // a face in pieces is one host: the largest piece gives the frame, all pieces the checks
+  const piece = hostPiece(geo, rays.m, { face: name });
+  const whole = piece ? name : null;
+  if (piece) name = piece;
   if (!geo.hasFace(name))
     fail(
       "query.name",
@@ -763,7 +767,7 @@ function hostOf(
       "use one of those names",
     );
   const info = geo.face(name, label);
-  const set = rays.regionsOf(name);
+  const set = rays.regionsOf(whole ?? name);
   const F = info.frame;
   const BIG = rays.diag * 2 + 1;
   const world = (q: V2): Vec3 =>

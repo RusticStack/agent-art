@@ -338,6 +338,54 @@ function acrossSite(s: Site): Site {
   return { ...s, n, x, y: cross(n, x), sfx: "" };
 }
 
+/**
+ * The piece of a face in several pieces (`<name>#k`) that holds a feature asked on the whole
+ * face: the piece nearest the feature's stated point (an `offset_from` point), else the
+ * largest. Null when the name is exact or has no pieces.
+ */
+export function hostPiece(
+  geo: Geometry,
+  mesh: RegionMesh,
+  spec: { face: string; at?: Relation[] },
+): string | null {
+  const names = geo.faceNames();
+  if (names.includes(spec.face)) return null;
+  const pieces = names.filter((n) => n.replace(/#\d+$/, "") === spec.face);
+  if (pieces.length < 2) return null;
+  const pt = (spec.at ?? []).find(
+    (r) =>
+      (r as { rel: string }).rel === "offset_from" &&
+      Array.isArray((r as { point?: unknown }).point),
+  ) as { point: Vec3 } | undefined;
+  const P = mesh.positions;
+  const T = mesh.triangles;
+  let best = pieces[0]!;
+  let bestScore = Infinity;
+  for (const n of pieces) {
+    const r = names.indexOf(n);
+    let area = 0;
+    let near = Infinity;
+    for (let t = 0; t < mesh.region.length; t++) {
+      if (mesh.region[t] !== r) continue;
+      const v = [0, 1, 2].map((k) => T[t * 3 + k]!);
+      const a: Vec3 = [P[v[0]! * 3]!, P[v[0]! * 3 + 1]!, P[v[0]! * 3 + 2]!];
+      const b: Vec3 = [P[v[1]! * 3]!, P[v[1]! * 3 + 1]!, P[v[1]! * 3 + 2]!];
+      const c: Vec3 = [P[v[2]! * 3]!, P[v[2]! * 3 + 1]!, P[v[2]! * 3 + 2]!];
+      area += Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
+      if (pt) {
+        const m = scale(add(add(a, b), c), 1 / 3);
+        near = Math.min(near, Math.hypot(...sub(m, pt.point)));
+      }
+    }
+    const score = pt ? near : -area;
+    if (score < bestScore) {
+      bestScore = score;
+      best = n;
+    }
+  }
+  return best;
+}
+
 // ---------- the feature ----------
 
 export interface FeatureResult {
@@ -380,6 +428,12 @@ export function applyFeature(
   const mesh = partMesh(cad, body);
   const geo = new Geometry(mesh);
   const hull = new Hull(mesh);
+  // a face in several pieces (a swelled side, a side a cut split) is one host: the piece
+  // under the feature's stated point (else the largest) gives the frame, and every piece
+  // counts as the face for the checks, so a feature spanning pieces is cut through all
+  const asked = spec.face;
+  const piece = hostPiece(geo, mesh, spec);
+  if (piece) spec = { ...spec, face: piece };
   if (!geo.hasFace(spec.face))
     fail(
       "query.name",
@@ -388,7 +442,9 @@ export function applyFeature(
       "use one of those names",
     );
   const host: FaceInfo = geo.face(spec.face, label);
-  const hostSet = hull.regionsOf(spec.face);
+  const hostSet = hull.regionsOf(
+    piece ? asked : spec.face.replace(/#\d+$/, ""),
+  );
   const BIG = hull.diag * 2 + 1;
   const slope = spec.slope ?? 0;
   const follow = !host.planar && spec.floor === "follow";
@@ -710,11 +766,10 @@ export function applyFeature(
     ];
     // a twin reads the face under its own centre (the mirrored host)
     const tw = s.twin ? hitAt(s.o, s.n, null) : undefined;
-    const only = s.twin
-      ? tw
-        ? hull.regionsOf(mesh.regions[tw.region]!.name)
-        : null
-      : hostSet;
+    const twinFace = tw
+      ? mesh.regions[tw.region]!.name.replace(/#\d+$/, "")
+      : `the mirror image of "${spec.face}"`;
+    const only = s.twin ? (tw ? hull.regionsOf(twinFace) : null) : hostSet;
     const heights = (k: number) =>
       sample(k).map((q) => {
         const w = world(s, q);
@@ -736,14 +791,21 @@ export function applyFeature(
       const k = Math.max(0, lo - 0.02);
       const cw = Math.floor(g[0] * k * 1e5 - 1e-6) / 1e5;
       const ch = Math.floor(g[1] * k * 1e5 - 1e-6) / 1e5;
-      // its centre is off the face (or no size fits round it): a size is no advice then
+      // the advice is the largest scaled outline that fits, printed so it differs from the
+      // size asked (never the refused size again); none fits when the centre is off the face
+      const askedText = `${fmtSmall(g[0])} x ${fmtSmall(g[1])}`;
+      let fits = `${fmtSmall(cw)} x ${fmtSmall(ch)}`;
+      if (fits === askedText) fits = `${r5(cw)} x ${r5(ch)}`;
+      const faceText = s.twin
+        ? `"${twinFace}" (the mirrored twin's face)`
+        : `"${spec.face}"`;
       fail(
         "section.zero",
-        `${label}: the outline is larger than face "${spec.face}"${s.twin ? ` on its mirrored twin` : ""}: it reaches off the face near ${fmtP(world(s, miss))} m.`,
+        `${label}: the outline is larger than face ${faceText}: it reaches off the face near ${fmtP(world(s, miss))} m.`,
         `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m, centre ${fmtP(s.o)} m`,
-        cw > 0 && ch > 0
-          ? `make the outline at most ${fmtSmall(cw)} x ${fmtSmall(ch)} m, or move it inward`
-          : `its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`,
+        cw > 0 && ch > 0 && (cw < g[0] || ch < g[1])
+          ? `make the outline at most ${fits} m (${Math.round(k * 100)}% of it fits), or move it inward`
+          : `no size fits: its centre is at the face's border or off it; move it onto the face (face centre ${fmtP(host.frame.origin)} m), or put it on the face that holds that point`,
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];

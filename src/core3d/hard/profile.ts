@@ -38,10 +38,69 @@ export interface ProfileSpec {
     | { round: number }
     | { taper: [number, number] }
     | { section: LoopSpec };
-  swell?: { at: number; width: number }[];
+  /**
+   * Width by stations along the outline's u; a station's `across` is the across chamfer or round
+   * size there (edges between stations take the blended size at their middle). The object form
+   * carries its own blend.
+   */
+  swell?: SwellStation[] | { stations: SwellStation[]; blend?: SwellBlend };
+  /** How the width runs between swell stations: "smooth" (default), "linear" or "step". */
+  blend?: SwellBlend;
   views?: { outline: LoopSpec; plane: PlaneName }[];
   /** Openings through the body: loops in the outline's plane (or traced refs). */
   holes?: (LoopSpec | CircleSpec)[];
+}
+
+export type SwellBlend = "smooth" | "linear" | "step";
+export interface SwellStation {
+  at: number;
+  width: number;
+  /** Across chamfer or round size at this station, metres (default the across size). */
+  across?: number;
+}
+
+/**
+ * A value along u through stations: "smooth" is a monotone cubic (tangent continuous, never
+ * past the stations' values), "linear" straight between stations, "step" the station's value
+ * up to the next station. Constant before the first and after the last station.
+ */
+export function blendAt(
+  st: { at: number; v: number }[],
+  u: number,
+  blend: SwellBlend,
+): number {
+  const n = st.length;
+  if (u <= st[0].at) return st[0].v;
+  if (u >= st[n - 1].at) return st[n - 1].v;
+  let i = 0;
+  while (i + 1 < n && st[i + 1].at <= u) i++;
+  const a = st[i];
+  const b = st[i + 1];
+  if (blend === "step") return a.v;
+  const h = b.at - a.at;
+  const t = (u - a.at) / h;
+  if (blend === "linear") return a.v + (b.v - a.v) * t;
+  // Fritsch-Carlson slopes; zero at the ends so the width runs on flat past them
+  const d = st.slice(1).map((s, k) => (s.v - st[k].v) / (s.at - st[k].at));
+  const m = st.map((_, k) => {
+    if (k === 0 || k === n - 1) return 0;
+    const d0 = d[k - 1];
+    const d1 = d[k];
+    if (d0 * d1 <= 0) return 0;
+    const h0 = st[k].at - st[k - 1].at;
+    const h1 = st[k + 1].at - st[k].at;
+    const w1 = 2 * h1 + h0;
+    const w2 = h1 + 2 * h0;
+    return (w1 + w2) / (w1 / d0 + w2 / d1);
+  });
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    (2 * t3 - 3 * t2 + 1) * a.v +
+    (t3 - 2 * t2 + t) * h * m[i] +
+    (-2 * t3 + 3 * t2) * b.v +
+    (t3 - t2) * h * m[i + 1]
+  );
 }
 
 /** Points along a loop, about every `step` metres, with the segment each lies on and its direction. */
@@ -306,6 +365,141 @@ function throughTool(
   return t;
 }
 
+interface Swell {
+  blend: SwellBlend;
+  widths: { at: number; v: number }[];
+  /** Across sizes by station, when any station states one. */
+  sizes: { at: number; v: number }[] | null;
+}
+
+function swellOf(id: string, spec: ProfileSpec, asked: number): Swell | null {
+  const s = spec.swell;
+  if (!s) return null;
+  const list = Array.isArray(s) ? s : s.stations;
+  const blend =
+    (Array.isArray(s) ? undefined : s.blend) ?? spec.blend ?? "smooth";
+  if (!Array.isArray(list) || !list.length) return null;
+  if (!["smooth", "linear", "step"].includes(blend))
+    bad(
+      id,
+      `blend "${blend}" is not a blend.`,
+      'use "smooth", "linear" or "step"',
+    );
+  const st = [...list].sort((x, y) => x.at - y.at);
+  if (st.some((x) => !(x.width > 0)))
+    bad(
+      id,
+      "every swell station needs a width above 0.",
+      "give swell: [{ at: 0.02, width: 0.03 }, ...]",
+    );
+  for (let i = 1; i < st.length; i++)
+    if (!(st[i].at - st[i - 1].at > 1e-5))
+      bad(
+        id,
+        `two swell stations sit at ${fmt(st[i].at)} m.`,
+        "give each station its own place along the outline",
+      );
+  const any = st.some((x) => x.across !== undefined);
+  return {
+    blend,
+    widths: st.map((x) => ({ at: x.at, v: x.width })),
+    sizes: any ? st.map((x) => ({ at: x.at, v: x.across ?? asked })) : null,
+  };
+}
+
+/**
+ * The swell tool: a body through the whole outline whose two sides (along the plane normal)
+ * are the width by stations: smooth (one lofted surface each side through sections at the
+ * stations and between them, tangent continuous), linear (flat panels) or step. Its two sides
+ * take the flat sides' names, so the body's side is still `side_left` (in pieces `#k`).
+ */
+function swellTool(
+  cad: Cad,
+  id: string,
+  sw: Swell,
+  ax: { u: Vec3; v: Vec3; n: Vec3 },
+  c0: number,
+  lo: number,
+  hi: number,
+  reach: number,
+  capEnd: string,
+  capStart: string,
+): Part {
+  const name = (role: string): string =>
+    role === "nhi" ? capEnd : role === "nlo" ? capStart : `swell.${role}`;
+  if (sw.blend === "smooth") {
+    // sections square to u at the stations, three more in every span, and the two ends
+    const us: number[] = [lo];
+    const st = sw.widths;
+    st.forEach((s, i) => {
+      us.push(s.at);
+      if (i + 1 < st.length)
+        for (let k = 1; k <= 3; k++)
+          us.push(s.at + ((st[i + 1].at - s.at) * k) / 4);
+    });
+    us.push(hi);
+    const sections = us
+      .filter((u, i) => i === 0 || u - us[i - 1] > 1e-6)
+      .map((u) => {
+        const h = blendAt(st, u, "smooth") / 2;
+        return {
+          start: [c0 - h, -reach] as V2,
+          segments: [
+            { to: [c0 + h, -reach] as V2, name: "vlo" },
+            { to: [c0 + h, reach] as V2, name: "nhi" },
+            { to: [c0 - h, reach] as V2, name: "vhi" },
+            { to: [c0 - h, -reach] as V2, name: "nlo" },
+          ],
+          frame: { origin: mul(ax.u, u), normal: ax.u, xDir: ax.n },
+        };
+      });
+    const t = Part.loft(cad, { id, sections: sections as never, ruled: false });
+    t.rename(
+      (f) =>
+        f.op === id
+          ? `${id}:${name(f.role.replace(/^side\./, "").replace(/^cap\./, "end_"))}`
+          : null,
+      { merge: true },
+    );
+    return t;
+  }
+  // linear: straight between stations; step: each station's width up to the next station
+  const st = sw.widths;
+  const step = sw.blend === "step";
+  const last = st[st.length - 1].v;
+  // each point with the role of the segment that arrives at it
+  const pts: { p: V2; role: string }[] = [];
+  st.forEach((s, i) => {
+    if (step && i > 0 && Math.abs(s.v - st[i - 1].v) > 1e-7) {
+      pts.push({ p: [s.at, c0 + st[i - 1].v / 2], role: "nhi" });
+      pts.push({ p: [s.at, c0 + s.v / 2], role: `step${i}` });
+    } else pts.push({ p: [s.at, c0 + s.v / 2], role: "nhi" });
+  });
+  pts.push({ p: [hi, c0 + last / 2], role: "nhi" });
+  pts.push({ p: [hi, c0 - last / 2], role: "end1" });
+  for (let i = st.length - 1; i >= 0; i--) {
+    pts.push({ p: [st[i].at, c0 - st[i].v / 2], role: "nlo" });
+    if (step && i > 0 && Math.abs(st[i].v - st[i - 1].v) > 1e-7)
+      pts.push({ p: [st[i].at, c0 - st[i - 1].v / 2], role: `step${i}b` });
+  }
+  pts.push({ p: [lo, c0 - st[0].v / 2], role: "nlo" });
+  pts.push({ p: [lo, c0 + st[0].v / 2], role: "end0" });
+  const loop: LoopSpec = {
+    start: pts[pts.length - 1].p,
+    segments: pts.map((q, k) => ({ to: q.p, name: `${k}_${q.role}` })),
+  };
+  const t = throughTool(cad, id, loop, [0, 0, 0], ax.u, ax.n, reach, "swell");
+  t.rename(
+    (f) => {
+      if (f.op !== id) return null;
+      const m = /^swell\.\d+_(.+)$/.exec(f.role);
+      return m ? `${id}:${name(m[1])}` : null;
+    },
+    { merge: true },
+  );
+  return t;
+}
+
 export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   if (!spec || !spec.outline || !Array.isArray(spec.outline.segments))
     bad(
@@ -368,6 +562,14 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   const word = (n: Vec3) => directionWord(n);
   const capEnd = `side_${word(ax.n)}`;
   const capStart = `side_${word(neg(ax.n))}`;
+  const sw = swellOf(id, spec, asked);
+  const lo = sw ? Math.min(b.min[0], sw.widths[0].at) - 0.001 : 0;
+  const hi = sw
+    ? Math.max(b.max[0], sw.widths[sw.widths.length - 1].at) + 0.001
+    : 0;
+  // the swell is cut before the across finish, so the rounds follow the swelled sides; when the
+  // library refuses that, the across goes first and the swell cuts it where the body is narrower
+  let swellFirst = true;
   const fresh = (sharp = acSize): Part => {
     const outline =
       sharp > 0 ? sharpenSmallArcs(spec.outline, sharp).loop : spec.outline;
@@ -395,7 +597,35 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
               : `${id}:${f.role.replace(/^side\./, "")}`,
       { merge: true },
     );
+    if (sw && swellFirst) {
+      try {
+        q.intersect(
+          swellTool(cad, id, sw, ax, c0, lo, hi, reach, capEnd, capStart),
+        );
+      } catch (e) {
+        q.dispose();
+        throw e;
+      }
+    }
     return q;
+  };
+  // the flat sides (swell pieces included) meet the outline's sides at these edges
+  const caps = new Set([`${id}:${capEnd}`, `${id}:${capStart}`]);
+  const baseOf = (n: string) => n.replace(/#\d+$/, "");
+  const acrossEdges = (q: Part) =>
+    q
+      .edges({ faces: [...caps] })
+      .items.filter(
+        (e) => e.faces.filter((f) => caps.has(baseOf(f))).length === 1,
+      );
+  // the across size at an edge: the stations' sizes blended along u, at most 0.45 of the width there
+  const floor5 = (v: number) => Math.floor(v * 1e5) / 1e5;
+  const sizeAt = (mid: Vec3, top = acSize): number => {
+    const u = dot(mid, ax.u);
+    let s = top;
+    if (sw?.sizes) s = Math.min(top, blendAt(sw.sizes, u, sw.blend));
+    if (sw) s = Math.min(s, 0.45 * blendAt(sw.widths, u, sw.blend));
+    return floor5(s);
   };
   let p = fresh();
   // a refused library finish can leave the part's edges changed (seen: a smaller size that
@@ -412,9 +642,9 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
     tried = true;
     const list =
       typeof set === "number"
-        ? p
-            .edges({ faces: [`${id}:${capEnd}`, `${id}:${capStart}`] })
-            .items.map((e) => ({ edge: e.name, size: set }))
+        ? acrossEdges(p)
+            .map((e) => ({ edge: e.name, size: sizeAt(e.mid, set) }))
+            .filter((e) => e.size >= 1e-5)
         : set;
     return p.finishSet(kind, id, list);
   };
@@ -431,49 +661,78 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             `give a size above 0 and below ${fmt(w / 2)} m`,
           );
         const faces = [`${id}:${capEnd}`, `${id}:${capStart}`];
-        const items = p.edges({ faces }).items;
-        let ok = attempt(
-          kind,
-          items.map((e) => ({ edge: e.name, size })),
-        );
-        if (!ok) {
-          // a short traced side: every edge gets the size its faces allow, up to the asked one
-          const lim = p.limits(items.map((e) => e.name));
-          const set = items
-            .map((e, k) => ({
-              edge: e.name,
-              size: Math.min(size, Math.floor(lim[k].allows * 0.9 * 1e5) / 1e5),
-            }))
-            .filter((s) => s.size >= 1e-5);
-          if (set.length === items.length && set.some((s) => s.size < size))
-            ok = attempt(kind, set);
-          const n = set.filter((s) => s.size < size).length;
-          if (ok && n)
-            addRefLine(
-              p,
-              `across ${fmt(size)} m: ${n} edge(s) along short sides take the size their faces allow (down to ${fmt(Math.min(...set.map((s) => s.size)))} m)`,
-            );
+        let ok = false;
+        for (const first of sw ? [true, false] : [true]) {
+          if (ok) break;
+          if (!first) {
+            swellFirst = false;
+            tried = true;
+          }
+          if (tried) {
+            p.dispose();
+            p = fresh();
+            tried = false;
+          }
+          const items = acrossEdges(p);
+          ok = attempt(
+            kind,
+            items.map((e) => ({ edge: e.name, size: sizeAt(e.mid) })),
+          );
+          if (!ok) {
+            // a short traced side: every edge gets the size its faces allow, up to the asked one
+            const lim = p.limits(items.map((e) => e.name));
+            const set = items
+              .map((e, k) => ({
+                edge: e.name,
+                size: Math.min(
+                  sizeAt(e.mid),
+                  Math.floor(lim[k].allows * 0.9 * 1e5) / 1e5,
+                ),
+              }))
+              .filter((s) => s.size >= 1e-5);
+            if (set.length === items.length && set.some((s) => s.size < size))
+              ok = attempt(kind, set);
+            const n = set.filter((s) => s.size < size).length;
+            if (ok && n)
+              addRefLine(
+                p,
+                `across ${fmt(size)} m: ${n} edge(s) along short sides take the size their faces allow (down to ${fmt(Math.min(...set.map((s) => s.size)))} m)`,
+              );
+          }
+          // still refused (a tight corner the size cannot pass): the largest of a few halvings
+          // that the library takes, said in the reply
+          for (let s = size / 2; !ok && s >= 0.0005; s /= 2) {
+            const t = Math.floor(s * 1e5) / 1e5;
+            ok = attempt(kind, t);
+            if (ok)
+              addRefLine(
+                p,
+                `across ${kind === "chamfer" ? "chamfer" : "round"} ${fmt(size)} m refused by the library at a tight corner of the outline; ${fmt(t)} m used`,
+              );
+          }
         }
-        // still refused (a tight corner the size cannot pass): the largest of a few halvings
-        // that the library takes, said in the reply
-        for (let s = size / 2; !ok && s >= 0.0005; s /= 2) {
-          const t = Math.floor(s * 1e5) / 1e5;
-          ok = attempt(kind, t);
-          if (ok)
-            addRefLine(
-              p,
-              `across ${kind === "chamfer" ? "chamfer" : "round"} ${fmt(size)} m refused by the library at a tight corner of the outline; ${fmt(t)} m used`,
-            );
+        if (ok && sw && !swellFirst) {
+          p.intersect(
+            swellTool(cad, id, sw, ax, c0, lo, hi, reach, capEnd, capStart),
+          );
+          addRefLine(
+            p,
+            `across after the swell refused by the library; the across is made on the full width and the swell cuts it where the body is narrower`,
+          );
         }
         if (!ok) {
-          const lim = p.limits(p.edges({ faces }).items.map((e) => e.name));
+          const lim = p.limits(acrossEdges(p).map((e) => e.name));
           const small = Math.min(...lim.map((l) => l.allows));
+          const fits = Math.floor(small * 0.9 * 1e5) / 1e5;
+          // advice: a size under every one tried (down to 0.0005 m), else none and why
           bad(
             id,
-            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m.`,
-            Number.isFinite(small) && small > 1e-5
-              ? `give at most ${fmt(Math.floor(small * 0.9 * 1e5) / 1e5)} m (the shortest side allows that)`
-              : "give a smaller size, or merge the outline's shortest sides (clean)",
+            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m.`,
+            Number.isFinite(small) && fits >= 1e-4 && fits < 0.0005
+              ? `give at most ${fmt(fits)} m (the shortest side allows that), or use across: "flat"`
+              : Number.isFinite(small) && fits < 1e-4
+                ? `no useful size fits: a side of the outline allows only ${fmt(small)} m; merge the outline's shortest sides (clean: 0.0005) or use across: "flat"`
+                : `no across size fits here: the library refuses it at a tight corner, not for lack of room; use across: "flat", or merge the outline's shortest sides (clean: 0.0005)`,
           );
         }
         const pre = kind === "chamfer" ? "chamfer" : "round";
@@ -483,7 +742,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             const parts = f.role
               .slice(kind.length + 1)
               .split("|")
-              .map((x) => x.split(":").pop()!);
+              .map((x) => x.split(":").pop()!.replace(/#\d+$/, ""));
             const side =
               parts.find((x) => /^side_\d+$/.test(x)) ??
               parts.find((x) => x !== capEnd && x !== capStart) ??
@@ -548,31 +807,6 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
           `across ${JSON.stringify(across)} is not a profile.`,
           'use "flat", { chamfer: m }, { round: m }, { taper: [w_top, w_bottom] } or { section: loop }',
         );
-    }
-    if (spec.swell?.length) {
-      const st = [...spec.swell].sort((x, y) => x.at - y.at);
-      if (st.some((s) => !(s.width > 0)))
-        bad(
-          id,
-          "every swell station needs a width above 0.",
-          "give swell: [{ at: 0.02, width: 0.03 }, ...]",
-        );
-      const lo = Math.min(b.min[0], st[0].at) - 0.001;
-      const hi = Math.max(b.max[0], st[st.length - 1].at) + 0.001;
-      const pts: V2[] = [[lo, c0 + st[0].width / 2]];
-      for (const s of st) pts.push([s.at, c0 + s.width / 2]);
-      pts.push([hi, c0 + st[st.length - 1].width / 2]);
-      pts.push([hi, c0 - st[st.length - 1].width / 2]);
-      for (const s of [...st].reverse()) pts.push([s.at, c0 - s.width / 2]);
-      pts.push([lo, c0 - st[0].width / 2]);
-      const loop: LoopSpec = {
-        start: pts[0],
-        segments: pts.slice(1).map((to) => ({ to })),
-        close: true,
-      };
-      p.intersect(
-        throughTool(cad, id, loop, [0, 0, 0], ax.u, ax.n, reach, "swell"),
-      );
     }
     (spec.views ?? []).forEach((v, i) => {
       const f = PLANES[v.plane];
