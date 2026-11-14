@@ -21,6 +21,8 @@ import {
 } from "./campairs.ts";
 
 export type { CamPair, PairResult } from "./campairs.ts";
+import { camBasis } from "./campairs.ts";
+import { liftPair, mirrorCost, type SymPairObs } from "./symmetry.ts";
 
 export type V3 = [number, number, number];
 
@@ -650,6 +652,11 @@ export type FitOptions = {
   pairs?: CamPair[];
   /** Weight of the pairs against the silhouette (default 1). */
   pairWeight?: number;
+  /**
+   * Mirrored point pairs: a point of the asset's left and its twin, both marked on the picture.
+   * Each adds how far the two rays miss a symmetric point (x = 0 is the mirror plane).
+   */
+  mirror?: SymPairObs[];
 };
 
 export type Gap = {
@@ -686,6 +693,8 @@ export type CamFit = {
   pairs?: PairResult[];
   /** Pairs whose residual is far over the others': likely a wrong pair or a wrong model part. */
   disagree?: string[];
+  /** Each mirrored pair lifted through the fitted camera. */
+  mirror?: { name: string; at: V3; residualPx: number }[];
 };
 
 /** Unit view direction (from the target to the camera) of az and el in degrees. */
@@ -796,10 +805,16 @@ export function fitCameraToMask(
   const prepared = opt.pairs?.length ? preparePairs(mesh, opt.pairs, W, H) : [];
   const pairW = opt.pairWeight ?? 1;
   /** The pairs' share of the cost, px at the level's scale. */
+  const mirror = opt.mirror ?? [];
   const pcost = (c: CamParams, L: Level): number =>
-    prepared.length ? pairW * pairCost(c, centre, W, H, prepared) * L.scale : 0;
+    (prepared.length
+      ? pairW * pairCost(c, centre, W, H, prepared) * L.scale
+      : 0) +
+    (mirror.length
+      ? pairW * mirrorCost(camBasis(c, centre, W, H), mirror, W, H) * L.scale
+      : 0);
   const withPairs = (s: Score, c: CamParams, L: Level): Score =>
-    prepared.length ? { ...s, cost: s.cost + pcost(c, L) } : s;
+    prepared.length || mirror.length ? { ...s, cost: s.cost + pcost(c, L) } : s;
   const buf = new Map<Level, Uint8Array>();
   // a lighter stand-in mesh per search size (vertex clusters of about `k` px there); the full mesh
   // only in the last refinement and the measures
@@ -1052,6 +1067,13 @@ export function fitCameraToMask(
     evals,
     stages,
   };
+  if (mirror.length) {
+    const Bw = camBasis(winner, centre, W, H);
+    out.mirror = mirror.map((q) => {
+      const L = liftPair(Bw, q.left, q.right);
+      return { name: q.name, at: L.at, residualPx: L.residualPx };
+    });
+  }
   if (pairResults) {
     out.pairs = pairResults;
     out.disagree = disagreeing(pairResults, W, H);
@@ -1067,6 +1089,7 @@ export function fitCameraToMask(
   if (
     !stated &&
     !prepared.length &&
+    !mirror.length &&
     second &&
     m2 &&
     winner.el < 0 &&
