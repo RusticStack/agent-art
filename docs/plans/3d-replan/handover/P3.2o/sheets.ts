@@ -167,4 +167,41 @@ if (want("recess")) {
     flat: colours(h.mesh),
   });
 }
+if (want("edges")) {
+  const w = buildPlate("wing", {
+    outline: [
+      [0.5, 0, 0],
+      [3, 0, -1],
+      [3, 0, -1.8],
+      [0.5, 0, -2.5],
+    ],
+    thickness: 0.12,
+    edge: [
+      { side: "leading", taper: 0.25 },
+      { side: "root", square: true },
+      { side: "tip", chamfer: 0.03 },
+      { side: "trailing", taper: 0.1, thickness: 0.04 },
+    ],
+  });
+  for (const l of w.report) console.log(l);
+  const col = (m: RegionMesh) =>
+    m.regions
+      .filter((r) => r.name.includes("bevel") || r.name.includes("edge."))
+      .map((r) => ({
+        region: r.name,
+        colour: r.name.includes("leading")
+          ? "#d06020"
+          : r.name.includes("tip")
+            ? "#2060d0"
+            : r.name.includes("trailing")
+              ? "#20a060"
+              : "#a0a0a0",
+      }));
+  await sheet("edges-views", w.mesh, { flat: col(w.mesh) });
+  await sheet("edges-close", w.mesh, {
+    views: ["front_left", "front", "back_right", "top"],
+    close: { region: ["wing:edge.tip"], pad: 0.25 },
+    flat: col(w.mesh),
+  });
+}
 await studio.close();
