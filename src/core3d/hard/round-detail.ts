@@ -27,6 +27,7 @@ import type { Vec3 } from "../place/index.ts";
 import { fitRound, radiusAt, renameOp } from "./patterns-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { addRefLine } from "./refs.ts";
+import { checking } from "./check-mode.ts";
 
 export type RoundProfile = "square" | "v" | "round";
 
@@ -372,7 +373,8 @@ function axialTool(
 }
 
 function cutAll(body: Part, tools: Part[]): void {
-  if (!tools.length) return;
+  // check mode: placed and checked, not cut
+  if (!tools.length || checking()) return;
   body.cut(Part.compound(tools));
 }
 

@@ -433,6 +433,14 @@ export function resolvePicturePoints(
         (key === "first" || key === "last" || path.includes("refs"))
       )
         return { world: X };
+      // a corner of a feature's drawn outline: a world point the feature turns into its face's
+      // metres (its place, when not stated, the corners' middle)
+      if (
+        path.includes("outline") &&
+        !path.includes("holes") &&
+        LOOP_KEYS.has(key)
+      )
+        return { world: X };
       if (path.includes("outline") || path.includes("holes"))
         throw new KernelError(
           "point.outline",

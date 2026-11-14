@@ -29,6 +29,7 @@ import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
 import { resolvePicturePoints } from "./picture-points.ts";
 import { facesByWay } from "./face-words.ts";
+import { faceOrPiece } from "./face-piece.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
 /** Evaluator options for traced outlines. */
@@ -549,7 +550,7 @@ function featureParams(
     mesh = s.mesh;
     if (typeof out.face === "string" && out.face !== s.name) {
       const geo = new Geometry(s.mesh);
-      const f = geo.face(out.face, where);
+      const f = faceOrPiece(geo, s.mesh, out.face, where);
       return { name: out.face, f };
     }
     return { name: s.name, f: s.f };
@@ -750,8 +751,9 @@ function patternParams(
       typeof (p.on ?? p.face) === "string"
         ? String(p.on ?? p.face)
         : nearestFace(cad, body, ws[0]!, where);
-    const geo = new Geometry(partMesh(cad, body));
-    const f = geo.face(face, where);
+    const fm = partMesh(cad, body);
+    const geo = new Geometry(fm);
+    const f = faceOrPiece(geo, fm, face, where, ws[0]);
     const points = ws.map((w): V2 => [
       r6(dot(sub(w, f.frame.origin), f.frame.across)),
       r6(dot(sub(w, f.frame.origin), f.frame.up)),
@@ -821,8 +823,9 @@ function patternParams(
     typeof (p.on ?? p.face) === "string"
       ? String(p.on ?? p.face)
       : seenFace(body, cad, plane, centres[0], where).name;
-  const geo = new Geometry(partMesh(cad, body));
-  const f = geo.face(face, where);
+  const fm = partMesh(cad, body);
+  const geo = new Geometry(fm);
+  const f = faceOrPiece(geo, fm, face, where);
   // points are (across, up) on the face from the pattern's centre, put at the face's origin
   const edge: string[] = [];
   const points = centres.map((c) => ontoFace(plane, f, c, edge));

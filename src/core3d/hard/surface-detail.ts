@@ -356,7 +356,10 @@ function turnOn(body: Part, face: string, a: Vec3, b: Vec3): number {
   try {
     f = body.frameOn(face);
   } catch {
-    const piece = body.faces({}).items.find((x) => x.base === face);
+    // a side in pieces: a flat piece gives the frame (the pieces of one side are parallel; a
+    // piece the library keeps as a ruled surface is not flat to it)
+    const pieces = body.faces({}).items.filter((x) => x.base === face);
+    const piece = pieces.find((x) => x.planar) ?? pieces[0];
     if (!piece) return 0;
     f = body.frameOn(piece.name);
   }

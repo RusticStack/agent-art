@@ -47,6 +47,8 @@ import {
 import type { OutlineSpec } from "./features-outline.ts";
 import { facesByWay } from "./face-words.ts";
 import { roundFrame } from "./round-features.ts";
+import { checking } from "./check-mode.ts";
+import { turnedAxis } from "./turned.ts";
 import type { RoundFrame } from "./round-features.ts";
 
 export type { OutlineSpec };
@@ -118,7 +120,7 @@ export interface FeatureSpec {
    * An outline that misses its face by a small move (a bevel edge under it) is moved onto the
    * face: true (up to 3 mm) or the most metres to move; the reply says how far.
    */
-  fit?: boolean | number;
+  fit?: boolean | number | { max_mm: number };
   /** Boss: a section across its top edges (a bead): round or chamfer, metres. */
   across?: { round?: number; chamfer?: number };
 }
@@ -314,6 +316,8 @@ interface Site {
   col: { h: number; far: number }[];
   /** A raised feature past the face (off_face): the face it is clipped to. */
   clip?: string;
+  /** A cut over pieces of one side at different heights: each piece and its height over o. */
+  pieces?: { name: string; h: number }[];
 }
 
 const world = (s: { o: Vec3; x: Vec3; y: Vec3 }, q: V2): Vec3 =>
@@ -391,52 +395,34 @@ function acrossSite(s: Site): Site {
   return { ...s, n, x, y: cross(n, x), sfx: "" };
 }
 
-/**
- * The piece of a face in several pieces (`<name>#k`) that holds a feature asked on the whole
- * face: the piece nearest the feature's stated point (an `offset_from` point), else the
- * largest. Null when the name is exact or has no pieces.
- */
-export function hostPiece(
-  geo: Geometry,
-  mesh: RegionMesh,
-  spec: { face: string; at?: Relation[] },
-): string | null {
-  const names = geo.faceNames();
-  if (names.includes(spec.face)) return null;
-  const pieces = names.filter((n) => n.replace(/#\d+$/, "") === spec.face);
-  if (pieces.length < 2) return null;
-  const pt = (spec.at ?? []).find(
-    (r) =>
-      (r as { rel: string }).rel === "offset_from" &&
-      Array.isArray((r as { point?: unknown }).point),
-  ) as { point: Vec3 } | undefined;
-  const P = mesh.positions;
-  const T = mesh.triangles;
-  let best = pieces[0]!;
-  let bestScore = Infinity;
-  for (const n of pieces) {
-    const r = names.indexOf(n);
-    let area = 0;
-    let near = Infinity;
-    for (let t = 0; t < mesh.region.length; t++) {
-      if (mesh.region[t] !== r) continue;
-      const v = [0, 1, 2].map((k) => T[t * 3 + k]!);
-      const a: Vec3 = [P[v[0]! * 3]!, P[v[0]! * 3 + 1]!, P[v[0]! * 3 + 2]!];
-      const b: Vec3 = [P[v[1]! * 3]!, P[v[1]! * 3 + 1]!, P[v[1]! * 3 + 2]!];
-      const c: Vec3 = [P[v[2]! * 3]!, P[v[2]! * 3 + 1]!, P[v[2]! * 3 + 2]!];
-      area += Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
-      if (pt) {
-        const m = scale(add(add(a, b), c), 1 / 3);
-        near = Math.min(near, Math.hypot(...sub(m, pt.point)));
-      }
-    }
-    const score = pt ? near : -area;
-    if (score < bestScore) {
-      bestScore = score;
-      best = n;
-    }
-  }
-  return best;
+export { faceOrPiece, hostPiece } from "./face-piece.ts";
+import { hostPiece } from "./face-piece.ts";
+
+const isWorld = (v: unknown): v is { world: Vec3 } =>
+  !!v &&
+  typeof v === "object" &&
+  !Array.isArray(v) &&
+  Array.isArray((v as { world?: unknown }).world);
+function hasWorld(v: unknown): boolean {
+  if (isWorld(v)) return true;
+  if (Array.isArray(v)) return v.some(hasWorld);
+  if (v && typeof v === "object") return Object.values(v).some(hasWorld);
+  return false;
+}
+function collectWorld(v: unknown, out: Vec3[]): void {
+  if (isWorld(v)) out.push(v.world);
+  else if (Array.isArray(v)) for (const x of v) collectWorld(x, out);
+  else if (v && typeof v === "object")
+    for (const x of Object.values(v)) collectWorld(x, out);
+}
+function mapWorld(v: unknown, f: (p: Vec3) => V2): unknown {
+  if (isWorld(v)) return f(v.world);
+  if (Array.isArray(v)) return v.map((x) => mapWorld(x, f));
+  if (v && typeof v === "object")
+    return Object.fromEntries(
+      Object.entries(v).map(([k, x]) => [k, mapWorld(x, f)]),
+    );
+  return v;
 }
 
 // ---------- the feature ----------
@@ -608,6 +594,44 @@ export function applyFeature(
       "give slope in degrees, 0 for straight walls",
     );
 
+  // corners of a drawn outline given as world points (picture points): into the face's metres
+  // on the axes the outline is placed with; the place, when not stated, is their middle
+  if (spec.outline && hasWorld(spec.outline)) {
+    if (rsite)
+      fail(
+        "point.outline",
+        `${label}: outline corners by picture point are taken on flat faces; "${asked}" is round.`,
+        "",
+        "give the outline in metres and its place as at: { angle, station }",
+      );
+    const flat = /^([^:]+):seg\d+\.flat\d+(#\d+)?$/.exec(spec.face);
+    const T = flat ? turnedAxis(cad, flat[1]!) : undefined;
+    const n = host.normal;
+    const uRaw = T ? (T.u as Vec3) : host.frame.across;
+    const u = unit(sub(uRaw, scale(n, dot(uRaw, n))));
+    const v = cross(n, u);
+    const W: Vec3[] = [];
+    collectWorld(spec.outline, W);
+    const C = scale(
+      W.reduce((s, p) => add(s, p), [0, 0, 0] as Vec3),
+      1 / W.length,
+    );
+    const q = (p: Vec3): V2 => [r5(dot(sub(p, C), u)), r5(dot(sub(p, C), v))];
+    const outline = mapWorld(spec.outline, q) as OutlineSpec;
+    const b = bounds2(outlinePoints(outlinePrims(outline, spec.corner ?? 0)));
+    const mid = add(
+      add(C, scale(u, (b.min[0] + b.max[0]) / 2)),
+      scale(v, (b.min[1] + b.max[1]) / 2),
+    );
+    spec = {
+      ...spec,
+      outline,
+      ...(spec.at?.length
+        ? {}
+        : { at: [{ rel: "offset_from", point: mid, by: [0, 0] } as Relation] }),
+    };
+  }
+
   // ----- outline and its place on the face -----
   let prims: Prim[];
   let o0: Vec3;
@@ -720,6 +744,11 @@ export function applyFeature(
       }).parts[0]!;
       o0 = placed.centre;
       ax = placed.axes[0];
+      // a flat of a faceted turned segment: the outline's u runs along the axis on every flat
+      // (its v across the flat), so one outline reads the same on each flat
+      const flat = /^([^:]+):seg\d+\.flat\d+(#\d+)?$/.exec(spec.face);
+      const T = flat ? turnedAxis(cad, flat[1]!) : undefined;
+      if (T) ax = T.u as Vec3;
     }
   }
 
@@ -768,6 +797,22 @@ export function applyFeature(
     const dist = Math.hypot(...mv);
     const under = hitAt(o0, host.normal, null);
     const there = under ? mesh.regions[under.region]!.name : "";
+    // the centre within 0.05 mm of the face: no move to advise; say what it lies on instead
+    if (dist < 5e-5) {
+      const inward = sub(host.frame.origin, o0);
+      const k = Math.hypot(...inward) || 1;
+      const by = Math.min(0.0005, k);
+      fail(
+        "section.plane",
+        there && there.replace(/#\d+$/, "") !== spec.face
+          ? `${label}: its centre ${fmtP(o0)} m lies on face "${there}" (cut into or standing on "${spec.face}" before it), not on "${spec.face}" itself.`
+          : `${label}: its centre ${fmtP(o0)} m lies on the border of face "${spec.face}" (within 0.05 mm).`,
+        `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
+        there && there.replace(/#\d+$/, "") !== spec.face
+          ? `name face "${there}" (the feature then stands on it), or move its centre off it; or say allow_overlap: true with its centre moved onto "${spec.face}"`
+          : `move its centre ${fmtMm(by)} toward ${describeDirection(inward)} (to ${fmtP(add(o0, scale(inward, by / k)))} m), or give off_face: true`,
+      );
+    }
     fail(
       "section.plane",
       `${label}: its centre ${fmtP(o0)} m is not on face "${spec.face}": it lies ${fmtMm(dist)} past the face's border${there ? `, on face "${there}"` : ", over nothing of the part"}.`,
@@ -1020,8 +1065,33 @@ export function applyFeature(
     const offFace = spec.off_face === true && OFF_FACE_KINDS.includes(kind);
     // fit: an outline that misses its face (a bevel edge just under it) is moved onto the face
     // by the shortest move up to the stated metres (true: 3 mm); the reply says how far
-    const fitMax =
-      spec.fit === true ? 0.003 : typeof spec.fit === "number" ? spec.fit : 0;
+    const fitAsked =
+      spec.fit === true
+        ? 0.003
+        : typeof spec.fit === "number"
+          ? spec.fit
+          : spec.fit &&
+              typeof spec.fit === "object" &&
+              typeof (spec.fit as { max_mm?: unknown }).max_mm === "number"
+            ? (spec.fit as { max_mm: number }).max_mm / 1000
+            : 0;
+    // an outline that reaches past its face onto a bevel, round or chamfer by under 1 mm is
+    // moved onto the face without asking (fit: false refuses it instead)
+    const bevelMiss =
+      spec.fit === undefined &&
+      !stepped &&
+      !offFace &&
+      hs.some((h, i) => {
+        if (h) return false;
+        const o = hitAt(world(s, sample(1)[i]!), s.n, null);
+        return (
+          !!o &&
+          /(^|[:.])(round|fillet|chamfer|shape\.|bevel)/.test(
+            mesh.regions[o.region]!.name,
+          )
+        );
+      });
+    const fitMax = fitAsked || (bevelMiss ? 0.001 : 0);
     if (fitMax > 0 && !stepped && !offFace && hs.some((h) => !h)) {
       const fitsAt = (d: V2, len: number) =>
         sample(1).every((q) =>
@@ -1050,7 +1120,7 @@ export function applyFeature(
         s.o = add(s.o, mv);
         hs = heights(1);
         offNotes.push(
-          `moved ${fmtMm(best.len)} toward ${describeDirection(mv)} onto its face (fit)${s.twin ? " (twin)" : ""}`,
+          `moved ${fmtMm(best.len)} toward ${describeDirection(mv)} onto its face (${fitAsked ? "fit" : "it reached a bevel edge by under 1 mm; moved without asking, fit: false refuses instead"})${s.twin ? " (twin)" : ""}`,
         );
       }
     }
@@ -1199,7 +1269,13 @@ export function applyFeature(
       )
         ? '; the stated point lies off the face and was carried along the face\'s normal: if it was read off a picture, give it view: "<its view>" to carry it along that view'
         : "";
+      // fit was asked but its limit is short of the move: the limit that would do
+      const fitShort =
+        fitAsked > 0 && move && move.len > fitAsked
+          ? `fit moves at most ${fmtMm(fitAsked)} and this outline needs ${fmtMm(move.len)}: give fit: { max_mm: ${Math.ceil(move.len * 1e4 + 1) / 10} }; or `
+          : "";
       const advice =
+        fitShort +
         noEffect +
         (ringText
           ? ringText
@@ -1271,6 +1347,38 @@ export function applyFeature(
         under = Math.min(under, far.t);
       }
     }
+    // a cut on a side in pieces that stand at different heights (a side whose width steps
+    // along the body): each piece under the outline gets its own floor, depth under that piece
+    let pieces: { name: string; h: number }[] | undefined;
+    if (
+      (kind === "pocket" || kind === "slot") &&
+      typeof depthSpec === "number" &&
+      host.planar &&
+      !follow &&
+      only &&
+      only.size > 1
+    ) {
+      const b = bounds2(poly);
+      const at = new Map<string, number>();
+      const pts: V2[] = [...sample(0.98)];
+      for (let i = 1; i < 12; i++)
+        for (let j = 1; j < 12; j++) {
+          const q: V2 = [
+            b.min[0] + (b.size[0] * i) / 12,
+            b.min[1] + (b.size[1] * j) / 12,
+          ];
+          if (insidePoly(poly, q)) pts.push(q);
+        }
+      for (const q of pts) {
+        const h = hitAt(world(s, q), s.n, only);
+        if (!h) continue;
+        const nm = mesh.regions[h.region]!.name;
+        if (!at.has(nm)) at.set(nm, BIG - h.t);
+      }
+      const hs2 = [...at.values()];
+      if (at.size > 1 && Math.max(...hs2) - Math.min(...hs2) > 5e-5)
+        pieces = [...at].map(([name, h]) => ({ name, h }));
+    }
     ready.push({
       ...s,
       lift,
@@ -1280,6 +1388,7 @@ export function applyFeature(
       under,
       col,
       ...(clip ? { clip } : {}),
+      ...(pieces ? { pieces } : {}),
     });
   }
   const first = ready[0]!;
@@ -1329,7 +1438,10 @@ export function applyFeature(
     // a flat floor only thins the solid where the face lies above it
     for (const s of ready) {
       const inSolid = s.col.filter((c) => c.h > -depth + 1e-9);
-      if (inSolid.length)
+      // a cut over pieces: the depth counts under each piece, so the solid under each point
+      if (s.pieces && s.col.length)
+        s.thick = Math.min(...s.col.map((c) => c.far));
+      else if (inSolid.length)
         s.thick = Math.min(...inSolid.map((c) => c.far - c.h));
     }
     if (!through)
@@ -1375,6 +1487,12 @@ export function applyFeature(
   }
 
   // ----- build -----
+  // check mode: the place and sizes are checked, the body is left as it was
+  if (checking()) {
+    const text = `${kind} ${id} on ${spec.face}: checked (place and size), not cut (check mode).`;
+    replies.set(body, text);
+    return { text, names: [] };
+  }
   // a through cut off the plane whose far end is its own twin: one hole through both sides
   const across =
     ready.length > 1 &&
@@ -1386,6 +1504,7 @@ export function applyFeature(
   }
   const late: (() => void)[] = [];
   const acrossNotes: string[] = [];
+  const piecesCut: string[] = [];
   const names = new Set<string>();
   for (const s of ready) {
     const sfx = s.sfx;
@@ -1417,6 +1536,39 @@ export function applyFeature(
       case "opening": {
         if (follow && !through) {
           cutT(followTool(cad, body, id, s, depth, slope));
+        } else if (s.pieces && !through) {
+          // one cut per piece, each `depth` under its own piece; the cuts meet at the borders
+          const low = Math.min(0, ...s.pieces.map((p) => p.h));
+          for (const p of s.pieces) {
+            const prism = pocketTool(
+              0,
+              depth - low + 1e-4,
+              sideTo("wall", "floor", "mouth"),
+            );
+            const slabId = `${id}_piece`;
+            const slab = body.faceSlab(
+              p.name,
+              s.n,
+              -depth,
+              s.lift - p.h + 2e-3,
+              slabId,
+            );
+            slab.rename((f) => (f.op === slabId ? `${id}:floor${sfx}` : null), {
+              merge: true,
+            });
+            try {
+              prism.intersect(slab);
+            } catch (e) {
+              // a piece the outline only touches at its border (the mesh's tolerance): nothing to cut
+              if (/leaves nothing/.test((e as Error).message)) {
+                prism.dispose();
+                continue;
+              }
+              throw e;
+            }
+            cutT(prism);
+            if (!s.twin) piecesCut.push(p.name);
+          }
         } else
           cutT(
             pocketTool(
@@ -1649,6 +1801,9 @@ export function applyFeature(
     across ? "one opening through both sides" : "",
     kind === "boss" && bandHoles ? "a band round the opening" : "",
     acrossNotes[0] ?? "",
+    piecesCut.length
+      ? `over ${new Set(piecesCut).size} pieces of the side at their own heights (${[...new Set(piecesCut)].join(", ")}${ready.length > 1 ? ", and the twin's" : ""}), each ${r5(depth)} m deep under its piece`
+      : "",
     !host.planar
       ? follow && !through
         ? "floor follows the face"
