@@ -71,6 +71,11 @@ export type LiftStore = {
   rules?: LiftRules;
   /** Stated limits of the lift checks ("warn"), kept for later calls. */
   warn?: WarnLimits;
+  /** Facet bodies accepted from the picture's lines (op facets): lifted corner names, edges, view. */
+  facets?: Record<
+    string,
+    { corners: string[]; edges: string[][]; view: { eye: V3; at: V3 } }
+  >;
 };
 
 /** What a lift call records for its checks (not stored in the state). */
@@ -491,6 +496,58 @@ function planeOf(
     const at = typeof o.point === "string" ? lifted(o.point) : o.point!;
     return { point: at, normal: [n[0] / l, n[1] / l, n[2] / l] };
   }
+  // a plane through a lifted line and level along an axis ("through the spine, level across")
+  const tl = (v as { through_line?: unknown; level?: unknown }).through_line;
+  if (o && tl !== undefined) {
+    const lv = (v as { level?: unknown }).level;
+    const axis: V3 | null =
+      lv === "x"
+        ? [1, 0, 0]
+        : lv === "y"
+          ? [0, 1, 0]
+          : lv === "z"
+            ? [0, 0, 1]
+            : null;
+    if (!axis)
+      throw new LiftFail(
+        `${what}: through_line needs "level":"x", "y" or "z" (the axis the plane runs along)`,
+        '{"through_line":"spine","level":"x"}',
+      );
+    let a: V3;
+    let b: V3;
+    if (Array.isArray(tl) && tl.length === 2) {
+      a = lifted(String(tl[0]));
+      b = lifted(String(tl[1]));
+    } else {
+      const ln = L.lines[String(tl)];
+      if (!ln || ln.points.length < 2)
+        throw new LiftFail(
+          `${what}: no lifted line "${String(tl)}"`,
+          `"through_line":"<lifted line>" or ["<lifted point>","<lifted point>"]; lifted lines: ${Object.keys(L.lines).slice(0, 20).join(", ") || "none"}`,
+        );
+      a = ln.points[0];
+      b = ln.points[ln.points.length - 1];
+    }
+    const d: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const n: V3 = [
+      d[1] * axis[2] - d[2] * axis[1],
+      d[2] * axis[0] - d[0] * axis[2],
+      d[0] * axis[1] - d[1] * axis[0],
+    ];
+    const l = Math.hypot(n[0], n[1], n[2]);
+    const dl = Math.hypot(d[0], d[1], d[2]);
+    if (!(l > 1e-6 * Math.max(dl, 1e-9)) || !(dl > 1e-9))
+      throw new LiftFail(
+        `${what}: the line runs along ${String(lv)}, so a plane level along ${String(lv)} through it is not one plane`,
+        "give a plane through three lifted points, or level along another axis",
+      );
+    const N: V3 = [n[0] / l, n[1] / l, n[2] / l];
+    if (N[1] < 0 || (N[1] === 0 && N[2] < 0)) N.forEach((x, i) => (N[i] = -x));
+    notes?.push(
+      `${what}: plane through ${Array.isArray(tl) ? tl.join(" to ") : String(tl)}, level along ${String(lv)}: normal [${N.map(r3).join(", ")}]`,
+    );
+    return { point: a, normal: N };
+  }
   if (o && o.parallel_to !== undefined && typeof o.through === "string") {
     const pr = o.parallel_to;
     const normal: V3 =
@@ -571,7 +628,7 @@ function planeOf(
     return keep({ point: r.f.point, normal: r.f.normal });
   }
   throw new LiftFail(
-    `${what}: a plane is "symmetry", "ground", a name, {"point","normal"}, {"through":[3 or more lifted points],"tolerance":m} or {"parallel_to":"ground"|"symmetry"|"<plane>","through":"<lifted point>"}`,
+    `${what}: a plane is "symmetry", "ground", a name, {"point","normal"}, {"through":[3 or more lifted points],"tolerance":m} or {"parallel_to":"ground"|"symmetry"|"<plane>","through":"<lifted point>"} or {"through_line":"<lifted line>"|["a","b"],"level":"x"|"y"|"z"}`,
     '"plane":{"through":["wing_root_front","wing_root_rear","wing_tip","wing_tip_rear"]}',
   );
 }
@@ -659,7 +716,12 @@ function liftCall(
   const extra = (call.planes ?? {}) as Record<string, unknown>;
   const notes: string[] = [];
   for (const [k, v] of Object.entries(extra))
-    if (typeof v === "object" && v && !("through" in v))
+    if (
+      typeof v === "object" &&
+      v &&
+      !("through" in v) &&
+      !("through_line" in v)
+    )
       L.planes[k] = planeOf(st, v, {}, `planes.${k}`, notes, sink);
   const out: string[] = [];
   const bad: string[] = [];
@@ -706,7 +768,7 @@ function liftCall(
   }
   // the planes named "through" lifted points, now that pairs are lifted
   for (const [k, v] of Object.entries(extra))
-    if (typeof v === "object" && v && "through" in v)
+    if (typeof v === "object" && v && ("through" in v || "through_line" in v))
       L.planes[k] = planeOf(st, v, {}, `planes.${k}`, notes, sink);
   for (const [i, raw] of ((call.on_plane ?? []) as unknown[]).entries()) {
     const q = raw as {
@@ -1351,7 +1413,30 @@ export function writeLifted(st: LiftState, file: string): void {
   const assumed: Record<string, string> = {};
   for (const [k, v] of Object.entries(L.points))
     if (v.assumed) assumed[k] = v.assumed;
-  writeFileSync(file, JSON.stringify({ points: pts, lines, assumed }, null, 1));
+  // facet bodies with their corners at the lifted places (names that are not lifted are left out)
+  const facets: Record<string, unknown> = {};
+  for (const [k, f] of Object.entries(L.facets ?? {})) {
+    const corners: Record<string, V3> = {};
+    for (const n of f.corners) if (pts[n]) corners[n] = pts[n];
+    facets[k] = {
+      corners,
+      edges: f.edges.filter((e) => e.every((n) => corners[n])),
+      view: { eye: m3(f.view.eye), at: m3(f.view.at) },
+    };
+  }
+  writeFileSync(
+    file,
+    JSON.stringify(
+      {
+        points: pts,
+        lines,
+        assumed,
+        ...(Object.keys(facets).length ? { facets } : {}),
+      },
+      null,
+      1,
+    ),
+  );
 }
 
 /**

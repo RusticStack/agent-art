@@ -33,6 +33,8 @@ export type CreaseOptions = {
   min_piece?: number;
   /** The subject's traced outline (closed, picture px) for the outline compare. */
   outline?: Px[];
+  /** Only model pieces inside this rectangle [x, y, w, h] (px, both ends) are counted: a part's own creases. */
+  within?: [number, number, number, number];
 };
 
 export type ModelPiece = {
@@ -321,6 +323,17 @@ export function compareCreases(
       else flush();
     }
     flush();
+  }
+  // a part's own creases: pieces with both ends inside the stated rectangle
+  if (opts.within) {
+    const [x, y, w, h] = opts.within;
+    const inR = (p: Px) =>
+      p[0] >= x - near &&
+      p[0] <= x + w + near &&
+      p[1] >= y - near &&
+      p[1] <= y + h + near;
+    for (let i = pieces.length - 1; i >= 0; i--)
+      if (!inR(pieces[i].a) || !inR(pieces[i].b)) pieces.splice(i, 1);
   }
   // collinear neighbouring pieces of one long edge stay apart: they are reported per piece
   const lines = pictureLines.filter((l) => lenPx(l.a, l.b) >= minLen);

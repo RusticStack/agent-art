@@ -406,13 +406,24 @@ export function joinBodies(
   if (!c?.ok) {
     const f = c?.faults[0];
     const gaps = floating(bodies.filter((b) => !b.cut));
-    if (gaps.length)
+    if (gaps.length) {
+      // a weld that stopped short: the depth that would reach is the stated one plus the gap left
+      const base = (n: string) => n.replace(/\.m$/, "").replace(/_weld$/, "");
+      const welded = parts.find(
+        (p) => p.into !== undefined && p.name === base(gaps[0].name),
+      );
+      const deep = welded
+        ? Math.ceil(((welded.weld ?? 0.05) + gaps[0].gap + 0.02) * 100) / 100
+        : 0.05;
       throw fail(
         "join.union",
-        `the union is in more than one piece: ${gaps.map((g) => `${g.name} does not reach any other body; nearest is ${g.other}, ${metres(g.gap)} away between (${g.onA.map((x) => x.toFixed(2)).join(", ")}) and (${g.onB.map((x) => x.toFixed(2)).join(", ")}) m`).join("; ")}`,
+        `the union is in more than one piece: ${gaps.map((g) => `${g.name} does not reach any other body; nearest is ${g.other}, ${metres(g.gap)} away between (${g.onA.map((x) => x.toFixed(2)).join(", ")}) and (${g.onB.map((x) => x.toFixed(2)).join(", ")}) m`).join("; ")}${welded ? `; the weld of ${welded.name} at ${metres(welded.weld ?? 0.05)} stopped ${metres(gaps[0].gap)} short, ${metres(deep)} would reach` : ""}`,
         `${op}, body ${gaps[0].name}`,
-        `move ${gaps[0].name} onto ${gaps[0].other}, or weld it: { name: "${gaps[0].name}", into: "${gaps[0].other}", weld: 0.05 }`,
+        welded
+          ? `weld deeper: { name: "${welded.name}", into: "${welded.into}", weld: ${deep} }`
+          : `move ${gaps[0].name} onto ${gaps[0].other}, or weld it: { name: "${gaps[0].name}", into: "${gaps[0].other}", weld: 0.05 }`,
       );
+    }
     throw fail(
       "join.union",
       `the union of ${bodies.map((b) => b.name).join(", ")} is not valid: ${c?.message}`,

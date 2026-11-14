@@ -33,3 +33,5 @@ export type { JoinPart, JoinReport, FacetBodyOptions } from "./join.ts";
 export { skinHandles, skinFreeSpecs } from "./handles.ts";
 export type { ProportionHandle } from "./handles.ts";
 export { softKinds, buildSoftEvaluator } from "./evaluator.ts";
+export { buildFacets } from "./facets.ts";
+export type { FacetsSpec, FacetView, CloseRule } from "./facets.ts";
