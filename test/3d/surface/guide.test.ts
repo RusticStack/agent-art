@@ -100,8 +100,8 @@ test("the guide over the base colour at a stated strength; zero leaves the base 
 });
 
 test("the palette per body from two pictures is near the true colours, with its evidence", () => {
-  const light = fitLight(maps, [gA, gB], OWN);
-  const rows = samplePalette(maps, [gA, gB], { owners: OWN, light });
+  const light = fitLight(maps, [gA, gB], OWN, mesh);
+  const rows = samplePalette(maps, [gA, gB], { owners: OWN, light, mesh });
   const table = paletteTable(rows);
   assert.match(table, /^palette: 4 rows/);
   assert.match(table, /body \| colour \| class/);
@@ -147,7 +147,7 @@ test("the palette per body from two pictures is near the true colours, with its 
 });
 
 test("the key light fitted from the pictures points near the true light", () => {
-  const fit = fitLight(maps, [gA, gB], OWN);
+  const fit = fitLight(maps, [gA, gB], OWN, mesh);
   const L = Math.hypot(...LIGHT);
   const cos =
     (fit.key[0] * LIGHT[0] + fit.key[1] * LIGHT[1] + fit.key[2] * LIGHT[2]) / L;
@@ -208,7 +208,7 @@ test("guides in the document: shown on sheets at their strength, not exported un
     );
     assert.notDeepEqual([...r.sheetColor], [...plain], "the sheet shows it");
     // the palette, whole, assigned: every body gets a material
-    const read = readGuides(r, doc);
+    const read = readGuides(r, doc, mesh);
     assert.match(read.text, /^light: key toward \[/);
     assert.match(read.text, /palette: \d+ rows/);
     const d2 = assignPalette(doc, read.rows).doc;

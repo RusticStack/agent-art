@@ -303,6 +303,8 @@ export interface PaletteRow {
   };
   /** Too few texels seen to say (under 30): the row is a guess. */
   weak: boolean;
+  /** Texels of another colour inside the body (a panel, a decal), left out of the row. */
+  others: number;
 }
 
 const luma = (r: number, g: number, b: number) =>
@@ -322,6 +324,47 @@ const satOf = (r: number, g: number, b: number) => {
     mn = Math.min(r, g, b);
   return mx > 0 ? (mx - mn) / mx : 0;
 };
+const hueOf = (r: number, g: number, b: number) => {
+  const mx = Math.max(r, g, b),
+    mn = Math.min(r, g, b),
+    d = mx - mn;
+  if (d <= 0) return 0;
+  const h =
+    mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+};
+
+/** The samples (rgb triples) of the body's own colour: its hue, or that colour washed toward white or grey. */
+function sameColour(s: number[]): number[] {
+  const n = s.length / 3;
+  if (n < 10) return s;
+  // the body's colour: per-channel median of all samples
+  const med = [0, 1, 2].map((c) => {
+    const v: number[] = [];
+    for (let k = 0; k < n; k++) v.push(s[k * 3 + c]);
+    v.sort((x, y) => x - y);
+    return v[Math.floor(n / 2)];
+  });
+  const sb = satOf(med[0], med[1], med[2]),
+    hb = hueOf(med[0], med[1], med[2]);
+  const out: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const r = s[k * 3],
+      g = s[k * 3 + 1],
+      b = s[k * 3 + 2];
+    const sa = satOf(r, g, b);
+    let keep: boolean;
+    if (sb < 0.15) keep = sa < 0.3;
+    else {
+      const dh = Math.abs(((hueOf(r, g, b) - hb + 540) % 360) - 180);
+      keep = dh < 30 || sa < sb * 0.6;
+    }
+    if (keep) out.push(r, g, b);
+  }
+  // never fewer than half: then the body is two colours and its median stands
+  return out.length >= s.length / 2 ? out : s;
+}
+
 const hex = (c: number[]) =>
   `#${c
     .map((v) =>
@@ -344,6 +387,8 @@ export function samplePalette(
     minTexels?: number;
     /** The pictures' light (from fitLight): taken out of each texel before the colour is read. */
     light?: { key: V3; ambient: number };
+    /** The mesh, with `light`: texels another part shades from the key are lit by the ambient share only. */
+    mesh?: RegionMesh;
   } = {},
 ): PaletteRow[] {
   const by = opts.by ?? "body";
@@ -355,6 +400,8 @@ export function samplePalette(
   const faceGroup = groupOfFace.map((g) => gi.get(g)!);
   const samples: number[][] = groups.map(() => []);
   const light = opts.light;
+  const shadows =
+    light && opts.mesh ? castShadow(opts.mesh, b, light.key) : null;
   const total = new Int32Array(groups.length);
   const N = b.size * b.size;
   for (let i = 0; i < N; i++) {
@@ -385,7 +432,8 @@ export function samplePalette(
         b.normal[i * 3 + 2] * k[2];
       const sh = Math.max(
         0.2,
-        light.ambient + (1 - light.ambient) * Math.max(0, d),
+        light.ambient +
+          (shadows?.[i] ? 0 : (1 - light.ambient) * Math.max(0, d)),
       );
       r = toSrgb(toLinear(r) / sh);
       gg = toSrgb(toLinear(gg) / sh);
@@ -395,9 +443,12 @@ export function samplePalette(
   }
   const rows: PaletteRow[] = [];
   groups.forEach((name, g) => {
-    const s = samples[g];
+    const all = samples[g];
+    if (!all.length) return;
+    // another colour inside the body (a panel, a decal, the backdrop at a silhouette) is left out:
+    // a sample keeps the body's hue, or is the body's colour washed toward white or grey (a highlight)
+    const s = sameColour(all);
     const n = s.length / 3;
-    if (!n) return;
     const idx = Array.from({ length: n }, (_, k) => k);
     const L = idx.map((k) => luma(s[k * 3], s[k * 3 + 1], s[k * 3 + 2]));
     idx.sort((a, c) => L[a] - L[c] || a - c);
@@ -425,17 +476,21 @@ export function samplePalette(
     // (a white highlight on a tinted body is a clear coat or plastic: satin or gloss by how far it rises)
     let cls: RoughnessClass;
     if (rise < 0.45) cls = "matte";
-    else if ((sat > 0.2 && satHigh > sat * 0.6) || (l50 > 0.3 && sat < 0.15))
+    else if (
+      (sat > 0.2 && satHigh > sat * 0.6) ||
+      (l50 > 0.3 && sat < 0.15 && satHigh < 0.2)
+    )
       cls = "metal";
     else cls = rise < 1.2 ? "satin" : "gloss";
     rows.push({
       name,
       colour: hex(med),
+      others: all.length / 3 - n,
       class: cls,
       ...CLASS_VALUES[cls],
       evidence: {
-        texels: n,
-        share: n / Math.max(1, total[g]),
+        texels: all.length / 3,
+        share: all.length / 3 / Math.max(1, total[g]),
         delit: !!light,
         l20: +l20.toFixed(3),
         l50: +l50.toFixed(3),
@@ -456,7 +511,7 @@ export function paletteTable(rows: PaletteRow[]): string {
     "body | colour | class (rough, metal) | evidence: texels seen (share), brightness p20/p50/p95, highlight rise, saturation mid/high";
   const lines = rows.map(
     (r) =>
-      `${r.name} | ${r.colour} | ${r.class} (${r.roughness}, ${r.metallic}) | ${r.evidence.texels} (${Math.round(r.evidence.share * 100)} %${r.evidence.delit ? ", light taken out" : ""}), ${r.evidence.l20}/${r.evidence.l50}/${r.evidence.l95}, rise ${r.evidence.rise}, sat ${r.evidence.sat}/${r.evidence.satHigh}${r.weak ? " WEAK: few texels seen" : ""}`,
+      `${r.name} | ${r.colour} | ${r.class} (${r.roughness}, ${r.metallic}) | ${r.evidence.texels} (${Math.round(r.evidence.share * 100)} %${r.evidence.delit ? ", light taken out" : ""}), ${r.evidence.l20}/${r.evidence.l50}/${r.evidence.l95}, rise ${r.evidence.rise}, sat ${r.evidence.sat}/${r.evidence.satHigh}${r.others ? `, ${r.others} of another colour left out` : ""}${r.weak ? " WEAK: few texels seen" : ""}`,
   );
   const unseen = "bodies not in the table were not seen by any picture";
   return [
@@ -496,6 +551,28 @@ export function fitLight(
   b: Bake,
   guides: Guide[],
   owners?: Map<string, string>,
+  mesh?: RegionMesh,
+): {
+  key: V3;
+  ambient: number;
+  explained: number;
+  texels: number;
+  shadowed: number;
+} {
+  const first = fitOnce(b, guides, owners);
+  if (!mesh) return { ...first, shadowed: 0 };
+  // again without the texels other parts shade from the first key (cast shadows are not the normal's doing)
+  const skip = castShadow(mesh, b, first.key);
+  let shadowed = 0;
+  for (let i = 0; i < skip.length; i++) shadowed += skip[i];
+  return { ...fitOnce(b, guides, owners, skip), shadowed };
+}
+
+function fitOnce(
+  b: Bake,
+  guides: Guide[],
+  owners?: Map<string, string>,
+  skip?: Uint8Array,
 ): { key: V3; ambient: number; explained: number; texels: number } {
   const groupOfFace = b.faceNames.map((n) => bodyOf(n, owners));
   const groups = [...new Set(groupOfFace)];
@@ -503,7 +580,7 @@ export function fitLight(
   const per = groups.map(() => ({ L: [] as number[], n: [] as number[] }));
   const N = b.size * b.size;
   for (let i = 0; i < N; i++) {
-    if (!b.covered[i] || b.face[i] < 0) continue;
+    if (!b.covered[i] || b.face[i] < 0 || skip?.[i]) continue;
     if (b.occlusion.length && b.occlusion[i] < 0.6) continue;
     for (const g of guides) {
       if (!(g.weight[i] > 0.5)) continue;
@@ -602,6 +679,33 @@ export function fitLight(
     explained: varL > 0 ? Math.max(0, 1 - res / varL) : 0,
     texels: count,
   };
+}
+
+/** Per texel: 1 where another part stands between the surface and the key light. */
+export function castShadow(mesh: RegionMesh, b: Bake, key: V3): Uint8Array {
+  const bvh = new Bvh(mesh.positions, mesh.triangles);
+  const N = b.size * b.size;
+  const out = new Uint8Array(N);
+  let lo = Infinity,
+    hi = -Infinity;
+  for (let i = 0; i < mesh.positions.length; i++) {
+    lo = Math.min(lo, mesh.positions[i]);
+    hi = Math.max(hi, mesh.positions[i]);
+  }
+  const eps = (hi - lo) * 2e-4;
+  const far = (hi - lo) * 4;
+  for (let i = 0; i < N; i++) {
+    if (!b.covered[i]) continue;
+    const nx = b.normal[i * 3],
+      ny = b.normal[i * 3 + 1],
+      nz = b.normal[i * 3 + 2];
+    if (nx * key[0] + ny * key[1] + nz * key[2] <= 0) continue;
+    const x = b.position[i * 3] + nx * eps,
+      y = b.position[i * 3 + 1] + ny * eps,
+      z = b.position[i * 3 + 2] + nz * eps;
+    if (bvh.anyHit(x, y, z, key[0], key[1], key[2], far)) out[i] = 1;
+  }
+  return out;
 }
 
 function solve3(A: number[], b: number[]): V3 {

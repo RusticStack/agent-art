@@ -47,12 +47,21 @@ export interface Truth {
   finish?: Record<string, "gloss" | "metal">;
   /** Name used for a triangle's colour: its body (default) or a function of its region name. */
   key?: (region: string) => string;
+  /** A colour painted at a surface point (a panel inside a face), else the body's. */
+  paint?: (X: V3, region: string) => V3 | undefined;
 }
+
+/** A plain view: metres per pixel and the picture pixel of the world origin. */
+export type PlainCamera = {
+  view: "top";
+  mpp: number;
+  origin_px: [number, number];
+};
 
 export function truthPicture(
   mesh: RegionMesh,
   truth: Truth,
-  cam: Basis,
+  cam: Basis | PlainCamera,
   W: number,
   H: number,
   light: V3,
@@ -68,22 +77,26 @@ export function truthPicture(
   const hit = new Int32Array(W * H).fill(-1);
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
-      const px = (x + 0.5 - cam.cx) / cam.F,
-        py = -(y + 0.5 - cam.cy) / cam.F;
-      const d = norm([
-        cam.f[0] + cam.r[0] * px + cam.u[0] * py,
-        cam.f[1] + cam.r[1] * px + cam.u[1] * py,
-        cam.f[2] + cam.r[2] * px + cam.u[2] * py,
-      ]);
-      const h = bvh.firstHit(
-        cam.P[0],
-        cam.P[1],
-        cam.P[2],
-        d[0],
-        d[1],
-        d[2],
-        1e3,
-      );
+      let from: V3, d: V3;
+      if ("view" in cam) {
+        // straight down from above: picture x along +x, picture y along +z
+        from = [
+          (x + 0.5 - cam.origin_px[0]) * cam.mpp,
+          10,
+          (y + 0.5 - cam.origin_px[1]) * cam.mpp,
+        ];
+        d = [0, -1, 0];
+      } else {
+        const px = (x + 0.5 - cam.cx) / cam.F,
+          py = -(y + 0.5 - cam.cy) / cam.F;
+        from = cam.P;
+        d = norm([
+          cam.f[0] + cam.r[0] * px + cam.u[0] * py,
+          cam.f[1] + cam.r[1] * px + cam.u[1] * py,
+          cam.f[2] + cam.r[2] * px + cam.u[2] * py,
+        ]);
+      }
+      const h = bvh.firstHit(from[0], from[1], from[2], d[0], d[1], d[2], 1e3);
       const o = (y * W + x) * 4;
       data[o + 3] = 255;
       if (h.tri < 0) {
@@ -103,9 +116,26 @@ export function truthPicture(
       );
       if (dot(n, d) > 0) n = [-n[0], -n[1], -n[2]];
       const name = names[mesh.region[t]];
-      const col = truth.colour[name] ?? [128, 128, 128];
+      const X: V3 = [
+        from[0] + d[0] * h.s,
+        from[1] + d[1] * h.s,
+        from[2] + d[2] * h.s,
+      ];
+      const col = truth.paint?.(X, mesh.regions[mesh.region[t]].name) ??
+        truth.colour[name] ?? [128, 128, 128];
       const fin = truth.finish?.[name];
-      const diff = Math.max(0, dot(n, L));
+      // cast shadows: the key blocked by another part
+      const e = 1e-5;
+      const lit = !bvh.anyHit(
+        X[0] + n[0] * e,
+        X[1] + n[1] * e,
+        X[2] + n[2] * e,
+        L[0],
+        L[1],
+        L[2],
+        10,
+      );
+      const diff = lit ? Math.max(0, dot(n, L)) : 0;
       // the key and ambient sum to 1 on a face turned to the light
       const shade = 0.4 + 0.6 * diff;
       const k = 2 * dot(n, L);
@@ -118,8 +148,8 @@ export function truthPicture(
       for (let ch = 0; ch < 3; ch++) {
         const lin = lin8(col[ch]);
         let v = lin * (fin === "metal" ? 0.6 : 1) * shade;
-        if (fin === "gloss") v += spec * 0.9;
-        if (fin === "metal") v += lin * spec * 2 + 0.1 * spec;
+        if (lit && fin === "gloss") v += spec * 0.9;
+        if (lit && fin === "metal") v += lin * spec * 2 + 0.1 * spec;
         data[o + ch] = srgb8(v);
       }
     }

@@ -483,6 +483,7 @@ export function evaluateSurface(
 export function readGuides(
   r: SurfaceResult,
   doc: AssetDoc,
+  mesh: RegionMesh,
   by: "body" | "region" = "body",
 ): {
   light?: ReturnType<typeof fitLight>;
@@ -497,13 +498,13 @@ export function readGuides(
   let light: ReturnType<typeof fitLight> | undefined;
   let lightText: string;
   try {
-    light = fitLight(r.bake, r.guides, owners);
+    light = fitLight(r.bake, r.guides, owners, mesh);
     const k = light.key.map((v) => v.toFixed(2)).join(", ");
-    lightText = `light: key toward [${k}] (world), ambient ${light.ambient}, explains ${Math.round(light.explained * 100)} % of the brightness change over ${light.texels} texels`;
+    lightText = `light: key toward [${k}] (world), ambient ${light.ambient}, explains ${Math.round(light.explained * 100)} % of the brightness change over ${light.texels} texels (${light.shadowed} in cast shadow left out)`;
   } catch (e) {
     lightText = `light: not fitted (${(e as Error).message}); colours are read as seen`;
   }
-  const rows = samplePalette(r.bake, r.guides, { owners, by, light });
+  const rows = samplePalette(r.bake, r.guides, { owners, by, light, mesh });
   return { light, rows, text: `${lightText}\n${paletteTable(rows)}` };
 }
 
