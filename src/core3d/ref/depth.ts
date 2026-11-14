@@ -984,9 +984,22 @@ export function overlaySvg(
     pairs?: PairResidual[];
     extra?: string;
     width?: number;
+    /** A part of the picture only (picture px), drawn `zoom` times: a close look. */
+    view?: { x: number; y: number; w: number; h: number; zoom: number };
   } = {},
 ): string {
   const D = depthRender(E, B, W, H);
+  const vw = opts.view;
+  const zx = vw?.zoom ?? 1;
+  // picture px to output px
+  const ox = (x: number) => (vw ? (x - vw.x) * zx : x);
+  const oy = (y: number) => (vw ? (y - vw.y) * zx : y);
+  const inView = (p: V2) =>
+    !vw ||
+    (p[0] >= vw.x &&
+      p[0] <= vw.x + vw.w &&
+      p[1] >= vw.y &&
+      p[1] <= vw.y + vw.h);
   const keep = opts.bodies ? new Set(opts.bodies) : null;
   const paths = new Map<number, string[]>();
   const P = E.pos;
@@ -1003,10 +1016,12 @@ export function overlaySvg(
     const n = Math.max(1, Math.ceil(len / 2));
     let run: V2[] = [];
     const flush = () => {
-      if (run.length >= 2) {
+      if (run.length >= 2 && run.some(inView)) {
         const l = paths.get(b) ?? [];
         l.push(
-          run.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" "),
+          run
+            .map((p) => `${ox(p[0]).toFixed(1)},${oy(p[1]).toFixed(1)}`)
+            .join(" "),
         );
         paths.set(b, l);
       }
@@ -1024,9 +1039,11 @@ export function overlaySvg(
     }
     flush();
   }
-  const sw = opts.width ?? Math.max(1, Math.round(Math.min(W, H) / 700));
+  const OW = vw ? Math.round(vw.w * zx) : W;
+  const OH = vw ? Math.round(vw.h * zx) : H;
+  const sw = opts.width ?? Math.max(1, Math.round(Math.min(OW, OH) / 700));
   const out: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${OW}" height="${OH}">`,
   ];
   for (const [b, l] of paths) {
     const col = BODY_COLOURS[b % BODY_COLOURS.length]!;
@@ -1034,7 +1051,13 @@ export function overlaySvg(
       `<g stroke="${col}" stroke-width="${sw}" fill="none" stroke-opacity="0.9">${l.map((p) => `<polyline points="${p}"/>`).join("")}</g>`,
     );
   }
-  for (const r of opts.pairs ?? []) {
+  for (const r0 of opts.pairs ?? []) {
+    if (!inView(r0.picture) && !inView(r0.projected)) continue;
+    const r = {
+      ...r0,
+      picture: [ox(r0.picture[0]), oy(r0.picture[1])] as V2,
+      projected: [ox(r0.projected[0]), oy(r0.projected[1])] as V2,
+    };
     out.push(
       `<line x1="${r.picture[0]}" y1="${r.picture[1]}" x2="${r.projected[0]}" y2="${r.projected[1]}" stroke="#ffffff" stroke-width="${sw}"/>`,
       `<circle cx="${r.picture[0]}" cy="${r.picture[1]}" r="${4 * sw}" fill="none" stroke="#00e5ff" stroke-width="${sw}"/>`,
@@ -1051,7 +1074,7 @@ export function overlaySvg(
     .sort((a, b) => a - b);
   const fs = 12 * sw;
   out.push(
-    `<rect x="0" y="0" width="${Math.min(W, 200 * sw)}" height="${(shown.length + 1) * (fs + 2) + 4}" fill="#000" fill-opacity="0.55"/>`,
+    `<rect x="0" y="0" width="${Math.min(OW, 200 * sw)}" height="${(shown.length + 1) * (fs + 2) + 4}" fill="#000" fill-opacity="0.55"/>`,
   );
   shown.forEach((b, i) =>
     out.push(

@@ -60,7 +60,7 @@ test("pocket on a flat face: floor at its depth, sloped walls, volume of the fru
   assert.equal(r.text.split("\n").length, 1);
   assert.match(
     r.text,
-    /^pocket p1 on block:side\.3 at its centre, faces \+Y \(up\): 0\.030 x 0\.040 m, 0\.010 m deep, walls 10 deg; 0\.040 m left under it; closed/,
+    /^pocket p1 on block:side\.3 at its centre, faces \+Y \(up\): 0\.030 x 0\.040 m, 0\.01 m deep, walls 10 deg; 0\.040 m left under it; closed/,
   );
 });
 

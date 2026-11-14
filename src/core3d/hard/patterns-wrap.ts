@@ -23,7 +23,16 @@ export interface Round {
   along: [number, number];
   /** Largest distance of a face point from the fitted radius, metres. */
   residual: number;
+  /**
+   * A tapered round (a cone): the radius grows this much per metre along the axis; `radius` is
+   * the radius at the centre. Absent on a cylinder.
+   */
+  taper?: number;
 }
+
+/** The radius of a round at `s` metres along its axis from its centre. */
+export const radiusAt = (R: Round, s: number): number =>
+  R.radius + (R.taper ?? 0) * s;
 
 /** The smallest-eigenvalue direction of a symmetric 3 x 3 matrix (Jacobi rotations). */
 function smallestEigen(m: number[][]): Vec3 {
@@ -75,6 +84,7 @@ export function fitRound(
   m: RegionMesh,
   regions: Set<number>,
   label: string,
+  opts: { taper?: boolean } = {},
 ): Round {
   const P = m.positions;
   const T = m.triangles;
@@ -145,12 +155,20 @@ export function fitRound(
     lo = Math.min(lo, s);
     hi = Math.max(hi, s);
   }
-  if (!(R > 0) || res > Math.max(5e-4, R * 0.02))
+  const tol = Math.max(5e-4, R * 0.02);
+  if ((!(R > 0) || res > tol) && opts.taper) {
+    const cone = fitCone(cs, axis, e1, e2);
+    if (cone && cone.res <= Math.max(2e-4, cone.radius * 0.02))
+      return cone.round;
+  }
+  if (!(R > 0) || res > tol)
     throw new KernelError(
       "section.plane",
       `${label}: the face is not round: its points lie up to ${fmtM(res)} m off the best circle (radius ${fmtM(R)} m).`,
       "",
-      "wrap on a round side (an extruded circle, a tube); on other faces use plate without wrap",
+      opts.taper
+        ? "use a round side: a cylinder or a cone (a body of circle stations); on other faces use plate without wrap"
+        : "wrap on a round side (an extruded circle, a tube); on other faces use plate without wrap",
     );
   const mid = (lo + hi) / 2;
   const centre = add(add(scale(e1, cx), scale(e2, cy)), scale(axis, mid));
@@ -246,3 +264,92 @@ export function ring(
 
 /** How far into the solid a band or plate's foot reaches, metres (so the fuse is solid). */
 export const FOOT = 3e-4;
+
+/**
+ * A cone fitted to face points: centre (cx, cy) across the axis and a radius linear along it,
+ * from x^2 + y^2 + D x + E y + F + G s + H s^2 = 0 (the squared radius is quadratic in s).
+ */
+function fitCone(
+  cs: Vec3[],
+  axis: Vec3,
+  e1: Vec3,
+  e2: Vec3,
+): { round: Round; res: number; radius: number } | null {
+  const n = 5;
+  const N = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const r = new Array<number>(n).fill(0);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of cs) {
+    const s = dot(p, axis);
+    lo = Math.min(lo, s);
+    hi = Math.max(hi, s);
+  }
+  const mid = (lo + hi) / 2;
+  for (const p of cs) {
+    const x = dot(p, e1);
+    const y = dot(p, e2);
+    const s = dot(p, axis) - mid;
+    const row = [x, y, 1, s, s * s];
+    const z = -(x * x + y * y);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) N[i]![j]! += row[i]! * row[j]!;
+      r[i]! += row[i]! * z;
+    }
+  }
+  const sol = solveN(N, r);
+  if (!sol) return null;
+  const cx = -sol[0]! / 2;
+  const cy = -sol[1]! / 2;
+  const rr = (s: number) =>
+    Math.sqrt(
+      Math.max(0, cx * cx + cy * cy - sol[2]! - sol[3]! * s - sol[4]! * s * s),
+    );
+  const r0 = rr(0);
+  const k = (rr(hi - mid) - rr(lo - mid)) / Math.max(1e-9, hi - lo);
+  if (!(r0 > 0)) return null;
+  let res = 0;
+  for (const p of cs) {
+    const x = dot(p, e1) - cx;
+    const y = dot(p, e2) - cy;
+    const s = dot(p, axis) - mid;
+    res = Math.max(res, Math.abs(Math.hypot(x, y) - (r0 + k * s)));
+  }
+  const centre = add(add(scale(e1, cx), scale(e2, cy)), scale(axis, mid));
+  return {
+    round: {
+      centre,
+      axis,
+      radius: r0,
+      along: [lo - mid, hi - mid],
+      residual: res,
+      ...(Math.abs(k) > 1e-4 ? { taper: k } : {}),
+    },
+    res,
+    radius: r0,
+  };
+}
+
+/** Solve A x = b (n x n) by elimination with pivoting; null when singular. */
+function solveN(A: number[][], b: number[]): number[] | null {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let i = c + 1; i < n; i++)
+      if (Math.abs(M[i]![c]!) > Math.abs(M[p]![c]!)) p = i;
+    if (Math.abs(M[p]![c]!) < 1e-300) return null;
+    [M[c], M[p]] = [M[p]!, M[c]!];
+    for (let i = c + 1; i < n; i++) {
+      const f = M[i]![c]! / M[c]![c]!;
+      for (let j = c; j <= n; j++) M[i]![j]! -= f * M[c]![j]!;
+    }
+  }
+  const x = new Array<number>(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = M[i]![n]!;
+    for (let j = i + 1; j < n; j++) s -= M[i]![j]! * x[j]!;
+    x[i] = s / M[i]![i]!;
+  }
+  return x;
+}

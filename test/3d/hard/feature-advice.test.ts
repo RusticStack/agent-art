@@ -70,8 +70,8 @@ test("an outline reaching the body's round names it, the overshoot, and a move t
     /reaches face "b:round[^"]*" \(a round or chamfer of the body\)/,
     m,
   );
-  assert.match(m, /0\.00\d+ m past the face/, m);
-  assert.match(m, /move its centre 0\.00\d+ m, to \(/, m);
+  assert.match(m, /[\d.]+ mm past the face/, m);
+  assert.match(m, /move its centre [\d.]+ mm toward \S+ \([a-z]+\), to \(/, m);
   // the advised move builds
   const to = /to \(([-\d.]+), ([-\d.]+), ([-\d.]+)\) m/.exec(m)!;
   const r2 = await build([
