@@ -51,3 +51,14 @@ export type {
   Family,
 } from "./fromviews.ts";
 export { runIn, continueInto } from "./runin.ts";
+export { buildRails, buildRailsGroup } from "./rails.ts";
+export type {
+  RailsSpec,
+  RailSpec,
+  RailFromViews,
+  RailPointOn,
+  RailsBody,
+  RailsInfo,
+  RailsGroupResult,
+} from "./rails.ts";
+export type { RailsEnd, RailsEndSpec } from "./rails-ends.ts";
