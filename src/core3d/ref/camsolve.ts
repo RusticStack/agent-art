@@ -143,7 +143,7 @@ export type SymSolve = {
   rmsPx: number;
   /** Pairs or centre points whose residual is far over the others'. */
   inconsistent: string[];
-  /** Items of any kind far over the rest of their kind ("scene floor_a.3: 9.1 px"). */
+  /** Items of any kind far over the rest of their kind ("scene tiles_a.3: 9.1 px"). */
   outliers: string[];
   /** Residual of each `along` statement, metres off parallel. */
   alongM: { what: string; m: number }[];
