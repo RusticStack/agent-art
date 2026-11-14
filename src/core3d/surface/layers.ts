@@ -176,6 +176,8 @@ export interface Flattened {
   touched: Record<string, number>;
   /** Every placed decal: size in mm and texels, where it landed, what was clipped. */
   decals: DecalReport[];
+  /** Picture content not exported (RGBA, alpha its coverage): sheets lay it over the base colour. */
+  sheetOverlay?: Uint8ClampedArray;
   notes: string[];
   ms: number;
 }
@@ -305,6 +307,7 @@ export function compose(
   const applied: string[] = [];
   const touched: Record<string, number> = {};
   const decals: DecalReport[] = [];
+  let sheetOverlay: Uint8ClampedArray | undefined;
   const masks = new Map<string, Float32Array>();
   let bvh: Bvh | null = null;
   let topo: Topology | null = null;
@@ -903,6 +906,25 @@ export function compose(
           };
           const grey = (v: number) => [v * 255, v * 255, v * 255];
           const col = ink.rgb ? null : ink.colour;
+          if (ink.rgb && !L.decal.picture?.export) {
+            // picture content: on sheets only, unless the decal says export: true
+            sheetOverlay ??= new Uint8ClampedArray(N * 4);
+            for (let i = 0; i < N; i++) {
+              if (!(a[i] > 0)) continue;
+              sheetOverlay.set(
+                [ink.rgb[i * 3], ink.rgb[i * 3 + 1], ink.rgb[i * 3 + 2]],
+                i * 4,
+              );
+              sheetOverlay[i * 4 + 3] = Math.max(
+                sheetOverlay[i * 4 + 3],
+                Math.round(a[i] * 255),
+              );
+            }
+            notes.push(
+              `decal "${L.id}" is picture content: on sheets only (export: true puts it in the maps)`,
+            );
+            continue;
+          }
           switch (ink.effect) {
             case "engraved":
               // cut into the surface: the base darkened, rougher
@@ -1114,6 +1136,7 @@ export function compose(
     materialOfRegion,
     touched,
     decals,
+    sheetOverlay,
     notes,
     ms: performance.now() - t0,
   };

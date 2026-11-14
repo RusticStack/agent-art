@@ -1380,9 +1380,9 @@ export function renderDecal(
   const rot = ((d.rotate ?? 0) * Math.PI) / 180;
   for (const pl of places) {
     const frame = placeFrame(host, pl.face, pl.at, what);
-    let content = contentOf(d, ink, host, what, pl.text);
-    if (d.picture) content = pictureContent(host, d, frame, what);
-    // the outline sets the size of a symbol or stripes when none is stated
+    const content = d.picture
+      ? pictureContent(host, d, frame, what)
+      : contentOf(d, ink, host, what, pl.text);
     const texel = texelOf(m, layout, frame.seed);
     const px = texel / 2;
     // the anchor offsets the content by its own size: put the content's matching side on the anchor
@@ -1844,8 +1844,18 @@ function pictureContent(
     ];
     return projectToPicture(cam, X);
   };
-  // the decal's origin moves to the outline's centre
-  f.origin = shift;
+  // the decal's origin moves to the outline's centre (on the face), its seed with it
+  const pf = f as PlacedFrame;
+  const near = nearestOn(
+    host.mesh,
+    faceTriangles(host.mesh, host.faceSet({ face: f.face }, what)).tris,
+    shift,
+  );
+  pf.origin = near.q;
+  pf.seed = near.t;
+  pf.lift = undefined;
+  pf.anchorBox = false;
+  pf.edgeLift = false;
   return {
     size: [x1 - x0, y1 - y0],
     inks: [

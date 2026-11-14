@@ -458,6 +458,17 @@ export function evaluateSurface(
   const guides: Guide[] = [];
   const guideLines: string[] = [];
   let sheetColor = maps.baseColor;
+  if (maps.sheetOverlay) {
+    // picture decals that are not exported: shown on sheets only
+    sheetColor = sheetColor.slice();
+    const o = maps.sheetOverlay;
+    for (let i = 0; i < o.length; i += 4) {
+      const a = o[i + 3] / 255;
+      if (!a) continue;
+      for (let c = 0; c < 3; c++)
+        sheetColor[i + c] = sheetColor[i + c] * (1 - a) + o[i + c] * a;
+    }
+  }
   const gcache = (cache.guides ??= new Map());
   const ids = new Set<string>();
   for (const g of s.guides ?? []) {
