@@ -555,19 +555,14 @@ if (PASS >= 4) {
     });
     ALL.push("trigger");
   }
-  // gear teeth on the coil's near face: a ring of short ribs
+  // gear teeth round the coil (P2.11: the coil is a true round body since P2.10, so the old
+  // pattern on its flat "left" facet is refused; teeth on its round face instead)
   if (!SKIP.has("teeth"))
-    add("coil_teeth", "pattern", "features", [part("coil")], {
-      // a circle section is built as flat facets (faces circle-<n>), so "left" is one facet of
-      // the ring: grooves across that facet only, raked like the picture's teeth
-      on: "left",
-      feature: {
-        kind: "pocket",
-        outline: { rect: [0.0011, 1] },
-        depth: 0.0007,
-      },
-      layout: { type: "across", along: "up", count: 3, angle: 20 },
-      clip: true,
+    add("coil_teeth", "teeth", "features", [part("coil")], {
+      on: "coil:round",
+      count: 36,
+      depth: 0.0008,
+      length: L(12),
     });
   if (!SKIP.has("teeth")) head.set("coil", "coil_teeth");
 }

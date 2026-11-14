@@ -270,6 +270,12 @@ export class Part {
   readonly id: string;
   shape: ShapeRef;
   readonly log: OpRecord[] = [];
+  /**
+   * Operations that made fine detail (texture cells, knurl, teeth, rings): op id (faces
+   * `<op>:...` and copies `<op>.<k>:...`) to its kind. Kept through copies, cuts, joins and
+   * moves, so a finish can leave their edges out.
+   */
+  readonly fine = new Map<string, string>();
   readonly scope: Scope;
   private recs: FaceRec[];
   private faceCache: FaceItem[] | null = null;
@@ -707,14 +713,12 @@ export class Part {
         const pts = c.knots
           ? splinePoints(c, 16)
           : [c.poles[0], c.poles[c.poles.length - 1]];
-        return pts
-          .slice(1)
-          .map((b, i) => ({
-            kind: "line" as const,
-            a: pts[i],
-            b,
-            name: c.name,
-          }));
+        return pts.slice(1).map((b, i) => ({
+          kind: "line" as const,
+          a: pts[i],
+          b,
+          name: c.name,
+        }));
       });
       const names = nameSides(
         cad,
@@ -1095,6 +1099,7 @@ export class Part {
       }));
       return new Part(this.cad, this.id, scope, shape, recs);
     });
+    for (const [k, v] of this.fine) c.fine.set(k, v);
     // `measures`: a short-lived copy (a trial) starts from this part's face and edge measures
     // instead of measuring every face again; it must be disposed before this part
     if (opts.measures) {
@@ -1559,6 +1564,7 @@ export class Part {
         [],
       );
     });
+    for (const [k, v] of other.fine) this.fine.set(k, v);
     this.record("join", other.id, t);
   }
 
@@ -1639,6 +1645,7 @@ export class Part {
         }));
         const part = new Part(this.cad, this.id, scope, res.shape, recs);
         part.log.push(...this.log);
+        for (const [k, v] of this.fine) part.fine.set(k, v);
         part.record(kind, id, t);
         return part;
       });
@@ -1790,6 +1797,7 @@ export class Part {
         );
       }
     });
+    for (const [k, v] of tool.fine) this.fine.set(k, v);
     this.record(kind, tool.id, t);
     return this;
   }
