@@ -95,6 +95,11 @@ export interface UnionSpec {
   weld?: number;
   /** Stated welds: `part`'s flat sides facing `into` (within `gap`, default max(weld, by)) reach `by` metres into it. */
   into?: { part: string; into: string; by: number; gap?: number }[];
+  /**
+   * false: join every part in one library call or refuse (no chain of joins to name a part
+   * that does not touch, no welds); the build uses it to join parts finished one by one.
+   */
+  chain?: boolean;
 }
 
 /** A refused form: cause, place (names and metres) and what to change. */
@@ -1392,13 +1397,13 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         );
       report(w.part, r);
     }
-    const acc = parts[0];
+    let acc = parts[0];
     const boxes = parts.map((p) => p.measure().bounds);
     const buried: string[] = [];
     // every part in one library call: one intersection pass and one validity check instead
     // of a chain that checks and keeps every partial result; when it is refused (parts that do
     // not touch, an invalid result), the chain below names the parts and welds gaps
-    if (parts.length > 2) {
+    if (parts.length > 2 || P.chain === false) {
       try {
         const shares = acc.joinMany(parts.slice(1));
         const all = acc.measure().bounds;
@@ -1411,10 +1416,13 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         for (const l of buried) addRefLine(acc, l);
         return acc;
       } catch (e) {
-        if (!(
-          e instanceof KernelError &&
-          (e.code === "boolean.pieces" || e.code === "boolean.failed")
-        ))
+        if (
+          P.chain === false ||
+          !(
+            e instanceof KernelError &&
+            (e.code === "boolean.pieces" || e.code === "boolean.failed")
+          )
+        )
           throw e;
       }
     }
@@ -1433,6 +1441,13 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
           const before = acc.measure().volume;
           const own = c.p.measure();
           acc.join(c.p.copy());
+          // every join leaves its partial results in the joined part's scope: kept small
+          if (acc.scope.size > 200_000) {
+            const fresh = acc.compact();
+            acc.dispose();
+            acc = fresh;
+            parts[0] = fresh;
+          }
           const gained = acc.measure().volume - before;
           if (own.volume > 1e-12 && gained < own.volume * 0.002)
             buried.push(buriedLine(c.ref, own.bounds, acc.measure().bounds));

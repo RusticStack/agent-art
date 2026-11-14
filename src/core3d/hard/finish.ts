@@ -693,12 +693,19 @@ const inBox = (m: Vec3, b: Box, tol: number) =>
 
 /**
  * The edges of `part` where it meets `others` before they are joined: an edge whose middle lies
- * on a face of another part (within 0.001 mm). The union merges or buries them, so a finish run
- * on the part alone leaves them out. An edge that lies wholly inside another part is not found
- * here; finishing it is wasted work the union hides.
+ * within `reach` metres of a face of another part (default 0.001 mm: on it). The union merges or
+ * buries them, or a finish there would cut into the contact (two finished parts that touched
+ * along such an edge may no longer touch), so a finish run on the part alone leaves them out.
+ * An edge that lies wholly inside another part is not found here; finishing it is wasted work
+ * the union hides.
  */
-export function joinedEdges(cad: Cad, part: Part, others: Part[]): Set<string> {
-  const tol = 1e-6;
+export function joinedEdges(
+  cad: Cad,
+  part: Part,
+  others: Part[],
+  reach = 1e-6,
+): Set<string> {
+  const tol = Math.max(1e-6, reach);
   const out = new Set<string>();
   const sc = cad.scope();
   try {

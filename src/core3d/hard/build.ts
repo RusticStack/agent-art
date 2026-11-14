@@ -767,12 +767,53 @@ export class HardBuilder {
       }
       heads.push(v);
     }
+    const headsBy = new Map<string, HardValue>(
+      u.inputs.map((r, i) => [refOwner(r), heads[i]!]),
+    );
+    // the joined part finished whole (as per_part: false would), when the parts cannot be
+    const whole = async (why: string): Promise<Entry> => {
+      const joined = await this.runOne(u, headsBy, parts, false);
+      const base = joined.value;
+      if (!(base instanceof Part)) return joined;
+      try {
+        const p = runFinish(this.cad, f.id, base, f.params);
+        base.dispose();
+        joined.value = p;
+        joined.names = uniqueNames(p);
+        joined.partNames = joined.names;
+        joined.lines = refLines(base);
+        for (const l of joined.lines) addRefLine(p, l);
+        joined.finish = finishReport(p);
+        markFinished(p, f.id, joined.finish);
+      } catch (err) {
+        joined.refusals.push({
+          id: f.id,
+          kind: f.kind,
+          class: "refused",
+          ...parseError(err),
+        });
+      }
+      joined.notes.push(`"${f.id}" finished the joined part: ${why}`);
+      joined.ms = performance.now() - t;
+      ran.push({ id: f.id, ms: joined.ms });
+      return joined;
+    };
+    // edges within twice the finish's largest size of another part are the union's: a finish
+    // there would cut into the contact
+    const rules = ((
+      f.params as { rules?: { chamfer?: number; fillet?: number }[] }
+    ).rules ?? [{ chamfer: 0.0005 }]) as {
+      chamfer?: number;
+      fillet?: number;
+    }[];
+    const reach =
+      2 * Math.max(0.0005, ...rules.map((r) => r.chamfer ?? r.fillet ?? 0));
     const boxes = heads.map((p) => p.measure().bounds);
     const overlap = (i: number, j: number) =>
       [0, 1, 2].every(
         (k) =>
-          boxes[i]!.min[k]! <= boxes[j]!.max[k]! + 1e-6 &&
-          boxes[j]!.min[k]! <= boxes[i]!.max[k]! + 1e-6,
+          boxes[i]!.min[k]! <= boxes[j]!.max[k]! + reach &&
+          boxes[j]!.min[k]! <= boxes[i]!.max[k]! + reach,
       );
     const finished: Part[] = [];
     const fkeys: string[] = [];
@@ -795,6 +836,7 @@ export class HardBuilder {
           this.cad,
           heads[i]!,
           near.map((j) => heads[j]!),
+          reach,
         );
         this.joinedCache.set(jkey, joined);
       }
@@ -871,7 +913,7 @@ export class HardBuilder {
     }
     if (failed) {
       // the finish refused on a part: the union of the parts as they were, the finish refused
-      const joined = await this.runOne(u, new Map(), parts, false);
+      const joined = await this.runOne(u, headsBy, parts, false);
       const p = parseError(failed);
       joined.refusals.push({ id: f.id, kind: f.kind, class: "refused", ...p });
       joined.ms = performance.now() - t;
@@ -891,7 +933,20 @@ export class HardBuilder {
       const over = new Map<string, HardValue>(
         u.inputs.map((r, i) => [refOwner(r), finished[i]!]),
       );
-      ue = await this.runOne(u, over, parts, false);
+      // in one library call only: a chain of joins of finished parts costs minutes and GB
+      ue = await this.runOne(
+        { ...u, params: { ...u.params, chain: false } },
+        over,
+        parts,
+        false,
+      );
+      if (!(ue.value instanceof Part) || ue.refusals.length) {
+        const why = ue.refusals[0]?.cause ?? "the finished parts did not join";
+        if (ue.value instanceof Part) ue.value.dispose();
+        return whole(
+          `the finished parts do not join in one call (${why.slice(0, 200)})`,
+        );
+      }
       ue.key = ukey;
       ran.push({ id: u.id, ms: ue.ms });
       this.opts.trace?.({
