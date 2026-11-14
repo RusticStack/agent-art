@@ -58,7 +58,7 @@ const STEPS: S[] = [
     inputs: ["block"],
     params: {
       face: "block:side_left",
-      outline: { rect: [0.062, 0.032] },
+      outline: { rect: [0.05, 0.022] },
       cell: "diamond",
       pitch: 0.0025,
       depth: 0.0003,

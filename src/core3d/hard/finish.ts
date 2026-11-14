@@ -67,7 +67,7 @@ export interface FinishSpec {
 /** Pattern copies smaller than this (metres, across their edges) are fine detail. */
 export const FINE_PATTERN = 0.004;
 /** Edges shorter than this multiple of their finish size are fine detail. */
-export const FINE_SHORT = 1;
+export const FINE_SHORT = 0.5;
 
 export const DEFAULT_RULE: FinishRule = { chamfer: 0.0005, edges: "outer" };
 
@@ -282,8 +282,9 @@ export function finishDetails(
           `covered (${cov}): gone under the corner patches of their neighbours' finish; counted done`,
         ]
       : []),
-    ...fineLines(r),
   ];
+  // the fine-detail line last (the memory and time line is fineLines' second line)
+  covLine.push(...fineLines(r).filter((l) => l.includes("fine detail")));
   if (!detail && r.refused.length > max)
     return [...groupedDetails(r, max), ...covLine];
   if (detail) max = Infinity;
@@ -323,7 +324,7 @@ export function fineLines(r: FinishReport): string[] {
       .slice(0, 6)
       .map((g) =>
         g.group === "short"
-          ? `shorter than ${FINE_SHORT === 1 ? "" : `${FINE_SHORT} x `}their size ${g.count}`
+          ? `shorter than ${FINE_SHORT} x their size ${g.count}`
           : `${g.group} ${g.count}`,
       )
       .join(", ");

@@ -168,7 +168,7 @@ test("groove rings, teeth and a knurl go round a round face", async () => {
   assert.equal(new Set(floors.map((f) => f.name.split(":")[0])).size, 24);
   const angles = floors.map((f) => Math.atan2(f.normal[1], f.normal[0]));
   assert.ok(Math.max(...angles) - Math.min(...angles) > 5.5);
-  assert.match(refLines(gear).join("\n"), /24 teeth round "coil:round"/);
+  assert.match(refLines(gear).join("\n"), /24 \w+ teeth round "coil:round"/);
   assert.match(
     refLines(kn).join("\n"),
     /knurl on "grip:round": 25 V grooves round and 13 V rings/,
