@@ -9,12 +9,26 @@
 //   built without them, and each is listed.
 // After the build, a part a union buried (it adds nothing) and a feature whose faces are all
 // gone from the last part (cut away or covered) are refusal-class entries in the same list.
+// `stopAtFirst: true` stops at the first refusal instead (the statements after it are skipped).
 //
 // The reply lists every refusal with its cause, its place and the call that would work; the
 // result is a valid model of what did build. Results are cached by statement (the statement,
 // its params and its inputs' keys), so a second build in the same process runs only what
 // changed; the reply says what it reused. `check: true` runs the placement and size checks of
 // every statement without the costly solid work (see `CHECK_LIMITS`).
+//
+// Cost (P2.19):
+// - A finish whose input is a union that only it takes runs on each part before the union, in
+//   the build's own library instance, each part's result cached by the part and the edges where
+//   it meets the others; the finished parts are then joined. A late change re-finishes only the
+//   part it changed. Edges where parts meet (merged or buried by the union) are left as joined;
+//   `per_part: false` in the finish's params (or `perPart: false` here) finishes the joined part.
+// - `lean: true`: no cache; each result is freed once every statement that takes it has run;
+//   the model is the caller's to free.
+// - The cache holds the results of the last `keep` builds, at most `maxEntries` entries (entries
+//   of earlier builds go first, oldest used first).
+// - `disk: true` (or a folder): statements' results kept under <home>/cache/hard-build
+//   (`build-store.ts`); a new process reads what is unchanged instead of building it.
 
 import { createHash } from "node:crypto";
 import type { Cad } from "../backends/cad.ts";
@@ -22,10 +36,25 @@ import type { AssetDoc, Operation } from "../doc/types.ts";
 import { refOwner } from "../doc/validate.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
+import {
+  BUILD_STORE_VERSION,
+  BuildStore,
+  buildStoreDir,
+} from "./build-store.ts";
+import type { StoredMeta } from "./build-store.ts";
 import { withChecking } from "./check-mode.ts";
 import { buildEvaluator } from "./evaluator.ts";
 import type { HardValue, RefOptions } from "./evaluator.ts";
-import { refLines } from "./refs.ts";
+import {
+  finishReport,
+  joinedEdges,
+  markFinished,
+  mergeFinishReports,
+  runFinish,
+} from "./finish.ts";
+import type { FinishReport } from "./finish.ts";
+import { addRefLine, refLines } from "./refs.ts";
+import { turnedAxis } from "./turned.ts";
 
 /** What check mode cannot foresee: said in its reply. */
 export const CHECK_LIMITS =
@@ -60,16 +89,36 @@ export interface Refusal {
   waits?: string;
 }
 
+/** Default bound on cached entries (results of earlier builds beyond it go first). */
+export const MAX_ENTRIES = 512;
+
 export interface BuildOptions extends RefOptions {
-  /** Statements kept per cache entry: entries unused for this many builds are freed (default 2). */
+  /** Builds an unused entry is kept for (default 2: the build before stays for an undo). */
   keep?: number;
+  /** Entries the cache holds at most (default MAX_ENTRIES); earlier builds' go first, oldest first. */
+  maxEntries?: number;
   /**
-   * Lean: free a statement's result as soon as every statement that takes it has run, keeping
-   * only what the build ends in, the parts a union takes, and every `lean`-th result along a
-   * body's chain of changes (a later build with a changed statement starts from the nearest
-   * kept one). Less library memory; `results` then holds only the kept results.
+   * No cache: each result is freed as soon as every statement that takes it has run, and
+   * nothing is kept for the next build; `results` then holds only the model (the statements
+   * nothing takes), which the caller frees. Least library memory; a second build is cold.
    */
-  lean?: number;
+  lean?: boolean;
+  /** A finish on a union finishes each part before the union (default true). */
+  perPart?: boolean;
+  /**
+   * Opt-in disk cache: true for <home>/cache/hard-build (home from AGENT_ART_HOME, else
+   * ~/.agent-art), a folder, or { dir, limit } (bytes). A new process reads unchanged
+   * statements from it instead of building them.
+   */
+  disk?: boolean | string | { dir?: string; limit?: number };
+  /** Called after each statement that ran: its time, the library's memory, live objects held. */
+  trace?: (t: {
+    id: string;
+    kind: string;
+    ms: number;
+    bytes: number;
+    live: number;
+  }) => void;
 }
 
 export interface BuildReport {
@@ -80,25 +129,46 @@ export interface BuildReport {
   statements: number;
   /** Statements that made their own result (a refused change passes its body on: not counted). */
   built: number;
-  /** Every statement's result that has one (a refused change: its body as it was). */
+  /**
+   * Every statement's result that has one (a refused change: its body as it was). With `lean`,
+   * only the model; with the disk cache, what ran or was read, and the model.
+   */
   results: Map<string, HardValue>;
   /** Every name (made by a statement) with the statement that made it. */
   names: Map<string, string>;
   refusals: Refusal[];
-  /** Statements that ran, in order, with their time in ms. */
+  /** Statements that ran, in order, with their time in ms (a finish per part: `fin[part]`). */
   ran: { id: string; ms: number }[];
-  /** Statements taken from the cache. */
+  /** Statements taken from the cache (memory or disk). */
   reused: string[];
-  /** Notes the build adds (unions built without parts, check mode's limits). */
+  /** Notes the build adds (unions built without parts, check mode's limits, the finish per part). */
   notes: string[];
   ms: number;
   /** The id of the last statement with a result (the model). */
   last: string | null;
+  /** The disk cache, when on: statements read, parts loaded, files written and their bytes. */
+  disk?: {
+    dir: string;
+    read: number;
+    loaded: number;
+    written: number;
+    bytes: number;
+    ms: number;
+  };
 }
 
 interface Entry {
-  value: HardValue;
+  key: string;
+  /** The result; undefined when it has none, or (hasValue) when it is on disk or was freed. */
+  value: HardValue | undefined;
+  hasValue: boolean;
+  /** The result is the first input's (a refused change). */
+  pass: boolean;
   names: string[];
+  /** The part's face names, for the unseen check. */
+  partNames: string[];
+  /** The part's reply lines (a union's buried warnings). */
+  lines: string[];
   /** False for a value passed through from the input (a refused change): never freed here. */
   owned: boolean;
   /** Refusals this statement gave when it ran (replayed when it is reused). */
@@ -107,6 +177,12 @@ interface Entry {
   /** Time it took when it ran, ms. */
   ms: number;
   used: number;
+  kind: string;
+  finish?: FinishReport;
+  /** Its part is kept on disk (the model, a union's part, a part finished before a union). */
+  stored?: boolean;
+  /** Read from disk in this process. */
+  fromDisk?: boolean;
 }
 
 /** Kinds that combine several inputs (a missing input is left out, not waited on). */
@@ -145,28 +221,32 @@ function parseError(e: unknown): {
   };
 }
 
+const hash = (v: unknown) =>
+  createHash("sha1").update(JSON.stringify(v)).digest("hex");
+
 const opKey = (op: Operation, inputKeys: string[], check: boolean) =>
-  createHash("sha1")
-    .update(
-      JSON.stringify([
-        check,
-        op.id,
-        op.kind,
-        op.solid,
-        op.stage,
-        op.params,
-        op.inputs,
-        op.names,
-        inputKeys,
-      ]),
-    )
-    .digest("hex");
+  hash([
+    BUILD_STORE_VERSION,
+    check,
+    op.id,
+    op.kind,
+    op.solid,
+    op.stage,
+    op.params,
+    op.inputs,
+    op.names,
+    inputKeys,
+  ]);
 
 /** True when the params name a face of statement `id` (`"id:..."` or a pattern copy `"id.3:..."`). */
 function namesFaceOf(params: unknown, id: string): boolean {
   const s = JSON.stringify(params ?? {});
   return s.includes(`"${id}:`) || new RegExp(`"${id}\\.\\d+[.:]`).test(s);
 }
+
+const isFinish = (op: Operation) => op.kind === "finish";
+const uniqueNames = (v: HardValue | undefined) =>
+  v instanceof Part ? [...new Set(v.names())] : [];
 
 /**
  * A builder that keeps its cache between builds (one per document and library instance).
@@ -177,12 +257,24 @@ export class HardBuilder {
   private readonly opts: BuildOptions;
   private readonly kinds: ReturnType<typeof buildEvaluator>["kinds"];
   private readonly cache = new Map<string, Entry>();
+  /** Edges where a part meets the others, by the part's key and its neighbours' keys. */
+  private readonly joinedCache = new Map<string, Set<string>>();
+  private readonly store: BuildStore | null;
   private count = 0;
 
   constructor(cad: Cad, opts: BuildOptions = {}) {
     this.cad = cad;
     this.opts = opts;
     this.kinds = buildEvaluator(cad, opts).kinds;
+    const d = opts.disk;
+    this.store =
+      d && !opts.lean
+        ? typeof d === "string"
+          ? new BuildStore(d)
+          : typeof d === "object"
+            ? new BuildStore(d.dir ?? buildStoreDir(), d.limit)
+            : new BuildStore()
+        : null;
   }
 
   /** Number of cached statement results. */
@@ -190,21 +282,48 @@ export class HardBuilder {
     return this.cache.size;
   }
 
+  /** Library objects held by the cached results (each part's scope counted once). */
+  liveObjects(): number {
+    const seen = new Set<Part>();
+    let n = 0;
+    for (const e of this.cache.values())
+      if (e.owned && e.value instanceof Part && !seen.has(e.value)) {
+        seen.add(e.value);
+        n += e.value.scope.size;
+      }
+    return n;
+  }
+
   async build(
     doc: AssetDoc,
-    o: { check?: boolean } = {},
+    o: { check?: boolean; stopAtFirst?: boolean } = {},
   ): Promise<BuildReport> {
     const check = !!o.check;
     return check
-      ? withChecking(() => this.run(doc, true))
-      : this.run(doc, false);
+      ? withChecking(() => this.run(doc, true, !!o.stopAtFirst))
+      : this.run(doc, false, !!o.stopAtFirst);
   }
 
-  private async run(doc: AssetDoc, check: boolean): Promise<BuildReport> {
+  private async run(
+    doc: AssetDoc,
+    check: boolean,
+    stopAtFirst: boolean,
+  ): Promise<BuildReport> {
     const t0 = performance.now();
     const n = ++this.count;
+    const lean = !!this.opts.lean;
+    const store = check ? null : this.store;
+    const diskRead0 = store?.readFiles ?? 0;
+    const diskBytes0 = store?.written ?? 0;
+    const diskFiles0 = store?.writtenFiles ?? 0;
+    let diskMs = 0;
+    let loaded = 0;
     const keys = new Map<string, string>();
     const results = new Map<string, HardValue>();
+    /** The entry each statement has in this build. */
+    const meta = new Map<string, Entry>();
+    /** The statement as it ran in this build (missing union inputs left out). */
+    const asRun = new Map<string, Operation>();
     const names = new Map<string, string>();
     const refusals: Refusal[] = [];
     const notes: string[] = [];
@@ -218,7 +337,7 @@ export class HardBuilder {
     const refused = new Set<string>();
     /** Statements check mode left uncut (their faces do not exist). */
     const uncut = new Set<string>();
-    let stopped: string | null = null;
+    let stopped: { id: string; why: string } | null = null;
     const opById = new Map(doc.ops.map((o) => [o.id, o]));
     /** Uncut changes up the chain of first inputs before `op` (check mode). */
     const uncutBefore = (op: Operation): number => {
@@ -229,6 +348,125 @@ export class HardBuilder {
         c = opById.get(refOwner(c.inputs[0] ?? ""));
       }
       return k;
+    };
+    // who takes each statement's result (lean frees it after the last; the disk keeps the
+    // parts a union takes)
+    const takers = new Map<string, Operation[]>();
+    for (const op of doc.ops)
+      for (const r of op.inputs)
+        if (!parts.has(r)) {
+          const w = refOwner(r);
+          takers.set(w, [...(takers.get(w) ?? []), op]);
+        }
+    // a finish whose input is a union only it takes: finished per part (decided at the union)
+    const perPartOn = this.opts.perPart !== false && !check;
+    const perPartOf = new Map<string, string>();
+    if (perPartOn)
+      for (const op of doc.ops) {
+        if (!isFinish(op) || op.inputs.length !== 1) continue;
+        if ((op.params as { per_part?: unknown }).per_part === false) continue;
+        const u = opById.get(refOwner(op.inputs[0]!));
+        if (!u || !COMBINE.has(u.kind) || op.inputs[0] !== u.id) continue;
+        if ((takers.get(u.id) ?? []).length !== 1) continue;
+        perPartOf.set(u.id, op.id);
+      }
+    const deferred = new Map<string, Operation>();
+    /** Statements this build read from disk (a turned statement's axis must then be made). */
+    let usedDisk = false;
+
+    // ---- a result when it is needed: memory, the input passed on, disk, or run again ----
+    const ensure = async (id: string): Promise<HardValue | undefined> => {
+      if (results.has(id)) return results.get(id);
+      const e = meta.get(id);
+      if (!e || !e.hasValue) return undefined;
+      if (e.value !== undefined) {
+        results.set(id, e.value);
+        return e.value;
+      }
+      const op = asRun.get(id) ?? opById.get(id)!;
+      if (e.pass) {
+        const v = await ensure(refOwner(op.inputs[0] ?? ""));
+        e.value = v;
+        if (v !== undefined) results.set(id, v);
+        return v;
+      }
+      if (e.stored && store) {
+        const t = performance.now();
+        const pk = store.part(e.key);
+        if (pk) {
+          const p = Part.unpack(this.cad, pk);
+          for (const l of e.lines) addRefLine(p, l);
+          if (e.finish) markFinished(p, e.finish.step, e.finish);
+          e.value = p;
+          e.owned = true;
+          loaded++;
+          diskMs += performance.now() - t;
+          results.set(id, p);
+          return p;
+        }
+      }
+      // run it again (its result was freed, or not kept on disk)
+      for (const r of op.inputs) if (!parts.has(r)) await ensure(refOwner(r));
+      await this.makeAxes(op, opById, results, parts);
+      const fresh = await this.runOne(op, results, parts, false);
+      ran.push({ id: op.id, ms: fresh.ms });
+      e.value = fresh.value;
+      e.owned = fresh.owned;
+      if (fresh.value !== undefined) results.set(id, fresh.value);
+      return fresh.value;
+    };
+    /** The entry for a key: memory, else disk. */
+    const lookup = (key: string): Entry | undefined => {
+      const m = this.cache.get(key);
+      if (m) return m;
+      if (!store) return undefined;
+      const t = performance.now();
+      const s = store.meta(key);
+      diskMs += performance.now() - t;
+      if (!s) return undefined;
+      usedDisk = true;
+      const e: Entry = {
+        key,
+        value: undefined,
+        hasValue: s.hasValue,
+        pass: s.pass,
+        names: s.names,
+        partNames: s.partNames,
+        lines: s.lines,
+        owned: s.owned,
+        refusals: s.refusals as Refusal[],
+        notes: s.notes,
+        ms: s.ms,
+        used: n,
+        kind: s.kind,
+        ...(s.finish ? { finish: s.finish } : {}),
+        stored: s.part,
+        fromDisk: true,
+      };
+      this.cache.set(key, e);
+      return e;
+    };
+    // lean: a result is freed once every statement that takes it has run
+    const left = new Map<string, number>();
+    for (const [w, list] of takers) left.set(w, list.length);
+    const release = (id: string) => {
+      if (!lean) return;
+      const k = (left.get(id) ?? 0) - 1;
+      left.set(id, k);
+      if (k > 0) return;
+      const e = meta.get(id);
+      const v = results.get(id);
+      results.delete(id);
+      if (!e) return;
+      this.cache.delete(e.key);
+      const still = [...results.values()].includes(v as HardValue);
+      if (e.owned && v instanceof Part && !still)
+        try {
+          v.dispose();
+        } catch {
+          // a part of a library instance that stopped
+        }
+      e.value = undefined;
     };
 
     for (const op0 of doc.ops) {
@@ -250,10 +488,10 @@ export class HardBuilder {
         });
       };
       if (stopped) {
-        skip(`the library stopped at "${stopped}"`, stopped, "skipped");
+        skip(stopped.why, stopped.id, "skipped");
         continue;
       }
-      if (check && (op.kind === "finish" || op.stage === "finish")) {
+      if (check && (isFinish(op) || op.stage === "finish")) {
         // a finish needs the real edges: not foreseen
         const v = results.get(refOwner(op.inputs[0] ?? ""));
         if (v) results.set(op.id, v);
@@ -304,7 +542,7 @@ export class HardBuilder {
           uncut.add(op.id);
           continue;
         }
-        const v = results.get(refOwner(op.inputs[0] ?? ""));
+        const v = await ensure(refOwner(op.inputs[0] ?? ""));
         refused.add(op.id);
         if (v && !COMBINE.has(op.kind)) results.set(op.id, v);
         else dead.set(op.id, dead.get(waitsOn) ?? waitsOn);
@@ -327,15 +565,62 @@ export class HardBuilder {
       );
       const key = opKey(op, inputKeys, check);
       keys.set(op.id, key);
+      asRun.set(op.id, op);
       for (const d of op.names) names.set(`${op.id}:${d.role}`, op.id);
-      let entry = this.cache.get(key);
-      if (entry) reused.push(op.id);
-      else {
-        entry = await this.runOne(op, results, parts, check);
-        this.cache.set(key, entry);
-        ran.push({ id: op.id, ms: entry.ms });
+      // a union that a finish takes part by part: joined there, from the finished parts
+      if (perPartOf.has(op.id) && op.inputs.length >= 2) {
+        deferred.set(op.id, op);
+        continue;
       }
+      let entry: Entry | undefined;
+      if (isFinish(op) && deferred.has(refOwner(op.inputs[0] ?? ""))) {
+        const u = deferred.get(refOwner(op.inputs[0]!))!;
+        entry = lookup(key);
+        if (entry) reused.push(op.id);
+        else {
+          entry = await this.perPart(op, u, keys, ensure, parts, ran, reused);
+          entry.key = key;
+          this.cache.set(key, entry);
+        }
+        meta.set(u.id, entry);
+        entry.used = n;
+        const finRefused = entry.refusals.some(
+          (r) => r.id === op.id && r.class === "refused",
+        );
+        if (finRefused) refused.add(op.id);
+        // the union and the finish each made their result
+        if (entry.hasValue) built += finRefused ? 1 : 2;
+        refusals.push(...entry.refusals);
+        notes.push(...entry.notes);
+        meta.set(op.id, entry);
+        if (entry.value !== undefined) {
+          results.set(op.id, entry.value);
+          results.set(u.id, entry.value);
+        }
+        for (const nm of entry.names) names.set(nm, op.id);
+        for (const r of u.inputs) release(refOwner(r));
+        continue;
+      }
+      let entry0 = lookup(key);
+      if (entry0) reused.push(op.id);
+      else {
+        for (const r of op.inputs) if (!parts.has(r)) await ensure(refOwner(r));
+        if (usedDisk) await this.makeAxes(op, opById, results, parts);
+        entry0 = await this.runOne(op, results, parts, check);
+        entry0.key = key;
+        this.cache.set(key, entry0);
+        ran.push({ id: op.id, ms: entry0.ms });
+        this.opts.trace?.({
+          id: op.id,
+          kind: op.kind,
+          ms: entry0.ms,
+          bytes: this.cad.memoryBytes(),
+          live: this.liveObjects(),
+        });
+      }
+      entry = entry0;
       entry.used = n;
+      meta.set(op.id, entry);
       // check mode: a refusal on a body that earlier uncut changes would have changed (a cut
       // that splits or moves the face it stands on) may not stand in the full build
       const before = check ? uncutBefore(op) : 0;
@@ -355,13 +640,28 @@ export class HardBuilder {
       if (entry.refusals.some((r) => r.id === op.id && r.class === "refused")) {
         refused.add(op.id);
         if (entry.refusals.some((r) => r.code === "library.lost"))
-          stopped = op.id;
+          stopped = {
+            id: op.id,
+            why: `the library stopped at "${op.id}"`,
+          };
+        else if (stopAtFirst)
+          stopped = {
+            id: op.id,
+            why: `the build stops at the first refusal ("${op.id}"; stopAtFirst)`,
+          };
       }
-      if (entry.value === undefined) {
+      for (const r of op.inputs) if (!parts.has(r)) release(refOwner(r));
+      if (!entry.hasValue) {
         dead.set(op.id, op.id);
         continue;
       }
-      results.set(op.id, entry.value);
+      if (entry.pass) {
+        const v = results.get(refOwner(op.inputs[0] ?? ""));
+        if (v !== undefined) {
+          entry.value = v;
+          results.set(op.id, v);
+        }
+      } else if (entry.value !== undefined) results.set(op.id, entry.value);
       if (entry.owned) built++;
       for (const nm of entry.names) names.set(nm, op.id);
       // check mode: a change that made no faces of its own was not cut
@@ -377,12 +677,45 @@ export class HardBuilder {
     }
 
     // after the build: parts a union buried, features whose faces are gone
-    if (!check) this.lostFeatures(doc, results, refusals, refused, dead);
-    this.evict(n);
-    if (check) notes.push(CHECK_LIMITS);
+    if (!check) this.lostFeatures(doc, meta, refusals, refused, dead);
     let last: string | null = null;
-    for (const op of doc.ops) if (results.has(op.id)) last = op.id;
-    return {
+    for (const op of doc.ops)
+      if (meta.get(op.id)?.hasValue || results.has(op.id)) last = op.id;
+    if (last) await ensure(last);
+    // the disk: every statement's record, and the parts a later build needs
+    if (store) {
+      const t = performance.now();
+      this.writeDisk(store, doc, meta, takers, last);
+      store.trim();
+      diskMs += performance.now() - t;
+    }
+    if (lean) {
+      // nothing kept: the model is handed over, every other result freed
+      const sinks = new Set(
+        doc.ops.filter((o) => !takers.has(o.id)).map((o) => o.id),
+      );
+      const keepVals = new Set(
+        [...sinks].map((id) => results.get(id)).filter((v) => v !== undefined),
+      );
+      for (const id of [...results.keys()])
+        if (!sinks.has(id)) results.delete(id);
+      const freed = new Set<HardValue>();
+      for (const e of this.cache.values()) {
+        const v = e.value;
+        if (!e.owned || !(v instanceof Part) || keepVals.has(v) || freed.has(v))
+          continue;
+        freed.add(v);
+        try {
+          v.dispose();
+        } catch {
+          // a part of a library instance that stopped
+        }
+      }
+      this.cache.clear();
+      this.joinedCache.clear();
+    } else this.evict(n);
+    if (check) notes.push(CHECK_LIMITS);
+    const report: BuildReport = {
       ok: !refusals.length,
       check,
       statements: doc.ops.length,
@@ -396,6 +729,364 @@ export class HardBuilder {
       ms: performance.now() - t0,
       last,
     };
+    if (store)
+      report.disk = {
+        dir: store.dir,
+        read: store.readFiles - diskRead0,
+        loaded,
+        written: store.writtenFiles - diskFiles0,
+        bytes: store.written - diskBytes0,
+        ms: diskMs,
+      };
+    return report;
+  }
+
+  /**
+   * The finish `f` on each part of the union `u`, then the finished parts joined. Each part's
+   * result is cached by the finish, the part's key and the edges where it meets the others; the
+   * join by the finished parts' keys. A part whose finish is refused refuses the finish: the
+   * union of the unfinished parts is then the result, as a refused finish leaves its body.
+   */
+  private async perPart(
+    f: Operation,
+    u: Operation,
+    keys: Map<string, string>,
+    ensure: (id: string) => Promise<HardValue | undefined>,
+    parts: Set<string>,
+    ran: { id: string; ms: number }[],
+    reused: string[],
+  ): Promise<Entry> {
+    const t = performance.now();
+    const heads: Part[] = [];
+    for (const r of u.inputs) {
+      const v = await ensure(refOwner(r));
+      if (!(v instanceof Part)) {
+        // not a part: the finish on the joined part
+        const joined = await this.runOne(u, new Map(), parts, false);
+        return joined;
+      }
+      heads.push(v);
+    }
+    const headsBy = new Map<string, HardValue>(
+      u.inputs.map((r, i) => [refOwner(r), heads[i]!]),
+    );
+    // the joined part finished whole (as per_part: false would), when the parts cannot be
+    const whole = async (why: string): Promise<Entry> => {
+      const joined = await this.runOne(u, headsBy, parts, false);
+      const base = joined.value;
+      if (!(base instanceof Part)) return joined;
+      try {
+        const p = runFinish(this.cad, f.id, base, f.params);
+        base.dispose();
+        joined.value = p;
+        joined.names = uniqueNames(p);
+        joined.partNames = joined.names;
+        joined.lines = refLines(base);
+        for (const l of joined.lines) addRefLine(p, l);
+        joined.finish = finishReport(p);
+        markFinished(p, f.id, joined.finish);
+      } catch (err) {
+        joined.refusals.push({
+          id: f.id,
+          kind: f.kind,
+          class: "refused",
+          ...parseError(err),
+        });
+      }
+      joined.notes.push(`"${f.id}" finished the joined part: ${why}`);
+      joined.ms = performance.now() - t;
+      ran.push({ id: f.id, ms: joined.ms });
+      return joined;
+    };
+    // edges within twice the finish's largest size of another part are the union's: a finish
+    // there would cut into the contact
+    const rules = ((
+      f.params as { rules?: { chamfer?: number; fillet?: number }[] }
+    ).rules ?? [{ chamfer: 0.0005 }]) as {
+      chamfer?: number;
+      fillet?: number;
+    }[];
+    const reach =
+      2 * Math.max(0.0005, ...rules.map((r) => r.chamfer ?? r.fillet ?? 0));
+    const boxes = heads.map((p) => p.measure().bounds);
+    const overlap = (i: number, j: number) =>
+      [0, 1, 2].every(
+        (k) =>
+          boxes[i]!.min[k]! <= boxes[j]!.max[k]! + reach &&
+          boxes[j]!.min[k]! <= boxes[i]!.max[k]! + reach,
+      );
+    const finished: Part[] = [];
+    const fkeys: string[] = [];
+    const reports: FinishReport[] = [];
+    let joinedAll = 0;
+    let failed: unknown = null;
+    for (let i = 0; i < heads.length; i++) {
+      const ref = u.inputs[i]!;
+      const pk = keys.get(refOwner(ref)) ?? "";
+      const near = heads
+        .map((_, j) => j)
+        .filter((j) => j !== i && overlap(i, j));
+      const jkey = hash([
+        pk,
+        near.map((j) => keys.get(refOwner(u.inputs[j]!)) ?? ""),
+      ]);
+      let joined = this.joinedCache.get(jkey);
+      if (!joined) {
+        joined = joinedEdges(
+          this.cad,
+          heads[i]!,
+          near.map((j) => heads[j]!),
+          reach,
+        );
+        this.joinedCache.set(jkey, joined);
+      }
+      joinedAll += joined.size;
+      const key = hash([
+        BUILD_STORE_VERSION,
+        "finish-part",
+        f.id,
+        f.kind,
+        f.params,
+        pk,
+        [...joined].sort(),
+      ]);
+      const label = `${f.id}[${refOwner(ref)}]`;
+      let e = this.cache.get(key) ?? this.diskEntry(key);
+      if (e && e.value === undefined && e.stored && this.store) {
+        const pkd = this.store.part(key);
+        if (pkd) {
+          const p = Part.unpack(this.cad, pkd);
+          e.value = p;
+          e.owned = true;
+        } else e = undefined;
+      }
+      if (e && e.value instanceof Part) reused.push(label);
+      else {
+        const t1 = performance.now();
+        let p: Part;
+        try {
+          p = runFinish(this.cad, f.id, heads[i]!, f.params, {
+            exclude: joined,
+          });
+        } catch (err) {
+          failed = err;
+          break;
+        }
+        const report = finishReport(p)!;
+        // only the finished part is kept: what the finish's attempts left in its scope is freed
+        {
+          const c = p.compact();
+          p.dispose();
+          p = c;
+        }
+        e = {
+          key,
+          value: p,
+          hasValue: true,
+          pass: false,
+          names: [],
+          partNames: [],
+          lines: [],
+          owned: true,
+          refusals: [],
+          notes: [],
+          ms: performance.now() - t1,
+          used: 0,
+          kind: "finish",
+          finish: report,
+          stored: true,
+        };
+        ran.push({ id: label, ms: e.ms });
+        this.opts.trace?.({
+          id: label,
+          kind: "finish",
+          ms: e.ms,
+          bytes: this.cad.memoryBytes(),
+          live: this.liveObjects(),
+        });
+      }
+      e.used = this.count;
+      this.cache.set(key, e);
+      finished.push(e.value as Part);
+      fkeys.push(key);
+      reports.push(e.finish!);
+    }
+    if (failed) {
+      // the finish refused on a part: the union of the parts as they were, the finish refused
+      const joined = await this.runOne(u, headsBy, parts, false);
+      const p = parseError(failed);
+      joined.refusals.push({ id: f.id, kind: f.kind, class: "refused", ...p });
+      joined.ms = performance.now() - t;
+      return joined;
+    }
+    // the finished parts joined (the union's refusals are the union's)
+    const ukey = hash([
+      BUILD_STORE_VERSION,
+      "finished-union",
+      u.params,
+      u.inputs,
+      fkeys,
+    ]);
+    let ue = this.cache.get(ukey);
+    if (ue) reused.push(u.id);
+    else {
+      const over = new Map<string, HardValue>(
+        u.inputs.map((r, i) => [refOwner(r), finished[i]!]),
+      );
+      // in one library call only: a chain of joins of finished parts costs minutes and GB
+      ue = await this.runOne(
+        { ...u, params: { ...u.params, chain: false } },
+        over,
+        parts,
+        false,
+      );
+      if (!(ue.value instanceof Part) || ue.refusals.length) {
+        const why = ue.refusals[0]?.cause ?? "the finished parts did not join";
+        if (ue.value instanceof Part) ue.value.dispose();
+        return whole(
+          `the finished parts do not join in one call (${why.slice(0, 200)})`,
+        );
+      }
+      ue.key = ukey;
+      ran.push({ id: u.id, ms: ue.ms });
+      this.opts.trace?.({
+        id: u.id,
+        kind: u.kind,
+        ms: ue.ms,
+        bytes: this.cad.memoryBytes(),
+        live: this.liveObjects(),
+      });
+      if (ue.value instanceof Part) {
+        const rep = mergeFinishReports(
+          f.id,
+          reports,
+          ue.value.measure().closed,
+          joinedAll,
+        );
+        markFinished(ue.value, f.id, rep);
+        ue.finish = rep;
+      }
+    }
+    ue.used = this.count;
+    this.cache.set(ukey, ue);
+    const v = ue.value;
+    return {
+      key: "",
+      value: v,
+      hasValue: v !== undefined,
+      pass: false,
+      names: v instanceof Part ? uniqueNames(v) : [],
+      partNames: ue.partNames,
+      lines: ue.lines,
+      // the joined part is the union entry's
+      owned: false,
+      refusals: ue.refusals,
+      notes: [
+        ...ue.notes,
+        `"${f.id}" ran on each of the ${heads.length} parts of "${u.id}" before joining them: ${joinedAll} edges where parts meet left as joined (the union merges or buries them); give per_part: false in "${f.id}" to finish the joined part instead`,
+      ],
+      ms: performance.now() - t,
+      used: this.count,
+      kind: f.kind,
+      ...(ue.finish ? { finish: ue.finish } : {}),
+      stored: true,
+    };
+  }
+
+  /** A disk record as an entry (no part loaded yet), or undefined. */
+  private diskEntry(key: string): Entry | undefined {
+    const s = this.store?.meta(key);
+    if (!s) return undefined;
+    return {
+      key,
+      value: undefined,
+      hasValue: s.hasValue,
+      pass: s.pass,
+      names: s.names,
+      partNames: s.partNames,
+      lines: s.lines,
+      owned: s.owned,
+      refusals: s.refusals as Refusal[],
+      notes: s.notes,
+      ms: s.ms,
+      used: this.count,
+      kind: s.kind,
+      ...(s.finish ? { finish: s.finish } : {}),
+      stored: s.part,
+      fromDisk: true,
+    };
+  }
+
+  /** Writes the records of this build that the disk lacks; parts for the model and the union's. */
+  private writeDisk(
+    store: BuildStore,
+    doc: AssetDoc,
+    meta: Map<string, Entry>,
+    takers: Map<string, Operation[]>,
+    last: string | null,
+  ): void {
+    const unionTaken = new Set<string>();
+    for (const [id, list] of takers)
+      if (list.some((o) => COMBINE.has(o.kind))) unionTaken.add(id);
+    const put = (e: Entry, id: string, kind: string, part: boolean) => {
+      if (!e.key || store.has(e.key) || e.fromDisk) return;
+      const v = e.value;
+      const withPart = part && e.owned && v instanceof Part;
+      const m: StoredMeta = {
+        version: BUILD_STORE_VERSION,
+        id,
+        kind,
+        hasValue: e.hasValue,
+        pass: e.pass,
+        owned: e.owned,
+        names: e.names,
+        partNames: e.partNames,
+        lines: e.lines,
+        refusals: e.refusals,
+        notes: e.notes,
+        ms: e.ms,
+        ...(e.finish ? { finish: e.finish } : {}),
+        part: withPart || (part && v instanceof Part),
+      };
+      store.put(e.key, m, v instanceof Part && m.part ? v.pack() : undefined);
+    };
+    // last first: a union finished part by part shares the finish's record, which keeps the part
+    for (const op of [...doc.ops].reverse()) {
+      const e = meta.get(op.id);
+      if (!e) continue;
+      const sink = op.id === last;
+      put(e, op.id, op.kind, sink || unionTaken.has(op.id));
+    }
+    // the parts finished before a union and the joins of finished parts
+    for (const e of this.cache.values())
+      if (e.used === this.count && e.kind === "finish" && e.stored && e.owned)
+        put(e, "", "finish", true);
+  }
+
+  /**
+   * Before a statement runs in a build that read results from disk: every turned statement up
+   * its inputs whose axis this library instance does not know is run once (features on a turned
+   * body read its axis).
+   */
+  private async makeAxes(
+    op: Operation,
+    opById: Map<string, Operation>,
+    results: Map<string, HardValue>,
+    parts: Set<string>,
+  ): Promise<void> {
+    const seen = new Set<string>();
+    const walk = async (id: string): Promise<void> => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const o = opById.get(id);
+      if (!o) return;
+      if (o.kind === "turned" && !turnedAxis(this.cad, o.id)) {
+        const e = await this.runOne(o, results, parts, false);
+        if (e.owned && e.value instanceof Part) e.value.dispose();
+      }
+      for (const r of o.inputs) if (!parts.has(r)) await walk(refOwner(r));
+    };
+    for (const r of op.inputs) if (!parts.has(r)) await walk(refOwner(r));
   }
 
   /** Runs one statement; a refusal is caught and turned into an entry. */
@@ -430,14 +1121,22 @@ export class HardBuilder {
       value: HardValue | undefined,
       names: string[],
       owned: boolean,
+      pass = false,
     ): Entry => ({
+      key: "",
       value: value as HardValue,
+      hasValue: value !== undefined,
+      pass,
       names,
+      partNames: uniqueNames(value),
+      lines:
+        COMBINE.has(op.kind) && value instanceof Part ? refLines(value) : [],
       owned,
       refusals,
       notes,
       ms: performance.now() - t,
       used: 0,
+      kind: op.kind,
     });
     const refuse = (e: unknown, id = op.id) => {
       const p = parseError(e);
@@ -449,7 +1148,7 @@ export class HardBuilder {
       notes.push(
         `"${op.id}" (${op.kind}) not checked: unions are not built in check mode`,
       );
-      return done(v, [], false);
+      return done(v, [], false, true);
     }
     try {
       const out = await call(op);
@@ -499,14 +1198,14 @@ export class HardBuilder {
         first && !parts.has(first) && !COMBINE.has(op.kind)
           ? results.get(refOwner(first))
           : undefined;
-      return done(v, [], false);
+      return done(v, [], false, v !== undefined);
     }
   }
 
   /** Buried parts (the union's warning) and features whose faces the last part lost. */
   private lostFeatures(
     doc: AssetDoc,
-    results: Map<string, HardValue>,
+    meta: Map<string, Entry>,
     refusals: Refusal[],
     refused: Set<string>,
     dead: Map<string, string>,
@@ -514,9 +1213,7 @@ export class HardBuilder {
     const byId = new Map(doc.ops.map((o) => [o.id, o]));
     for (const op of doc.ops) {
       if (!COMBINE.has(op.kind)) continue;
-      const v = results.get(op.id);
-      if (!(v instanceof Part)) continue;
-      for (const l of refLines(v)) {
+      for (const l of meta.get(op.id)?.lines ?? []) {
         const m =
           /^warning: "([^"]+)" lies wholly inside the other parts(.*)$/.exec(l);
         if (!m) continue;
@@ -534,13 +1231,11 @@ export class HardBuilder {
     // the parts nothing later takes as input: what the build ends in
     const used = new Set(doc.ops.flatMap((o) => o.inputs.map(refOwner)));
     const sinks = doc.ops.filter(
-      (o) => !used.has(o.id) && results.get(o.id) instanceof Part,
+      (o) => !used.has(o.id) && (meta.get(o.id)?.partNames.length ?? 0) > 0,
     );
     for (const sink of sinks) {
       const have = new Set(
-        (results.get(sink.id) as Part)
-          .names()
-          .map((x) => x.slice(0, x.indexOf(":"))),
+        meta.get(sink.id)!.partNames.map((x) => x.slice(0, x.indexOf(":"))),
       );
       // every statement that leads into the sink
       const seen = new Set<string>();
@@ -556,11 +1251,10 @@ export class HardBuilder {
         if (op.stage !== "features" || refused.has(id) || dead.has(id))
           continue;
         // a feature's own faces: `<id>:...` or a pattern copy `<id>.<i>:...`
-        const v = results.get(id);
-        if (!(v instanceof Part)) continue;
-        const made = v
-          .names()
-          .some((x) => x.startsWith(`${id}:`) || x.startsWith(`${id}.`));
+        const pn = meta.get(id)?.partNames ?? [];
+        const made = pn.some(
+          (x) => x.startsWith(`${id}:`) || x.startsWith(`${id}.`),
+        );
         if (!made) continue;
         const kept = [...have].some((o) => o === id || o.startsWith(`${id}.`));
         if (kept) continue;
@@ -579,11 +1273,22 @@ export class HardBuilder {
 
   private evict(n: number): void {
     const keep = Math.max(1, this.opts.keep ?? 2);
+    const max = Math.max(1, this.opts.maxEntries ?? MAX_ENTRIES);
+    const drop = new Set<string>();
+    for (const [k, e] of this.cache) if (n - e.used >= keep) drop.add(k);
+    // the bound: earlier builds' entries, oldest used first
+    const older = [...this.cache]
+      .filter(([k, e]) => !drop.has(k) && e.used < n)
+      .sort((a, b) => a[1].used - b[1].used);
+    for (const [k] of older) {
+      if (this.cache.size - drop.size <= max) break;
+      drop.add(k);
+    }
     const live = new Set<HardValue>();
-    for (const e of this.cache.values())
-      if (n - e.used < keep && e.value !== undefined) live.add(e.value);
-    for (const [k, e] of this.cache) {
-      if (n - e.used < keep) continue;
+    for (const [k, e] of this.cache)
+      if (!drop.has(k) && e.value !== undefined) live.add(e.value);
+    for (const k of drop) {
+      const e = this.cache.get(k)!;
       this.cache.delete(k);
       if (e.owned && e.value instanceof Part && !live.has(e.value))
         try {
@@ -592,18 +1297,24 @@ export class HardBuilder {
           // a part of a library instance that stopped
         }
     }
+    for (const [k] of this.joinedCache)
+      if (this.joinedCache.size > 4 * max) this.joinedCache.delete(k);
   }
 
   /** Frees every cached result. */
   dispose(): void {
+    const seen = new Set<Part>();
     for (const e of this.cache.values())
-      if (e.owned && e.value instanceof Part)
+      if (e.owned && e.value instanceof Part && !seen.has(e.value)) {
+        seen.add(e.value);
         try {
           e.value.dispose();
         } catch {
           // a part of a library instance that stopped
         }
+      }
     this.cache.clear();
+    this.joinedCache.clear();
   }
 }
 
@@ -633,6 +1344,10 @@ export function buildReply(r: BuildReport): string[] {
   if (r.reused.length)
     lines.push(
       `reused: ${r.reused.length} statement(s) unchanged since the last build (${r.reused.slice(0, 6).join(", ")}${r.reused.length > 6 ? ", ..." : ""})`,
+    );
+  if (r.disk)
+    lines.push(
+      `disk: ${r.disk.read} record(s) read and ${r.disk.loaded} part(s) loaded from ${r.disk.dir}; ${r.disk.written} file(s) written (${(r.disk.bytes / 2 ** 20).toFixed(1)} MB), ${(r.disk.ms / 1000).toFixed(1)} s`,
     );
   for (const nt of r.notes) lines.push(`note: ${nt}`);
   return lines;

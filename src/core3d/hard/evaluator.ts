@@ -8,13 +8,14 @@
 
 import { loadCad } from "../backends/cad.ts";
 import type { Cad } from "../backends/cad.ts";
-import { Rebuilder } from "../doc/rebuild.ts";
 import type {
   EvalArgs,
   EvalOutput,
   Evaluator,
   RebuildReport,
 } from "../doc/rebuild.ts";
+import { HardBuilder, buildReply } from "./build.ts";
+import type { BuildOptions, BuildReport } from "./build.ts";
 import type { AssetDoc } from "../doc/types.ts";
 import { libraryLost } from "../kernel/exact/errors.ts";
 
@@ -120,40 +121,88 @@ export function buildEvaluator(
   };
 }
 
+/** How a document's hard-surface rebuild runs (`rebuildHard`). */
+export interface RebuildHardOptions {
+  /** Stop at the first refusal (the old behaviour); default: every refusal listed. */
+  stopAtFirst?: boolean;
+  /** Check mode: placement and size checks of every statement, no cut or join. */
+  check?: boolean;
+  /** The builder to reuse (its cache): one per document and library instance. */
+  builder?: HardBuilder;
+}
+
+/** A builder's report in the shape of the document's rebuild report (the first refusal is its error). */
+function asRebuildReport(b: BuildReport): RebuildReport<HardValue> {
+  const first = b.refusals.find((x) => x.class === "refused");
+  const report: RebuildReport<HardValue> = {
+    ok: !first,
+    ran: b.ran.map((x) => x.id),
+    reused: b.reused.length,
+    results: b.results,
+    names: b.names,
+    ms: b.ms,
+  };
+  if (first)
+    report.error = {
+      id: first.id,
+      message: `${first.cause}${first.place ? ` Where: ${first.place}` : ""}${first.fix ? ` Fix: ${first.fix}` : ""}`,
+    };
+  return report;
+}
+
 /**
- * Rebuilds a document on a hard evaluator; when the library instance stops during the
- * rebuild (`library.lost`), a new instance is started and the whole document rebuilt once on
- * it. `restarted` says where the first instance stopped. `fresh` loads the new instance
+ * Rebuilds a document's hard surface through the builder (`build.ts`): every refusal listed
+ * (`build`, its reply `lines`), the model of what built, the cache of `o.builder` reused;
+ * `o.stopAtFirst` stops at the first refusal as the rebuild did before, `o.check` runs check
+ * mode. `report` keeps the old shape: its `error` is the first refusal. When the library
+ * instance stops (`library.lost`), a new instance is started and the whole document rebuilt
+ * once on it; `restarted` says where the first one stopped. `fresh` loads the new instance
  * (default: a new library instance, not the cached one).
  */
 export async function rebuildHard(
   cad: Cad,
   doc: AssetDoc,
-  opts: RefOptions = {},
+  opts: BuildOptions = {},
   fresh: () => Promise<Cad> = () => loadCad({ fresh: true }),
+  o: RebuildHardOptions = {},
 ): Promise<{
   report: RebuildReport<HardValue>;
+  build: BuildReport;
+  lines: string[];
   cad: Cad;
-  rebuilder: Rebuilder<HardValue>;
+  builder: HardBuilder;
   restarted: string | null;
 }> {
-  let rb = new Rebuilder<HardValue>(buildEvaluator(cad, opts));
-  let report = await rb.rebuild(doc);
-  if (!report.error || !LOST.test(report.error.message))
-    return { report, cad, rebuilder: rb, restarted: null };
-  const why = report.error.message.split(" Where:")[0]!;
+  const how = { check: o.check, stopAtFirst: o.stopAtFirst };
+  let builder = o.builder ?? new HardBuilder(cad, opts);
+  let build = await builder.build(doc, how);
+  const lost = build.refusals.find(
+    (x) => x.code === "library.lost" || LOST.test(x.cause),
+  );
+  if (!lost)
+    return {
+      report: asRebuildReport(build),
+      build,
+      lines: buildReply(build),
+      cad,
+      builder,
+      restarted: null,
+    };
   try {
-    rb.dispose();
+    builder.dispose();
   } catch {
     // the stopped instance's parts
   }
   const next = await fresh();
-  rb = new Rebuilder<HardValue>(buildEvaluator(next, opts));
-  report = await rb.rebuild(doc);
+  builder = new HardBuilder(next, opts);
+  build = await builder.build(doc, how);
+  const report = asRebuildReport(build);
   return {
     report,
+    build,
+    lines: buildReply(build),
     cad: next,
-    rebuilder: rb,
-    restarted: `${why} A new library instance was started and the document rebuilt on it${report.error ? `; it failed again at "${report.error.id}"` : ""}.`,
+    builder,
+    restarted: `${lost.cause} A new library instance was started and the document rebuilt on it${report.error ? `; it failed again at "${report.error.id}"` : ""}.`,
   };
 }

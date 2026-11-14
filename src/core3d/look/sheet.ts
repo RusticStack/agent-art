@@ -177,12 +177,18 @@ export function resolveKey(k: string | V3): V3 {
 }
 
 export type Reference = {
+  /**
+   * A picture of the document whose fitted camera places the model (`camera: "look"`): its file
+   * and its camera come from `SheetOptions.references`, so the model lands where the picture
+   * shows it. `file` and `view` are then not needed.
+   */
+  camera?: string;
   /** Picture file (PNG, JPEG or WebP). */
-  file: string;
+  file?: string;
   /** Crop rectangle in picture pixels: [x, y, width, height]. Whole picture when absent. */
   crop?: [number, number, number, number];
   /** The view the model is shown from beside the crop (angles or a perspective camera). */
-  view: ViewInput;
+  view?: ViewInput;
   /** Mirror the crop left to right (for pictures stored mirrored). */
   flip?: boolean;
   /** Metres per picture pixel. With it (or `length`) the model is drawn at the picture's scale and over it. */
@@ -204,7 +210,69 @@ export type Reference = {
   overlay?: boolean;
   /** Far-side (hidden) edges in the overlay: "faint" (default), "off" or "full". */
   hidden?: "faint" | "off" | "full";
+  /**
+   * The overlay shows our render over the picture at this opacity (0 to 1), our outline drawn,
+   * instead of the dimmed picture with edges.
+   */
+  opacity?: number;
 };
+
+/** The document's pictures as a sheet takes them (`doc.references`): name, file, fitted camera. */
+export type SheetReferences = {
+  pictures: { name: string; file: string; camera?: unknown }[];
+};
+
+/**
+ * The reference of a picture by name from the document's references, through its fitted camera
+ * (stored by `setCamera` in the look service's form: fov, position, target, matrix, projection).
+ */
+export function referenceOf(
+  refs: SheetReferences | undefined,
+  ref: Reference,
+): Reference & { file: string; view: ViewInput } {
+  if (!ref.camera) {
+    if (!ref.file || !ref.view)
+      throw new Error(
+        'look: a reference needs "file" and "view", or "camera": the name of a document picture with a fitted camera',
+      );
+    return ref as Reference & { file: string; view: ViewInput };
+  }
+  const pics = refs?.pictures ?? [];
+  const pic = pics.find((p) => p.name === ref.camera);
+  if (!pic)
+    throw new Error(
+      `look: reference camera "${ref.camera}": no such picture in references (${pics.map((p) => p.name).join(", ") || "none"}); pass the document's references as "references"`,
+    );
+  const cam = pic.camera as
+    | {
+        fov: number;
+        matrix?: number[];
+        projection?: number[];
+        aspect?: number;
+        position?: V3;
+        target?: V3;
+      }
+    | undefined;
+  if (!cam || !(cam.fov > 0))
+    throw new Error(
+      `look: picture "${pic.name}" has no fitted camera; fit one first (cameraFromLook, then setCamera)`,
+    );
+  return {
+    ...ref,
+    file: ref.file ?? pic.file,
+    view: {
+      name: pic.name,
+      camera: {
+        fov: cam.fov,
+        ...(cam.matrix
+          ? { matrix: cam.matrix }
+          : { position: cam.position, target: cam.target }),
+        ...(cam.projection ? { projection: cam.projection } : {}),
+        ...(cam.aspect ? { aspect: cam.aspect } : {}),
+      } as Camera,
+    },
+  };
+}
 
 /** One outline drawn over the reference row: picture pixels, a label, a colour, dashed when missing. */
 export type OutlineDraw = {
@@ -270,6 +338,8 @@ export type SheetOptions = {
   /** Faults from the kernel's validity report (its `faults` list, or the whole report). */
   faults?: FaultLine[] | { faults: FaultLine[] };
   reference?: Reference;
+  /** The document's references, for a reference by `camera` name. */
+  references?: SheetReferences;
   /**
    * The look's light: "flat_studio" (the flat clean planes of a studio product shot: key with cast
    * shadows, a soft light from above with a contact shadow on a plain mat, ambient from above,
@@ -940,7 +1010,9 @@ export class Studio {
     let referenceMpp: number | null = null;
     let placedAt: Sheet["placedAt"] = null;
     if (opts.reference) {
-      const ref = opts.reference;
+      const ref = referenceOf(opts.references, opts.reference);
+      if (ref.opacity !== undefined && !(ref.opacity >= 0 && ref.opacity <= 1))
+        throw new Error("look: reference opacity is 0 to 1");
       const mime = PICTURE_MIME[path.extname(ref.file).toLowerCase()];
       if (!mime)
         throw new Error(
@@ -1030,6 +1102,7 @@ export class Studio {
         gap: ref.gap !== false,
         overlay: ref.overlay,
         hidden: ref.hidden ?? "faint",
+        opacity: ref.opacity,
       };
       req.reference = {
         data: fs.readFileSync(ref.file).toString("base64"),

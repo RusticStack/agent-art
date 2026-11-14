@@ -179,6 +179,11 @@ export interface Cad {
   /** Hollow with the given wall (metres), removing `open` faces. */
   shell(shape: ShapeRef, open: ShapeRef[], thickness: number): OpResult;
   fuse(a: ShapeRef, b: ShapeRef): OpResult;
+  /**
+   * Every shape joined in one library call (the first as argument, the rest as tools): one
+   * intersection pass instead of a chain; the history maps the faces of every input.
+   */
+  fuseMany(shapes: ShapeRef[]): OpResult;
   common(a: ShapeRef, b: ShapeRef): OpResult;
   /** Box around the shape. Padded by the library's tolerance unless `tight` (exact geometry, no gap). */
   bounds(shape: ShapeRef, tight?: boolean): { min: Vec3; max: Vec3 };
@@ -915,6 +920,21 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
     },
     fuse(a, b) {
       const builder = T(new OC.BRepAlgoAPI_Fuse(raw(a), raw(b), progress()));
+      builder.Build(progress());
+      if (!builder.IsDone())
+        throw new CadError("Join failed.", "BRepAlgoAPI_Fuse not done");
+      return { shape: ref(builder.Shape()), history: historyOf(builder) };
+    },
+    fuseMany(shapes) {
+      if (shapes.length < 2)
+        throw new CadError("Join failed.", "fewer than two shapes");
+      const builder = T(new OC.BRepAlgoAPI_Fuse());
+      const args = T(new OC.NCollection_List_TopoDS_Shape());
+      args.Append(raw(shapes[0]!));
+      const tools = T(new OC.NCollection_List_TopoDS_Shape());
+      for (const s of shapes.slice(1)) tools.Append(raw(s));
+      builder.SetArguments(args);
+      builder.SetTools(tools);
       builder.Build(progress());
       if (!builder.IsDone())
         throw new CadError("Join failed.", "BRepAlgoAPI_Fuse not done");
