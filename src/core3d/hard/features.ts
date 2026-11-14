@@ -817,8 +817,9 @@ export function applyFeature(
     // a twin reads the face under its own centre (the mirrored host)
     // (a ring's centre lies in the opening: its own outline finds the twin's face)
     const tw = s.twin
-      ? (hitAt(s.o, s.n, null) ??
-        (spec.ring ? hitAt(world(s, poly[0]!), s.n, null) : undefined))
+      ? spec.ring
+        ? hitAt(world(s, poly[0]!), s.n, null)
+        : hitAt(s.o, s.n, null)
       : undefined;
     const twinFace = tw
       ? mesh.regions[tw.region]!.name.replace(/#\d+$/, "")

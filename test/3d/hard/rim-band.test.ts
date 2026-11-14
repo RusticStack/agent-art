@@ -58,7 +58,6 @@ test("a rim band round an opening by ref: ring floor, opening open; texture on i
         face: "guard:side_left",
         outline: { ref: "guard_opening", offset: 0.002, ring: true },
         depth: 0.0008,
-        one_side: true,
       },
     },
     {
@@ -66,13 +65,12 @@ test("a rim band round an opening by ref: ring floor, opening open; texture on i
       kind: "texture_cut",
       inputs: ["rim"],
       params: {
-        face: "rim:floor",
+        face: "rim:floor.left",
         outline: { ref: "guard_opening", offset: 0.0018, ring: true },
         cell: "diamond",
         pitch: 0.0008,
         margin: 0.0002,
         depth: 0.0003,
-        one_side: true,
       },
     },
   ]);
@@ -88,6 +86,10 @@ test("a rim band round an opening by ref: ring floor, opening open; texture on i
   const g0 = (r.results.get("guard") as Part).measure();
   const m = rim.measure();
   assert.ok(m.volume < g0.volume, "the band cut material");
+  // both sides: the mirrored twin is a ring too
+  assert.ok(
+    rim.faces({}).items.some((f) => f.base.startsWith("rim:floor.right")),
+  );
   const tex = r.results.get("tex") as Part;
   assert.ok(tex.measure().closed);
   assert.match(refLines(tex).join("\n"), /texture_cut tex: \d+ diamond cells/);
