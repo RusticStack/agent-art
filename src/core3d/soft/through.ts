@@ -98,6 +98,20 @@ export function autoStations(lines: Vec3[][]): number[] {
 
 type Corner = { name: string; at: V2; assumed?: string };
 
+/** Values clustered where neighbours lie within `frac` of the whole span; the mean of each. */
+function clusterZ(zs: number[], frac: number): number[] {
+  if (!zs.length) return [];
+  const s = zs.slice().sort((a, b) => a - b);
+  const tol = frac * (s[s.length - 1] - s[0]);
+  const out: number[][] = [[s[0]]];
+  for (const z of s.slice(1)) {
+    const c = out[out.length - 1];
+    if (z - c[c.length - 1] <= tol) c.push(z);
+    else out.push([z]);
+  }
+  return out.map((c) => c.reduce((a, b) => a + b, 0) / c.length);
+}
+
 /**
  * The skin spec through lifted lines: per station the corners found, mirrored, and the underside
  * by its rule. Returns the resolved spec and one report line per station.
@@ -149,8 +163,15 @@ export function resolveThrough(
     spec.stations ??
     autoStations([
       ...(keel ? [...lines, keel] : lines),
-      // each single point counts as a line end
-      ...singles.map((s) => [s.at, s.at]),
+      // single points count as line ends, clustered within 5 % of their span (lifted points of
+      // one station differ by a few centimetres)
+      ...clusterZ(
+        singles.map((s) => s.at[2]),
+        0.05,
+      ).map((z): Vec3[] => [
+        [0, 0, z],
+        [0, 0, z],
+      ]),
     ])
   )
     .slice()

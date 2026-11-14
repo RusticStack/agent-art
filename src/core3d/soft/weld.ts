@@ -184,9 +184,21 @@ export function weldPiece(
       o + 2,
     );
   };
-  for (const p of foot) {
+  // the piece starts inside a (back by the weld) and is inset 4 % across, so none of its faces lies
+  // in a face of a or b (coplanar faces make the union fail)
+  const ctr: Vec3 = [0, 1, 2].map(
+    (q) => foot.reduce((s, p) => s + p[q], 0) / foot.length,
+  ) as Vec3;
+  for (const p0 of foot) {
+    const p: Vec3 = [0, 1, 2].map(
+      (q) => ctr[q] + (p0[q] - ctr[q]) * 0.96 - u[q] * weld,
+    ) as Vec3;
     tet(p);
-    tet([p[0] + u[0] * push, p[1] + u[1] * push, p[2] + u[2] * push]);
+    tet([
+      p[0] + u[0] * (push + weld),
+      p[1] + u[1] * (push + weld),
+      p[2] + u[2] * (push + weld),
+    ]);
   }
   const cloud: RegionMesh = {
     positions: Float64Array.from(positions),
