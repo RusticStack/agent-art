@@ -802,7 +802,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: )/.test(
           l,
         ),
       ))
@@ -1002,7 +1002,7 @@ export function buildCraft(
         drawn.some((d) => d.missed > 1e-3)
           ? `; off the panels: ${drawn
               .filter((d) => d.missed > 1e-3)
-              .map((d) => ` ${Math.round(d.missed * 100) / 100} m`)
+              .map((d) => `${d.name} ${Math.round(d.missed * 100) / 100} m`)
               .join(", ")}`
           : ""
       }`,

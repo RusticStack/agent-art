@@ -1124,7 +1124,11 @@ export function buildPlanform(
       return [p[0] - (dz / L) * d, p[1] + (dx / L) * d] as V2;
     });
   for (const s of spec.spines ?? []) {
-    const pts = lineOf(s.line, `spine ${s.name}`);
+    let pts = lineOf(s.line, `spine ${s.name}`);
+    // a spine on the centre line runs nose to tail here, so its offset lines (to the line's left)
+    // stand at +x (stated tail to nose they fell at -x, off the half plan, and were lost)
+    if (pts.every((p) => p[0] < 1e-6) && pts[0][1] < pts[pts.length - 1][1])
+      pts = pts.slice().reverse();
     const width = s.width ?? 0.1;
     const flank = s.flank ?? width;
     if (s.as === "drawn") {

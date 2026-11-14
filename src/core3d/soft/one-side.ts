@@ -150,9 +150,15 @@ export function dropPoints(
     const near = touch.map((k) => T[k]);
     const before = stats([...inc.map((k) => T[k]), ...near]);
     const after = stats([...add, ...near]);
+    // (and no triangle thinner than before under 10 deg: a build without strips counts triangles)
+    const triLeast = (list: [number, number, number][]) =>
+      Math.min(...list.map((t) => least3(at(t[0]), at(t[1]), at(t[2]))));
+    const tb = triLeast(inc.map((k) => T[k]));
+    const ta = triLeast(add);
     if (
       after.under10 > before.under10 ||
-      (after.least < before.least - 1e-9 && after.least < 10)
+      (after.least < before.least - 1e-9 && after.least < 10) ||
+      (ta < tb - 1e-9 && ta < 10)
     )
       continue;
     const gone = new Set(inc);
