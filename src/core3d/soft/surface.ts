@@ -275,13 +275,26 @@ export function surfaceLine(
       if (dot(s.normal, na) > 0.9998) lo = m;
       else hi = m;
     }
-    const s = S.project(lerp3(a, b, (lo + hi) / 2), opts.along);
-    const ns = S.facesAt(s.at);
-    if (ns.length < 2) return null;
-    const [n1, n2] = [ns[0], ns.find((n) => dot(n, ns[0]) < 0.9998) ?? ns[1]];
+    // the two faces either side; the crease is where their planes meet (a point inside a convex
+    // corner lands on one face, not on the edge, so the edge is found from the planes)
+    const sa = S.project(lerp3(a, b, lo), opts.along);
+    const sb = S.project(lerp3(a, b, hi), opts.along);
+    const n1 = sa.normal;
+    const n2 = sb.normal;
     const c = cross(n1, n2);
     if (len(c) < 1e-6) return null;
-    return { ...s, crease: norm(c) };
+    const m = lerp3(sa.at, sb.at, 0.5);
+    const d1 = dot(n1, sa.at) - dot(n1, m);
+    const d2 = dot(n2, sb.at) - dot(n2, m);
+    const k12 = dot(n1, n2);
+    const det = 1 - k12 * k12;
+    const al = (d1 - k12 * d2) / det;
+    const be = (d2 - k12 * d1) / det;
+    const x = add(m, add(mul(n1, al), mul(n2, be)));
+    const on2 = S.closest(x);
+    if (dist(on2.at, x) > 1e-4 * S.size + 1e-6) return null;
+    if (S.facesAt(on2.at, 1e-5 * S.size).length < 2) return null;
+    return { ...on2, crease: norm(c) };
   };
   const n = on.length;
   for (let i = 0; i < n; i++) {

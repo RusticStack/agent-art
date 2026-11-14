@@ -87,6 +87,18 @@ const area2 = (r: V2[]) => {
   return a / 2;
 };
 
+/** Triangles of a simple counter-clockwise ring (constrained Delaunay, no points added; ear clipping if that fails). */
+function fill(ring: V2[]): [number, number, number][] {
+  const res = triangulatePolygon(
+    ring,
+    ring.map((q) => [q[0], q[1], 0] as Vec3),
+    [ring.map((_, i) => i)],
+    { goal: 0, splitDeg: 0, canSplit: () => false },
+  );
+  if (res && res.pts.length === ring.length) return res.tris;
+  return earClip(ring);
+}
+
 /** The closed line of a slot: a rectangle (or a stadium) round the segment, square to `D`. */
 function slotLine(s: NonNullable<RecessSpec["slot"]>, D: Vec3): Vec3[] {
   const ax = norm(sub(s.to, s.from));
@@ -173,6 +185,26 @@ function buildCutter(
       place,
       "give the points in order round the opening, or state along: [x,y,z]",
     );
+  {
+    // the walls are flat between the line's corners, so samples on a straight run (seen along the
+    // cut) are dropped
+    for (let i = 0; ring.length > 3 && i < ring.length;) {
+      const n0 = ring.length;
+      const p = ring[i];
+      const a = ring[(i - 1 + n0) % n0];
+      const b = ring[(i + 1) % n0];
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const off =
+        Math.abs(
+          (p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0]),
+        ) / l;
+      if (off > 1e-4 * size) i++;
+      else {
+        ring.splice(i, 1);
+        hRim.splice(i, 1);
+      }
+    }
+  }
   // heights along D: the body's span, the surface inside the line
   const P = S.mesh.positions;
   let bodyLo = Infinity;
@@ -183,7 +215,7 @@ function buildCutter(
     bodyHi = Math.max(bodyHi, h);
   }
   const lift = Math.max(0.02, 0.25 * size);
-  const top = bodyHi + lift;
+  const top = Math.min(bodyHi, Math.max(...hRim) + lift) + lift;
   const rimLo = Math.min(...hRim);
   const tanA = Math.tan(((r.wall ?? 0) * Math.PI) / 180);
   const through = r.depth === "through";
@@ -254,7 +286,7 @@ function buildCutter(
       floorTris.push([floorV[t[0]], floorV[t[1]], floorV[t[2]]]);
   } else {
     floorV = floorRing.map((q) => V(W(q, floorH)));
-    for (const [a, b, c] of earClip(floorRing))
+    for (const [a, b, c] of fill(floorRing))
       floorTris.push([floorV[a], floorV[b], floorV[c]]);
   }
   const base = floorV.slice(0, n);
@@ -278,7 +310,7 @@ function buildCutter(
     tris.push(a, c, b);
     reg.push(`${op}:${r.name}.${through ? "cap" : "floor"}`);
   }
-  for (const [a, b, c] of earClip(topRing)) {
+  for (const [a, b, c] of fill(topRing)) {
     tris.push(topV[a], topV[b], topV[c]);
     reg.push(`${op}:${r.name}.cap`);
   }

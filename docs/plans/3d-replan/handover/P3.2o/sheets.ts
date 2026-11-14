@@ -9,9 +9,13 @@ import { Studio } from "../../../../../src/core3d/look/sheet.ts";
 import { fromRegionMesh } from "../../../../../src/core3d/look/mesh.ts";
 import type { RegionMesh } from "../../../../../src/core3d/kernel/mesh/types.ts";
 import { addBands } from "../../../../../src/core3d/soft/band.ts";
+import { cutRecesses } from "../../../../../src/core3d/soft/recess.ts";
+import { buildPlate } from "../../../../../src/core3d/soft/plate.ts";
+import { facetBody } from "../../../../../src/core3d/soft/join.ts";
 import {
   canopyShip,
   frameBands,
+  hullBody,
   sillHalves,
 } from "../../../../../test/3d/soft/detail-cases.ts";
 
@@ -69,6 +73,98 @@ if (want("frame")) {
       pad: 0.05,
     },
     flat: panes(framed.mesh),
+  });
+}
+if (want("recess")) {
+  const plate = buildPlate("wing", {
+    outline: [
+      [0.5, 0, 0],
+      [3, 0, -1],
+      [3, 0, -1.8],
+      [0.5, 0, -2.5],
+    ],
+    thickness: 0.12,
+  });
+  const p = cutRecesses(k, plate, "cut", {
+    recesses: [
+      {
+        name: "slot",
+        slot: {
+          from: [1, 0.06, -1.6],
+          to: [2.4, 0.06, -1.6],
+          width: 0.1,
+          round: true,
+        },
+        depth: 0.04,
+      },
+      {
+        name: "hole",
+        points: [
+          [1, 0.06, -0.6],
+          [1.4, 0.06, -0.7],
+          [1.4, 0.06, -1],
+          [1, 0.06, -1],
+        ],
+        depth: "through",
+        wall: 10,
+      },
+    ],
+  });
+  for (const l of p.report) console.log(l);
+  const hull = facetBody(k, hullBody(), { size: 0.25 });
+  const h = cutRecesses(k, hull, "cut", {
+    recesses: [
+      {
+        name: "deck",
+        points: [
+          [-0.15, 0.5, 0.8],
+          [0.15, 0.5, 0.8],
+          [0.15, 0.5, 1.4],
+          [-0.15, 0.5, 1.4],
+        ],
+        depth: 0.08,
+        wall: 15,
+      },
+      {
+        name: "flank",
+        points: [
+          [0.82, 0.1, 2],
+          [0.82, 0.1, 2.6],
+          [0.62, 0.48, 2.6],
+          [0.62, 0.48, 2],
+        ],
+        depth: 0.06,
+      },
+      {
+        name: "panel",
+        points: [
+          [0.82, -0.3, 0.3],
+          [0.82, -0.3, 1.5],
+          [0.6, 0.48, 1.5],
+          [0.6, 0.48, 0.3],
+        ],
+        depth: 0.03,
+        floor: "follow",
+      },
+    ],
+  });
+  for (const l of h.report) console.log(l);
+  const colours = (m: RegionMesh) =>
+    m.regions
+      .filter((r) => r.name.startsWith("cut:"))
+      .map((r) => ({
+        region: r.name,
+        colour: r.name.endsWith(".floor") ? "#d06020" : "#2060d0",
+      }));
+  await sheet("recess-plate-views", p.mesh, { flat: colours(p.mesh) });
+  await sheet("recess-hull-views", h.mesh, { flat: colours(h.mesh) });
+  await sheet("recess-close", h.mesh, {
+    views: ["front_left", "left", "top", "back_left"],
+    close: {
+      region: ["cut:flank.floor", "cut:flank.wall", "cut:panel.floor"],
+      pad: 0.15,
+    },
+    flat: colours(h.mesh),
   });
 }
 await studio.close();
