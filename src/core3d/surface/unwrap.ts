@@ -299,14 +299,28 @@ function growCharts(
       }
     };
 
-    // the seed, laid in its own plane
+    // the seed, laid in its own plane along its longest edge (a triangle with two corners at one
+    // point still lies flat at its true size)
     {
-      const a = pt(tr[seed * 3]),
-        b = pt(tr[seed * 3 + 1]),
-        c = pt(tr[seed * 3 + 2]);
+      let k0 = 0,
+        best = -1;
+      for (let k = 0; k < 3; k++) {
+        const p = pt(tr[seed * 3 + k]),
+          q = pt(tr[seed * 3 + ((k + 1) % 3)]);
+        const l = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+        if (l > best) {
+          best = l;
+          k0 = k;
+        }
+      }
+      const k1 = (k0 + 1) % 3,
+        k2 = (k0 + 2) % 3;
+      const a = pt(tr[seed * 3 + k0]),
+        b = pt(tr[seed * 3 + k1]),
+        c = pt(tr[seed * 3 + k2]);
       const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-      const l1 = Math.hypot(e1[0], e1[1], e1[2]) || 1;
-      for (let i = 0; i < 3; i++) e1[i] /= l1;
+      const l1 = Math.hypot(e1[0], e1[1], e1[2]);
+      if (l1 > 0) for (let i = 0; i < 3; i++) e1[i] /= l1;
       const n = topo.normal.subarray(seed * 3, seed * 3 + 3);
       const e2 = [
         n[1] * e1[2] - n[2] * e1[1],
@@ -314,17 +328,22 @@ function growCharts(
         n[0] * e1[1] - n[1] * e1[0],
       ];
       const ca = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-      uvc.set(
-        [
-          0,
-          0,
-          l1,
-          0,
-          ca[0] * e1[0] + ca[1] * e1[1] + ca[2] * e1[2],
-          ca[0] * e2[0] + ca[1] * e2[1] + ca[2] * e2[2],
-        ],
-        seed * 6,
-      );
+      const flat = [
+        0,
+        0,
+        l1,
+        0,
+        ca[0] * e1[0] + ca[1] * e1[1] + ca[2] * e1[2],
+        ca[0] * e2[0] + ca[1] * e2[1] + ca[2] * e2[2],
+      ];
+      for (const [k, j] of [
+        [k0, 0],
+        [k1, 1],
+        [k2, 2],
+      ]) {
+        uvc[seed * 6 + k * 2] = flat[j * 2] || 0;
+        uvc[seed * 6 + k * 2 + 1] = flat[j * 2 + 1] || 0;
+      }
     }
     const heap = new Heap();
     accept(seed, heap);
@@ -525,8 +544,16 @@ function frameChart(uvc: Float64Array, tris: number[]): [number, number] {
   return turn ? [y1 - y0, x1 - x0] : [x1 - x0, y1 - y0];
 }
 
-/** Largest stretch of a triangle: its shape in the chart against its true shape (1 = none). */
-function stretchOf(m: RegionMesh, uvc: Float64Array, t: number): number {
+/**
+ * Largest stretch of a triangle: its shape in the chart against its true shape (1 = none).
+ * `texel` is one texel in metres: what is smaller than a texel cannot show stretch and is skipped.
+ */
+function stretchOf(
+  m: RegionMesh,
+  uvc: Float64Array,
+  t: number,
+  texel: number,
+): number {
   const P = m.positions;
   const tr = m.triangles;
   const p = [0, 1, 2].map((k) => tr[t * 3 + k] * 3);
@@ -534,6 +561,12 @@ function stretchOf(m: RegionMesh, uvc: Float64Array, t: number): number {
   const e2 = [0, 1, 2].map((a) => P[p[2] + a] - P[p[0] + a]);
   const l1 = Math.hypot(e1[0], e1[1], e1[2]);
   if (!(l1 > 0)) return 1;
+  const edge = (k: number) => {
+    const i = p[k],
+      j = p[(k + 1) % 3];
+    return Math.hypot(P[j] - P[i], P[j + 1] - P[i + 1], P[j + 2] - P[i + 2]);
+  };
+  if (Math.max(edge(0), edge(1), edge(2)) < texel) return 1;
   const x2 = (e1[0] * e2[0] + e1[1] * e2[1] + e1[2] * e2[2]) / l1;
   const y2 = Math.sqrt(
     Math.max(0, e2[0] ** 2 + e2[1] ** 2 + e2[2] ** 2 - x2 * x2),
@@ -541,6 +574,26 @@ function stretchOf(m: RegionMesh, uvc: Float64Array, t: number): number {
   if (!(y2 > l1 * 1e-9)) return 1;
   const u0 = uvc[t * 6],
     v0 = uvc[t * 6 + 1];
+  const lmax = Math.max(edge(0), edge(1), edge(2));
+  if (
+    y2 * l1 < 0.05 * lmax * lmax ||
+    Math.min(edge(0), edge(1), edge(2)) < texel
+  ) {
+    // a needle, or a triangle with an edge under a texel: its singular values blow up on a
+    // sub-texel shift, so measure its edges of a texel or more instead
+    let worst = 1;
+    for (let k = 0; k < 3; k++) {
+      const l3 = edge(k);
+      if (!(l3 >= texel)) continue;
+      const k1 = (k + 1) % 3;
+      const lu = Math.hypot(
+        uvc[t * 6 + k1 * 2] - uvc[t * 6 + k * 2],
+        uvc[t * 6 + k1 * 2 + 1] - uvc[t * 6 + k * 2 + 1],
+      );
+      worst = Math.max(worst, lu / l3, lu > 0 ? l3 / lu : Infinity);
+    }
+    return worst;
+  }
   const du1 = uvc[t * 6 + 2] - u0,
     dv1 = uvc[t * 6 + 3] - v0;
   const du2 = uvc[t * 6 + 4] - u0,
@@ -704,7 +757,7 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
     let stretch = 1;
     let uvArea = 0;
     for (const t of c.tris) {
-      stretch = Math.max(stretch, stretchOf(m, uvc, t));
+      stretch = Math.max(stretch, stretchOf(m, uvc, t, 1 / s));
       for (let k = 0; k < 3; k++) {
         uv[t * 6 + k * 2] = (ox + uvc[t * 6 + k * 2] * s) / size;
         uv[t * 6 + k * 2 + 1] = (oy + uvc[t * 6 + k * 2 + 1] * s) / size;

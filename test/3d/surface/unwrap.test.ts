@@ -169,6 +169,25 @@ test("a hard edge inside one region is a chart border; the same mesh gives the s
   assert.deepEqual(Array.from(a.uv), Array.from(b.uv));
 });
 
+test("a triangle with two corners at one point keeps its true length (it does not set the density)", () => {
+  // a 1 x 1 plate plus a sliver of length 0.1 whose first two corners coincide, in its own region
+  const m = makeMesh({
+    positions: [
+      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0, 2, 0, 0, 2, 0.1, 0,
+    ],
+    triangles: [0, 1, 2, 0, 2, 3, 4, 5, 6],
+    regionNames: ["p:plate", "p:sliver"],
+    region: [0, 0, 1],
+  });
+  const l = unwrap(m, { size: 64, margin: 2 });
+  const sliver = l.charts.find((c) => l.regionNames[c.region] === "p:sliver")!;
+  assert.ok(
+    Math.max(sliver.box[2], sliver.box[3]) <= 0.1 * l.density + 4,
+    `sliver box ${sliver.box}`,
+  );
+  assert.ok(l.density > 40, `density ${l.density}`);
+});
+
 test("density per region, size chosen to fit, and a size too small answered with the density that fits", async () => {
   const { mesh } = await block();
   const l = unwrap(mesh, {
