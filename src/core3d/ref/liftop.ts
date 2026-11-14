@@ -71,6 +71,11 @@ export type LiftStore = {
   rules?: LiftRules;
   /** Stated limits of the lift checks ("warn"), kept for later calls. */
   warn?: WarnLimits;
+  /** Facet bodies accepted from the picture's lines (op facets): lifted corner names, edges, view. */
+  facets?: Record<
+    string,
+    { corners: string[]; edges: string[][]; view: { eye: V3; at: V3 } }
+  >;
 };
 
 /** What a lift call records for its checks (not stored in the state). */
@@ -1351,7 +1356,30 @@ export function writeLifted(st: LiftState, file: string): void {
   const assumed: Record<string, string> = {};
   for (const [k, v] of Object.entries(L.points))
     if (v.assumed) assumed[k] = v.assumed;
-  writeFileSync(file, JSON.stringify({ points: pts, lines, assumed }, null, 1));
+  // facet bodies with their corners at the lifted places (names that are not lifted are left out)
+  const facets: Record<string, unknown> = {};
+  for (const [k, f] of Object.entries(L.facets ?? {})) {
+    const corners: Record<string, V3> = {};
+    for (const n of f.corners) if (pts[n]) corners[n] = pts[n];
+    facets[k] = {
+      corners,
+      edges: f.edges.filter((e) => e.every((n) => corners[n])),
+      view: { eye: m3(f.view.eye), at: m3(f.view.at) },
+    };
+  }
+  writeFileSync(
+    file,
+    JSON.stringify(
+      {
+        points: pts,
+        lines,
+        assumed,
+        ...(Object.keys(facets).length ? { facets } : {}),
+      },
+      null,
+      1,
+    ),
+  );
 }
 
 /**

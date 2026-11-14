@@ -330,6 +330,61 @@ export async function drawOverlay(
 }
 
 /** Numbered mark candidates: corners (rings) and straight edges (lines with their number), and a twin line. */
+/**
+ * A proposed facet graph over its crop: edges yellow (dangling ones magenta, with the line number),
+ * other picture lines in the region grey, corners numbered and coloured by their lift rule (green a
+ * pair, cyan on a face's plane, red needs a rule).
+ */
+export async function drawFacetGraph(
+  picture: string,
+  rect: Rect,
+  zoom: number,
+  g: {
+    corners: { n: number; at: Pt; rule?: { kind: string } }[];
+    edges: { a: number; b: number; line: number | null }[];
+    dangling: number[];
+  },
+  others: { n: number; a: Pt; b: Pt }[],
+  out: string,
+): Promise<{ width: number; height: number }> {
+  const v = { rect, zoom };
+  let s = open(v) + grid(v);
+  for (const l of others) s += path(v, [l.a, l.b], false, "#9a9a9a", 1, "3 3");
+  const at = (n: number) => g.corners[n - 1].at;
+  for (const e of g.edges) {
+    const dang = g.dangling.includes(e.a) || g.dangling.includes(e.b);
+    const col = dang ? "#ff2bd6" : "#ffd84a";
+    s += path(v, [at(e.a), at(e.b)], false, "#000", 3.5, "");
+    s += path(v, [at(e.a), at(e.b)], false, col, 1.6, "");
+    if (e.line !== null) {
+      const m: Pt = [
+        (at(e.a)[0] + at(e.b)[0]) / 2,
+        (at(e.a)[1] + at(e.b)[1]) / 2,
+      ];
+      s += label(
+        Number(X(v, m[0])) + 2,
+        Number(Y(v, m[1])) + 10,
+        `L${e.line}`,
+        "#bbbbbb",
+        9,
+      );
+    }
+  }
+  for (const c of g.corners) {
+    const x = Number(X(v, c.at[0]));
+    const y = Number(Y(v, c.at[1]));
+    const col =
+      c.rule?.kind === "pair"
+        ? "#3dff6e"
+        : c.rule?.kind === "plane"
+          ? "#36e0ff"
+          : "#ff4040";
+    s += `<circle cx="${x}" cy="${y}" r="5" fill="none" stroke="#000" stroke-width="3"/><circle cx="${x}" cy="${y}" r="5" fill="none" stroke="${col}" stroke-width="1.8"/>`;
+    s += label(x + 6, y - 5, `c${c.n}`, col, 12);
+  }
+  return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
+}
+
 export async function drawSuggest(
   picture: string,
   rect: Rect,

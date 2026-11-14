@@ -124,6 +124,14 @@ import {
 import { suggest, twinCandidates } from "./suggest.ts";
 import { rankTwins, twinLine as twinText } from "./twins.ts";
 import {
+  FacetFail,
+  facetsOp,
+  linesOp,
+  type Deps as FacetDeps,
+  type GraphRec,
+} from "./facetop.ts";
+import type { LineStore } from "./linestore.ts";
+import {
   drawSuggest,
   drawCrop,
   drawCandidates,
@@ -244,6 +252,16 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       same part (inside the mirrored region of its lifted marks) come first, then other parts, each
       with the pair residual and lifted place it would give; one already in a pair is said to be.
       A lifted pair over 3 x the other pairs' rms ("warn":{"pair_x":k}) is named at once.
+ {"op":"lines"}: the picture's straight lines found once ("rect", "sensitivity", "min_length" 15 px)
+      and numbered longest first; the numbers stay until "refresh":true. "ignore":{"<n>":"reflection"}
+      keeps a line that is not a border (reflection, paint, dirt) out of every count; "count":[n] undoes it.
+ {"op":"facets","part":"pod","rect":[x,y,w,h]}: a facet body proposed from the lines in the region:
+      ends within "join_px" (8) run on to the line they stop short of, ends together are one corner,
+      an end on a line's middle splits it. Each corner gets a lift rule: a pair with a corner on its
+      twin line (green), on the plane of a face whose other corners are lifted (cyan), or none (red).
+      Repair by number: "drop_lines":[L], "drop_corners":["c4"], "join":[["c3","c8"]],
+      "add":[["c2","c9"]], "twin":{"c5":<store corner n> or [x,y]}; "accept":true marks <part>_c<n>,
+      lifts them and writes the body's corners, edges and view under "facets" in the lifted file.
  {"op":"compare","mesh":"<model>","outline":"<closed outline or mask>","lines":["<traced line>"],
   "parts":[{"picture":"<mask or outline>","model":"<region>"}]}: the model through the picture's
       camera. Its creases (facets meeting at over "crease_deg", default 12) and outline edges against
@@ -364,6 +382,10 @@ type State = {
   scene?: SceneStore;
   /** The last mark candidates (op suggest). */
   suggested?: LiftState["suggested"];
+  /** The picture's lines with fixed numbers (op lines; found by facets and compare when missing). */
+  lines?: LineStore;
+  /** Facet graphs per part (op facets). */
+  facetGraphs?: Record<string, GraphRec>;
 };
 
 type Reply = Record<string, unknown>;
@@ -444,6 +466,17 @@ async function work(st: State, o: Outline): Promise<Work> {
 
 function autoZoom(rect: Rect, maxPx = 1400): number {
   return Math.max(1, Math.min(8, Math.floor(maxPx / Math.max(rect.w, rect.h))));
+}
+
+/** What the facet ops need from the trace state (facetop.ts). */
+function facetDeps(stateFile: string, st: State): FacetDeps {
+  return {
+    raster: () => picture(st),
+    basis: () => pictureBasis(st),
+    out: (kind) => outPath(stateFile, st, kind),
+    outlineOf: outlineOfState(st),
+    liftedFile: liftedFile(stateFile),
+  };
 }
 
 function outPath(stateFile: string, st: State, kind: string): string {
@@ -2896,6 +2929,10 @@ async function runOp(
       };
     case "compare":
       return { st, reply: await compareOp(stateFile, st, call) };
+    case "lines":
+      return { st, reply: await linesOp(st, call, facetDeps(stateFile, st)) };
+    case "facets":
+      return { st, reply: await facetsOp(st, call, facetDeps(stateFile, st)) };
     case "scene":
       return {
         st,
@@ -3294,7 +3331,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, suggest, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, suggest, lines, facets, compare, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
@@ -3311,7 +3348,7 @@ export async function run(
     writeFileSync(stateFile, JSON.stringify(st));
     return reply;
   } catch (e) {
-    if (e instanceof Fail || e instanceof LiftFail)
+    if (e instanceof Fail || e instanceof LiftFail || e instanceof FacetFail)
       return { ok: false, error: e.message, next: e.next };
     const err = e as Error;
     return {
