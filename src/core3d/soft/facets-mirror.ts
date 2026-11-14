@@ -325,8 +325,25 @@ export function mirrorAbout(
         return h !== null && h > 1e-6 && p[1] - h > yb - 1e-9;
       });
     const blocked: string[] = [];
-    const edges = openEdges(B.faces).filter(([a, b]) => {
+    // a lower border: the face beside the edge rises away from it (its inside lies above the edge)
+    const faceBy = new Map<string, Face>();
+    for (const f of B.faces)
+      f.v.forEach((a, i) => faceBy.set(`${a}>${f.v[(i + 1) % f.v.length]}`, f));
+    const rises = (a: number, b: number) => {
+      const f = faceBy.get(`${a}>${b}`);
+      if (!f) return false;
+      const c = mul(
+        f.v.reduce((s, i) => add(s, B.P[i]), [0, 0, 0] as Vec3),
+        1 / f.v.length,
+      );
+      const e = norm(sub(B.P[b], B.P[a]));
+      const m = mul(add(B.P[a], B.P[b]), 0.5);
+      const w = sub(sub(c, m), mul(e, dot(sub(c, m), e)));
+      return len(w) > 1e-12 && norm(w)[1] > 0.3;
+    };
+    const cand = openEdges(B.faces).filter(([a, b]) => {
       if (onM(a) && onM(b)) return false;
+      if (top === Infinity && !rises(a, b)) return false;
       if (top < Infinity)
         return B.P[a][1] <= top + 1e-9 && B.P[b][1] <= top + 1e-9;
       const mid = mul(add(B.P[a], B.P[b]), 0.5);
@@ -337,6 +354,50 @@ export function mirrorAbout(
       if (!ok) blocked.push(`${B.names[a]}-${B.names[b]}`);
       return ok;
     });
+    // walls hang straight down: two border edges over one another (seen from above) cannot both
+    // drop; the lower one does, the upper one is bridged. An edge that runs straight up does not drop.
+    const xz = (i: number): [number, number] => [B.P[i][0], B.P[i][2]];
+    const cross2 = (
+      p: [number, number],
+      q: [number, number],
+      r: [number, number],
+    ) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    const clash = (e: [number, number], f: [number, number]) => {
+      const shared = e.filter((x) => f.includes(x)).length;
+      const [p, q] = [xz(e[0]), xz(e[1])];
+      const [r, s] = [xz(f[0]), xz(f[1])];
+      const d1 = cross2(p, q, r);
+      const d2 = cross2(p, q, s);
+      const d3 = cross2(r, s, p);
+      const d4 = cross2(r, s, q);
+      const L =
+        Math.hypot(q[0] - p[0], q[1] - p[1]) *
+        Math.hypot(s[0] - r[0], s[1] - r[1]);
+      const eps = 1e-9 * Math.max(L, 1e-12);
+      if (Math.abs(d1) < eps && Math.abs(d2) < eps) {
+        // on one line: overlap beyond a shared end
+        const t = (u: [number, number]) =>
+          ((u[0] - p[0]) * (q[0] - p[0]) + (u[1] - p[1]) * (q[1] - p[1])) /
+          Math.max(1e-18, (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2);
+        const [t1, t2] = [t(r), t(s)].sort((a, b) => a - b);
+        return Math.min(1, t2) - Math.max(0, t1) > 1e-6;
+      }
+      if (shared) return false;
+      return d1 * d2 < -eps * eps && d3 * d4 < -eps * eps;
+    };
+    const edges: [number, number][] = [];
+    const yOf = (e: [number, number]) => Math.max(B.P[e[0]][1], B.P[e[1]][1]);
+    for (const e of cand.slice().sort((x, y) => yOf(x) - yOf(y))) {
+      const [p, q] = [xz(e[0]), xz(e[1])];
+      if (
+        Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-6 ||
+        edges.some((f) => clash(e, f))
+      ) {
+        blocked.push(`${B.names[e[0]]}-${B.names[e[1]]}`);
+        continue;
+      }
+      edges.push(e);
+    }
     const low = new Map<number, number[]>();
     const drop = (i: number): number[] => {
       let c = low.get(i);

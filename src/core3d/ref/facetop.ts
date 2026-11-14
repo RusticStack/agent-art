@@ -15,11 +15,20 @@
 import type { Raster, Rect } from "../backends/picture.ts";
 import type { Basis } from "./campairs.ts";
 import type { V3 } from "./camera.ts";
-import { clampRect, drawFacetGraph, type GraphStyle } from "./draw.ts";
 import {
+  clampRect,
+  drawFacetGraph,
+  drawStoreLines,
+  type GraphStyle,
+} from "./draw.ts";
+import {
+  graphChanges,
   graphOfLines,
+  numbersOf,
+  stableNumbers,
   type FacetGraph,
   type GraphEdits,
+  type GraphNumbers,
 } from "./facetgraph.ts";
 import {
   labelEdges,
@@ -42,11 +51,11 @@ import {
   type StoredLine,
 } from "./linestore.ts";
 import { writeLifted, type LiftState, type OutlineOf } from "./liftop.ts";
-import { writeLiftedMesh } from "./marks.ts";
-import { readMeshFile } from "../look/mesh.ts";
 import { lookSheet } from "../look/sheet.ts";
+import { buildFacets, type FacetsSpec } from "../soft/facets.ts";
+import type { SoftBody } from "../soft/types.ts";
 import { SYMMETRY_PLANE, type Plane, type Px } from "./symmetry.ts";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 type Reply = Record<string, unknown>;
 
@@ -78,6 +87,10 @@ export type GraphRec = {
   max_lines?: number;
   /** Line choice: weaker lines added by number. */
   add_lines?: number[];
+  /** The numbers of the last picture, kept where the corner, edge or face still exists. */
+  numbers?: GraphNumbers;
+  /** The last body built by "close" (the soft kind facets spec, graph names). */
+  close?: Record<string, unknown>;
 };
 
 export type FacetState = LiftState & {
@@ -143,7 +156,12 @@ export async function linesOp(
     S.ignored[k] = String(v || "not a border");
   }
   for (const k of (call.count ?? []) as unknown[]) delete S.ignored[String(k)];
+  const drawn =
+    call.draw === true || typeof call.part === "string"
+      ? await drawLinesOf(st, call, d, S)
+      : null;
   return {
+    ...(drawn ?? {}),
     ok: true,
     lines: `${S.lines.length} lines${fresh ? " found" : " kept"} over [${S.rect.join(", ")}], numbered longest first (fixed until "refresh":true); ${Object.keys(S.ignored).length} ignored`,
     longest: S.lines
@@ -158,6 +176,62 @@ export async function linesOp(
         }
       : {}),
     next: '{"op":"facets","part":"<name>","rect":[x,y,w,h]} proposes a facet body from the lines in a region; {"op":"lines","ignore":{"<n>":"reflection"}} stops counting a line.',
+  };
+}
+
+/**
+ * `{"op":"lines","draw":true,"rect":[..]}` or `{"op":"lines","part":"pod"}`: the stored lines over
+ * the region with their numbers; for a part, its graph's lines in yellow and the region's others in
+ * cyan; for a rect, the strongest `max_lines` (40) in yellow and the weaker in cyan; ignored grey.
+ */
+async function drawLinesOf(
+  st: FacetState,
+  call: Record<string, unknown>,
+  d: Deps,
+  S: LineStore,
+): Promise<Reply> {
+  const part = typeof call.part === "string" ? call.part : null;
+  const rec = part ? st.facetGraphs?.[part] : undefined;
+  if (part && !rec)
+    throw new FacetFail(
+      `lines: part ${part} has no graph yet`,
+      `{"op":"facets","part":"${part}","rect":[x,y,w,h]} first, or "draw":true with "rect"`,
+    );
+  const r = rectOf(call.rect) ?? rec?.rect ?? S.rect;
+  const inR = linesIn(S, r, 0, true);
+  const ign = inR.filter((l) => S.ignored[String(l.n)] !== undefined);
+  let strong: StoredLine[];
+  if (rec) {
+    const chosen = new Set(chooseLines(S, rec).lines.map((l) => l.n));
+    strong = inR.filter((l) => chosen.has(l.n));
+  } else {
+    const k = call.max_lines !== undefined ? Number(call.max_lines) : 40;
+    strong = inR
+      .filter((l) => !ign.includes(l))
+      .sort((a, b) => b.length * b.contrast - a.length * a.contrast)
+      .slice(0, k);
+  }
+  const weak = inR.filter((l) => !strong.includes(l) && !ign.includes(l));
+  const r0 = await d.raster();
+  const box = clampRect(
+    {
+      x: Math.floor(r[0]),
+      y: Math.floor(r[1]),
+      w: Math.ceil(r[2]),
+      h: Math.ceil(r[3]),
+    },
+    r0.width,
+    r0.height,
+  );
+  const zoom =
+    call.zoom !== undefined
+      ? Math.max(1, Math.min(8, Number(call.zoom)))
+      : Math.max(1, Math.min(6, Math.round(1100 / Math.max(box.w, box.h))));
+  const out = d.out("lines");
+  await drawStoreLines(st.picture, box, zoom, strong, weak, ign, out);
+  return {
+    picture: out,
+    drawn: `${strong.length} lines in yellow (${rec ? `the graph of ${part}` : "the strongest"}), ${weak.length} weaker in cyan, ${ign.length} ignored in grey, over [${box.x}, ${box.y}, ${box.w}, ${box.h}] at zoom ${zoom}; numbers at each line's middle`,
   };
 }
 
@@ -244,7 +318,8 @@ function chooseLines(
 }
 
 function graphOf(S: LineStore, rec: GraphRec): FacetGraph {
-  return graphOfLines(chooseLines(S, rec).lines, rec.join_px, rec.edits);
+  const g = graphOfLines(chooseLines(S, rec).lines, rec.join_px, rec.edits);
+  return rec.numbers ? stableNumbers(g, rec.numbers, rec.join_px) : g;
 }
 
 const edgeIndexAt = (g: FacetGraph, p: Px, q: Px) =>
@@ -378,6 +453,8 @@ export async function facetsOp(
     };
     st.facetGraphs[part] = rec;
   }
+  // every number in this call refers to the last picture: the graph before any change of this call
+  const g0 = graphOf(S, rec);
   if (rect) rec.rect = rect;
   if (Array.isArray(call.lines))
     rec.lines = (call.lines as unknown[]).map(Number);
@@ -414,8 +491,7 @@ export async function facetsOp(
       rec.box = { lo: [x[0], y[0], z[0]], hi: [x[1], y[1], z[1]] };
     }
   }
-  // edits by the current numbers, kept by position
-  const g0 = graphOf(S, rec);
+  // edits by the numbers of the last picture, kept by position
   const cornerAt = (v: unknown, what: string): Px => {
     const n = Number(String(v).replace(/^c/, ""));
     const c = g0.corners[n - 1];
@@ -529,11 +605,32 @@ export async function facetsOp(
   const L = liftAll(st, part, rec, S, B, call);
   const { pool, lift, merged, side, box, twin } = L;
   const g = L.graphs[0].g;
+  const EDIT_KEYS = [
+    "drop_lines",
+    "drop_corners",
+    "join",
+    "add",
+    "lines",
+    "add_lines",
+    "min_length",
+    "max_lines",
+    "rect",
+    "join_px",
+  ];
+  const changed =
+    rec.numbers && EDIT_KEYS.some((k) => call[k] !== undefined)
+      ? graphChanges(g0, g, rec.join_px)
+      : null;
+  rec.numbers = numbersOf(g);
   const choice = chooseLines(S, rec).choice;
   const labels = L.graphs[0].labels;
   // ---- the picture ----
   const out = d.out("facets");
-  await drawPart(st, d, rec, g, labels, lift, pool, part, S, out);
+  const view = {
+    zoom: call.zoom !== undefined ? Number(call.zoom) : undefined,
+    only: typeof call.only === "string" ? call.only : undefined,
+  };
+  await drawPart(st, d, rec, g, labels, lift, pool, part, S, out, view);
   let twinPicture: string | null = null;
   if (twin && twin !== part) {
     const trec = st.facetGraphs[twin];
@@ -565,6 +662,7 @@ export async function facetsOp(
     ok: true,
     picture: out,
     ...(twinPicture ? { twin_picture: twinPicture } : {}),
+    ...(changed ? { changed } : {}),
     graph: `part ${part}: ${g.corners.length} corners, ${g.edges.length} edges (${count("z")} along z, ${count("x")} along x, ${count("y")} along y, ${count("free")} free) from ${new Set(g.edges.map((e) => e.line)).size} picture lines, ${g.faces.length} faces as seen${twin && twin !== part ? `; with ${twin}: ${pool.corners.length} corners in all` : twin === part ? "; across the centre plane" : ""}`,
     ...(choice
       ? {
@@ -630,6 +728,8 @@ export async function facetsOp(
     const pic = await model3d(d, part, L);
     if (pic) reply.model_picture = pic;
   }
+  if (call.close !== undefined)
+    Object.assign(reply, await buildPart(st, part, call, L, g, B, d));
   if (call.accept === true) Object.assign(reply, accept(st, part, L, B, d));
   else
     reply.next = `Open the picture: edges blue along z, red along x, green along y, yellow free; corners green seeds, cyan fixed through the graph, orange with a bad check, red not reached. Fix by number: "labels":{"e3":"z"}, "faces":{"f2":"level"}, "seeds":{"c4":{"y":0.4}}, "drop_lines":[L], "join":[["c3","c8"]]; then "accept":true.`;
@@ -783,6 +883,7 @@ async function drawPart(
   part: string,
   S: LineStore,
   out: string,
+  view: { zoom?: number; only?: string } = {},
 ): Promise<void> {
   const xs = g.corners.map((c) => c.at[0]);
   const ys = g.corners.map((c) => c.at[1]);
@@ -806,10 +907,12 @@ async function drawPart(
     r0.width,
     r0.height,
   );
-  const zoom = Math.max(
-    1,
-    Math.min(6, Math.round(1100 / Math.max(box.w, box.h))),
-  );
+  const zoom =
+    view.zoom && view.zoom > 0
+      ? Math.min(8, view.zoom)
+      : Math.max(1, Math.min(6, Math.round(1100 / Math.max(box.w, box.h))));
+  // "only": the numbers of one kind, so that they do not hide each other
+  const show = (k: string) => !view.only || view.only === k;
   const used = new Set(g.edges.map((e) => e.line));
   const others = linesIn(S, rec.rect[2] > 0 ? rec.rect : null, 0, true).filter(
     (l) => !used.has(l.n),
@@ -820,7 +923,9 @@ async function drawPart(
   const style: GraphStyle = {
     edge: (k) => ({
       colour: LABEL_COLOUR[labels[k].axis],
-      tag: `e${k + 1}${labels[k].axis === "free" ? "" : ` ${labels[k].axis}`}`,
+      tag: show("edges")
+        ? `e${k + 1}${labels[k].axis === "free" ? "" : ` ${labels[k].axis}`}`
+        : "",
       dash: labels[k].stated ? "" : undefined,
     }),
     corner: (n) => {
@@ -832,9 +937,9 @@ async function drawPart(
           : seedIds.has(c.id)
             ? "#3dff6e"
             : "#36e0ff";
-      return { colour: col, tag: `c${n}` };
+      return { colour: col, tag: show("corners") ? `c${n}` : "" };
     },
-    faces: g.faces.map((f, k) => {
+    faces: (show("faces") ? g.faces : []).map((f, k) => {
       const m = f.reduce(
         (s, n) => [
           s[0] + g.corners[n - 1].at[0],
@@ -907,11 +1012,224 @@ async function model3d(
     }
   }
   if (Object.keys(points).length < 2) return null;
-  const file = d.out("facets3d").replace(/\.png$/i, "") + ".json";
-  writeLiftedMesh({ points, lines, planes: {} }, file);
-  const png = file.replace(/\.json$/i, ".png");
+  const png = d.out("facets3d");
+  return partSheet(
+    png,
+    Object.entries(points).map(([name, p]) => ({ name, at: p.at })),
+    Object.values(lines).flatMap((l) =>
+      l.points
+        .map((p, i) => [p, l.points[(i + 1) % l.points.length]] as [V3, V3])
+        .slice(0, l.closed ? l.points.length : l.points.length - 1),
+    ),
+  );
+}
+
+/**
+ * `"close":<rule>` on facets: the part's lifted corners built as a facet body at once, named by the
+ * graph's numbers (corners c<n>, edges e<k>, faces f<k>), so a refusal names what to change in the
+ * picture's terms. A plane may name a lifted mark (`{"x_of":"<mark>"}`). With `"split_nonflat"`,
+ * `"tolerance"`, `"diagonals"` as for the soft kind. The 8 views of the body alone come back.
+ */
+async function buildPart(
+  st: FacetState,
+  part: string,
+  call: Record<string, unknown>,
+  L: Lifted,
+  g: FacetGraph,
+  B: Basis,
+  d: Deps,
+): Promise<Reply> {
+  const corners: Record<string, V3> = {};
+  L.pool.corners.forEach((c, i) => {
+    const at = L.lift.corners[i].at;
+    if (c.part === part && at) corners[`c${c.n}`] = at;
+  });
+  const edges: string[][] = [];
+  const edgeNames: string[] = [];
+  g.edges.forEach((e, k) => {
+    if (corners[`c${e.a}`] && corners[`c${e.b}`]) {
+      edges.push([`c${e.a}`, `c${e.b}`]);
+      edgeNames.push(`e${k + 1}`);
+    }
+  });
+  const faces: string[][] = [];
+  const faceNames: string[] = [];
+  g.faces.forEach((f, k) => {
+    if (f.every((n) => corners[`c${n}`])) {
+      faces.push(f.map((n) => `c${n}`));
+      faceNames.push(`f${k + 1}`);
+    }
+  });
+  // a plane by a lifted mark: its place stated as a point
+  const plane = (p: unknown): unknown => {
+    if (!p || typeof p !== "object") return p;
+    const o = { ...(p as Record<string, unknown>) };
+    for (const k of ["x_of", "y_of", "z_of"])
+      if (typeof o[k] === "string" && !corners[o[k] as string]) {
+        const at = liftedPoint(st, o[k] as string);
+        if (!at)
+          throw new FacetFail(
+            `close: ${k} ${o[k] as string} is neither a corner of ${part} nor a lifted point`,
+            `a corner number ("c7") or a lifted point's name`,
+          );
+        return {
+          point: at,
+          normal:
+            k === "x_of" ? [1, 0, 0] : k === "y_of" ? [0, 1, 0] : [0, 0, 1],
+        };
+      }
+    return o;
+  };
+  let close = call.close as Record<string, unknown>;
+  if (close && typeof close === "object" && "mirror_about" in close) {
+    const m = { ...(close.mirror_about as Record<string, unknown>) };
+    m.plane = plane(m.plane);
+    if (m.back) m.back = plane(m.back);
+    close = { mirror_about: m };
+  }
+  const look: V3 = [B.P[0] + B.f[0], B.P[1] + B.f[1], B.P[2] + B.f[2]];
+  const spec = {
+    corners,
+    edges,
+    edge_names: edgeNames,
+    faces,
+    face_names: faceNames,
+    view: { eye: [...B.P] as V3, at: look },
+    close,
+    ...(call.split_nonflat === true ? { split_nonflat: true } : {}),
+    ...(call.tolerance !== undefined
+      ? { tolerance: Number(call.tolerance) }
+      : {}),
+    ...(Array.isArray(call.diagonals)
+      ? { diagonals: call.diagonals as string[][] }
+      : {}),
+  };
+  let body: SoftBody;
   try {
-    const s = await lookSheet(readMeshFile(file), { tile: 700 });
+    body = buildFacets(part, spec as FacetsSpec);
+  } catch (e) {
+    const k = e as Error & { retry?: string };
+    return {
+      body: `refused: ${k.message.split(" Where:")[0]}`,
+      body_fix: k.retry ?? "",
+    };
+  }
+  const png = d.out("body");
+  const own = body.landmarks.filter((l) => /^c\d+$/.test(l.name));
+  own.sort((a, b) => Number(a.name.slice(1)) - Number(b.name.slice(1)));
+  const pic = await partSheet(png, own, [], {
+    positions: body.mesh.positions,
+    triangles: body.mesh.triangles,
+  });
+  const rec = st.facetGraphs![part];
+  rec.close = { ...spec, close } as unknown as Record<string, unknown>;
+  return {
+    body: body.report,
+    body_picture: pic,
+    body_marks: `marks on the sheet: ${own.map((l, i) => `${i + 1}=${l.name}`).join(" ")}`,
+  };
+}
+
+/** A closing rule with its corner names (c<n>) as the lifted file names them (<part>_c<n>). */
+function renameClose(close: unknown, part: string): unknown {
+  return JSON.parse(
+    JSON.stringify(close).replace(
+      /"(c\d+)"/g,
+      (_, n: string) => `"${part}_${n}"`,
+    ),
+  );
+}
+
+/**
+ * One part alone, one copy, in the 8 standard views: its corners as small markers numbered on
+ * the sheet (marks 1..n in the order given) and its edges as rods, both sized to the part; or a
+ * built body with its corners marked.
+ */
+export async function partSheet(
+  png: string,
+  corners: { name: string; at: V3 }[],
+  edges: [V3, V3][],
+  body?: { positions: ArrayLike<number>; triangles: ArrayLike<number> },
+): Promise<string> {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  let span = 0;
+  for (const a of corners)
+    for (const b of corners)
+      span = Math.max(
+        span,
+        Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2]),
+      );
+  span ||= 1;
+  if (body) {
+    pos.push(...Array.from(body.positions));
+    idx.push(...Array.from(body.triangles));
+  } else {
+    const r = 0.015 * span;
+    for (const c of corners) {
+      const o = pos.length / 3;
+      for (const v of [
+        [r, 0, 0],
+        [-r, 0, 0],
+        [0, r, 0],
+        [0, -r, 0],
+        [0, 0, r],
+        [0, 0, -r],
+      ])
+        pos.push(c.at[0] + v[0], c.at[1] + v[1], c.at[2] + v[2]);
+      for (const f of [
+        [0, 2, 4],
+        [2, 1, 4],
+        [1, 3, 4],
+        [3, 0, 4],
+        [2, 0, 5],
+        [1, 2, 5],
+        [3, 1, 5],
+        [0, 3, 5],
+      ])
+        idx.push(o + f[0], o + f[1], o + f[2]);
+    }
+    const rr = 0.004 * span;
+    for (const [a, b] of edges) {
+      const d: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const l = Math.hypot(...d);
+      if (l < 1e-9) continue;
+      const u: V3 = Math.abs(d[1]) < 0.9 * l ? [0, 1, 0] : [1, 0, 0];
+      let s: V3 = [
+        d[1] * u[2] - d[2] * u[1],
+        d[2] * u[0] - d[0] * u[2],
+        d[0] * u[1] - d[1] * u[0],
+      ];
+      const ls = Math.hypot(...s);
+      s = [(s[0] / ls) * rr, (s[1] / ls) * rr, (s[2] / ls) * rr];
+      const t: V3 = [
+        (d[1] * s[2] - d[2] * s[1]) / l,
+        (d[2] * s[0] - d[0] * s[2]) / l,
+        (d[0] * s[1] - d[1] * s[0]) / l,
+      ];
+      const o = pos.length / 3;
+      for (const p of [a, b])
+        for (let k = 0; k < 3; k++) {
+          const ang = (k * 2 * Math.PI) / 3;
+          const c = Math.cos(ang);
+          const sn = Math.sin(ang);
+          pos.push(
+            p[0] + c * s[0] + sn * t[0],
+            p[1] + c * s[1] + sn * t[1],
+            p[2] + c * s[2] + sn * t[2],
+          );
+        }
+      for (let k = 0; k < 3; k++) {
+        const k2 = (k + 1) % 3;
+        idx.push(o + k, o + k2, o + 3 + k2, o + k, o + 3 + k2, o + 3 + k);
+      }
+    }
+  }
+  try {
+    const s = await lookSheet(
+      { positions: pos, indices: idx },
+      { tile: 700, marks: { landmarks: corners } },
+    );
     writeFileSync(png, s.png);
     return png;
   } catch (e) {
@@ -964,6 +1282,18 @@ function accept(
     at,
   };
   writeLifted(st, d.liftedFile);
+  // the closing rule of the last body built by "close" (corners there are c<n>; here <part>_c<n>)
+  const closeRec = st.facetGraphs?.[part]?.close;
+  if (closeRec) {
+    const file = JSON.parse(readFileSync(d.liftedFile, "utf8")) as {
+      facets?: Record<string, Record<string, unknown>>;
+    };
+    if (file.facets?.[part]) {
+      file.facets[part].close = renameClose(closeRec.close, part);
+      if (closeRec.split_nonflat) file.facets[part].split_nonflat = true;
+      writeFileSync(d.liftedFile, JSON.stringify(file, null, 1));
+    }
+  }
   const left = lift.corners.filter((c) => !c.at).map((c) => c.name);
   return {
     accepted: `${Object.keys(at).length} corners (${part}_<name>), ${edges.length} edges${faces.length ? `, ${faces.length} faces stated from the far side` : ""}`,
