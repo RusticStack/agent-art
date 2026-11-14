@@ -919,6 +919,51 @@ function pictureRay(
  * across the edge it is reached by, keeping its edge lengths. Stops at `reach` metres, at folds
  * over `fold` degrees and, without wrap, at the edge of `allowed`.
  */
+function convexHull(p: V2[]): V2[] {
+  const s = [...p].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (s.length < 3) return s;
+  const cr = (o: V2, a: V2, b: V2) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo: V2[] = [],
+    up: V2[] = [];
+  for (const q of s) {
+    while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0)
+      lo.pop();
+    lo.push(q);
+  }
+  for (let i = s.length - 1; i >= 0; i--) {
+    const q = s[i];
+    while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0)
+      up.pop();
+    up.push(q);
+  }
+  return [...lo.slice(0, -1), ...up.slice(0, -1)];
+}
+
+/** Strictly inside an anticlockwise convex polygon (a margin of 0.1 mm keeps the rim outside). */
+function insideConvex(h: V2[], q: V2): boolean {
+  if (h.length < 3) return false;
+  for (let i = 0; i < h.length; i++) {
+    const a = h[i],
+      b = h[(i + 1) % h.length];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-12;
+    if (
+      ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) / L <
+      1e-4
+    )
+      return false;
+  }
+  return true;
+}
+
+/** Neighbours within this angle are one flat surface (an inner corner below it is not a corner). */
+const COS_FLAT = Math.cos((15 * Math.PI) / 180);
+/** An inner corner sharper than this (radians) is not crossed. */
+const VALLEY = (15 * Math.PI) / 180;
+/** The most a decal turns from the face it was put on, degrees: round a cylinder to the sides, not behind. */
+const TURN = 150;
+const COS_TURN = Math.cos((TURN * Math.PI) / 180);
+
 export function unfold(
   m: RegionMesh,
   topo: Topology,
@@ -985,6 +1030,22 @@ export function unfold(
     return top;
   };
   const W = topo.weld;
+  const seedN = topo.normal.slice(f.seed * 3, f.seed * 3 + 3);
+  // a flat face: its outline in the decal's plane. Content over a hole in the face (inside that
+  // outline) is not carried down the hole's walls; past the outline it wraps over the edge.
+  const r0 = m.region[f.seed];
+  let flatFace = true;
+  const pts: V2[] = [];
+  for (let t = 0; t < T && flatFace; t++) {
+    if (m.region[t] !== r0) continue;
+    if (dot(topo.normal.subarray(t * 3, t * 3 + 3), seedN) < 0.999)
+      flatFace = false;
+    for (let k = 0; k < 3; k++) {
+      const p = sub(P3(m, tr[t * 3 + k]), f.origin);
+      pts.push([dot(p, f.right), dot(p, f.up)]);
+    }
+  }
+  const hull = flatFace ? convexHull(pts) : null;
   while (heap.length) {
     const [d, t] = pop();
     if (done[t]) continue;
@@ -1026,6 +1087,19 @@ export function unfold(
       const A = P3(m, va),
         B = P3(m, vb),
         C = P3(m, tr[q * 3 + kc]);
+      // a label goes over outer edges, never into an inner corner (a slot, a step down, the part
+      // beside it), and never turns more than TURN degrees from where it was put (it would read
+      // backwards from the far side)
+      const nt = topo.normal.subarray(t * 3, t * 3 + 3),
+        nq = topo.normal.subarray(q * 3, q * 3 + 3);
+      // into a valley straight off a flat face (a step down, the part beside it): not crossed
+      if (
+        topo.dihedral[t * 3 + k] < -VALLEY &&
+        dot(nt, seedN) > COS_FLAT &&
+        hull
+      )
+        continue;
+      if (dot(nq, seedN) < COS_TURN) continue;
       const e = sub(B, A);
       const L = Math.hypot(...e) || 1e-12;
       const e3 = [e[0] / L, e[1] / L, e[2] / L] as V3;
@@ -1046,12 +1120,22 @@ export function unfold(
         nx = -nx;
         ny = -ny;
       }
+      const c2: V2 = [a2[0] + ex * s + nx * h, a2[1] + ey * s + ny * h];
+      if (
+        hull &&
+        dot(nq, seedN) < COS_FLAT &&
+        insideConvex(hull, [
+          (a2[0] + b2[0] + c2[0]) / 3,
+          (a2[1] + b2[1] + c2[1]) / 3,
+        ])
+      )
+        continue;
       uv[q * 6 + ka * 2] = a2[0];
       uv[q * 6 + ka * 2 + 1] = a2[1];
       uv[q * 6 + kb * 2] = b2[0];
       uv[q * 6 + kb * 2 + 1] = b2[1];
-      uv[q * 6 + kc * 2] = a2[0] + ex * s + nx * h;
-      uv[q * 6 + kc * 2 + 1] = a2[1] + ey * s + ny * h;
+      uv[q * 6 + kc * 2] = c2[0];
+      uv[q * 6 + kc * 2 + 1] = c2[1];
       push([distOf(q), q]);
     }
   }
@@ -1575,7 +1659,7 @@ export function renderDecal(
           }
         if (a && mss / a > 0.1) lost.push(`${g.ch} (line ${g.line + 1})`);
       }
-      clipped = `${Math.round((inkMissed / inkAll) * 100)} % of the ink did not land${lost.length ? `: ${lost.join(", ")}` : ""} (off the surface it can reach${d.wrap === false ? " without wrap" : ""}, or past a fold over ${fold} degrees)`;
+      clipped = `${Math.round((inkMissed / inkAll) * 100)} % of the ink did not land${lost.length ? `: ${lost.join(", ")}` : ""} (off the surface it can reach${d.wrap === false ? " without wrap" : ""}, past a fold over ${fold} degrees, into an inner corner or a hole of the face, or turned over ${TURN} degrees)`;
     }
     const warnings: string[] = [];
     const capTex = content.cap ? content.cap / 1000 / texel : undefined;

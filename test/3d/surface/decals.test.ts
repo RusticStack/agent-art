@@ -217,6 +217,22 @@ test("text that runs off its face is reported clipped by letter, or wraps over t
   );
   assert.ok(inkTexels(maps, over.baseColor, "blk:base.top") > 50);
   assert.ok(inkTexels(maps, over.baseColor, "blk:base.end") > 50);
+  // over an inner corner it stops: text across the pocket's rim stays on the top, not down its walls
+  const rim = run(mesh, layout, maps, [
+    decal("rim", {
+      face: "blk:base.top",
+      text: "RIM",
+      height_mm: 10,
+      box: { colour: "#202020" },
+      at: { point: [0, 0.05, 0.012] },
+    }),
+  ]);
+  let inside = 0;
+  for (const n of maps.faceNames)
+    if (/^(pk:|bs:|fin:chamfer\.pk|fin:chamfer\.bs)/.test(n))
+      inside += inkTexels(maps, rim.baseColor, n);
+  assert.equal(inside, 0, `ink inside the pocket: ${inside}`);
+  assert.ok(inkTexels(maps, rim.baseColor, "blk:base.top") > 50);
 });
 
 test("round a cylinder: a band of text wraps more than half way round without tearing", () => {
