@@ -54,6 +54,12 @@ import {
 } from "./liftop.ts";
 import { drawMarks, marksView, writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
+import {
+  compareCreases,
+  creaseSvg,
+  type PictureLine,
+} from "../compare/creases.ts";
+import { comparePerspectiveParts } from "../compare/perspective.ts";
 import { lookSheet, resolveView } from "../look/sheet.ts";
 import { gradientAt, type Gradient } from "./edges.ts";
 import {
@@ -116,6 +122,7 @@ import {
   type WholeShape,
 } from "./stated.ts";
 import { suggest, twinCandidates } from "./suggest.ts";
+import { rankTwins, twinLine as twinText } from "./twins.ts";
 import {
   drawSuggest,
   drawCrop,
@@ -223,19 +230,39 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       ray misses that line by more than "tolerance_px" (default 3).
       Statements are kept: every lift is made again from its marks and statements after each lift
       and each camera solve, so results do not depend on the order of calls.
+      "warnings" in the reply: points that move more than a limit when their mark moves 1 px (a
+      ray grazing its plane), points alone far outside the pair points' box, planes fitted through
+      points close together or met by the view at a grazing angle; worst first, with the fix.
+      "warn":{"m_per_px":0.2,"grow":0.25,"alone":0.1,"grazing_deg":10} changes the limits (kept).
  {"op":"suggest","rect":[x,y,w,h]} (or "crop":"<name>"): corner candidates (where straight edges meet)
       and the straight edges between them, numbered on a picture. Then mark by number:
       {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed marks move
       to the nearest corner with "snap":true (4 px) or "snap":<px>, and the reply says how far.
       "twin_of":"<mark>": the line through that mark toward the x vanishing point (pink) and the
       corners within "within" px of it (default 3): the twin is one of them, chosen by number.
+      Marks carry a part ("part":"pod" on points, or the "in" crop's name); twin candidates of the
+      same part (inside the mirrored region of its lifted marks) come first, then other parts, each
+      with the pair residual and lifted place it would give; one already in a pair is said to be.
+      A lifted pair over 3 x the other pairs' rms ("warn":{"pair_x":k}) is named at once.
+ {"op":"compare","mesh":"<model>","outline":"<closed outline or mask>","lines":["<traced line>"],
+  "parts":[{"picture":"<mask or outline>","model":"<region>"}]}: the model through the picture's
+      camera. Its creases (facets meeting at over "crease_deg", default 12) and outline edges against
+      the picture's straight lines (suggest "facets" over the model's box, "sensitivity" 1,
+      "min_length" 25 px; plus traced lines), within "near_px" 4 and "angle_deg" 10. Reply: creases
+      on a line (count, share of length), picture lines inside the silhouette with no crease
+      (longest first, ends as corner numbers for marks), creases with no line, the outline's worst
+      gaps, each part's gap. Sheet: green on a line, orange no line, magenta line with no crease.
+ {"op":"suggest",...,"kind":"facets"} (or "sensitivity":1 to 4): edges are the picture's straight
+      borders, faint ones too, longest first ("min_length" px leaves short marks out); corners are
+      where they meet and their free ends.
  {"op":"lift","drop":["pod_front","wing_"]} or {"op":"drop","names":[...]}: remove lifted points,
-      lines, planes and their statements by name, or by prefix when no name matches.
+      lines, planes and their statements by name, or by prefix when no name matches; names that
+      match nothing are listed in "not_dropped" (refused only when none matches).
  "show":true on points, camera, scene and lift: the marks picture (marks numbered, twin lines toward
       the vanishing point, red when one misses it, scene groups toward theirs and the horizon, lifted
       lines drawn back, axes and a ground grid); "crop": "<crop name>" or [x,y,w,h] for a close one;
       "only":"pod_" shows only marks and pairs whose names start so. "show3d":true on lift: the lifted points and lines as a
-      mesh file for node src/core3d/look/cli.ts (8 views) before any body is built.
+      mesh file and its picture in 8 views ("model_picture"), before any body is built.
  {"op":"crop","name":"pod","rect":[x,y,w,h]} then {"op":"points","in":"pod","points":{"a":[x,y]}}: marks
       read in the crop picture's own pixels.
 
@@ -2148,7 +2175,17 @@ async function showMarks(
     const file = stateFile.replace(/\.json$/i, "") + "-lifted-mesh.json";
     reply.model = file;
     reply.model_note = writeLiftedMesh(st.lifted, file);
-    reply.look = `node src/core3d/look/cli.ts ${file} <out.png>: the 8 standard views. Points not on one plate, a pod below its plate, a line that bends away: repair the marks or state a plane before building.`;
+    // the marker picture: the lifted points and lines in the 8 standard views
+    const png = file.replace(/\.json$/i, ".png");
+    try {
+      const s = await lookSheet(readMeshFile(file), { tile: 700 });
+      writeFileSync(png, s.png);
+      reply.model_picture = png;
+      reply.look = `Open ${png}: the lifted points and lines in 8 views. Points not on one plate, a pod below its plate, a line that bends away: repair the marks or state a plane before building.`;
+    } catch (e) {
+      reply.model_picture = `not drawn: ${errText(e)}`;
+      reply.look = `node src/core3d/look/cli.ts ${file} <out.png>: the 8 standard views.`;
+    }
   }
   if (call.show !== true) return reply;
   let view;
@@ -2271,6 +2308,180 @@ async function cameraPairs(
     out.push({ name, picture, model });
   }
   return out;
+}
+
+/**
+ * {"op":"compare","mesh":"<mesh>","outline":"<closed outline or mask>","lines":["<traced line>"],
+ *  "parts":[{"picture","model"}],"rect":[x,y,w,h],"sensitivity":2,"min_length":15}: the model
+ * through the picture's camera against the picture: its creases and outline edges against the
+ * picture's straight lines (found by suggest "facets" over the model's box, plus traced lines),
+ * its outline against a traced outline, and parts against picture parts. One sheet.
+ */
+async function compareOp(
+  stateFile: string,
+  st: State,
+  call: Record<string, unknown>,
+): Promise<Reply> {
+  const B = pictureBasis(st);
+  if (!B)
+    throw new Fail(
+      "this picture has no camera yet",
+      '{"op":"camera","mirror":[...],"length":{...}} first',
+    );
+  const file = resolve(String(call.mesh ?? ""));
+  if (!call.mesh || !existsSync(file))
+    throw new Fail(
+      `mesh not found: ${call.mesh ? file : "(none given)"}`,
+      '"mesh":"<path to the model: .obj, .stl, .glb or the kernel\'s .json>"',
+    );
+  let mesh: ReturnType<typeof readMeshFile>;
+  try {
+    mesh = readMeshFile(file);
+  } catch (e) {
+    throw new Fail(
+      `mesh ${file}: ${errText(e)}`,
+      "give an .obj, .stl, .glb or .json mesh",
+    );
+  }
+  const W = st.width;
+  const H = st.height;
+  // where to look for picture lines: the model's box through the camera, 30 px round it
+  let rect = call.rect as number[] | undefined;
+  if (rect === undefined) {
+    let x0 = W;
+    let y0 = H;
+    let x1 = 0;
+    let y1 = 0;
+    const p = mesh.positions;
+    for (let i = 0; i < p.length / 3; i++) {
+      const d: V3 = [
+        p[3 * i] - B.P[0],
+        p[3 * i + 1] - B.P[1],
+        p[3 * i + 2] - B.P[2],
+      ];
+      const z = d[0] * B.f[0] + d[1] * B.f[1] + d[2] * B.f[2];
+      if (z <= 1e-9) continue;
+      const x =
+        B.cx + (B.F * (d[0] * B.r[0] + d[1] * B.r[1] + d[2] * B.r[2])) / z;
+      const y =
+        B.cy - (B.F * (d[0] * B.u[0] + d[1] * B.u[1] + d[2] * B.u[2])) / z;
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    const r0 = clampRect(
+      { x: x0 - 30, y: y0 - 30, w: x1 - x0 + 60, h: y1 - y0 + 60 },
+      W,
+      H,
+    );
+    rect = [r0.x, r0.y, r0.w, r0.h];
+  }
+  if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite))
+    throw new Fail(
+      "rect must be [x,y,w,h] in picture pixels",
+      '"rect":[100,200,600,400]',
+    );
+  const raster = await decode(st.picture);
+  const found = suggest(raster, rect as [number, number, number, number], {
+    kind: "facets",
+    sensitivity: call.sensitivity !== undefined ? Number(call.sensitivity) : 1,
+    min_length: call.min_length !== undefined ? Number(call.min_length) : 25,
+  });
+  // the numbers in the reply are these candidates' (marks by number take them)
+  st.suggested = found;
+  const lines: PictureLine[] = found.edges.map((e) => ({
+    name: `edge ${e.n}`,
+    a: e.a,
+    b: e.b,
+    ends: [e.from, e.to],
+    contrast: e.contrast,
+  }));
+  const cornerAt = (p: Pt): number | null => {
+    const c = found.corners.find(
+      (q) => Math.hypot(q.at[0] - p[0], q.at[1] - p[1]) <= 3,
+    );
+    return c ? c.n : null;
+  };
+  for (const name of (call.lines ?? []) as unknown[]) {
+    const o = st.outlines.find(
+      (x) => x.accepted && x.name === String(name) && x.segments,
+    );
+    if (!o)
+      throw new Fail(
+        `lines: no accepted outline "${String(name)}"`,
+        `accepted: ${
+          st.outlines
+            .filter((x) => x.accepted)
+            .map((x) => x.name)
+            .join(", ") || "none"
+        }`,
+      );
+    o.segments!.forEach((s, i) => {
+      if (s.kind === "line")
+        lines.push({
+          name: `${o.name}.${i + 1}`,
+          a: s.from,
+          b: s.to,
+          ends: [cornerAt(s.from), cornerAt(s.to)],
+        });
+    });
+  }
+  // the subject's outline: an accepted closed outline or a mask
+  let outline: Pt[] | undefined;
+  if (call.outline !== undefined) {
+    const want = String(call.outline);
+    const o = st.outlines.find(
+      (x) => x.accepted && x.name === want && x.closed && x.segments,
+    );
+    const m = (st.masks ?? []).find((x) => x.name === want);
+    if (o) outline = sampleSegments(o.segments!, 2);
+    else if (m) {
+      const loops = maskLoops(await byteMask(m.png, st));
+      const big = loops.sort((a, b) => b.pts.length - a.pts.length)[0];
+      outline = big?.pts;
+    } else
+      throw new Fail(
+        `outline: no accepted closed outline or mask "${want}"`,
+        '"outline":"silhouette"',
+      );
+  }
+  const num = (k: string) =>
+    call[k] !== undefined ? Number(call[k]) : undefined;
+  const c = compareCreases(mesh, B, W, H, lines, {
+    crease_deg: num("crease_deg"),
+    near_px: num("near_px"),
+    angle_deg: num("angle_deg"),
+    min_length: num("min_length"),
+    outline: outline as [number, number][] | undefined,
+  });
+  const reply: Reply = { ok: true, creases: c.reply };
+  // parts through the same camera (perspective part compare)
+  if (call.parts !== undefined) {
+    const pairs = await cameraPairs(file, mesh, st, call.parts);
+    const parts = pairs.flatMap((p) =>
+      "mask" in p.picture && "tris" in p.model
+        ? [{ name: p.name, mask: p.picture.mask, tris: p.model.tris }]
+        : [],
+    );
+    reply.parts = comparePerspectiveParts(mesh, B, W, H, parts).lines;
+  }
+  const zoom = Math.min(1, 1400 / Math.max(W, H));
+  const out = outPath(stateFile, st, "compare");
+  await renderCrop(
+    st.picture,
+    { x: 0, y: 0, w: W, h: H },
+    zoom,
+    { left: 0, top: 44 },
+    creaseSvg(c, W, H, zoom, 44, "compare through the picture camera"),
+    out,
+    true,
+  );
+  reply.picture = out;
+  reply.next = c.missing.length
+    ? `Open it. Lift the ends of the longest magenta lines (marks by number: {"op":"points","points":{"<name>":{"corner":N}}}), then add them as lines of the body.`
+    : "Open it. Orange creases have no picture line: move them onto the picture or leave them if the picture hides them.";
+  return reply;
 }
 
 async function drawCameraOverlay(
@@ -2432,9 +2643,17 @@ async function runOp(
       const raster = await decode(st.picture);
       const found = suggest(raster, [rect.x, rect.y, rect.w, rect.h], {
         max: Number(call.max ?? 80),
+        ...(call.kind === "facets" ? { kind: "facets" as const } : {}),
+        ...(call.sensitivity !== undefined
+          ? { sensitivity: Number(call.sensitivity) }
+          : {}),
+        ...(call.min_length !== undefined
+          ? { min_length: Number(call.min_length) }
+          : {}),
       });
       st.suggested = found;
       let twin: ReturnType<typeof twinCandidates> | null = null;
+      let ranked: ReturnType<typeof rankTwins> | null = null;
       let from: [number, number] | null = null;
       if (call.twin_of !== undefined) {
         const B = pictureBasis(st);
@@ -2453,6 +2672,12 @@ async function runOp(
             '"twin_of":"<mark name>" or [x,y]',
           );
         twin = twinCandidates(B, from, found.corners, Number(call.within ?? 3));
+        ranked = rankTwins(
+          st,
+          B,
+          typeof call.twin_of === "string" ? call.twin_of : from,
+          twin.near,
+        );
       }
       const zoom = Math.max(
         1,
@@ -2480,15 +2705,26 @@ async function runOp(
           ...(twin
             ? {
                 twin_line: `through ${String(call.twin_of)} toward the x vanishing point ${twin.vp ? `[${twin.vp.map((x) => Math.round(x)).join(", ")}]` : "(at infinity)"}`,
-                twin_candidates: twin.near.map(
-                  (c) =>
-                    `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
-                ),
+                twin_candidates: ranked
+                  ? ranked.ranked.map(twinText)
+                  : twin.near.map(
+                      (c) =>
+                        `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
+                    ),
+                ...(ranked && !ranked.part
+                  ? {
+                      twin_part: `the mark has no part: mark it with "part":"<name>" (or "in":"<crop>") to rank candidates of the same part first`,
+                    }
+                  : ranked && !ranked.region
+                    ? {
+                        twin_part: `part ${ranked.part}: none of its marks is lifted yet, so no candidate is placed by part`,
+                      }
+                    : {}),
               }
             : {}),
           corner_list: found.corners.map((c) => `${c.n} [${c.at.join(", ")}]`),
           next: twin
-            ? `Open it. The twin is one of the pink corners: {"op":"points","points":{"<name>_r":{"corner":N}}}.`
+            ? `Open it. The twin is one of the pink corners, most likely the first "same part" one with a small residual: {"op":"points","points":{"<name>_r":{"corner":N}}}.`
             : 'Open it. Mark by number: {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed points move to the nearest corner with "snap":true (radius 4 px) or "snap":<px>.',
         },
       };
@@ -2658,6 +2894,8 @@ async function runOp(
         st,
         reply: await showMarks(stateFile, st, call, pointsOp(st, call)),
       };
+    case "compare":
+      return { st, reply: await compareOp(stateFile, st, call) };
     case "scene":
       return {
         st,
