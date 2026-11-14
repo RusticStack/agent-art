@@ -103,7 +103,7 @@ const BODIES: [string, string, number, unknown, object?][] = [
   ["stock_rails", "stock_rails", 0.04, { chamfer: 0.002 }],
   ["butt_block", "butt_block", 0.054, { chamfer: 0.003 }],
   ["butt_pad", "butt_pad", 0.064, { round: 0.01 }],
-  ["handle", "handle", 0.026, { round: 0.004 }],
+  ["handle", "handle", 0.026, { round: 0.003 }],
 ];
 const WO = JSON.parse(process.env.W ?? "{}");
 for (const b of BODIES) if (WO[b[0]] !== undefined) b[2] = WO[b[0]];
@@ -195,6 +195,16 @@ bar(
   rect(0.014, 0.008),
   0.004,
 );
+// the C-shaped band round the opening: on the left side only (the right side has none)
+{
+  const pts: [number, number][] = [];
+  for (const a of [-45, -15, 15, 45, 75, 105])
+    pts.push([
+      1058 + 98 * Math.cos((a * Math.PI) / 180),
+      500 + 98 * Math.sin((a * Math.PI) / 180),
+    ]);
+  bar("c_band", pts, 0.031, round(0.0045), 0.03);
+}
 // the foot lever under the stock body
 bar(
   "foot_lever",
@@ -218,26 +228,38 @@ if (FEAT) {
     across: { round: 0.0015 },
     off_face: true,
   });
-  // the C-shaped band round the ring (left side only; the right side's is smoother)
+  // the window over the chamber: through the housing, so the round chamber shows from both sides
+  feat("chamber_win", "opening", "housing", {
+    face: "left",
+    outline: { rect: [L(170), L(78)] },
+    at: at(800, 401),
+    depth: "through",
+    off_face: true,
+  });
   // the lower rail's three triangular openings, through
   for (const n of ["tri_1", "tri_2", "tri_3"])
     if (has(n))
       feat(n, "opening", "lower_rail", {
-        outline: { ref: n, offset: -0.001 },
+        outline: { ref: n, offset: -0.0022 },
         depth: "through",
       });
   // the handle's row of triangular openings (alternating), through
   for (let k = 0; k < 7; k++) {
     const x = 590 + k * 23;
     const up = k % 2 === 0;
-    const h = L(20);
-    const w = L(30);
+    const h = L(15);
+    const w = L(26);
     feat(`ht_${k}`, "opening", "handle", {
       face: "left",
       outline: {
-        start: [-w / 2, up ? -h / 2 : h / 2],
-        segments: [{ to: [w / 2, up ? -h / 2 : h / 2] }, { to: [0, up ? h / 2 : -h / 2] }],
-        close: true,
+        loop: {
+          start: [-w / 2, up ? -h / 2 : h / 2],
+          segments: [
+            { to: [w / 2, up ? -h / 2 : h / 2] },
+            { to: [0, up ? h / 2 : -h / 2] },
+          ],
+          close: true,
+        },
       },
       at: at(x, 226),
       depth: "through",
@@ -264,30 +286,48 @@ if (FEAT) {
     depth: "through",
   });
   // housing: the front slot row, the rear slot row, the panel line, the warning plate
-  feat("hs_front_slots", "pattern", "housing", {
-    on: "housing:side_left",
-    feature: { kind: "pocket", outline: { slot: [L(16), L(5)] }, depth: 0.002, turn: 60 },
-    layout: { type: "row", from: [Z(405), Y(326)], to: [Z(455), Y(326)], count: 3 },
-  });
-  feat("hs_rear_slots", "pattern", "housing", {
-    on: "housing:side_left",
-    feature: { kind: "pocket", outline: { slot: [L(30), L(4)] }, depth: 0.0015 },
-    layout: { type: "row", from: [Z(1040), Y(378)], to: [Z(1160), Y(378)], count: 4 },
-  });
+  // a row placed by picture points: a pattern's layout is in face coordinates (refused off the
+  // face when given picture metres), so one pocket per copy
+  for (let k = 0; k < 3; k++)
+    feat(`hs_fslot_${k}`, "pocket", "housing", {
+      face: "left",
+      outline: { slot: [L(16), L(5)] },
+      at: at(405 + 25 * k, 326),
+      turn: 60,
+      depth: 0.002,
+    });
+  for (let k = 0; k < 4; k++)
+    feat(`hs_rslot_${k}`, "pocket", "housing", {
+      face: "left",
+      outline: { slot: [L(30), L(4)] },
+      at: at(1035 + 36 * k, 374),
+      depth: 0.0015,
+    });
   feat("hs_line", "panel_line", "housing", {
     on: ["housing:side_left"],
-    points: [px(195, 345, 0.042), px(450, 345, 0.042), px(470, 330, 0.042), px(560, 330, 0.042)],
+    points: [
+      px(195, 345, 0.042),
+      px(450, 345, 0.042),
+      px(470, 330, 0.042),
+      px(560, 330, 0.042),
+    ],
     width: 0.0012,
     depth: 0.0008,
   });
   feat("warn_plate", "boss", "housing", {
     face: "left",
     outline: {
-      start: [-L(30), -L(12)],
-      segments: [{ to: [L(30), -L(12)] }, { to: [L(14), L(12)] }, { to: [-L(14), L(12)] }],
-      close: true,
+      loop: {
+        start: [-L(30), -L(12)],
+        segments: [
+          { to: [L(30), -L(12)] },
+          { to: [L(14), L(12)] },
+          { to: [-L(14), L(12)] },
+        ],
+        close: true,
+      },
     },
-    at: at(745, 333),
+    at: at(745, 327),
     height: 0.0015,
     slope: 20,
   });
@@ -301,8 +341,8 @@ if (FEAT) {
       ["latch", 672, 507, 14],
       ["stock_body", 1125, 432, 16],
       ["stock_body", 1010, 585, 16],
-      ["mag_well", 620, 530, 9],
-      ["mag_well", 780, 530, 9],
+      ["mag_well", 620, 534, 9],
+      ["mag_well", 780, 534, 9],
     ] as const
   ).entries())
     feat(`fast_${k}`, "boss", host, {
@@ -349,17 +389,17 @@ if (FEAT) {
   // the top rail's teeth read on the right picture: a row of raised teeth along the housing top
   feat("top_teeth", "pattern", "housing", {
     preset: "ribs",
-    on: "housing:top",
+    on: "housing:side_2",
     along: "front",
     count: 28,
-    width: 0.006,
-    height: 0.003,
+    width: 0.005,
+    height: 0.002,
     margin: 0.02,
   });
   // the stock rail's ribs (right side only)
   feat("rail_ribs_r", "pattern", "stock_rails", {
     preset: "ribs",
-    on: "stock_rails:side_right",
+    on: "stock_rails:side_1",
     along: "front",
     count: 10,
     width: 0.003,
@@ -386,9 +426,7 @@ if (process.env.ONLY) {
   };
   steps.splice(0, steps.length, ...steps.filter((s) => keep.has(s.id)));
   for (const s of steps)
-    s.inputs = [
-      ...new Set(s.inputs.map(kept).filter((i): i is string => !!i)),
-    ];
+    s.inputs = [...new Set(s.inputs.map(kept).filter((i): i is string => !!i))];
 }
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, "recipe.json"), JSON.stringify(steps, null, 1));
@@ -436,7 +474,8 @@ for (const s of steps) {
 }
 if (process.env.FACES) {
   const v = r.results.get(process.env.FACES);
-  if (v instanceof Part) for (const l of faceList(cad, v)) console.log(`  ${l}`);
+  if (v instanceof Part)
+    for (const l of faceList(cad, v)) console.log(`  ${l}`);
 }
 const last = r.results.get(steps[steps.length - 1]!.id);
 if (!(last instanceof Part)) process.exit(1);
@@ -446,5 +485,8 @@ if (rep) {
   for (const l of finishDetails(rep)) console.log(`  ${l}`);
 }
 const mesh = partMesh(cad, last, 0.0002);
-fs.writeFileSync(path.join(out, "weapon.json"), JSON.stringify(meshToJSON(mesh)));
+fs.writeFileSync(
+  path.join(out, "weapon.json"),
+  JSON.stringify(meshToJSON(mesh)),
+);
 console.log(`-> ${path.join(out, "weapon.json")}`);
