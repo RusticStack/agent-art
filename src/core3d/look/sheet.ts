@@ -319,6 +319,13 @@ export type LookExtras = {
   check?: string[];
   /** The least value step (0..255 luminance) between top, sides and under (default 12). */
   step?: number;
+  /** Measure this light: a square of one material facing each normal (model axes), sRGB back in `Sheet.probe`. */
+  probe?: {
+    normals: V3[];
+    colour?: string;
+    roughness?: number;
+    metalness?: number;
+  };
 };
 
 /** The flat studio preset: flat clean planes (tops light, sides mid, undersides dark), cast and contact shadows on a grey mat. */
@@ -456,6 +463,8 @@ export type Sheet = {
   light: string;
   /** The look's value-step check (`look.check` colours), or null. */
   values: string | null;
+  /** The look's light probe (`look.probe`): sRGB per normal, or null. */
+  probe: [number, number, number][] | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -1067,6 +1076,8 @@ export class Studio {
             look?.step ?? 12,
           )
         : null,
+      probe:
+        (out as { probe?: [number, number, number][] | null }).probe ?? null,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,

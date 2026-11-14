@@ -422,6 +422,56 @@ function valueProbe(scene, rig, model, colours) {
   return out;
 }
 
+// The look's light measured: a small square of one material facing each stated normal (model
+// axes), seen square on, rendered alone under the same lights as the value probe and read back as
+// sRGB 0..255 per channel. The surface layer's light model is checked against it.
+function lightProbe(scene, rig, model, probe) {
+  const look = model.look;
+  const r = renderer();
+  const hidden = [model.mesh, look.ground, look.contact && look.contact.mesh, look.matShadow && look.matShadow.mesh].filter(Boolean);
+  const was = hidden.map((o) => o.visible);
+  hidden.forEach((o) => (o.visible = false));
+  model.mesh.quaternion.identity();
+  model.mesh.position.set(0, 0, 0);
+  model.mesh.updateMatrixWorld(true);
+  rig.quaternion.identity();
+  rig.updateMatrixWorld(true);
+  syncLook(look, rig, model);
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.01, 0.01));
+  plane.material = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(probe.colour || "#ffffff"),
+    roughness: probe.roughness ?? 1,
+    metalness: probe.metalness ?? 0,
+    flatShading: true,
+  });
+  scene.add(plane);
+  const cam = new THREE.OrthographicCamera(-0.002, 0.002, 0.002, -0.002, 0.001, 1);
+  const tmp = new OffscreenCanvas(4, 4);
+  const tctx = tmp.getContext("2d", { willReadFrequently: true });
+  r.setSize(4, 4, false);
+  const out = [];
+  for (const v of probe.normals) {
+    const n = new THREE.Vector3(v[0], v[1], v[2]).normalize();
+    plane.position.set(0, 0, 0);
+    plane.lookAt(n);
+    plane.updateMatrixWorld(true);
+    cam.position.copy(n).multiplyScalar(0.1);
+    cam.up.copy(Math.abs(n.y) > 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0));
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    r.render(scene, cam);
+    tctx.clearRect(0, 0, 4, 4);
+    tctx.drawImage(r.domElement, 0, 0, 4, 4, 0, 0, 4, 4);
+    const d = tctx.getImageData(1, 1, 1, 1).data;
+    out.push([d[0], d[1], d[2]]);
+  }
+  plane.material.dispose();
+  scene.remove(plane);
+  plane.geometry.dispose();
+  hidden.forEach((o, i) => (o.visible = was[i]));
+  return out;
+}
+
 // Places the look's lights and mat for the view just set up (the model's turn and the rig's).
 function syncLook(look, rig, model) {
   const at = model.mesh.position.clone();
@@ -1789,6 +1839,10 @@ async function sheet(req) {
     model.look && req.look.check && req.look.check.length
       ? valueProbe(scene, rig, model, req.look.check)
       : null;
+  const probe =
+    model.look && req.look.probe && req.look.probe.normals
+      ? lightProbe(scene, rig, model, req.look.probe)
+      : null;
   const url = canvas.toDataURL("image/png");
   return {
     png: url.slice(url.indexOf(",") + 1),
@@ -1797,6 +1851,7 @@ async function sheet(req) {
     tiles,
     backdrop,
     values,
+    probe,
     overlay,
     outlineKey,
   };

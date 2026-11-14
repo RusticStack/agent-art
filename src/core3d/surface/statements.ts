@@ -83,6 +83,8 @@ export interface SurfaceSpec {
   assign?: Assignment[];
   layers: LayerSpec[];
   guides?: GuideSpec[];
+  /** The look's light the sheets take (values.ts writes it from a look picture). */
+  look?: Record<string, unknown>;
 }
 
 export interface GuideSpec {
