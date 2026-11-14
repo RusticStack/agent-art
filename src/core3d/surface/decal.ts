@@ -151,8 +151,13 @@ export interface DecalSpec {
   text?: string | string[];
   symbol?: SymbolName;
   stripes?: {
-    /** Stripe width, mm (default 4). */
+    /**
+     * Stripe width, mm. With `gap_mm`: each stripe this wide, the gaps `gap_mm` wide. Alone: one
+     * stripe and one gap together, each half of it (default 4).
+     */
     stripe_mm?: number;
+    /** Gap between stripes, mm: thin lines with wide gaps take stripe_mm 2, gap_mm 10. */
+    gap_mm?: number;
     /** Degrees from the decal's up (default 45). */
     angle?: number;
     /** The second colour (default: none, the surface shows through). */
@@ -758,6 +763,29 @@ const EFFECT_DEFAULT: Record<DecalEffect, string> = {
   foil: "#d8c070",
 };
 
+/**
+ * Stripes as a run: the period (a stripe and a gap, mm), the stripe's share of it, and words.
+ * `stripe_mm` alone is the period with half of it ink (as before `gap_mm`).
+ */
+function stripeRun(s: { stripe_mm?: number; gap_mm?: number }): {
+  period: number;
+  duty: number;
+  text: string;
+} {
+  const w = s.stripe_mm ?? 4;
+  if (s.gap_mm === undefined)
+    return { period: w, duty: 0.5, text: `${w} mm stripes` };
+  if (!(w > 0) || !(s.gap_mm > 0))
+    throw new Error(
+      `stripes: stripe_mm ${w} and gap_mm ${s.gap_mm} must both be above 0`,
+    );
+  return {
+    period: w + s.gap_mm,
+    duty: w / (w + s.gap_mm),
+    text: `${w} mm stripes with ${s.gap_mm} mm gaps`,
+  };
+}
+
 /** The content of a decal (text, label, symbol, stripes, picture) in its own plane, mm. */
 function contentOf(
   d: DecalSpec,
@@ -933,7 +961,7 @@ function contentOf(
       throw new Error(
         `${what}: stripes need size_mm [length, width] (or stripes.around for a band round an opening)`,
       );
-    const sw = d.stripes.stripe_mm ?? 4;
+    const { period: sw, duty, text: swText } = stripeRun(d.stripes);
     const a = (((d.stripes.angle ?? 45) as number) * Math.PI) / 180;
     const ca = Math.cos(a),
       sa = Math.sin(a);
@@ -944,7 +972,7 @@ function contentOf(
     const inks: Content["inks"] = [
       {
         shapes: [],
-        fn: (x, y) => (phase(x, y) < 0.5 ? 1 : 0),
+        fn: (x, y) => (phase(x, y) < duty ? 1 : 0),
         colour: ink,
         effect,
         roughness: d.roughness,
@@ -973,7 +1001,7 @@ function contentOf(
           : undefined,
       })),
       glyphs: [],
-      what: `hazard stripes ${s[0]} x ${s[1]} mm, ${sw} mm at ${d.stripes.angle ?? 45} degrees`,
+      what: `hazard stripes ${s[0]} x ${s[1]} mm, ${swText} at ${d.stripes.angle ?? 45} degrees`,
     };
   }
   throw new Error(`${what}: no content`);
@@ -1929,7 +1957,9 @@ export function renderDecal(
     const { up, right } = upFor(n);
     const rot = ((d.rotate ?? 0) * Math.PI) / 180;
     const width = (d.stripes.width_mm ?? 6) / 1000;
-    const sw = (d.stripes.stripe_mm ?? 4) / 1000;
+    const run = stripeRun(d.stripes);
+    const sw = run.period / 1000;
+    const duty = run.duty;
     const a = ((d.stripes.angle ?? 45) * Math.PI) / 180 + rot;
     const dist = distanceToSegments(segs, b, width + 4 / layout.density);
     const tex = 1 / layout.density;
@@ -1955,9 +1985,9 @@ export function renderDecal(
       const fr = t - Math.floor(t);
       // antialiased square wave: distance to the nearest stripe edge in texels
       const e =
-        Math.min(Math.abs(fr), Math.abs(fr - 0.5), Math.abs(fr - 1)) *
+        Math.min(Math.abs(fr), Math.abs(fr - duty), Math.abs(fr - 1)) *
         (sw / tex);
-      const on = fr < 0.5 ? 0.5 + Math.min(0.5, e) : 0.5 - Math.min(0.5, e);
+      const on = fr < duty ? 0.5 + Math.min(0.5, e) : 0.5 - Math.min(0.5, e);
       c0.cover[i] = Math.max(c0.cover[i], band * on);
       if (c2) c2.cover[i] = Math.max(c2.cover[i], band);
       count++;
@@ -1971,7 +2001,7 @@ export function renderDecal(
       }
     reports.push({
       id,
-      what: `hazard stripes round the opening (${d.stripes.width_mm ?? 6} mm band, ${d.stripes.stripe_mm ?? 4} mm stripes at ${d.stripes.angle ?? 45} degrees)`,
+      what: `hazard stripes round the opening (${d.stripes.width_mm ?? 6} mm band, ${run.text} at ${d.stripes.angle ?? 45} degrees)`,
       face: d.face,
       centre: lo.map((v, q) => (v + hi[q]) / 2) as V3,
       normal: n,
@@ -1991,8 +2021,10 @@ export function renderDecal(
       texels: count,
       clipped: null,
       warnings:
-        (d.stripes.stripe_mm ?? 4) / 1000 / tex < 3
-          ? [`stripes ${(sw / tex).toFixed(1)} texels wide: under 3 they blur`]
+        (run.period * Math.min(duty, 1 - duty)) / 1000 / tex < 1.5
+          ? [
+              `stripes or gaps ${((run.period * Math.min(duty, 1 - duty)) / 1000 / tex).toFixed(1)} texels wide: under 1.5 they blur`,
+            ]
           : [],
       box: [lo, hi],
       picture: false,
