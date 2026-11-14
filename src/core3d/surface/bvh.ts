@@ -137,7 +137,9 @@ export class Bvh {
       const tz1 = ((iz >= 0 ? b[o + 5] : b[o + 2]) - oz) * iz;
       if (tz0 > t0) t0 = tz0;
       if (tz1 < t1) t1 = tz1;
-      if (t0 > t1 || t1 < 0 || t0 > tmax) continue;
+      // a flat box (an axis-aligned face) has t0 = t1 up to rounding: a hair of slack keeps it
+      if (t0 > t1 + 1e-9 * (Math.abs(t1) + 1e-6) || t1 < 0 || t0 > tmax)
+        continue;
       const c = this.count[n];
       if (c) {
         const f = this.first[n];
@@ -217,7 +219,7 @@ export class Bvh {
       const tz1 = ((iz >= 0 ? b[o + 5] : b[o + 2]) - oz) * iz;
       if (tz0 > t0) t0 = tz0;
       if (tz1 < t1) t1 = tz1;
-      if (t0 > t1 || t1 < 0 || t0 > bs) continue;
+      if (t0 > t1 + 1e-9 * (Math.abs(t1) + 1e-6) || t1 < 0 || t0 > bs) continue;
       const c = this.count[n];
       if (!c) {
         st.push(this.first[n], this.second[n]);
