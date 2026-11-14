@@ -178,7 +178,14 @@ export interface PlanformSpec {
   /** Sculpting on the skin: hollows, raised panels, character lines, notches (see SculptSpec). */
   sculpt?: SculptSpec[];
   /** Flat facets: no two points nearer than `size` m, a point only where the skin leaves the facets by over `tol`. */
-  facets?: { size: number; tol?: number; angle?: number; strips?: boolean };
+  facets?: {
+    size: number;
+    tol?: number;
+    angle?: number;
+    strips?: boolean;
+    /** Extra hard panel lines (a faceted canopy's foot: the body's panels share its edge row). */
+    lines?: { name: string; pts: V2[] }[];
+  };
   /** Rows along the edge, as shares of the edge's closing distance r (default facets [0.15, 0.45, 1], the 0.15 row on round edges only; smooth [0.12, 0.35, 0.7]). */
   edge_rows?: number[];
   /** Smooth skin: largest triangle edge, metres (default length / 60). */
@@ -212,7 +219,7 @@ export interface PlanformInfo {
     tris: [number, number, number][];
     hard: [number, number][];
     /** With facets: the layout's lines (hard, station, column, row, soft) as built. */
-    layout?: { kind: string; pts: V2[] }[];
+    layout?: { kind: string; pts: V2[]; name?: string }[];
   };
 }
 
@@ -1295,6 +1302,16 @@ export function buildPlanform(
     for (const s of segs) d = Math.min(d, segDist(q, s.a, s.b));
     return d;
   };
+  // extra hard lines (a faceted canopy's foot on this body: a shared edge row)
+  for (const l of facet?.lines ?? []) {
+    const pts = l.pts.map((p) => [Math.abs(p[0]), p[1]] as V2);
+    conLines.push(pts);
+    lineName.set(pts, l.name);
+    if (pts[0][0] < 1e-6 || pts[pts.length - 1][0] < 1e-6) toCentre.add(pts);
+    words.push(
+      `panel line ${l.name}: ${pts.length} points (${r3(polyLen(pts))} m), a hard panel line`,
+    );
+  }
   // soft layout lines (ridge bands' sides, station lines) give way to sculpted lines: broken where
   // they come within 0.3 x the panel size of one (a crossing there would sit beside a rim point)
   const giveWay = (pts: V2[]): V2[][] => {

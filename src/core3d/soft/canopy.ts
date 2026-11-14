@@ -7,6 +7,7 @@
 import { KernelError } from "../kernel/exact/errors.ts";
 import { makeMesh, type RegionMesh } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
+import { faceAngles } from "../kernel/mesh/face-angles.ts";
 import {
   PlanField,
   edgeOf,
@@ -41,6 +42,21 @@ export interface CanopySpec {
   sink?: number;
   /** Largest triangle edge, metres (default a sixtieth of its length). */
   spacing?: number;
+  /**
+   * Flat panels instead of a smooth bubble: `along` stations across its length (default one per
+   * 0.3 m, and one at every corner of the outline), `across` rows on each side of the centre line
+   * (default 3). Its foot runs along the outline on the body as built (its panels).
+   */
+  facets?: { along?: number; across?: number } | boolean;
+  /** Its height is above this y (a datum, metres) instead of above the body's top. */
+  datum?: number;
+  /**
+   * Its back slopes down from z `from` to height `y` at z `z` (inside the block behind it); in a
+   * craft `into` names that block, and `z`, `y` default to its front face and top there.
+   */
+  back?: { from: number; z?: number; y?: number; into?: string };
+  /** Faceted: its foot as the body built it (that body's edge row), [x, z] along its length. */
+  foot?: V2[];
 }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -75,6 +91,226 @@ export function topOf(m: RegionMesh, x: number, z: number): number | null {
   return best;
 }
 
+/** The faceted canopy's stations across its length and its half width at each (the foot's points). */
+export function canopyFoot(
+  outline: V2[],
+  along?: number,
+): { zs: number[]; ws: number[]; half: V2[] } {
+  let half = clipHalf(outline);
+  if (area2(half) < 0) half = [...half].reverse();
+  const zs0 = half.map((p) => p[1]);
+  const z0 = Math.min(...zs0);
+  const z1 = Math.max(...zs0);
+  const n = Math.max(2, along ?? Math.ceil((z1 - z0) / 0.3));
+  const zs = new Set<number>();
+  for (let j = 0; j <= n; j++) zs.add(z0 + ((z1 - z0) * j) / n);
+  for (const z of zs0) zs.add(z);
+  const sorted = [...zs].sort((a, b) => a - b);
+  const kept: number[] = [];
+  for (const z of sorted)
+    if (
+      !kept.length ||
+      z - kept[kept.length - 1] > 0.02 * (z1 - z0) ||
+      z === z1
+    ) {
+      if (
+        kept.length &&
+        z === z1 &&
+        z - kept[kept.length - 1] <= 0.02 * (z1 - z0)
+      )
+        kept.pop();
+      kept.push(z);
+    }
+  const widthAt = (z: number): number => {
+    let w = 0;
+    for (let i = 0; i < half.length; i++) {
+      const a = half[i];
+      const b = half[(i + 1) % half.length];
+      if ((a[1] - z) * (b[1] - z) > 0) continue;
+      if (Math.abs(b[1] - a[1]) < 1e-12) w = Math.max(w, a[0], b[0]);
+      else w = Math.max(w, a[0] + ((z - a[1]) / (b[1] - a[1])) * (b[0] - a[0]));
+    }
+    return w;
+  };
+  return { zs: kept, ws: kept.map(widthAt), half };
+}
+
+/**
+ * The canopy as flat panels: stations across its length, rows across it, each quad split along
+ * one diagonal (the same on every panel); its foot on the body as built along the outline, a skirt
+ * down `sink` into the body, a floor under it.
+ */
+function facetedCanopy(
+  op: string,
+  spec: CanopySpec,
+  base: (x: number, z: number) => number | null,
+): SoftBody & { canopy: { heights: PlanField["heights"] } } {
+  const fo = typeof spec.facets === "object" ? spec.facets : {};
+  const given = canopyFoot(spec.outline as V2[], fo.along);
+  // the foot as the body built it, when it runs along the length (one point per z)
+  const built = spec.foot ? [...spec.foot].sort((a, b) => a[1] - b[1]) : null;
+  const useBuilt =
+    !!built &&
+    built.length >= 2 &&
+    built.every((p, i) => i === 0 || p[1] - built[i - 1][1] > 1e-4);
+  // (the built row densified to the stated station spacing: points on its straight stretches stay
+  // on the body's panel edges)
+  const gap =
+    (given.zs[given.zs.length - 1] - given.zs[0]) /
+    Math.max(1, given.zs.length - 1);
+  const dense: V2[] = [];
+  if (useBuilt)
+    built!.forEach((p, i) => {
+      if (i === 0) return void dense.push([Math.abs(p[0]), p[1]]);
+      const a = built![i - 1];
+      const m = Math.max(1, Math.round((p[1] - a[1]) / gap));
+      for (let k = 1; k <= m; k++)
+        dense.push([
+          Math.abs(a[0] + ((p[0] - a[0]) * k) / m),
+          a[1] + ((p[1] - a[1]) * k) / m,
+        ]);
+    });
+  const zs = useBuilt ? dense.map((p) => p[1]) : given.zs;
+  const ws = useBuilt ? dense.map((p) => p[0]) : given.ws;
+  const R = Math.max(1, fo.across ?? 3);
+  const H = spec.height;
+  const sink = spec.sink ?? 0.03;
+  const n = spec.n ?? 2;
+  const z0 = zs[0];
+  const z1 = zs[zs.length - 1];
+  const w = Math.max(...ws);
+  const rnd = spec.round ?? 0.8 * w;
+  let missing = 0;
+  const baseAt = (x: number, z: number): number => {
+    const y = base(x, z);
+    if (y !== null) return y;
+    missing++;
+    for (const d of [0.01, 0.03, 0.06]) {
+      const y2 = base(x * (1 - d), z);
+      if (y2 !== null) return y2;
+    }
+    return base(0, z) ?? 0;
+  };
+  const back = spec.back;
+  const crown = (z: number): number => {
+    const y = (spec.datum ?? baseAt(0, z)) + H;
+    if (!back || back.z === undefined || back.y === undefined || z >= back.from)
+      return y;
+    const yf = (spec.datum ?? baseAt(0, back.from)) + H;
+    const t = (back.from - z) / Math.max(1e-6, back.from - back.z);
+    return yf + (back.y - yf) * t;
+  };
+  const sup = (u: number) =>
+    Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, u), n)), 1 / n);
+  const P: number[] = [];
+  const add = (x: number, y: number, z: number) => {
+    P.push(x, y, z);
+    return P.length / 3 - 1;
+  };
+  // top[j][k], bottom[j][k], k from -R to R (stored at k + R)
+  const top: number[][] = [];
+  const bot: number[][] = [];
+  const S = zs.length - 1;
+  for (let j = 0; j <= S; j++) {
+    const z = zs[j];
+    const wj = ws[j];
+    const tr: number[] = [];
+    const br: number[] = [];
+    // the rear end inside the block it slopes into stands at its crown; other ends are foot
+    const rearIn = j === 0 && !!back && back.z !== undefined;
+    const endRow = (j === 0 || j === S) && !rearIn;
+    const dz = Math.min(z - z0, z1 - z);
+    const sz =
+      rearIn || (back && z < back.from) ? 1 : dz >= rnd ? 1 : sup(1 - dz / rnd);
+    if (wj < 1e-6) {
+      const f = baseAt(0, z);
+      const it = add(0, endRow ? f : f + (crown(z) - f) * sz, z);
+      const ib = add(0, f - sink, z);
+      for (let k = -R; k <= R; k++) (tr.push(it), br.push(ib));
+    } else {
+      for (let k = -R; k <= R; k++) {
+        const u = Math.abs(k) / R;
+        const x = (k / R) * wj;
+        const f = baseAt(Math.abs(x), z);
+        const yTop =
+          Math.abs(k) === R || endRow ? f : f + (crown(z) - f) * sup(u) * sz;
+        tr.push(add(x, yTop, z));
+        br.push(add(x, f - sink, z));
+      }
+    }
+    top.push(tr);
+    bot.push(br);
+  }
+  const T: number[] = [];
+  const tri = (a: number, b: number, c: number) => {
+    if (a === b || b === c || a === c) return;
+    T.push(a, b, c);
+  };
+  const quad = (a: number, b: number, c: number, d: number, flip: boolean) => {
+    // one diagonal for every panel: a to c
+    if (flip) (tri(a, c, b), tri(a, d, c));
+    else (tri(a, b, c), tri(a, c, d));
+  };
+  for (let j = 0; j < S; j++)
+    for (let i = 0; i < 2 * R; i++) {
+      quad(top[j][i], top[j][i + 1], top[j + 1][i + 1], top[j + 1][i], false);
+      quad(bot[j][i], bot[j][i + 1], bot[j + 1][i + 1], bot[j + 1][i], true);
+    }
+  // the skirt round the foot: the sides, then the two end rows
+  const ring: [number, number][] = [];
+  for (let j = 0; j <= S; j++) ring.push([top[j][2 * R], bot[j][2 * R]]);
+  for (let i = 2 * R - 1; i >= 0; i--) ring.push([top[S][i], bot[S][i]]);
+  for (let j = S - 1; j >= 0; j--) ring.push([top[j][0], bot[j][0]]);
+  for (let i = 1; i < 2 * R; i++) ring.push([top[0][i], bot[0][i]]);
+  for (let r = 0; r < ring.length; r++) {
+    const [ta, ba] = ring[r];
+    const [tb, bb] = ring[(r + 1) % ring.length];
+    if (ta === tb && ba === bb) continue;
+    quad(ta, ba, bb, tb, false);
+  }
+  // the shell faces out: by its signed volume
+  let vol = 0;
+  for (let t = 0; t < T.length; t += 3) {
+    const a = T[t] * 3;
+    const b = T[t + 1] * 3;
+    const c = T[t + 2] * 3;
+    vol +=
+      P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) -
+      P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) +
+      P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
+  }
+  if (vol < 0)
+    for (let t = 0; t < T.length; t += 3)
+      [T[t + 1], T[t + 2]] = [T[t + 2], T[t + 1]];
+  const mesh = makeMesh({ positions: P, triangles: T });
+  mesh.check = checkMesh(mesh);
+  // least angle of the panels (a planar quad counts as one face)
+  const fa = faceAngles(mesh.positions, mesh.triangles);
+  const jm = Math.round(S / 2);
+  const above = P[top[jm][R] * 3 + 1] - (spec.datum ?? baseAt(0, zs[jm]));
+  const report = [
+    `canopy ${op}: faceted, ${S + 1} stations across its length by ${2 * R} rows across it, ${T.length / 3} triangles, ${fa.faces} flat faces, each quad split along one diagonal; its foot runs along ${useBuilt ? `the edge row ${spec.on ?? "the body"} built for it (${zs.length} points)` : "the outline"} on ${spec.on ?? "the body"}'s skin as built, ${sink} m skirt into it; ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; least angle ${r3(fa.least)} deg (of a flat face)`,
+    `canopy ${op}: height ${H} m above ${spec.datum !== undefined ? `the datum y ${spec.datum}` : `${spec.on ?? "the body"}'s top under its centre line`} (at its middle, z ${r3(zs[jm])}: ${r3(above)} m)${back && back.z !== undefined && back.y !== undefined ? `; its back slopes from z ${r3(back.from)} down to y ${r3(back.y)} at z ${r3(back.z)}${back.into ? ` (into ${back.into})` : ""}` : ""}`,
+    ...(missing
+      ? [
+          `warning: canopy ${op}: ${missing} places of its foot have no body below them (taken from beside them)`,
+        ]
+      : []),
+  ];
+  return {
+    mesh,
+    lines: [],
+    landmarks: [],
+    report,
+    canopy: {
+      heights: (x, z) => {
+        const y = base(Math.abs(x), z) ?? 0;
+        return { top: y, bot: y - sink, d: 0 } as never;
+      },
+    },
+  };
+}
+
 export function buildCanopy(
   op: string,
   spec: CanopySpec,
@@ -92,6 +328,7 @@ export function buildCanopy(
       op,
       '"height": 0.25',
     );
+  if (spec.facets) return facetedCanopy(op, spec, base);
   let half = clipHalf(spec.outline);
   if (half.length < 3 || !half.some((p) => p[0] <= 1e-9))
     throw fail(

@@ -226,7 +226,7 @@ export function panelMesh(
   | (PlanMesh2 & {
       stats: PanelStats;
       hardChains: { src: number; pts: V2[] }[];
-      layout: { kind: LayoutKind; pts: V2[] }[];
+      layout: { kind: LayoutKind; pts: V2[]; name?: string }[];
     })
   | null {
   const size = opts.size;
@@ -1818,6 +1818,31 @@ export function panelMesh(
     // nothing to remove: the triangle is kept (stated in the reply)
     if (!done) stuck.add(tkey(wt));
   }
+  // a line's points with every plan point lying on its stretches (a line ending on it splits it)
+  const live = pts.filter((_, i) => !removed.has(i)).map((p) => p.p);
+  const onLine = (l: V2[]): V2[] => {
+    const out: V2[] = [];
+    for (let i = 0; i < l.length; i++) {
+      out.push(l[i]);
+      if (i + 1 === l.length) break;
+      const a = l[i];
+      const b = l[i + 1];
+      const L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2;
+      if (L2 < 1e-14) continue;
+      const mid: [number, V2][] = [];
+      for (const q of live) {
+        const t =
+          ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / L2;
+        if (t <= 1e-6 || t >= 1 - 1e-6) continue;
+        const dx = a[0] + t * (b[0] - a[0]) - q[0];
+        const dz = a[1] + t * (b[1] - a[1]) - q[1];
+        if (dx * dx + dz * dz < 1e-12) mid.push([t, q]);
+      }
+      mid.sort((x, y) => x[0] - y[0]);
+      for (const [, q] of mid) out.push(q);
+    }
+    return out;
+  };
   // the layout's lines as built (for pictures of the layout): kind and plan points
   const layout = chosen.map((c) => ({
     kind: (c.hard
@@ -1829,7 +1854,8 @@ export function panelMesh(
           : c.row
             ? "row"
             : "soft") as LayoutKind,
-    pts: c.ids.filter((i) => !removed.has(i)).map((i) => pts[i].p),
+    pts: onLine(c.ids.filter((i) => !removed.has(i)).map((i) => pts[i].p)),
+    ...(c.name ? { name: c.name } : {}),
   }));
   // strips: one diagonal per strip, a fan at each tip, the numbers for the reply
   let strip: StripStats | undefined;
