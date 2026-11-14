@@ -21,6 +21,7 @@ import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Geometry, describeDirection, fmtP, partMesh } from "../place/index.ts";
 import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
+import { resolvePicturePoints } from "./picture-points.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
 /** Evaluator options for traced outlines. */
@@ -90,8 +91,31 @@ export const addRefLine = (p: Part, line: string): void => {
 
 class Ctx {
   readonly opts: RefOptions;
+  /** The latest part each step built in this evaluator (latest last), for picture points and joins. */
+  readonly parts = new Map<string, Part>();
   constructor(opts: RefOptions) {
     this.opts = opts;
+  }
+  keep(id: string, v: unknown): void {
+    if (!(v instanceof Part)) return;
+    this.parts.delete(id);
+    this.parts.set(id, v);
+  }
+  /** A built part that carries this face name: the host first, then the latest step that has it. */
+  withFace(name: string, host?: Part): Part | undefined {
+    const has = (p: Part) => {
+      try {
+        const ns = p.names();
+        return (
+          ns.includes(name) || ns.some((n) => n.replace(/#\d+$/, "") === name)
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (host && has(host)) return host;
+    for (const p of [...this.parts.values()].reverse()) if (has(p)) return p;
+    return undefined;
   }
   get active(): boolean {
     return !!this.opts.refs || !!this.opts.states;
@@ -254,11 +278,23 @@ function ontoFace(
   plane: PlaneName,
   f: { normal: Vec3; frame: { origin: Vec3; across: Vec3; up: Vec3 } },
   p: V2,
+  notes?: string[],
 ): V2 {
   const ax = planeAxes(plane);
   const P = add(add([0, 0, 0], ax.u, p[0]), ax.v, p[1]);
-  const t = dot(sub(f.frame.origin, P), f.normal) / dot(ax.n, f.normal);
-  const Q = add(P, ax.n, t);
+  const nn = dot(ax.n, f.normal);
+  // a face the view sees edge on (a top face from the left): the view's line does not meet
+  // it; the point keeps its place along the face and goes onto it along the face's own normal
+  const edgeOn = Math.abs(nn) < 0.08;
+  if (edgeOn && notes)
+    notes.push(
+      `the ${plane} view sees this face edge on: its points fix the place along the face; across it they take the view's centre plane, carried onto the face along its normal`,
+    );
+  const t = edgeOn ? 0 : dot(sub(f.frame.origin, P), f.normal) / nn;
+  const Q0 = add(P, ax.n, t);
+  const Q = edgeOn
+    ? add(Q0, f.normal, dot(sub(f.frame.origin, Q0), f.normal))
+    : Q0;
   const d = sub(Q, f.frame.origin);
   return [r6(dot(d, f.frame.across)), r6(dot(d, f.frame.up))];
 }
@@ -532,6 +568,35 @@ function featureParams(
   return out;
 }
 
+/** The face of a part nearest a world point (the region of the nearest triangle centre). */
+function nearestFace(cad: Cad, body: Part, X: Vec3, where: string): string {
+  const m = partMesh(cad, body);
+  const P = m.positions;
+  const T = m.triangles;
+  let best = Infinity;
+  let reg = -1;
+  for (let t = 0; t < T.length / 3; t++) {
+    const c: Vec3 = [0, 0, 0];
+    for (let k = 0; k < 3; k++)
+      for (let i = 0; i < 3; i++) c[i] += P[T[t * 3 + k] * 3 + i] / 3;
+    const d = Math.hypot(...sub(c, X));
+    if (d < best) {
+      best = d;
+      reg = m.region[t];
+    }
+  }
+  if (reg < 0)
+    throw new KernelError(
+      "ref.face",
+      `${where}: the part has no faces.`,
+      "",
+      "",
+    );
+  const name = m.regions[reg].name;
+  const base = name.replace(/#\d+$/, "");
+  return body.names().includes(base) ? base : name;
+}
+
 /** Pattern params: `refs` (names, or two names and `count`) become points on the face. */
 function patternParams(
   ctx: Ctx,
@@ -586,6 +651,58 @@ function patternParams(
       'give inputs: ["<body step>"]',
     );
   const count = (p.count ?? layout.count) as number | undefined;
+  // ends given as world points (picture points resolved before): face points directly
+  const worlds = refs.map((r) =>
+    r &&
+    typeof r === "object" &&
+    Array.isArray((r as { world?: unknown }).world)
+      ? ((r as { world: Vec3 }).world as Vec3)
+      : null,
+  );
+  if (worlds.some(Boolean)) {
+    if (!worlds.every(Boolean))
+      throw new KernelError(
+        "ref.view",
+        `${where}: mix of picture points and other ends.`,
+        "",
+        "give both ends as picture points ({ point, view, on }), or both as traced outlines",
+      );
+    let ws = worlds as Vec3[];
+    if (count && count > 2 && ws.length === 2) {
+      const [a, b] = ws as [Vec3, Vec3];
+      ws = Array.from(
+        { length: count },
+        (_, k) => add(a, sub(b, a), k / (count - 1)).map(r6) as Vec3,
+      );
+    }
+    const face =
+      typeof (p.on ?? p.face) === "string"
+        ? String(p.on ?? p.face)
+        : nearestFace(cad, body, ws[0]!, where);
+    const geo = new Geometry(partMesh(cad, body));
+    const f = geo.face(face, where);
+    const points = ws.map((w): V2 => [
+      r6(dot(sub(w, f.frame.origin), f.frame.across)),
+      r6(dot(sub(w, f.frame.origin), f.frame.up)),
+    ]);
+    const { refs: _r, count: _c, ...rest } = p;
+    const { refs: _lr, count: _lc, ...lrest } = layout;
+    notes.push(
+      `${points.length} copies from picture points ${fmtP(ws[0]!)} to ${fmtP(ws[ws.length - 1]!)} m on face "${face}"`,
+    );
+    return {
+      ...rest,
+      on: face,
+      at: [
+        {
+          rel: "offset_from",
+          point: f.frame.origin.map(r6) as Vec3,
+          by: [0, 0],
+        },
+      ],
+      layout: { ...lrest, type: "points", points },
+    };
+  }
   const pos = refs.map(
     (r, k): Pick<PlacedOutline, "name" | "plane" | "view" | "centre"> => {
       const pt = (r as { point?: unknown }).point;
@@ -636,7 +753,9 @@ function patternParams(
   const geo = new Geometry(partMesh(cad, body));
   const f = geo.face(face, where);
   // points are (across, up) on the face from the pattern's centre, put at the face's origin
-  const points = centres.map((c) => ontoFace(plane, f, c));
+  const edge: string[] = [];
+  const points = centres.map((c) => ontoFace(plane, f, c, edge));
+  if (edge.length) notes.push(`face "${face}": ${edge[0]}`);
   const { refs: _r, count: _c, ...rest } = p;
   const { refs: _lr, count: _lc, ...lrest } = layout;
   notes.push(
@@ -750,17 +869,46 @@ export function withRefs<K extends Record<string, AnyKind>>(
       const p = (a.params ?? {}) as Params;
       const notes: string[] = [];
       const body = a.inputs[0]?.value as Part | undefined;
-      let q = p;
+      const keep = (r: EvalOutput<unknown>) => {
+        ctx.keep(a.op.id, r.value);
+        return r;
+      };
+      // picture points ({ point: [px, py], view, on }) and spans, wherever a place is stated
+      const host = body instanceof Part ? body : undefined;
+      const sel = p.face ?? p.on;
+      const p0 = resolvePicturePoints(
+        name,
+        a.op.id,
+        p,
+        {
+          cad,
+          src: opts.refs,
+          origin_px: opts.origin_px,
+          host,
+          get face() {
+            if (typeof sel === "string" && sel.includes(":")) return sel;
+            if (!host || sel === undefined) return undefined;
+            return faceToward(cad, host, sel, `step "${a.op.id}"`)?.name;
+          },
+          partWithFace: (n) => ctx.withFace(n, host),
+          partOf: (s) => ctx.parts.get(s),
+        },
+        notes,
+      );
+      let q = p0;
       const seen: PlacedOutline[] = [];
       if (FEATURES.has(name))
-        q = featureParams(ctx, cad, a.op.id, p, body, notes, name, seen);
+        q = featureParams(ctx, cad, a.op.id, p0, body, notes, name, seen);
       else if (name === "pattern")
-        q = patternParams(ctx, cad, a.op.id, p, body, notes);
+        q = patternParams(ctx, cad, a.op.id, p0, body, notes);
       else if (name === "stack" || name === "profile")
-        q = formParams(ctx, name, a.op.id, p, notes);
-      else if (name === "union" && ctx.active && p.weld === undefined)
-        q = { ...p, weld: opts.weld ?? 0.0005 };
-      if (q === p) return fn(a);
+        q = formParams(ctx, name, a.op.id, p0, notes);
+      else if (name === "union" && ctx.active && p0.weld === undefined)
+        q = { ...p0, weld: opts.weld ?? 0.0005 };
+      if (q === p) {
+        const r0 = fn(a);
+        return r0 instanceof Promise ? r0.then(keep) : keep(r0);
+      }
       let res: ReturnType<typeof fn>;
       try {
         res = fn({ ...a, params: q as typeof a.params });
@@ -768,6 +916,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
         throw withPixels(e, seen);
       }
       const tag = (r: EvalOutput<unknown>) => {
+        keep(r);
         if (r.value instanceof Part && notes.length)
           lines.set(r.value, [...notes, ...(lines.get(r.value) ?? [])]);
         return r;
