@@ -5,7 +5,7 @@
 
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Bvh } from "./bvh.ts";
-import { cover, dilate, dilateLabels } from "./raster.ts";
+import { cover, padFrom, padSources } from "./raster.ts";
 import { bodyOf } from "./select.ts";
 import { topology } from "./topology.ts";
 import type { Topology } from "./topology.ts";
@@ -340,8 +340,10 @@ export function bake(
   // ids and padding
   t0 = performance.now();
   const pad = Math.max(0, Math.round(opts.pad ?? 16));
+  // one breadth-first pass finds each padded texel's source; every map copies from it
+  const src = padSources(covered, S, pad);
   const triPad = tri.slice();
-  dilateLabels(triPad, S, pad);
+  padFrom(triPad, 1, src);
   const face = new Int32Array(N).fill(-1);
   const region = new Int32Array(N).fill(-1);
   for (let i = 0; i < N; i++) {
@@ -350,10 +352,10 @@ export function bake(
     face[i] = m.region[t];
     region[i] = bodyOfRegion[m.region[t]];
   }
-  const filled = dilate(position, 3, covered, S, pad);
-  dilate(normal, 3, covered, S, pad);
-  if (occlusion.length) dilate(occlusion, 1, covered, S, pad);
-  dilate(curvature, 1, covered, S, pad);
+  const filled = padFrom(position, 3, src);
+  padFrom(normal, 3, src);
+  if (occlusion.length) padFrom(occlusion, 1, src);
+  padFrom(curvature, 1, src);
   ms.pad = performance.now() - t0;
   return {
     size: S,
