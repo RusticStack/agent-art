@@ -27,6 +27,11 @@ function chartBoxes(l: UVLayout): number[][] {
   return b;
 }
 
+/**
+ * Charts lie inside the atlas with half the margin at the border, keep the margin from each other
+ * (no texel of another chart within margin - 2 texels: texel centres of two charts whose content is
+ * `margin` apart), and no texel lies in two triangles. Charts may sit in each other's holes.
+ */
 function assertPacked(l: UVLayout) {
   const b = chartBoxes(l);
   for (const c of b) {
@@ -39,17 +44,29 @@ function assertPacked(l: UVLayout) {
         c[3] <= l.size - l.margin / 2 + 1e-6,
     );
   }
-  for (let i = 0; i < b.length; i++)
-    for (let j = i + 1; j < b.length; j++) {
-      const gx = Math.max(b[j][0] - b[i][2], b[i][0] - b[j][2]);
-      const gy = Math.max(b[j][1] - b[i][3], b[i][1] - b[j][3]);
-      assert.ok(
-        Math.max(gx, gy) >= l.margin - 1e-6,
-        `charts ${i} and ${j} are ${Math.max(gx, gy).toFixed(2)} texels apart (margin ${l.margin})`,
-      );
-    }
   const c = cover(l);
   assert.equal(c.overlaps, 0, "no texel in two triangles");
+  const S = l.size;
+  const chart = new Int32Array(S * S).fill(-1);
+  for (let i = 0; i < S * S; i++)
+    if (c.tri[i] >= 0) chart[i] = l.chartOf[c.tri[i]];
+  const r = Math.max(0, l.margin - 2);
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const k = chart[y * S + x];
+      if (k < 0) continue;
+      for (let dy = -r; dy <= r; dy++)
+        for (let dx = -r; dx <= r; dx++) {
+          const xx = x + dx,
+            yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= S || yy >= S) continue;
+          const o = chart[yy * S + xx];
+          if (o >= 0 && o !== k)
+            assert.fail(
+              `charts ${k} and ${o} are closer than the margin at texel (${x}, ${y})`,
+            );
+        }
+    }
 }
 
 /** A chart's triangles all belong to one region. */
@@ -69,7 +86,7 @@ function assertOneRegion(m: RegionMesh, l: UVLayout) {
 
 test("chamfered block with pockets and a boss: flat faces undistorted at the stated density, charts end at faces", async (t) => {
   const { mesh } = await block();
-  const l = unwrap(mesh, { density: 2000, margin: 4 });
+  const l = unwrap(mesh, { density: 2000, margin: 4, join: false, small: 0 });
   assertOneRegion(mesh, l);
   assertPacked(l);
   assert.ok(
@@ -113,7 +130,7 @@ test("chamfered block with pockets and a boss: flat faces undistorted at the sta
 
 test("round body with rings: each round band unrolls into one strip as long as its circumference", async (t) => {
   const { mesh } = await round();
-  const l = unwrap(mesh, { density: 3000 });
+  const l = unwrap(mesh, { density: 3000, join: false, small: 0 });
   assertOneRegion(mesh, l);
   assertPacked(l);
   const bands = l.charts.filter((c) =>
@@ -129,17 +146,17 @@ test("round body with rings: each round band unrolls into one strip as long as i
     // the long side of the strip is the circumference (2 pi 15 mm) at 3000 texels/m
     const circ = 2 * Math.PI * 0.015 * 3000;
     assert.ok(
-      Math.abs(c.box[2] - circ) / circ < 0.02,
-      `strip ${c.box[2]} texels vs ${circ.toFixed(1)}`,
+      Math.abs(Math.max(c.box[2], c.box[3]) - circ) / circ < 0.02,
+      `strip ${Math.max(c.box[2], c.box[3])} texels vs ${circ.toFixed(1)}`,
     );
-    assert.ok(c.cuts >= 1, "cut once where the band closes");
+    assert.equal(c.cuts, 1, "cut once where the band closes");
   }
   t.diagnostic(unwrapLine(l));
 });
 
 test("faceted soft body with creases: patches without overlap, every triangle placed, low stretch", async (t) => {
   const { mesh } = await soft();
-  const l = unwrap(mesh, { size: 512 });
+  const l = unwrap(mesh, { size: 512, small: 0 });
   assertOneRegion(mesh, l);
   assertPacked(l);
   assert.ok(

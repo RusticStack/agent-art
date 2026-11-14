@@ -128,7 +128,7 @@ test("fills by body, region and face; stamp on a face; edge mask; outline mask b
   assert.equal(f.lost.length, 1);
   assert.match(
     f.lost[0].why,
-    /face "blk:base.nothere" in layer "gone" is gone \(near: blk:base\./,
+    /face "blk:base.nothere" in layer "gone" is gone \(near by spelling: blk:base\./,
   );
   assert.match(line, /^layers: 7 applied, 1 lost \| LOST 1: gone/);
 
