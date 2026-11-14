@@ -1,12 +1,17 @@
 // Compare from the command line:
 //   node src/core3d/compare/cli.ts <tracing state.json> <mesh.json> ['{"map":{...},"tolerance":0.002,...}'] [--out <folder>]
 // The mesh is the kernel's JSON form (meshToJSON). With --out, one picture per view is written.
+// With "outlines": true (or "bodies": { "<op>": ["<outline>", ...] }) in the options: the outline
+// numbers per view instead (outlines.ts), one sheet per view and body with --out.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { meshFromJSON, type MeshJSON } from "../kernel/mesh/types.ts";
 import { compare, type CompareOptions } from "./compare.ts";
 import { comparePictures } from "./picture.ts";
+import { loadReferenceDoc } from "./compare.ts";
+import { compareOutlines } from "./outlines.ts";
+import { referencesOf } from "../ref/placed.ts";
 
 /** Runs one compare and returns the reply text (pictures last). */
 export async function main(argv: string[]): Promise<string> {
@@ -23,6 +28,21 @@ export async function main(argv: string[]): Promise<string> {
   );
   const extra = json ? (JSON.parse(json) as Partial<CompareOptions>) : {};
   const opts: CompareOptions = { ...extra, state: resolve(stateFile) };
+  const ox = extra as { outlines?: boolean; bodies?: Record<string, string[]> };
+  if (ox.outlines || ox.bodies) {
+    const { doc } = loadReferenceDoc(opts.state);
+    const o = await compareOutlines(mesh, referencesOf(doc), {
+      bodies: ox.bodies,
+      silhouette: opts.silhouette,
+      tolerance: opts.tolerance,
+      origin_px: opts.place,
+      ...(out ? { out: resolve(out) } : {}),
+    });
+    return [
+      ...o.lines,
+      ...(o.sheets.length ? [`Sheets: ${o.sheets.join(", ")}`] : []),
+    ].join("\n");
+  }
   const r = compare(mesh, opts);
   const lines = [...r.lines];
   if (out) {

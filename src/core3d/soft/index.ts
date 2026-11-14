@@ -35,3 +35,19 @@ export type { ProportionHandle } from "./handles.ts";
 export { softKinds, buildSoftEvaluator } from "./evaluator.ts";
 export { buildFacets } from "./facets.ts";
 export type { FacetsSpec, FacetView, CloseRule } from "./facets.ts";
+export {
+  buildFromViews,
+  familyHalf,
+  blendHalf,
+  FAMILIES,
+} from "./fromviews.ts";
+export type {
+  FromViewsSpec,
+  FromViewsInfo,
+  SectionShape,
+  StatedSection,
+  CreaseSpec,
+  BumpSpec,
+  Family,
+} from "./fromviews.ts";
+export { runIn, continueInto } from "./runin.ts";
