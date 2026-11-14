@@ -48,6 +48,8 @@ export function texturedMesh(
       occlusion: ao,
       environment: opts.environment,
       ...heightMap(maps),
+      // the relief as drawn and exported: the normal map at its real slope (not a screen bump)
+      normal: maps.normal ? encodePNG(S, S, maps.normal) : undefined,
     },
   };
 }

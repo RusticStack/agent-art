@@ -154,7 +154,10 @@ function setupLook(scene, rig, model, L) {
   // the mat lies under the model along `up` (model axes, default +y): every part of the look is
   // worked out in a frame where up is +y, then turned back
   const upM = new THREE.Vector3(...(L.up || [0, 1, 0])).normalize();
-  const qUp = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), upM);
+  const qUp = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    upM,
+  );
   const qInv = qUp.clone().invert();
   const p0 = model.pts;
   const p = new Float32Array(p0.length);
@@ -174,7 +177,10 @@ function setupLook(scene, rig, model, L) {
   R = Math.max(R, 1e-3);
   // shadow softness, metres: the shadow map's texel is a third of it (PCF over about three texels)
   const soft = Math.max(1e-4, (L.soft_mm ?? 2.5) / 1000);
-  const mapSize = Math.min(4096, Math.max(512, 2 ** Math.round(Math.log2((3.2 * R) / (soft / 3)))));
+  const mapSize = Math.min(
+    4096,
+    Math.max(512, 2 ** Math.round(Math.log2((3.2 * R) / (soft / 3)))),
+  );
   const rot = new THREE.Matrix4().makeRotationFromQuaternion(qUp);
   // the key stays with the model, as in a photo: a world key when the sheet states one, else the look's own
   const kd = rig.userData.keyWorld
@@ -268,10 +274,19 @@ function setupLook(scene, rig, model, L) {
         if (h.lengthSq() < 1e-9) h.set(1, 0, 0);
         h.normalize();
         const el = Math.atan2(1, Math.max(1e-3, L.shadow_length));
-        d = h.multiplyScalar(Math.cos(el)).add(new THREE.Vector3(0, Math.sin(el), 0));
+        d = h
+          .multiplyScalar(Math.cos(el))
+          .add(new THREE.Vector3(0, Math.sin(el), 0));
       }
       if (d.y > 0.02) {
-        look.matShadow = matShadow(p, R, minY, d.normalize(), L.shadow ?? 0.35, soft);
+        look.matShadow = matShadow(
+          p,
+          R,
+          minY,
+          d.normalize(),
+          L.shadow ?? 0.35,
+          soft,
+        );
         look.matShadow.local.premultiply(rot);
         scene.add(look.matShadow.mesh);
         // the frame holds the shadow: its corners count in the fit of views from above
@@ -287,7 +302,14 @@ function setupLook(scene, rig, model, L) {
       }
     }
     if (L.shadows !== false && (L.contact ?? 0.6) > 0) {
-      look.contact = contactShadow(p, R, minY, L.contact ?? 0.6, soft, L.contact_mm);
+      look.contact = contactShadow(
+        p,
+        R,
+        minY,
+        L.contact ?? 0.6,
+        soft,
+        L.contact_mm,
+      );
       look.contact.local.premultiply(rot);
       scene.add(look.contact.mesh);
     }
@@ -330,9 +352,13 @@ function contactShadow(pts, R, minY, strength, soft, contactMm) {
           const px = x + 0.5,
             py = y + 0.5;
           const a =
-            ((P[1][0] - px) * (P[2][1] - py) - (P[2][0] - px) * (P[1][1] - py)) / det;
+            ((P[1][0] - px) * (P[2][1] - py) -
+              (P[2][0] - px) * (P[1][1] - py)) /
+            det;
           const b =
-            ((P[2][0] - px) * (P[0][1] - py) - (P[0][0] - px) * (P[2][1] - py)) / det;
+            ((P[2][0] - px) * (P[0][1] - py) -
+              (P[0][0] - px) * (P[2][1] - py)) /
+            det;
           const c = 1 - a - b;
           if (a < -0.05 || b < -0.05 || c < -0.05) continue;
           v = a * P[0][2] + b * P[1][2] + c * P[2][2];
@@ -348,7 +374,9 @@ function contactShadow(pts, R, minY, strength, soft, contactMm) {
       for (let y = 0; y < N; y++) {
         let s = 0;
         for (let k = -r; k <= r; k++) {
-          const i = pass ? Math.min(N - 1, Math.max(0, k)) * N + y : y * N + Math.min(N - 1, Math.max(0, k));
+          const i = pass
+            ? Math.min(N - 1, Math.max(0, k)) * N + y
+            : y * N + Math.min(N - 1, Math.max(0, k));
           s += src[i];
         }
         for (let x = 0; x < N; x++) {
@@ -356,7 +384,9 @@ function contactShadow(pts, R, minY, strength, soft, contactMm) {
           out[at] = s / (2 * r + 1);
           const add = Math.min(N - 1, x + r + 1),
             sub = Math.max(0, x - r);
-          s += pass ? src[add * N + y] - src[sub * N + y] : src[y * N + add] - src[y * N + sub];
+          s += pass
+            ? src[add * N + y] - src[sub * N + y]
+            : src[y * N + add] - src[y * N + sub];
         }
       }
     }
@@ -428,9 +458,13 @@ function matShadow(pts, R, minY, d, strength, soft) {
   const cov = new Float32Array(NX * NZ);
   // fill: column from x, row from z (row 0 at +z, as the sheet's texture lies); 2 x 2 samples a cell
   for (let t = 0; t < n; t += 3) {
-    const P = [0, 1, 2].map((k) => [(px[t + k] - x0) / cell, (z1 - pz[t + k]) / cell]);
+    const P = [0, 1, 2].map((k) => [
+      (px[t + k] - x0) / cell,
+      (z1 - pz[t + k]) / cell,
+    ]);
     const det =
-      (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]);
+      (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) -
+      (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]);
     if (Math.abs(det) < 1e-12) continue;
     const cx0 = Math.max(0, Math.floor(Math.min(P[0][0], P[1][0], P[2][0]))),
       cx1 = Math.min(NX - 1, Math.ceil(Math.max(P[0][0], P[1][0], P[2][0])));
@@ -447,8 +481,14 @@ function matShadow(pts, R, minY, d, strength, soft) {
         ]) {
           const qx = x + ox,
             qy = y + oy;
-          const a = ((P[1][0] - qx) * (P[2][1] - qy) - (P[2][0] - qx) * (P[1][1] - qy)) / det;
-          const b = ((P[2][0] - qx) * (P[0][1] - qy) - (P[0][0] - qx) * (P[2][1] - qy)) / det;
+          const a =
+            ((P[1][0] - qx) * (P[2][1] - qy) -
+              (P[2][0] - qx) * (P[1][1] - qy)) /
+            det;
+          const b =
+            ((P[2][0] - qx) * (P[0][1] - qy) -
+              (P[0][0] - qx) * (P[2][1] - qy)) /
+            det;
           if (a >= 0 && b >= 0 && a + b <= 1) c += 0.25;
         }
         if (c > cov[y * NX + x]) cov[y * NX + x] = c;
@@ -462,25 +502,32 @@ function matShadow(pts, R, minY, d, strength, soft) {
     const h = new Float32Array(NX * NZ);
     for (let y = 0; y < NZ; y++) {
       let s = 0;
-      for (let x = -r; x <= r; x++) s += a[y * NX + Math.min(NX - 1, Math.max(0, x))];
+      for (let x = -r; x <= r; x++)
+        s += a[y * NX + Math.min(NX - 1, Math.max(0, x))];
       for (let x = 0; x < NX; x++) {
         h[y * NX + x] = s / (2 * r + 1);
-        s += a[y * NX + Math.min(NX - 1, x + r + 1)] - a[y * NX + Math.max(0, x - r)];
+        s +=
+          a[y * NX + Math.min(NX - 1, x + r + 1)] -
+          a[y * NX + Math.max(0, x - r)];
       }
     }
     const v = new Float32Array(NX * NZ);
     for (let x = 0; x < NX; x++) {
       let s = 0;
-      for (let y = -r; y <= r; y++) s += h[Math.min(NZ - 1, Math.max(0, y)) * NX + x];
+      for (let y = -r; y <= r; y++)
+        s += h[Math.min(NZ - 1, Math.max(0, y)) * NX + x];
       for (let y = 0; y < NZ; y++) {
         v[y * NX + x] = s / (2 * r + 1);
-        s += h[Math.min(NZ - 1, y + r + 1) * NX + x] - h[Math.max(0, y - r) * NX + x];
+        s +=
+          h[Math.min(NZ - 1, y + r + 1) * NX + x] -
+          h[Math.max(0, y - r) * NX + x];
       }
     }
     a = v;
   }
   const rgba = new Uint8Array(NX * NZ * 4);
-  for (let i = 0; i < NX * NZ; i++) rgba[i * 4 + 3] = Math.round(255 * Math.min(1, a[i]) * strength);
+  for (let i = 0; i < NX * NZ; i++)
+    rgba[i * 4 + 3] = Math.round(255 * Math.min(1, a[i]) * strength);
   const tex = new THREE.DataTexture(rgba, NX, NZ, THREE.RGBAFormat);
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
@@ -503,7 +550,20 @@ function matShadow(pts, R, minY, d, strength, soft) {
   const local = new THREE.Matrix4()
     .makeTranslation((x0 + x1) / 2, y, (z0 + z1) / 2)
     .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
-  const corners = new Float32Array([x0, y, z0, x1, y, z0, x0, y, z1, x1, y, z1]);
+  const corners = new Float32Array([
+    x0,
+    y,
+    z0,
+    x1,
+    y,
+    z0,
+    x0,
+    y,
+    z1,
+    x1,
+    y,
+    z1,
+  ]);
   return { mesh, local, corners, cell, size: [NX, NZ] };
 }
 
@@ -513,7 +573,12 @@ function matShadow(pts, R, minY, d, strength, soft) {
 function valueProbe(scene, rig, model, colours) {
   const look = model.look;
   const r = renderer();
-  const hidden = [model.mesh, look.ground, look.contact && look.contact.mesh, look.matShadow && look.matShadow.mesh].filter(Boolean);
+  const hidden = [
+    model.mesh,
+    look.ground,
+    look.contact && look.contact.mesh,
+    look.matShadow && look.matShadow.mesh,
+  ].filter(Boolean);
   const was = hidden.map((o) => o.visible);
   hidden.forEach((o) => (o.visible = false));
   model.mesh.quaternion.identity();
@@ -523,13 +588,27 @@ function valueProbe(scene, rig, model, colours) {
   rig.updateMatrixWorld(true);
   syncLook(look, rig, model);
   const up = look.upM.clone();
-  const side = look.keyModel.clone().addScaledVector(up, -look.keyModel.dot(up));
+  const side = look.keyModel
+    .clone()
+    .addScaledVector(up, -look.keyModel.dot(up));
   if (side.lengthSq() < 1e-6) side.set(1, 0, 0).addScaledVector(up, -up.x);
   side.normalize();
-  const dirs = { top: up, lit: side, far: side.clone().negate(), under: up.clone().negate() };
+  const dirs = {
+    top: up,
+    lit: side,
+    far: side.clone().negate(),
+    under: up.clone().negate(),
+  };
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.01, 0.01));
   scene.add(plane);
-  const cam = new THREE.OrthographicCamera(-0.002, 0.002, 0.002, -0.002, 0.001, 1);
+  const cam = new THREE.OrthographicCamera(
+    -0.002,
+    0.002,
+    0.002,
+    -0.002,
+    0.001,
+    1,
+  );
   const tmp = new OffscreenCanvas(4, 4);
   const tctx = tmp.getContext("2d", { willReadFrequently: true });
   r.setSize(4, 4, false);
@@ -548,7 +627,11 @@ function valueProbe(scene, rig, model, colours) {
       plane.lookAt(n);
       plane.updateMatrixWorld(true);
       cam.position.copy(n).multiplyScalar(0.1);
-      cam.up.copy(Math.abs(n.y) > 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0));
+      cam.up.copy(
+        Math.abs(n.y) > 0.9
+          ? new THREE.Vector3(0, 0, -1)
+          : new THREE.Vector3(0, 1, 0),
+      );
       cam.lookAt(0, 0, 0);
       cam.updateMatrixWorld(true);
       r.render(scene, cam);
@@ -572,7 +655,12 @@ function valueProbe(scene, rig, model, colours) {
 function lightProbe(scene, rig, model, probe) {
   const look = model.look;
   const r = renderer();
-  const hidden = [model.mesh, look.ground, look.contact && look.contact.mesh, look.matShadow && look.matShadow.mesh].filter(Boolean);
+  const hidden = [
+    model.mesh,
+    look.ground,
+    look.contact && look.contact.mesh,
+    look.matShadow && look.matShadow.mesh,
+  ].filter(Boolean);
   const was = hidden.map((o) => o.visible);
   hidden.forEach((o) => (o.visible = false));
   model.mesh.quaternion.identity();
@@ -589,7 +677,14 @@ function lightProbe(scene, rig, model, probe) {
     flatShading: true,
   });
   scene.add(plane);
-  const cam = new THREE.OrthographicCamera(-0.002, 0.002, 0.002, -0.002, 0.001, 1);
+  const cam = new THREE.OrthographicCamera(
+    -0.002,
+    0.002,
+    0.002,
+    -0.002,
+    0.001,
+    1,
+  );
   const tmp = new OffscreenCanvas(4, 4);
   const tctx = tmp.getContext("2d", { willReadFrequently: true });
   r.setSize(4, 4, false);
@@ -600,7 +695,11 @@ function lightProbe(scene, rig, model, probe) {
     plane.lookAt(n);
     plane.updateMatrixWorld(true);
     cam.position.copy(n).multiplyScalar(0.1);
-    cam.up.copy(Math.abs(n.y) > 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0));
+    cam.up.copy(
+      Math.abs(n.y) > 0.9
+        ? new THREE.Vector3(0, 0, -1)
+        : new THREE.Vector3(0, 1, 0),
+    );
     cam.lookAt(0, 0, 0);
     cam.updateMatrixWorld(true);
     r.render(scene, cam);
@@ -636,7 +735,10 @@ function syncLook(look, rig, model) {
     look.hemi.updateMatrixWorld(true);
   }
   if (look.ground) {
-    look.ground.matrix.multiplyMatrices(model.mesh.matrixWorld, look.groundLocal);
+    look.ground.matrix.multiplyMatrices(
+      model.mesh.matrixWorld,
+      look.groundLocal,
+    );
     look.ground.matrixWorld.copy(look.ground.matrix);
   }
   if (look.contact) {
@@ -718,8 +820,12 @@ function buildMesh(req) {
       emissive: new THREE.Color(t.emissive ? "#ffffff" : "#000000"),
       envMapIntensity: ENV_INTENSITY,
       flatShading: !smooth,
-      // relief (raised and engraved lettering, ribs, weave, knurl): a bump over the map's full range
-      bumpMap: t.height || null,
+      // relief (raised and engraved lettering, ribs, weave, knurl): the normal map at its real
+      // slope (glTF tangent space, Y up the image, hence normalScale y -1 with flipY off); without
+      // one, a bump over the height map's range
+      normalMap: t.normal || null,
+      normalScale: new THREE.Vector2(1, -1),
+      bumpMap: t.normal ? null : t.height || null,
       bumpScale: t.height ? 1.5 : 1,
     });
   } else if (useColors) {
@@ -888,7 +994,13 @@ function buildMesh(req) {
 // The surface maps of a texture request (PNG, base64) as textures in glTF orientation.
 async function loadMaps(tex) {
   const out = {};
-  for (const key of ["baseColor", "metallicRoughness", "emissive", "height"]) {
+  for (const key of [
+    "baseColor",
+    "metallicRoughness",
+    "emissive",
+    "height",
+    "normal",
+  ]) {
     if (!tex[key]) continue;
     const img = new Image();
     img.src = `data:image/png;base64,${tex[key]}`;
@@ -896,7 +1008,7 @@ async function loadMaps(tex) {
     const t = new THREE.Texture(img);
     t.flipY = false;
     t.colorSpace =
-      key === "metallicRoughness" || key === "height"
+      key === "metallicRoughness" || key === "height" || key === "normal"
         ? THREE.NoColorSpace
         : THREE.SRGBColorSpace;
     t.magFilter = THREE.LinearFilter;
@@ -982,7 +1094,12 @@ function turnedBounds(model, q, focus) {
   }
   // the look's cast shadow on the mat is framed too in views from above (more than 10 degrees)
   const look = model.look;
-  if (!focus && look && look.framePts && look.upM.clone().applyQuaternion(q).z > 0.17) {
+  if (
+    !focus &&
+    look &&
+    look.framePts &&
+    look.upM.clone().applyQuaternion(q).z > 0.17
+  ) {
     const f = look.framePts;
     for (let i = 0; i < f.length; i += 3) {
       v.set(f[i], f[i + 1], f[i + 2]).applyQuaternion(q);
@@ -1995,7 +2112,9 @@ async function sheet(req) {
     }
   });
   if (model.regionGeo) model.regionGeo.dispose();
-  const backdrop = model.look ? `#${scene.background.getHexString()}` : BACKDROP;
+  const backdrop = model.look
+    ? `#${scene.background.getHexString()}`
+    : BACKDROP;
   const values =
     model.look && req.look.check && req.look.check.length
       ? valueProbe(scene, rig, model, req.look.check)

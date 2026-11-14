@@ -924,6 +924,11 @@ export class Studio {
                     heightRange: mesh.texture.heightRange ?? 0,
                   }
                 : {}),
+              ...(mesh.texture.normal
+                ? {
+                    normal: Buffer.from(mesh.texture.normal).toString("base64"),
+                  }
+                : {}),
             }
           : null,
       views: views as WireView[],

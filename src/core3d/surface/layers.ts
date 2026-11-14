@@ -26,6 +26,7 @@ import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
 import type { Form, Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 import { renderDecal } from "./decal.ts";
+import { RELIEF_EDGE_MM, reliefNormal } from "./normalmap.ts";
 import type { DecalHost, DecalReport, DecalSpec, SymbolName } from "./decal.ts";
 import {
   EDGE_DEFAULTS,
@@ -169,6 +170,8 @@ export interface StackDefaults {
   colour?: Colour;
   roughness?: number;
   metallic?: number;
+  /** Width of a relief edge in the normal map, mm (default 0.3, at least one texel): the slope is depth over this. */
+  relief_edge_mm?: number;
 }
 
 /** Materials of the asset: named ones and the assignments, applied under the layers in order. */
@@ -212,6 +215,12 @@ export interface Flattened {
   sheetOverlay?: Uint8ClampedArray;
   /** Relief in metres per texel (raised and engraved decals, ribbed patterns); null when none. */
   height: Float32Array | null;
+  /**
+   * The relief as a tangent-space normal map (RGBA8, glTF normalTexture: X +u, Y toward -v, Z out;
+   * edges `StackDefaults.relief_edge_mm` wide); null when there is no relief. The exporter writes
+   * this as the material's normalTexture.
+   */
+  normal: Uint8ClampedArray | null;
   /** Reply lines of edge lines, wear, patterns and lettering contrast. */
   effects: string[];
   notes: string[];
@@ -1544,6 +1553,19 @@ export function compose(
     mr[i * 4 + 2] = metal[i * 4];
     mr[i * 4 + 3] = 255;
   }
+  let normal: Uint8ClampedArray | null = null;
+  const relief = height as Float32Array | null; // set inside the layer closures
+  if (relief) {
+    const rn = reliefNormal(
+      mesh,
+      layout,
+      b,
+      relief,
+      defaults.relief_edge_mm ?? RELIEF_EDGE_MM,
+    );
+    normal = rn.normal;
+    effects.push(rn.text);
+  }
   return {
     size: S,
     baseColor,
@@ -1558,6 +1580,7 @@ export function compose(
     decals,
     sheetOverlay,
     height,
+    normal,
     effects,
     notes,
     ms: performance.now() - t0,
