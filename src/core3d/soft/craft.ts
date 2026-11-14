@@ -598,6 +598,9 @@ export function buildCraft(
       );
       if (l) lines.push(`  ${it.name}: ${l}`);
     }
+    // designed sections: the numbers at each key and how well they match the traced section
+    for (const l of b.report.filter((l) => l.startsWith("section key")))
+      lines.push(`  ${it.name}: ${l}`);
     // the fitted numbers, before and after
     for (const l of b.report.filter((l) => l.startsWith("fit: ")))
       lines.push(`  ${it.name}: ${l}`);
@@ -657,7 +660,45 @@ export function buildCraft(
           : {}),
       }));
     try {
-      joined = joinBodies(opts.kernel, op, parts);
+      try {
+        joined = joinBodies(opts.kernel, op, parts);
+      } catch (e0) {
+        // two bodies that graze (under 3 mm apart where the union fails): the second is moved 5 mm
+        // further into the first there, once, and the join tried again; the reply says so
+        const msg = (e0 as Error).message;
+        const m =
+          /the fault lies where ([\w.]+) and ([\w.]+) \(([\d.]+) (mm|m) from it\)/.exec(
+            msg,
+          );
+        const at = /at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\) m/.exec(msg);
+        const gap = m ? Number(m[3]) * (m[4] === "mm" ? 0.001 : 1) : Infinity;
+        if (!m || !at || !(gap < 0.003)) throw e0;
+        const moved = m[2].replace(/\.m$/, "");
+        const k = parts.findIndex((p) => p.name === moved);
+        if (k < 0) throw e0;
+        const fault: Vec3 = [Number(at[1]), Number(at[2]), Number(at[3])];
+        if (m[2].endsWith(".m")) fault[0] = -fault[0];
+        const pm = parts[k].body.mesh.positions;
+        const c: Vec3 = [0, 0, 0];
+        for (let i = 0; i < pm.length; i += 3)
+          for (let a = 0; a < 3; a++) c[a] += (pm[i + a] * 3) / pm.length;
+        const d: Vec3 = [fault[0] - c[0], fault[1] - c[1], fault[2] - c[2]];
+        const L = Math.hypot(...d) || 1;
+        const step = 0.005;
+        const pos = Float64Array.from(pm);
+        for (let i = 0; i < pos.length; i += 3)
+          for (let a = 0; a < 3; a++) pos[i + a] += (d[a] / L) * step;
+        const snapped = {
+          ...parts[k].body,
+          mesh: { ...parts[k].body.mesh, positions: pos },
+        };
+        parts[k] = { ...parts[k], body: snapped };
+        joined = joinBodies(opts.kernel, op, parts);
+        built.set(moved, snapped);
+        lines.push(
+          `join: ${moved} and ${m[1].replace(/\.m$/, "")} grazed (${m[3]} ${m[4]} apart at (${fault.map((v) => v.toFixed(3)).join(", ")}) m): ${moved} moved ${step} m toward the fault, into ${m[1].replace(/\.m$/, "")}, and joined`,
+        );
+      }
       lines.push(
         ...joined.report.filter((l) =>
           /^(join|welds|contact|slivers|seam)/.test(l),
