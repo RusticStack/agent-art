@@ -4,10 +4,11 @@
 //
 // Rule: the neighbour body it shares the longest edge with (the face it continues); a tie goes to
 // the body with the larger area. A strip that touches only other such strips takes the body of
-// the one it shares most with, round after round. A region that touches no body keeps its own.
+// the one it shares most with, round after round. A region that touches no body keeps its own, and
+// so does a region named by the joining operation itself (its own surface, e.g. a cable's skin).
 
 import type { RegionMesh } from "../kernel/mesh/types.ts";
-import { bodyOf, bodyOwners } from "./select.ts";
+import { bodyOf, bodyOwners, JOINED_MARK } from "./select.ts";
 import { topology } from "./topology.ts";
 import type { Topology } from "./topology.ts";
 
@@ -56,8 +57,10 @@ export function stripOwners(
   const body: string[] = mesh.regions.map((g) => bodyOf(g.name, base));
   const open = new Uint8Array(R);
   let any = false;
+  // a region named by the joining operation itself (a cable between two parts, its own skin) is
+  // that operation's own surface, not a strip: it stays
   for (let r = 0; r < R; r++)
-    if (isJoined.has(body[r])) {
+    if (isJoined.has(body[r]) && opOf(mesh.regions[r].name) !== body[r]) {
       open[r] = 1;
       any = true;
     }
@@ -121,6 +124,9 @@ export function stripOwners(
     }
   }
   for (let r = 0; r < R; r++) if (open[r]) out.left++;
+  // a joined body all of whose strips went to neighbours is still a known body: a statement that
+  // names it covers nothing there instead of being lost (see JOINED_MARK in select.ts)
+  for (const j of joined) if (!body.includes(j)) owners.set(JOINED_MARK + j, j);
   out.owners = owners;
   return out;
 }

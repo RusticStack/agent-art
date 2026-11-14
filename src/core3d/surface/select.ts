@@ -163,6 +163,12 @@ export interface Resolved {
   missing: string[];
 }
 
+/**
+ * Key prefix in an owners map: a joined body (the whole model) whose finish strips were all given
+ * to neighbour bodies (`stripOwners`). A body selector naming it matches nothing and is not missing.
+ */
+export const JOINED_MARK = "\u0000joined:";
+
 /** Region indices a selector names. An empty selector names nothing. */
 export function resolve(
   names: string[],
@@ -187,7 +193,8 @@ export function resolve(
           any = true;
         }
       });
-      if (!any) missing.push(`${kind} "${n}"`);
+      if (!any && !(kind === "body" && owners?.has(JOINED_MARK + n)))
+        missing.push(`${kind} "${n}"`);
     }
   };
   pass("region", list(sel.region), matchRegion);

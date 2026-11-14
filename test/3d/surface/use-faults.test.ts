@@ -272,6 +272,19 @@ test("strips between bodies: given to the neighbour body with the longest shared
     [0, 2, 3],
   );
   assert.equal(resolve(names, { body: "whole" }, s.owners).regions.size, 0);
+  // the emptied joined body is still known: a statement naming it covers nothing, it is not lost
+  assert.deepEqual(resolve(names, { body: "whole" }, s.owners).missing, []);
+  assert.deepEqual(resolve(names, { body: "nobody" }, s.owners).missing, [
+    'body "nobody"',
+  ]);
+  // a region named by the joining operation itself (a cable's skin) is its own surface: it stays
+  const j2 = joinedMesh();
+  j2.mesh.regions = j2.mesh.regions.map((g) =>
+    g.name === "fin:chamfer.corner#1" ? { ...g, name: "whole:skin" } : g,
+  );
+  const s2 = stripOwners(j2.mesh, j2.ops);
+  assert.equal(bodyOf("whole:skin", s2.owners), "whole");
+  assert.equal(s2.total, 1);
   // the unwrap and its UV sheet see the same bodies
   const l = unwrap(mesh, { size: 256, owners: s.owners });
   const png = uvSheet(l, { bodyOf: (n) => bodyOf(n, s.owners) });
