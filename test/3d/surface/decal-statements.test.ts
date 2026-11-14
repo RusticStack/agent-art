@@ -226,6 +226,15 @@ test("a region of a reference picture as a decal: cut by an outline through the 
     const m2 = [...r2.maps.baseColor.slice(i * 4, i * 4 + 3)];
     assert.ok(m2[0] > 150 && m2[1] < 90, `exported ${m2}`);
     assert.match(r2.reply, /picture content: EXPORTED/);
+    // with no face and no point: it lands where its own outline points, on the face hit
+    doc = patchLayers(doc, [
+      {
+        id: "logo",
+        set: { decal: { picture: { guide: "top", outline_px: box } } },
+      },
+    ]).doc;
+    const r3 = evaluateSurface(doc, mesh, {}, cache);
+    assert.match(r3.reply, /logo on blk:base\.top: a region of picture "top"/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

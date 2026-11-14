@@ -1372,6 +1372,16 @@ export function renderDecal(
       });
     });
   } else {
+    // a region of a picture with neither face nor point lands where its own outline points
+    if (!faces.length && d.picture && !d.at?.picture_px && !d.at?.outline_px)
+      d = {
+        ...d,
+        at: {
+          ...d.at,
+          outline_px: d.picture.outline_px,
+          guide: d.picture.guide,
+        },
+      };
     if (!faces.length && !(d.at?.picture_px || d.at?.outline_px))
       throw new Error(
         `${what}: a decal needs face (or faces), or a picture point through a guide`,
