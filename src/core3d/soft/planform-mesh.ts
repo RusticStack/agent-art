@@ -634,6 +634,42 @@ export function planMesh(
   return { pts: fin.pts, tris, bound, hard, smallest2, rounds };
 }
 
+/** Whether the plan with these lines as edges can be triangulated (one plain pass). */
+export function triangulates(
+  border: BorderPoint[],
+  holes: BorderPoint[][],
+  lines: V2[][],
+): boolean {
+  const pts: V2[] = [];
+  const loops: number[][] = [];
+  for (const loop of [border, ...holes]) {
+    const l: number[] = [];
+    for (const b of loop) l.push(pts.push(b.p) - 1);
+    loops.push(l);
+  }
+  const key = new Map<string, number>();
+  const segs: [number, number][] = [];
+  for (const l of lines) {
+    let prev = -1;
+    for (const q of l) {
+      const k = `${q[0].toFixed(9)},${q[1].toFixed(9)}`;
+      let i = key.get(k);
+      if (i === undefined) {
+        i = pts.push(q) - 1;
+        key.set(k, i);
+      }
+      if (prev >= 0 && prev !== i) segs.push([prev, i]);
+      prev = i;
+    }
+  }
+  const p3: Vec3[] = pts.map((q) => [q[0], 0, q[1]]);
+  return !!triangulatePolygon(pts, p3, loops, {
+    goal: 0,
+    segments: segs,
+    budget: 0,
+  });
+}
+
 export interface CutFace {
   name: string;
   inset: number;
@@ -742,7 +778,15 @@ export function liftPlan(
   }
   const top: number[] = [];
   const bot: number[] = [];
+  // only the points a triangle uses (the triangulation's helper points are left out)
+  const used = new Uint8Array(m.pts.length);
+  for (const [a, b, c] of m.tris) used[a] = used[b] = used[c] = 1;
   m.pts.forEach((q, i) => {
+    if (!used[i]) {
+      top.push(-1);
+      bot.push(-1);
+      return;
+    }
     const h = field.heights(q[0], q[1]);
     const t = add([q[0], h.top, q[1]]);
     top.push(t);

@@ -42,6 +42,7 @@ import {
   clipHalf,
   constraintLines,
   edgeRows,
+  triangulates,
   insidePoly,
   liftPlan,
   planMesh,
@@ -757,7 +758,36 @@ export function buildPlanform(
     [...conLines.map(() => Math.max(least * 0.6, 0.01)), ...rows.margins],
     Math.max(least, 0.02),
   );
-  const lines = cl.lines;
+  let lines = cl.lines;
+  let src = cl.src;
+  if (!triangulates(border, holes, lines)) {
+    // a line that touches the plan's edge or another line badly: kept only the lines that fit
+    const kept: number[] = [];
+    for (let i = 0; i < lines.length; i++)
+      if (
+        triangulates(
+          border,
+          holes,
+          [...kept, i].map((k) => lines[k]),
+        )
+      )
+        kept.push(i);
+    const lost = lines
+      .map((_, i) => i)
+      .filter((i) => !kept.includes(i))
+      .map((i) =>
+        src[i] < creaseNames.length
+          ? `crease ${creaseNames[src[i]]}`
+          : src[i] < conLines.length
+            ? "a spine or step edge"
+            : "a row along the edge",
+      );
+    words.push(
+      `warning: ${lost.length} line${lost.length > 1 ? "s" : ""} left out because they touch the plan's edge or each other: ${[...new Set(lost)].join(", ")}`,
+    );
+    lines = kept.map((k) => lines[k]);
+    src = kept.map((k) => src[k]);
+  }
   const meshOpts = {
     tol,
     least,
@@ -765,21 +795,7 @@ export function buildPlanform(
     goal: facet?.angle ?? 20,
     borderStep: facet ? facet.size * 1.2 : spacing,
   };
-  let pm = planMesh(field, border, holes, lines, meshOpts);
-  if (!pm && rows.rows.length) {
-    // the edge rows touch the plan somewhere: without them
-    pm = planMesh(
-      field,
-      border,
-      holes,
-      lines.filter((_, i) => cl.src[i] < conLines.length),
-      meshOpts,
-    );
-    if (pm)
-      words.push(
-        "warning: the rows along the edge could not be kept (they touch the plan's edge somewhere); built without them",
-      );
-  }
+  const pm = planMesh(field, border, holes, lines, meshOpts);
   if (!pm)
     throw fail(
       "the plan could not be triangulated (the outline crosses itself, or a line touches the edge)",
@@ -849,10 +865,10 @@ export function buildPlanform(
   const lift = (pts: V2[], sx: number): Vec3[] =>
     pts.map((q) => [sx * q[0], field.heights(q[0], q[1]).top, q[1]] as Vec3);
   lines.forEach((l, i) => {
-    if (cl.src[i] >= conLines.length) return;
+    if (src[i] >= conLines.length) return;
     const nm =
-      cl.src[i] < creaseNames.length
-        ? `crease.${creaseNames[cl.src[i]]}`
+      src[i] < creaseNames.length
+        ? `crease.${creaseNames[src[i]]}`
         : `edge.${i}`;
     named.push({ name: `${op}:${nm}_l`, kind: "crease", points: lift(l, 1) });
     if (l.some((q) => q[0] > 1e-6))
@@ -932,7 +948,7 @@ export function buildPlanform(
     ...viewWords,
     ...words,
     `edge: ${baseEdge.kind}${baseEdge.kind === "cut" ? "" : `, closing over ${baseEdge.r} m`}${spec.edges?.length ? `; ${spec.edges.length} stretch${spec.edges.length > 1 ? "es" : ""} stated` : ""}`,
-    `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${cl.src.filter((k) => k < conLines.length).length} crease and spine lines and ${rows.rows.length} rows along the edge kept as edges`,
+    `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
     `regions: ${mesh.regions.map((r) => r.name.split(":")[1]).join(", ")}`,
     ...(ok
       ? []

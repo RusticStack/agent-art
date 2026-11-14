@@ -292,7 +292,8 @@ export class PlanField {
     for (const r of this.ridges) {
       const { d: dc } = lineDist(p, r.pts);
       if (dc >= r.width) continue;
-      const k = r.rise * (1 - dc / r.width);
+      // a crease at the line, fading smoothly to nothing at the width
+      const k = r.rise * (1 - dc / r.width) ** 2;
       if (r.surface === "top") top += k;
       else bot -= k;
     }
