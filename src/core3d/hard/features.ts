@@ -406,6 +406,91 @@ const sideTo =
           ? capStart
           : role;
 
+/** A point well inside the outline: its centre when inside, else the inside point farthest from its border. */
+function insidePoint(prims: Prim[]): V2 {
+  const poly = outlinePoints(prims);
+  if (insidePoly(poly, [0, 0]) && edgeDistance(poly, [0, 0]) > TOL)
+    return [0, 0];
+  const b = bounds2(poly);
+  let best: V2 = [0, 0];
+  let bestD = -1;
+  for (let i = 1; i < 24; i++)
+    for (let j = 1; j < 24; j++) {
+      const q: V2 = [
+        b.min[0] + (b.size[0] * i) / 24,
+        b.min[1] + (b.size[1] * j) / 24,
+      ];
+      if (!insidePoly(poly, q)) continue;
+      const d = edgeDistance(poly, q);
+      if (d > bestD) {
+        bestD = d;
+        best = q;
+      }
+    }
+  return best;
+}
+
+/**
+ * After a through cut: a ray through each opening, from over its near frame to past the far
+ * side and whatever stands on it, meets nothing of the part. A skin left across an opening is
+ * refused with its place and thickness (never "built" alone).
+ */
+function openCheck(
+  cad: Cad,
+  body: Part,
+  label: string,
+  ready: Site[],
+  rise: number,
+  across: boolean,
+): void {
+  const mesh = partMesh(cad, body);
+  for (const s of across ? ready.slice(0, 1) : ready) {
+    const P = world(s, insidePoint(s.prims));
+    const n = across ? acrossSite(s).n : s.n;
+    const lifts = Math.max(...ready.map((r) => r.lift));
+    const over = s.lift + rise + 0.001;
+    // to the far side (across: the twin's face and its frame), not to material beyond it
+    const far = across ? 2 * Math.abs(P[0]) + rise + lifts : s.thickMax;
+    const left = throughLeft(
+      mesh,
+      add(P, scale(n, over)),
+      scale(n, -1),
+      over + far + 2e-4,
+    );
+    if (!left) continue;
+    const past = left.t - over - far + (across ? rise + lifts : 0);
+    fail(
+      "boolean.failed",
+      `${label}: the opening is not open: a ray through it meets the part at ${fmtP(left.at)} m, on face "${left.face}"${left.thick > 0 ? `, ${fmtMm(left.thick)} of material across it` : ""}${past > -1e-4 ? ` (${fmtMm(Math.max(0, past))} past the far side)` : ""}${s.twin ? " (twin)" : ""}.`,
+      `opening's centre ${fmtP(P)} m, cut along ${describeDirection(scale(n, -1))}`,
+      `cut it from the other side: an opening of the same outline on the face that holds "${left.face}"; or give symmetry: "none"`,
+      [{ label: "the material across the opening", at: left.at }],
+    );
+  }
+}
+
+/**
+ * The first material a ray meets within `len` metres (the mesh of a part): where, on which
+ * face, and how thick it is along the ray (0 when the ray ends inside it). Null when it meets
+ * nothing: the check a through feature's opening passes.
+ */
+export function throughLeft(
+  mesh: RegionMesh,
+  from: Vec3,
+  dir: Vec3,
+  len: number,
+): { at: Vec3; t: number; face: string; thick: number } | null {
+  const hits = new Hull(mesh).ray(from, dir, null).filter((h) => h.t <= len);
+  if (!hits.length) return null;
+  const h = hits[0]!;
+  return {
+    at: add(from, scale(dir, h.t)),
+    t: h.t,
+    face: mesh.regions[h.region]!.name,
+    thick: hits[1] ? hits[1].t - h.t : 0,
+  };
+}
+
 /** A site turned so its normal is square to the plane X = 0: a bore through both twins stays symmetric. */
 function acrossSite(s: Site): Site {
   const n: Vec3 = [Math.sign(s.n[0]) || 1, 0, 0];
@@ -1837,12 +1922,19 @@ export function applyFeature(
             }),
           );
         }
+        // across the plane the one bore runs past the twin's frame too: that rim stands rh
+        // proud of the far face (on the twin's own lift), so the bore's end goes past its top
+        const farRise = across
+          ? rh + Math.max(...ready.map((r) => r.lift)) + EPS
+          : 0;
         const bore = () =>
           cutT(
             tool(cad, id, across ? acrossSite(top) : top, {
               inward: true,
               start: top.lift,
-              length: through ? top.lift + throughLen : top.lift + depth,
+              length: through
+                ? top.lift + throughLen + farRise
+                : top.lift + depth,
               roles: sideTo("wall", "floor", "mouth"),
             }),
           );
@@ -1854,6 +1946,12 @@ export function applyFeature(
     }
   }
   for (const f of late) f();
+  // through means through: a ray through the opening (from over the near frame to past the far
+  // side and anything raised on it) meets nothing of the part; a skin left across it is refused
+  if (cuts && through) {
+    const rise = kind === "framed" ? spec.rim!.height : 0;
+    openCheck(cad, body, label, ready, rise, across);
+  }
   for (const n of body.names())
     if (n.startsWith(`${id}:`)) names.add(n.replace(/#\d+$/, ""));
 
@@ -1892,6 +1990,7 @@ export function applyFeature(
       ? `rim ${fmtM(spec.rim!.width)} m wide, ${fmtM(spec.rim!.height)} m high`
       : "",
     across ? "one opening through both sides" : "",
+    cuts && through ? "open (a ray through it meets nothing)" : "",
     kind === "boss" && bandHoles ? "a band round the opening" : "",
     acrossNotes[0] ?? "",
     piecesCut.length
