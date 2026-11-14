@@ -49,6 +49,7 @@ import {
   simplifyLoop,
   type BorderPoint,
 } from "./planform-mesh.ts";
+import { panelMesh } from "./planform-panels.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
 
 export type LineSpec = V2[] | OutlineRef;
@@ -142,6 +143,12 @@ export interface PlanformInfo {
   views: string[];
   /** The smooth skin's top and bottom height at a plan point (before facets), and its distance to the plan's edge. */
   heights: (x: number, z: number) => { top: number; bot: number; d: number };
+  /** The half plan's triangulation (x >= 0) and its hard edges, as built. */
+  plan: {
+    pts: V2[];
+    tris: [number, number, number][];
+    hard: [number, number][];
+  };
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -757,25 +764,70 @@ export function buildPlanform(
     for (const s of segs) d = Math.min(d, segDist(q, s.a, s.b));
     return d;
   };
+  // facets: the panel layout (rows along the edge, lines, columns and rows across the length)
+  const panels = facet
+    ? panelMesh(
+        field,
+        border,
+        holes,
+        [
+          ...conLines.map((pts, i) => ({ pts, hard: true, src: i })),
+          // where a ridge or groove fades out: panel lines, so the band is two flat strips
+          ...field.ridges.flatMap((r) =>
+            [r.width, -r.width].map((d) => ({
+              pts: offsetLine(r.pts, d),
+              hard: false,
+              src: -1,
+            })),
+          ),
+          ...profiles.flatMap((p) =>
+            p.st.x > 1e-6 && p.st.tangent !== "crease"
+              ? chordsAt(half, p.st.x).map(([z0, z1]) => ({
+                  pts: [
+                    [p.st.x, z0],
+                    [p.st.x, z1],
+                  ] as V2[],
+                  hard: false,
+                  src: -1,
+                }))
+              : [],
+          ),
+        ],
+        profiles.map((p) => p.st.x),
+        {
+          size: facet.size,
+          tol,
+          rows: spec.edge_rows ?? [0.4, 1],
+          angle: facet.angle ?? 12,
+        },
+      )
+    : null;
   // rows along the edge where it closes: long strips, not scattered triangles
-  const rows = edgeRows(
-    segs,
-    inPlan,
-    edgeD,
-    spec.edge_rows ?? (facet ? [0.4, 1] : [0.12, 0.35, 0.7]),
-    least,
-    Math.max(least, 0.02),
-  );
-  const cl = constraintLines(
-    [...conLines, ...rows.rows],
-    inPlan,
-    edgeD,
-    [...conLines.map(() => Math.max(least * 0.6, 0.01)), ...rows.margins],
-    Math.max(least, 0.02),
-  );
+  const rows = panels
+    ? { rows: [], margins: [] }
+    : edgeRows(
+        segs,
+        inPlan,
+        edgeD,
+        spec.edge_rows ?? (facet ? [0.4, 1] : [0.12, 0.35, 0.7]),
+        least,
+        Math.max(least, 0.02),
+      );
+  const cl = panels
+    ? {
+        lines: panels.hardChains.map((c) => c.pts),
+        src: panels.hardChains.map((c) => c.src),
+      }
+    : constraintLines(
+        [...conLines, ...rows.rows],
+        inPlan,
+        edgeD,
+        [...conLines.map(() => Math.max(least * 0.6, 0.01)), ...rows.margins],
+        Math.max(least, 0.02),
+      );
   let lines = cl.lines;
   let src = cl.src;
-  if (!triangulates(border, holes, lines)) {
+  if (!panels && !triangulates(border, holes, lines)) {
     // a line that touches the plan's edge or another line badly: kept only the lines that fit
     const kept: number[] = [];
     for (let i = 0; i < lines.length; i++)
@@ -810,7 +862,7 @@ export function buildPlanform(
     goal: facet?.angle ?? 20,
     borderStep: facet ? facet.size * 1.2 : spacing,
   };
-  const pm = planMesh(field, border, holes, lines, meshOpts);
+  const pm = panels ?? planMesh(field, border, holes, lines, meshOpts);
   if (!pm)
     throw fail(
       "the plan could not be triangulated (the outline crosses itself, or a line touches the edge)",
@@ -963,7 +1015,23 @@ export function buildPlanform(
     ...viewWords,
     ...words,
     `edge: ${baseEdge.kind}${baseEdge.kind === "cut" ? "" : `, closing over ${baseEdge.r} m`}${spec.edges?.length ? `; ${spec.edges.length} stretch${spec.edges.length > 1 ? "es" : ""} stated` : ""}`,
-    `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
+    panels
+      ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? [0.4, 1]).join(", ")} of its closing distance), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
+      : `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
+    ...(panels?.stats.snapped ?? [])
+      .filter((s) => s.src >= 0 && s.onto >= 0)
+      .map((s) => {
+        const nm = (k: number) =>
+          k < creaseNames.length
+            ? `crease ${creaseNames[k]}`
+            : "a spine or step edge";
+        return `${nm(s.src)} runs within ${r3(panels!.stats.snap)} m of ${nm(s.onto)} at ${s.points} points: it takes that line's points there (one panel line; the ridge itself is where stated)`;
+      }),
+    ...(facet && !panels
+      ? [
+          "warning: the panel layout could not be triangulated; the facets were placed point by point instead",
+        ]
+      : []),
     `regions: ${mesh.regions.map((r) => r.name.split(":")[1]).join(", ")}`,
     ...(ok
       ? []
@@ -985,6 +1053,7 @@ export function buildPlanform(
       under5,
       views: viewWords,
       heights: (x: number, z: number) => field.heights(Math.abs(x), z),
+      plan: { pts: pm.pts, tris: pm.tris, hard: pm.hard },
     },
   };
 }

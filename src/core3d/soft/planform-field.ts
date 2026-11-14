@@ -204,6 +204,8 @@ export class PlanField {
   spines: SpineBand[] = [];
   steps: StepLine[] = [];
   agree: Agreement | null = null;
+  /** The border runs counter-clockwise (inside on the left); null: the thicker side is inside. */
+  ccw: boolean | null = true;
   /** Least half thickness inside the plan, metres. */
   hMin = 0.004;
   private xs: number[];
@@ -294,16 +296,20 @@ export class PlanField {
     let bd = Infinity;
     for (const s of this.border) {
       const d = segDist(p, s.a, s.b);
-      if (d < bd) ((bd = d), (best = s));
+      // at a cut's corner (as near the cut as the edge beside it) the cut holds
+      if (d < bd - 1e-9 || (s.cut && !best?.cut && d <= bd + 1e-9))
+        ((bd = d), (best = s));
     }
     if (!best?.cut || bd >= CUT_HOLD) return p;
     const dx = best.b[0] - best.a[0];
     const dz = best.b[1] - best.a[1];
     const L = Math.hypot(dx, dz) || 1;
     const k = CUT_HOLD - bd;
-    // the side of the cut with the thicker section is the body's inside
+    // the body's inside is on the left of every border segment (outer loop counter-clockwise,
+    // holes clockwise); before, the thicker side was taken, which at a corner could lie outside
     const q1: V2 = [x - (dz / L) * k, z + (dx / L) * k];
     const q2: V2 = [x + (dz / L) * k, z - (dx / L) * k];
+    if (this.ccw !== null) return this.ccw ? q1 : q2;
     return this.raw(q1[0], q1[1]).h >= this.raw(q2[0], q2[1]).h ? q1 : q2;
   }
 
@@ -320,8 +326,9 @@ export class PlanField {
     for (const r of this.ridges) {
       const { d: dc } = lineDist(p, r.pts);
       if (dc >= r.width) continue;
-      // a crease at the line, fading smoothly to nothing at the width
-      const k = r.rise * (1 - dc / r.width) ** 2;
+      // a crease at the line, fading smoothly to nothing at the width (and at a closing edge, so
+      // top and bottom still meet there)
+      const k = r.rise * (1 - dc / r.width) ** 2 * e;
       if (r.surface === "top") top += k;
       else bot -= k;
     }
@@ -336,7 +343,7 @@ export class PlanField {
     for (const s of this.steps) {
       const { d: dl, side } = lineDist(p, s.pts);
       if (side !== s.side) continue;
-      top += s.height * Math.min(1, dl / s.width);
+      top += s.height * Math.min(1, dl / s.width) * e;
     }
     if (top < bot) top = bot;
     return { top, bot, d };
