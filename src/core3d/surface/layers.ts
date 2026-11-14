@@ -27,6 +27,26 @@ import type { Form, Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 import { renderDecal } from "./decal.ts";
 import type { DecalHost, DecalReport, DecalSpec, SymbolName } from "./decal.ts";
+import {
+  EDGE_DEFAULTS,
+  PATTERNS,
+  edgeDistances,
+  edgeLengths,
+  edgeLines,
+  featureEdges,
+  patternField,
+  regionOcclusion,
+  WEAR_CAP_MAX,
+  wear,
+} from "./effects.ts";
+import type {
+  EdgeLine,
+  EdgesSpec,
+  FeatureEdges,
+  PatternSpec,
+  RegionLines,
+  WearSpec,
+} from "./effects.ts";
 
 type V3 = [number, number, number];
 type V2 = [number, number];
@@ -75,13 +95,17 @@ export interface MaskTerm extends Selector {
   soft?: number;
 }
 
-export type LayerKind = "fill" | "paint" | "stamp" | "mask" | "decal";
+export type LayerKind =
+  "fill" | "paint" | "stamp" | "mask" | "decal" | "edges" | "wear" | "pattern";
 export const LAYER_KINDS: LayerKind[] = [
   "fill",
   "paint",
   "stamp",
   "mask",
   "decal",
+  "edges",
+  "wear",
+  "pattern",
 ];
 
 export interface LayerSpec {
@@ -116,6 +140,12 @@ export interface LayerSpec {
   by?: MaskTerm[];
   /** decal: lettering, a label, a symbol, stripes or a picture region, placed by name (`decal.ts`); `colour` is its ink. */
   decal?: DecalSpec;
+  /** edges: light lines on convex edges, dark in concave edges and recess rims (`effects.ts`). */
+  edges?: EdgesSpec;
+  /** wear: scuffs, dust, smudges, each off unless asked, bounded by a cap. */
+  wear?: WearSpec;
+  /** pattern: stripes, chevrons, camo, ribs, weave or knurl; `colour` is its main colour. */
+  pattern?: PatternSpec;
 }
 
 export interface StackContext {
@@ -180,6 +210,10 @@ export interface Flattened {
   decals: DecalReport[];
   /** Picture content not exported (RGBA, alpha its coverage): sheets lay it over the base colour. */
   sheetOverlay?: Uint8ClampedArray;
+  /** Relief in metres per texel (raised and engraved decals, ribbed patterns); null when none. */
+  height: Float32Array | null;
+  /** Reply lines of edge lines, wear, patterns and lettering contrast. */
+  effects: string[];
   notes: string[];
   ms: number;
 }
@@ -333,6 +367,37 @@ export function compose(
   const touched: Record<string, number> = {};
   const decals: DecalReport[] = [];
   let sheetOverlay: Uint8ClampedArray | undefined;
+  let height: Float32Array | null = null;
+  const effects: string[] = [];
+  const feCache = new Map<string, FeatureEdges>();
+  let regOcc: Float32Array | null = null;
+  const edgesOf = (angle: number, rims: boolean) => {
+    const k = `${angle}|${rims}`;
+    let fe = feCache.get(k);
+    if (!fe) {
+      topo ??= topology(mesh);
+      regOcc ??= regionOcclusion(mesh, b);
+      fe = featureEdges(mesh, topo, angle, rims, regOcc);
+      feCache.set(k, fe);
+    }
+    return fe;
+  };
+  const addHeight = (h: Float32Array, k: number) => {
+    height ??= new Float32Array(N);
+    for (let i = 0; i < N; i++) if (h[i]) height[i] += h[i] * k;
+  };
+  /** A normal layer of per-texel colours with per-texel cover. */
+  const colourLayer = (id: string, cv: Float32Array, rgb: Float32Array) => {
+    const l = new Layer(id, S, S);
+    for (let i = 0; i < N; i++) {
+      if (!(cv[i] > 0)) continue;
+      l.data[i * 4] = rgb[i * 3];
+      l.data[i * 4 + 1] = rgb[i * 3 + 1];
+      l.data[i * 4 + 2] = rgb[i * 3 + 2];
+      l.data[i * 4 + 3] = Math.round(Math.min(1, cv[i]) * 255);
+    }
+    return l;
+  };
   const masks = new Map<string, Float32Array>();
   let bvh: Bvh | null = null;
   let topo: Topology | null = null;
@@ -878,6 +943,251 @@ export function compose(
     .map(([k]) => k)
     .sort();
 
+  /** Edge lines, wear or a pattern over the colour under it; returns its reply line. */
+  const surfaceEffect = (
+    L: LayerSpec,
+    what: string,
+    cover: Float32Array,
+    onSet: Uint8Array | null,
+    under: Uint8ClampedArray,
+  ): string => {
+    const R = names.length;
+    if (L.kind === "edges") {
+      const e = L.edges ?? {};
+      const angle = e.angle ?? EDGE_DEFAULTS.angle;
+      if (!(angle > 0 && angle < 180))
+        throw new Error(
+          `${what}: edges angle ${angle} must be 0 to 180 degrees`,
+        );
+      const lines: RegionLines = {
+        cw: new Float32Array(R),
+        cs: new Float32Array(R),
+        cc: new Array(R).fill(null),
+        kw: new Float32Array(R),
+        ks: new Float32Array(R),
+        kc: new Array(R).fill(null),
+      };
+      const setLine = (r: number, l: EdgeLine | false, dark: boolean) => {
+        const d = dark ? EDGE_DEFAULTS.concave : EDGE_DEFAULTS.convex;
+        const w = l === false ? 0 : (l.width_mm ?? d.width_mm) / 1000;
+        const st = l === false ? 0 : (l.strength ?? d.strength);
+        if (!(w >= 0 && w <= 0.05))
+          throw new Error(`${what}: line width_mm ${w * 1000} must be 0 to 50`);
+        if (!(st >= 0 && st <= 1))
+          throw new Error(`${what}: line strength ${st} must be 0 to 1`);
+        const c = l !== false && l.colour ? rgbOf(l.colour, what) : null;
+        if (dark) {
+          lines.kw[r] = w;
+          lines.ks[r] = st;
+          lines.kc[r] = c;
+        } else {
+          lines.cw[r] = w;
+          lines.cs[r] = st;
+          lines.cc[r] = c;
+        }
+      };
+      const cBase = e.convex ?? {},
+        kBase = e.concave ?? {};
+      for (let r = 0; r < R; r++) {
+        setLine(r, cBase, false);
+        setLine(r, kBase, true);
+      }
+      for (const o of e.by ?? []) {
+        let set: Uint8Array;
+        if (o.material !== undefined) {
+          const ks = materials
+            .map((mm, k) =>
+              mm.id === o.material || mm.name === o.material ? k : -1,
+            )
+            .filter((k) => k >= 0);
+          if (!ks.length)
+            throw new LostError(
+              `material "${o.material}" in ${what} is not assigned`,
+            );
+          set = new Uint8Array(R);
+          for (let r = 0; r < R; r++)
+            if (ks.includes(materialOfRegion[r])) set[r] = 1;
+        } else
+          set = faceSet({ body: o.body, region: o.region, face: o.face }, what);
+        for (let r = 0; r < R; r++) {
+          if (!set[r]) continue;
+          if (o.convex !== undefined) setLine(r, o.convex, false);
+          if (o.concave !== undefined) setLine(r, o.concave, true);
+        }
+      }
+      const fe = edgesOf(angle, e.rims !== false);
+      let reach = 0;
+      for (let r = 0; r < R; r++)
+        reach = Math.max(reach, lines.cw[r], lines.kw[r]);
+      reach += 1.5 * texel;
+      const dist = edgeDistances(b, topo!, fe, reach, (i) => cover[i] > 0);
+      const out = edgeLines(b, dist, lines, under, texel, cover);
+      baseStack.push(colourLayer(L.id, out.cover, out.rgb));
+      touched[L.id] = out.texels;
+      const len = edgeLengths(mesh, fe, (r) => !onSet || !!onSet[r]);
+      const cw = cBase === false ? 0 : (cBase.width_mm ?? 0.45);
+      const kw = kBase === false ? 0 : (kBase.width_mm ?? 0.5);
+      const thin = Math.min(cw || Infinity, kw || Infinity) / 1000 < texel;
+      return (
+        `edges "${L.id}": light line on ${len.convex.toFixed(3)} m of convex edges (${len.n[0]}), dark line in ${len.concave.toFixed(3)} m of concave edges (${len.n[1]}) and ${len.rim.toFixed(3)} m of recess rims (${len.n[2]}); width ${cw} / ${kw} mm = ${(cw / 1000 / texel).toFixed(1)} / ${(kw / 1000 / texel).toFixed(1)} texels at ${Math.round(layout.density)} texels/m, folds over ${angle} degrees, ${out.texels} texels` +
+        (thin
+          ? `; ! a line under 1 texel wide does not read: make it ${(texel * 1000).toFixed(2)} mm or more, or raise the density`
+          : "")
+      );
+    }
+    if (L.kind === "wear") {
+      const w = L.wear ?? {};
+      if (!w.scuffs && !w.dust && !w.smudges)
+        throw new Error(
+          `${what}: wear says nothing to do; ask for scuffs, dust or smudges (each off by default), e.g. { strength: 0.3, scuffs: true }`,
+        );
+      if (w.strength !== undefined && !(w.strength >= 0 && w.strength <= 1))
+        throw new Error(`${what}: wear strength ${w.strength} must be 0 to 1`);
+      if (w.cap !== undefined && !(w.cap >= 0 && w.cap <= WEAR_CAP_MAX))
+        throw new Error(
+          `${what}: wear cap ${w.cap} must be 0 to ${WEAR_CAP_MAX} (share of the full range)`,
+        );
+      let cd: Float32Array | null = null;
+      if (w.scuffs || w.smudges) {
+        const fe = edgesOf(EDGE_DEFAULTS.angle, true);
+        const sw =
+          (typeof w.scuffs === "object" ? (w.scuffs.width_mm ?? 1.2) : 1.2) /
+          1000;
+        cd = edgeDistances(
+          b,
+          topo!,
+          fe,
+          Math.max(sw + 2 * texel, 0.003),
+          (i) => cover[i] > 0,
+        ).convex;
+      }
+      const out = wear(b, w, cd, under, cover, texel);
+      baseStack.push(colourLayer(L.id, out.cover, out.rgb));
+      touched[L.id] = out.texels;
+      const st = Math.min(1, Math.max(0, w.strength ?? 0.3));
+      const cap = w.cap ?? 0.18;
+      return `wear "${L.id}": ${out.parts.join(", ")} at strength ${st}, cap ${Math.round(cap * 255)} levels (at most ${Math.round(cap * st * 255)} here), largest change ${Math.round(out.maxChange)} levels on ${out.texels} texels, seed ${w.seed ?? 1}`;
+    }
+    const p = L.pattern;
+    if (!p || !(PATTERNS as readonly string[]).includes(p.type))
+      throw new Error(
+        `${what}: a pattern layer needs pattern: { type: ${PATTERNS.join(" | ")}, ... }`,
+      );
+    // the frame: along a shared edge (origin at its start) or a direction
+    let dir: V3 = [1, 0, 0],
+      origin: V3 = [0, 0, 0];
+    if (p.along?.between) {
+      const [sa, sb] = p.along.between as [Selector, Selector];
+      const segs = sharedEdges(faceSet(sa, what), faceSet(sb, what));
+      if (!segs.length)
+        throw new LostError(
+          `${what}: the two selections of along.between share no edge`,
+        );
+      // the longest segment of the shared edge sets the direction
+      let best = 0,
+        bl = 0;
+      for (let k = 0; k < segs.length; k += 6) {
+        const l = Math.hypot(
+          segs[k + 3] - segs[k],
+          segs[k + 4] - segs[k + 1],
+          segs[k + 5] - segs[k + 2],
+        );
+        if (l > bl) {
+          bl = l;
+          best = k;
+        }
+      }
+      dir = [0, 1, 2].map(
+        (q) => (segs[best + 3 + q] - segs[best + q]) / bl,
+      ) as V3;
+      origin = [segs[best], segs[best + 1], segs[best + 2]];
+    } else if (p.along?.direction) {
+      const d = p.along.direction;
+      const l = Math.hypot(d[0], d[1], d[2]);
+      if (!(l > 0))
+        throw new Error(`${what}: along.direction needs [x, y, z], not all 0`);
+      dir = [d[0] / l, d[1] / l, d[2] / l];
+    }
+    const f = patternField(b, p, { dir, origin }, cover, texel);
+    const main = rgbOf(L.colour ?? "#3a3a3a", what);
+    const rgb = new Float32Array(N * 3);
+    const cv = new Float32Array(N);
+    let texels = 0;
+    if (p.type === "camo") {
+      const cols = [
+        main,
+        ...(p.colours ?? ["#55603c"]).map((c) => rgbOf(c, what)),
+      ];
+      for (let i = 0; i < N; i++) {
+        if (!(cover[i] > 0)) continue;
+        rgb.set(cols[Math.min(cols.length - 1, f.index![i])], i * 3);
+        cv[i] = cover[i];
+        texels++;
+      }
+    } else if (f.height) {
+      const dark = p.colour2
+        ? rgbOf(p.colour2, what)
+        : [main[0] * 0.55, main[1] * 0.55, main[2] * 0.55];
+      for (let i = 0; i < N; i++) {
+        if (!(cover[i] > 0)) continue;
+        const h = f.height[i];
+        for (let q = 0; q < 3; q++)
+          rgb[i * 3 + q] = dark[q] + (main[q] - dark[q]) * h;
+        cv[i] = cover[i];
+        texels++;
+      }
+      const depth = (p.depth_mm ?? 0.4) / 1000;
+      if (!(depth >= 0 && depth <= 0.01))
+        throw new Error(`${what}: depth_mm ${depth * 1000} must be 0 to 10`);
+      if (depth > 0) {
+        const hh = new Float32Array(N);
+        for (let i = 0; i < N; i++) hh[i] = f.height[i] * cover[i];
+        addHeight(hh, depth);
+      }
+    } else {
+      const two = p.colour2 ? rgbOf(p.colour2, what) : null;
+      for (let i = 0; i < N; i++) {
+        if (!(cover[i] > 0)) continue;
+        const v = f.value[i];
+        if (two) {
+          for (let q = 0; q < 3; q++)
+            rgb[i * 3 + q] = two[q] + (main[q] - two[q]) * v;
+          cv[i] = cover[i];
+        } else {
+          rgb.set(main, i * 3);
+          cv[i] = cover[i] * v;
+        }
+        if (cv[i] > 0.004) texels++;
+      }
+    }
+    baseStack.push(colourLayer(L.id, cv, rgb));
+    for (const [key, stack] of [
+      ["roughness", roughStack],
+      ["metallic", metalStack],
+    ] as const) {
+      const v = L[key];
+      if (v === undefined) continue;
+      if (!(v >= 0 && v <= 1))
+        throw new Error(`${what}: ${key} ${v} must be 0 to 1`);
+      const l = new Layer(L.id, S, S);
+      for (let i = 0; i < N; i++)
+        if (cv[i] > 0)
+          l.data.set(
+            [v * 255, v * 255, v * 255, Math.round(cv[i] * 255)],
+            i * 4,
+          );
+      stack.push(l);
+    }
+    touched[L.id] = texels;
+    const sz =
+      p.type === "stripes" || p.type === "chevrons"
+        ? `stripes ${p.width_mm ?? 4} mm, gaps ${p.gap_mm ?? 4} mm`
+        : p.type === "camo"
+          ? `patches about ${p.scale_mm ?? 25} mm, ${(p.colours?.length ?? 1) + 1} colours, seed ${p.seed ?? 1}`
+          : `pitch ${p.scale_mm ?? 2} mm, relief ${p.depth_mm ?? 0.4} mm`;
+    return `pattern "${L.id}": ${p.type}, ${sz}, along [${dir.map((v) => +v.toFixed(3)).join(", ")}]${p.angle ? ` turned ${p.angle} degrees` : ""}, ${texels} texels`;
+  };
+
   const seenIds = new Set<string>();
   for (const L0 of layers) {
     const L = stampAsDecal(L0);
@@ -911,6 +1221,13 @@ export function compose(
         cover[i] = b.face[i] >= 0 && (!onSet || onSet[b.face[i]]) ? opacity : 0;
       const m = termsMask(L.mask, what);
       if (m) for (let i = 0; i < N; i++) cover[i] *= m[i];
+      if (L.kind === "edges" || L.kind === "wear" || L.kind === "pattern") {
+        const under = compositeLayers(baseStack, N * 4);
+        const line = surfaceEffect(L, what, cover, onSet, under);
+        effects.push(line);
+        applied.push(L.id);
+        continue;
+      }
       if (L.kind === "decal") {
         if (!L.decal)
           throw new Error(
@@ -1202,6 +1519,8 @@ export function compose(
     touched,
     decals,
     sheetOverlay,
+    height,
+    effects,
     notes,
     ms: performance.now() - t0,
   };

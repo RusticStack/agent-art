@@ -641,6 +641,7 @@ export function evaluateSurface(
   lines.push(materialsText(maps));
   lines.push(stackLine(maps));
   lines.push(...decalLines(maps.decals));
+  lines.push(...maps.effects);
   if (guideLines.length) lines.push(`guides: ${guideLines.join("; ")}`);
   return {
     layout,
