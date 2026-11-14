@@ -375,9 +375,11 @@ for (const [k, [x0, x1, top]] of (
     `lug_${k + 1}`,
     [
       [x0, 408],
-      [x0, top + 4],
-      [x0 + 6, top],
-      [x1, top],
+      [x0, top + 6],
+      [x0 + 8, top + 2],
+      [x1 - 12, top + 2],
+      [x1 - 5, top - 3],
+      [x1, top - 3],
       [x1, 408],
     ],
     0.04,
@@ -442,17 +444,17 @@ hinge("arm_top", 530, 232, 8, 0.034);
 hinge("lever_pivot", 1008, 616, 8, 0.03);
 {
   const pts: XY[] = [];
-  for (const a of [-40, -10, 20, 50, 80, 110, 125])
+  for (const a of [-50, -20, 10, 40, 70, 100])
     pts.push([
-      1047 + 90 * Math.cos((a * Math.PI) / 180),
-      497 + 90 * Math.sin((a * Math.PI) / 180),
+      1048 + 92 * Math.cos((a * Math.PI) / 180),
+      500 + 92 * Math.sin((a * Math.PI) / 180),
     ]);
   for (const s of [1, -1])
     bar(
       s > 0 ? "c_band" : "c_band_r",
       pts,
       s * (half("stock_body") + 0.004),
-      rect(0.016, 0.009),
+      rect(0.012, 0.022),
       0.03,
     );
 }
@@ -709,15 +711,22 @@ if (FEAT) {
   );
   // the trigger guard pocket and the grip's dimples
   pocket("guard_pocket", "trigger_block", [830, 482, 52, 32], "through");
-  feat("grip_dots", "texture_cut", "stock_body", {
-    face: "grip_panel:top.left",
-    outline: { rounded: [0.04, 0.07, 0.003] },
-    at: at(935, 560),
-    turn: -12,
-    cell: "stipple",
-    pitch: 0.0045,
-    depth: 0.0008,
-  });
+  for (const [k, [x, y]] of (
+    [
+      [910, 525],
+      [925, 558],
+      [938, 593],
+    ] as const
+  ).entries())
+    feat(`grip_dots_${k}`, "texture_cut", "stock_body", {
+      face: "grip_panel:top.left",
+      outline: { rounded: [0.026, 0.018, 0.003] },
+      at: at(x, y),
+      turn: -12,
+      cell: "stipple",
+      pitch: 0.0045,
+      depth: 0.0008,
+    });
 
   // --- step 3: the housing: plates, slots, vents, panel lines and fasteners from picture points ---
   feat("chamber_win", "opening", "housing", {
