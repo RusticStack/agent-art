@@ -175,12 +175,29 @@ function fail(
   where: string,
   retry: string,
   points: RefusalPoint[] = [],
+  move?: RefusalMove,
 ): never {
   const e = new FeatureError(code, cause, where, retry);
   if (points.length)
     (e as FeatureError & { points?: RefusalPoint[] }).points = points;
+  if (move) (e as FeatureError & { move?: RefusalMove }).move = move;
   throw e;
 }
+
+/**
+ * The move a refusal advises, centre before and after (body coordinates): a statement placed
+ * by picture points gets the same move in that picture's pixels.
+ */
+export interface RefusalMove {
+  from: Vec3;
+  to: Vec3;
+}
+
+/** A move in a site's own axes (u along the outline's first axis, v across), metres. */
+const inAxes = (x: Vec3, y: Vec3, mv: Vec3): string => {
+  const f = (v: number) => `${v >= 0 ? "+" : ""}${Number(v.toFixed(5))}`;
+  return `[${f(dot(mv, x))}, ${f(dot(mv, y))}] m in the outline's own axes (u, v)`;
+};
 
 // ---------- the mesh the checks read ----------
 
@@ -1001,6 +1018,8 @@ export function applyFeature(
         let worst = 0;
         let who = "";
         let where: Vec3 = [0, 0, 0];
+        /** Points of other features inside the outline (outline axes), with their feature. */
+        const inside: { q: V2; op: string }[] = [];
         const T = mesh.triangles.length / 3;
         for (let t = 0; t < T; t++) {
           if (!set.has(mesh.region[t]!)) continue;
@@ -1023,21 +1042,67 @@ export function applyFeature(
             const q: V2 = [dot(d, s.x), dot(d, s.y)];
             if (!insidePoly(outer, q)) continue;
             const e = edgeDistance(outer, q);
-            if (e > TOL && e > worst) {
-              worst = e;
-              who = mesh.regions[mesh.region[t]!]!.name;
-              where = p;
+            if (e > TOL) {
+              const nm = mesh.regions[mesh.region[t]!]!.name;
+              inside.push({ q, op: nm.split(":")[0]! });
+              if (e > worst) {
+                worst = e;
+                who = nm;
+                where = p;
+              }
             }
           }
         }
-        if (worst > 0)
+        if (worst > 0) {
+          // the move that clears every point of the feature it meets: away from those points'
+          // middle, as far as the last of them needs to leave the outline
+          const op = who.split(":")[0]!;
+          const mine = inside.filter((x) => x.op === op).map((x) => x.q);
+          const c: V2 = [
+            mine.reduce((a, q) => a + q[0], 0) / mine.length,
+            mine.reduce((a, q) => a + q[1], 0) / mine.length,
+          ];
+          const cl = Math.hypot(c[0], c[1]);
+          const wq: V2 = [dot(sub(where, s.o), s.x), dot(sub(where, s.o), s.y)];
+          const wl = Math.hypot(wq[0], wq[1]);
+          const d: V2 =
+            cl > 1e-6
+              ? [-c[0] / cl, -c[1] / cl]
+              : wl > 1e-6
+                ? [-wq[0] / wl, -wq[1] / wl]
+                : [1, 0];
+          const span = Math.max(...bounds2(outer).size) * 2;
+          let need = 0;
+          for (const q of mine) {
+            // the outline moves by t d: the point stands at q - t d in the moved outline
+            let t = 0;
+            while (
+              t < span &&
+              insidePoly(outer, [q[0] - d[0] * t, q[1] - d[1] * t])
+            )
+              t += Math.max(5e-5, span / 2000);
+            need = Math.max(need, t);
+          }
+          const amt = need + 1e-4;
+          const mvW = add(scale(s.x, d[0] * amt), scale(s.y, d[1] * amt));
+          const to = add(s.o, mvW);
+          const others = [...new Set(inside.map((x) => x.op))];
           fail(
             "boolean.pieces",
-            `${label} overlaps feature "${who.split(":")[0]}": its face ${who} reaches ${fmtM(worst)} m inside the outline.`,
-            `at ${fmtP(where)} m`,
-            `move it at least ${fmtMm(worst + 1e-5)} away, make it ${fmtMm(2 * (worst + 1e-5))} smaller, or say allow_overlap: true`,
+            `${label} overlaps feature "${op}"${
+              others.length > 1
+                ? ` (and ${others
+                    .filter((x) => x !== op)
+                    .map((x) => `"${x}"`)
+                    .join(", ")})`
+                : ""
+            }: its face ${who} reaches ${fmtM(worst)} m inside the outline.`,
+            `at ${fmtP(where)} m; the outline's centre ${fmtP(s.o)} m`,
+            `move its centre ${fmtMm(amt)} toward ${describeDirection(mvW)} (away from "${op}"), to ${fmtPApart(to, s.o)} m, by ${inAxes(s.x, s.y, mvW)}; or make it ${fmtMm(2 * (worst + 1e-5))} smaller; or say allow_overlap: true`,
             [{ label: `the face ${who} inside the outline`, at: where }],
+            s.twin ? undefined : { from: s.o, to },
           );
+        }
       }
     }
   }
@@ -1213,7 +1278,7 @@ export function applyFeature(
       // the move as a difference with its direction, and the new centre printed with enough
       // digits to differ from the present one
       const moveText = move
-        ? `move its centre ${fmtMm(move.len)} toward ${describeDirection(add(scale(s.x, move.d[0]), scale(s.y, move.d[1])))}, to ${fmtPApart(world(s, [move.d[0] * move.len, move.d[1] * move.len]), s.o)} m (now ${fmtPApart(s.o, world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m)`
+        ? `move its centre ${fmtMm(move.len)} toward ${describeDirection(add(scale(s.x, move.d[0]), scale(s.y, move.d[1])))}, to ${fmtPApart(world(s, [move.d[0] * move.len, move.d[1] * move.len]), s.o)} m (now ${fmtPApart(s.o, world(s, [move.d[0] * move.len, move.d[1] * move.len]))} m), by ${inAxes(s.x, s.y, add(scale(s.x, move.d[0] * move.len), scale(s.y, move.d[1] * move.len)))}`
         : "";
       // where the face ends under the miss: from the miss toward the centre to the first
       // point on the face (the edge the outline crosses), in the body's coordinates
@@ -1313,6 +1378,12 @@ export function applyFeature(
         `outline ${fmtM(g[0])} x ${fmtM(g[1])} m, face ${fmtM(host.width)} x ${fmtM(host.height)} m, centre ${fmtP(s.o)} m`,
         advice,
         refusalPoints,
+        move && !s.twin
+          ? {
+              from: s.o,
+              to: world(s, [move.d[0] * move.len, move.d[1] * move.len]),
+            }
+          : undefined,
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];

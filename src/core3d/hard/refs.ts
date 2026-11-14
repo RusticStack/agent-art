@@ -27,7 +27,7 @@ import {
 } from "../place/index.ts";
 import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
-import { resolvePicturePoints } from "./picture-points.ts";
+import { pictureOfWorld, resolvePicturePoints } from "./picture-points.ts";
 import { facesByWay } from "./face-words.ts";
 import { namesOf, ownerOf, unknownFaceHint } from "./face-names.ts";
 import { faceOrPiece } from "./face-piece.ts";
@@ -1264,7 +1264,11 @@ export function withRefs<K extends Record<string, AnyKind>>(
           throw withPixels(e, seen);
         }
       } catch (e) {
-        throw withWays(cad, withFaceNames(e, ctx, host), host);
+        throw withWays(
+          cad,
+          withFaceNames(withPictureMove(e, p, opts), ctx, host),
+          host,
+        );
       }
       const tag = (r: EvalOutput<unknown>) => {
         joinAfter(r);
@@ -1300,6 +1304,59 @@ export function withRefs<K extends Record<string, AnyKind>>(
     };
   }
   return out as K;
+}
+
+/** The first picture point stated anywhere in the params ({ point: [x, y], view | picture }). */
+function firstPicturePoint(v: unknown): Params | null {
+  if (!v || typeof v !== "object") return null;
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      const r = firstPicturePoint(x);
+      if (r) return r;
+    }
+    return null;
+  }
+  const o = v as Params;
+  const pt = o.point;
+  if (
+    Array.isArray(pt) &&
+    pt.length === 2 &&
+    pt.every((x) => typeof x === "number") &&
+    (typeof o.view === "string" || typeof o.picture === "string")
+  )
+    return o;
+  for (const x of Object.values(o)) {
+    const r = firstPicturePoint(x);
+    if (r) return r;
+  }
+  return null;
+}
+
+/**
+ * A refusal that advises a move (overlap, past the face), on a statement placed by picture
+ * points: the same move in that picture's pixels, so it can be read where the point was read.
+ */
+function withPictureMove(e: unknown, p: Params, opts: RefOptions): unknown {
+  const mv = (e as { move?: { from: Vec3; to: Vec3 } }).move;
+  if (!(e instanceof KernelError) || !mv || !opts.refs) return e;
+  const spec = firstPicturePoint(p);
+  if (!spec) return e;
+  const a = pictureOfWorld(opts.refs, spec, mv.from, opts.origin_px);
+  const b = pictureOfWorld(opts.refs, spec, mv.to, opts.origin_px);
+  if (!a || !b) return e;
+  const f = (q: V2) => `(${q[0].toFixed(1)}, ${q[1].toFixed(1)})`;
+  const d: V2 = [b.px[0] - a.px[0], b.px[1] - a.px[1]];
+  const text = `in picture "${a.pic}" the centre moves from ${f(a.px)} px to ${f(b.px)} px (by ${d[0] >= 0 ? "+" : ""}${d[0].toFixed(1)}, ${d[1] >= 0 ? "+" : ""}${d[1].toFixed(1)} px)`;
+  const cause = e.message.split(" Where:")[0]!.split(" Fix:")[0]!;
+  const out = new KernelError(
+    e.code,
+    cause,
+    e.place,
+    e.retry.replace(/(move its centre [^;]*?)(;|$)/, `$1, ${text}$2`),
+  );
+  for (const k of ["points", "move"] as const)
+    (out as unknown as Params)[k] = (e as unknown as Params)[k];
+  return out;
 }
 
 /**

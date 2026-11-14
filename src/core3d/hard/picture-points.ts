@@ -21,7 +21,7 @@ import { PLANES } from "../kernel/exact/section.ts";
 import type { PlaneName, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Geometry, fmtP, partMesh } from "../place/index.ts";
-import { SIDE_FRAME, rayOf } from "../ref/perspective.ts";
+import { SIDE_FRAME, project, rayOf } from "../ref/perspective.ts";
 import type { PerspRecord, Side } from "../ref/perspective.ts";
 import { referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
@@ -166,6 +166,39 @@ function rayFor(env: PointEnv, spec: Params, px: V2, where: string): Ray {
     side: pic.view as Side,
     pic: pic.name,
   };
+}
+
+/**
+ * A body point in a picture's pixels (the inverse of a picture point): through the camera of a
+ * perspective picture, straight onto a plain view. Null when it has no place there.
+ */
+export function pictureOfWorld(
+  src: RefSource,
+  spec: Params,
+  X: Vec3,
+  origin_px?: V2 | Record<string, V2>,
+): { px: V2; pic: string } | null {
+  let pic: RefPicture;
+  try {
+    pic = pictureFor({ src, origin_px } as PointEnv, spec, "");
+  } catch {
+    return null;
+  }
+  const rec = pic.perspective as PerspRecord | undefined;
+  if (pic.view === "perspective") {
+    if (!rec?.basis) return null;
+    const q = project(rec.basis, X as [number, number, number]);
+    return q ? { px: q, pic: pic.name } : null;
+  }
+  if (!PLAIN.has(pic.view) || !pic.scale) return null;
+  const m = pic.scale.metres_per_px;
+  const stated = Array.isArray(origin_px) ? origin_px : origin_px?.[pic.name];
+  const origin: V2 = stated ?? [pic.size_px[0] / 2, pic.size_px[1] / 2];
+  const sx = pic.mirrored ? -1 : 1;
+  const fr = SIDE_FRAME[pic.view as Side];
+  const u = dot(X, fr.u as Vec3);
+  const v = dot(X, fr.v as Vec3);
+  return { px: [origin[0] + (sx * u) / m, origin[1] - v / m], pic: pic.name };
 }
 
 /** Where a ray meets the plane n.X = c (null when parallel or behind). */
