@@ -193,14 +193,29 @@ export interface JoinReport {
   seams: { name: string; length: number }[];
 }
 
+/** Where a seated body was set into another (soft/seat.ts): the box of its overlap zone, metres. */
+export interface SeatZone {
+  pair: [string, string];
+  min: Vec3;
+  max: Vec3;
+  /** The seated body is mirrored: its copy's zone is the mirror image. */
+  mirror?: boolean;
+}
+
+/** Shells of a union smaller than this share of the whole volume are pieces, not bodies. */
+export const PIECE_SHARE = 0.002;
+
 /**
  * Unites the parts into one solid named `op`. Each part's own check is reported first; a part
- * that is not valid is refused before the union, by name.
+ * that is not valid is refused before the union, by name. `zones`: the overlap zones of seated
+ * bodies; a separate piece of the union under PIECE_SHARE of its volume that lies within one is
+ * absorbed (left out, the reply names it).
  */
 export function joinBodies(
   k: MeshKernel,
   op: string,
   parts: JoinPart[],
+  opts: { zones?: SeatZone[] } = {},
 ): SoftBody & { join: JoinReport } {
   if (parts.length < 1)
     throw fail(
@@ -332,6 +347,33 @@ export function joinBodies(
       mesh.check = k.check(mesh, { pieces: 1 });
       sliverWords.push(
         `slivers left out of the union: ${d.dropped.map((s) => `${s.triangles} triangles of no volume (${s.volume.toExponential(1)} m3, ${metres(s.size)} across) where ${s.bodies.join(" and ")} graze at (${s.at.map((x) => x.toFixed(2)).join(", ")}) m`).join("; ")}`,
+      );
+    }
+  }
+  // small pieces in a seated body's overlap zone (a sliver of either body, a pocket between them)
+  if (mesh.check && !mesh.check.ok && opts.zones?.length) {
+    const zones = opts.zones.flatMap((z) =>
+      z.mirror
+        ? [
+            z,
+            {
+              ...z,
+              pair: [`${z.pair[0]}.m`, z.pair[1]] as [string, string],
+              min: [-z.max[0], z.min[1], z.min[2]] as Vec3,
+              max: [-z.min[0], z.max[1], z.max[2]] as Vec3,
+            },
+          ]
+        : [z],
+    );
+    const d = absorbPieces(mesh, zones, PIECE_SHARE, (n) => {
+      const i = regionBody.get(n);
+      return i === undefined ? n.slice(0, n.indexOf(":")) : bodies[i].name;
+    });
+    if (d.absorbed.length) {
+      mesh = d.mesh;
+      mesh.check = k.check(mesh, { pieces: 1 });
+      sliverWords.push(
+        `pieces absorbed in the overlap zone of a seat: ${d.absorbed.map((s) => `${s.triangles} triangles (${s.kind}, ${s.volume.toExponential(1)} m3, ${(s.share * 100).toPrecision(2)} % of the volume, under ${PIECE_SHARE * 100} %) of ${s.bodies.join(" and ")} at (${s.at.map((x) => x.toFixed(2)).join(", ")}) m, where ${s.zone[0]} sits on ${s.zone[1]}`).join("; ")}`,
       );
     }
   }
@@ -479,24 +521,10 @@ export function joinBodies(
 
 const nearestDist = (m: RegionMesh, p: Vec3): number => nearestOnMesh(m, p).d;
 
-/**
- * Shells of a union that hold no volume: where two bodies graze, the union can leave a separate
- * shell of a few triangles whose volume is nil (under 1 cm3 and under 5 cm across). They are left
- * out; the largest shell is always kept. `bodyOf` names the body of a region.
- */
-export function dropSliverShells(
+/** The shells of a mesh (triangles joined over shared corners): triangles, volume and box. */
+function shellsOf(
   mesh: RegionMesh,
-  bodyOf: (region: string) => string,
-): {
-  mesh: RegionMesh;
-  dropped: {
-    triangles: number;
-    volume: number;
-    size: number;
-    at: Vec3;
-    bodies: string[];
-  }[];
-} {
+): { tris: number[]; vol: number; lo: Vec3; hi: Vec3 }[] {
   const weld = weldMap(mesh);
   const T = mesh.triangles;
   const P = mesh.positions;
@@ -546,10 +574,69 @@ export function dropSliverShells(
         s.hi[k] = Math.max(s.hi[k], p[k]);
       }
   }
-  if (shells.size < 2) return { mesh, dropped: [] };
-  const list = [...shells.values()].sort(
-    (x, y) => y.tris.length - x.tris.length,
-  );
+  return [...shells.values()].sort((x, y) => y.tris.length - x.tris.length);
+}
+
+/** The mesh without the triangles in `drop` (only the vertices still used kept). */
+function withoutTris(mesh: RegionMesh, drop: Set<number>): RegionMesh {
+  const T = mesh.triangles;
+  const P = mesh.positions;
+  const nT = T.length / 3;
+  const tri: number[] = [];
+  const reg: number[] = [];
+  for (let t = 0; t < nT; t++) {
+    if (drop.has(t)) continue;
+    tri.push(T[t * 3], T[t * 3 + 1], T[t * 3 + 2]);
+    reg.push(mesh.region[t]);
+  }
+  const used = new Int32Array(P.length / 3).fill(-1);
+  const pos: number[] = [];
+  for (const v of tri)
+    if (used[v] < 0) {
+      used[v] = pos.length / 3;
+      pos.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+    }
+  const hard: number[] = [];
+  for (let i = 0; i + 1 < mesh.hardEdges.length; i += 2) {
+    const a = used[mesh.hardEdges[i]];
+    const b = used[mesh.hardEdges[i + 1]];
+    if (a >= 0 && b >= 0) hard.push(a, b);
+  }
+  return {
+    positions: Float64Array.from(pos),
+    triangles: Uint32Array.from(tri, (v) => used[v]),
+    region: Uint32Array.from(reg),
+    regions: mesh.regions,
+    hardEdges: Uint32Array.from(hard),
+  };
+}
+
+const bodiesOfShell = (
+  mesh: RegionMesh,
+  tris: number[],
+  bodyOf: (region: string) => string,
+) => [...new Set(tris.map((t) => bodyOf(mesh.regions[mesh.region[t]].name)))];
+
+/**
+ * Shells of a union that hold no volume: where two bodies graze, the union can leave a separate
+ * shell of a few triangles whose volume is nil (under 1 cm3 and under 5 cm across). They are left
+ * out; the largest shell is always kept. `bodyOf` names the body of a region.
+ */
+export function dropSliverShells(
+  mesh: RegionMesh,
+  bodyOf: (region: string) => string,
+): {
+  mesh: RegionMesh;
+  dropped: {
+    triangles: number;
+    volume: number;
+    size: number;
+    at: Vec3;
+    bodies: string[];
+  }[];
+} {
+  const list = shellsOf(mesh);
+  if (list.length < 2) return { mesh, dropped: [] };
   const drop = new Set<number>();
   const dropped: ReturnType<typeof dropSliverShells>["dropped"] = [];
   for (const s of list.slice(1)) {
@@ -565,47 +652,64 @@ export function dropSliverShells(
       volume: Math.abs(s.vol),
       size,
       at: [0, 1, 2].map((k) => (s.lo[k] + s.hi[k]) / 2) as Vec3,
-      bodies: [
-        ...new Set(
-          s.tris.map((t) => bodyOf(mesh.regions[mesh.region[t]].name)),
-        ),
-      ],
+      bodies: bodiesOfShell(mesh, s.tris, bodyOf),
     });
   }
   if (!drop.size) return { mesh, dropped };
-  const tri: number[] = [];
-  const reg: number[] = [];
-  for (let t = 0; t < nT; t++) {
-    if (drop.has(t)) continue;
-    tri.push(T[t * 3], T[t * 3 + 1], T[t * 3 + 2]);
-    reg.push(mesh.region[t]);
-  }
-  // only the vertices the kept triangles use
-  const used = new Int32Array(P.length / 3).fill(-1);
-  const pos: number[] = [];
-  for (const v of tri)
-    if (used[v] < 0) {
-      used[v] = pos.length / 3;
-      pos.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
-    }
-  const hard: number[] = [];
-  for (let i = 0; i + 1 < mesh.hardEdges.length; i += 2) {
-    const a = used[mesh.hardEdges[i]];
-    const b = used[mesh.hardEdges[i + 1]];
-    if (a >= 0 && b >= 0) hard.push(a, b);
-  }
-  return {
-    mesh: {
-      positions: Float64Array.from(pos),
-      triangles: Uint32Array.from(tri, (v) => used[v]),
-      region: Uint32Array.from(reg),
-      regions: mesh.regions,
-      hardEdges: Uint32Array.from(hard),
-    },
-    dropped,
-  };
+  return { mesh: withoutTris(mesh, drop), dropped };
 }
 
+/**
+ * Pieces of a union in a seated body's overlap zone: shells other than the largest whose volume is
+ * under `share` of the largest's and whose box lies within a zone. A piece with volume is a sliver
+ * of either body cut off where they meet; a pocket (negative volume) is a void closed between them.
+ * Both are left out: the sliver lies inside the overlap, the pocket is filled.
+ */
+export function absorbPieces(
+  mesh: RegionMesh,
+  zones: SeatZone[],
+  share: number,
+  bodyOf: (region: string) => string,
+): {
+  mesh: RegionMesh;
+  absorbed: {
+    triangles: number;
+    kind: "a sliver" | "a pocket";
+    volume: number;
+    share: number;
+    at: Vec3;
+    bodies: string[];
+    zone: [string, string];
+  }[];
+} {
+  const list = shellsOf(mesh);
+  if (list.length < 2) return { mesh, absorbed: [] };
+  const whole = Math.abs(list[0].vol) || 1;
+  const drop = new Set<number>();
+  const absorbed: ReturnType<typeof absorbPieces>["absorbed"] = [];
+  for (const s of list.slice(1)) {
+    const sh = Math.abs(s.vol) / whole;
+    if (sh >= share) continue;
+    const z = zones.find((z) =>
+      [0, 1, 2].every(
+        (k) => s.lo[k] >= z.min[k] - 1e-6 && s.hi[k] <= z.max[k] + 1e-6,
+      ),
+    );
+    if (!z) continue;
+    for (const t of s.tris) drop.add(t);
+    absorbed.push({
+      triangles: s.tris.length,
+      kind: s.vol < 0 ? "a pocket" : "a sliver",
+      volume: Math.abs(s.vol),
+      share: sh,
+      at: [0, 1, 2].map((k) => (s.lo[k] + s.hi[k]) / 2) as Vec3,
+      bodies: bodiesOfShell(mesh, s.tris, bodyOf),
+      zone: z.pair,
+    });
+  }
+  if (!drop.size) return { mesh, absorbed };
+  return { mesh: withoutTris(mesh, drop), absorbed };
+}
 /**
  * Bodies that touch no other: for each, the nearest other body, the gap and where (metres). Groups
  * of touching bodies are found first, so a body is named only when its group stays apart.
