@@ -26,7 +26,15 @@ import type {
   ShapeRef,
   Vec3,
 } from "../../backends/cad.ts";
-import { KernelError, fmt, fmtP, translate, unknownName } from "./errors.ts";
+import {
+  KernelError,
+  fmt,
+  fmtP,
+  isLibraryThrow,
+  libraryLost,
+  translate,
+  unknownName,
+} from "./errors.ts";
 import {
   cross3,
   distanceToPrim,
@@ -1313,7 +1321,13 @@ export class Part {
     const sizes = set.map((s) => s.size);
     const prefix = `${kind}.`;
     let ok = false;
-    this.scope.run(() => {
+    let adopting = false;
+    // the library call runs in its own scope: a refused result (often a whole copy of a large
+    // solid) is freed at once instead of living as long as the part. Before, every refused
+    // call of a finish step stayed in the part's scope; on a large joined model the library's
+    // memory grew past 3.5 GB in one finish and the library then failed with memory faults.
+    const tmp = this.cad.scope();
+    tmp.run(() => {
       try {
         const lib = opts.cad ?? this.cad;
         const r =
@@ -1321,28 +1335,42 @@ export class Part {
             ? lib.chamfer(this.shape, edges, sizes)
             : lib.fillet(this.shape, edges, sizes);
         if (this.cad.solidCount(r.shape) !== 1) return;
+        // the faces the finish made or changed
+        const old = new Map<number, ShapeRef[]>();
+        for (const rec of this.recs) {
+          const h = this.cad.hash(rec.face);
+          old.set(h, [...(old.get(h) ?? []), rec.face]);
+        }
+        const changed = this.cad
+          .faces(r.shape)
+          .filter(
+            (f) =>
+              !(old.get(this.cad.hash(f)) ?? []).some((g) =>
+                this.cad.equal(g, f),
+              ),
+          );
         if (opts.check === "local") {
-          // only the faces the finish made or changed (a whole check costs about 0.1 s on a
-          // part of 2000 faces); the caller checks the whole part once at the end
-          const old = new Map<number, ShapeRef[]>();
-          for (const rec of this.recs) {
-            const h = this.cad.hash(rec.face);
-            old.set(h, [...(old.get(h) ?? []), rec.face]);
-          }
-          const changed = this.cad
-            .faces(r.shape)
-            .filter(
-              (f) =>
-                !(old.get(this.cad.hash(f)) ?? []).some((g) =>
-                  this.cad.equal(g, f),
-                ),
-            );
+          // only the changed faces (a whole check costs about 0.1 s on a part of 2000 faces);
+          // the caller checks the whole part once at the end
           if (!changed.every((f) => validOf(this.cad, f))) return;
         } else if (!validOf(this.cad, r.shape)) return;
+        // every new face must be measurable before the part takes the result: a face the
+        // library made but cannot measure (its mesh or area throws) is refused here, and the
+        // part is left as it was (naming the result measures these faces after the shape is
+        // swapped, where a throw would leave the part half changed)
+        // (measured without the part's cache: a refused result's faces are freed with `tmp`)
+        const infos = changed.map((f) => ({ f, info: this.cad.faceInfo(f) }));
         const generated = set.map((s, k) => ({
           edge: edges[k],
           name: { op: id, role: prefix + s.edge, via: "history" as const },
         }));
+        adopting = true;
+        for (const { f, info } of infos) {
+          const h = this.cad.hash(f);
+          const b = this.faceInfos.get(h);
+          if (b) b.push({ face: f, info });
+          else this.faceInfos.set(h, [{ face: f, info }]);
+        }
         // (the check above drops mesh data first, so reading the edge table afterwards cannot
         // turn it false: no second check of the whole part here)
         this.adopt(r.shape, this.sources(), r.history, generated);
@@ -1362,10 +1390,23 @@ export class Part {
         }
         ok = true;
       } catch (e) {
-        if (!(e instanceof CadError)) throw e;
+        if (adopting) {
+          // the part already holds faces of this result: keep them alive and report the fault
+          this.scope.absorb(tmp);
+          throw libraryLost(e, `${kind} "${id}" on part "${this.id}"`);
+        }
+        // a library failure on this set (its own error, or an exception it threw without a
+        // message) is a refusal of the set; a lost library instance is not
+        if (!(e instanceof CadError) && !isLibraryThrow(e)) {
+          tmp.free();
+          throw libraryLost(e, `${kind} "${id}" on part "${this.id}"`);
+        }
       }
     });
-    if (ok) this.record(kind, id, t);
+    if (ok) {
+      this.scope.absorb(tmp);
+      this.record(kind, id, t);
+    } else if (!adopting) tmp.free();
     return ok;
   }
 
