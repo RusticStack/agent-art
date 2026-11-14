@@ -12,6 +12,7 @@ import {
   type Px,
 } from "../../../src/core3d/ref/symmetry.ts";
 import { buildSkin, type SkinSpec } from "../../../src/core3d/soft/skin.ts";
+import { resolveThrough } from "../../../src/core3d/soft/through.ts";
 import { craft } from "../ref/craft.ts";
 
 type V3 = [number, number, number];
@@ -208,5 +209,128 @@ test("a missing line is refused with the known names", () => {
         sections: [],
       } as SkinSpec),
     /no lifted line "nope"[\s\S]*known: top/,
+  );
+});
+
+test("lines that meet in one point make a point end there: a pointed nose with a keel, a canopy pointed at both ends", () => {
+  const nose: V3 = [0, 0.1, 3];
+  const lines = {
+    spine: [nose, [0, 0.5, 1], [0, 0.55, -2]] as V3[],
+    chine: [nose, [0.6, 0.1, 1], [0.7, 0.1, -2]] as V3[],
+    keel: [nose, [0, -0.4, 1], [0, -0.45, -2]] as V3[],
+  };
+  const b = buildSkin("hull", {
+    through: ["spine", "chine"],
+    lines,
+    under: { keel: "keel" },
+    sections: [],
+  } as unknown as SkinSpec);
+  assert.equal(b.mesh.check?.ok, true);
+  assert.ok(
+    b.report.some((l) =>
+      /front station at z 3\.000 m: every line meets at \(0\.000, 0\.100\) m, made a point end 2 m long/.test(
+        l,
+      ),
+    ),
+    b.report.join("\n"),
+  );
+  // the tip is the meeting point
+  const P = b.mesh.positions;
+  let tip = Infinity;
+  for (let i = 0; i < P.length; i += 3)
+    tip = Math.min(
+      tip,
+      Math.hypot(P[i] - nose[0], P[i + 1] - nose[1], P[i + 2] - nose[2]),
+    );
+  assert.ok(tip < 1e-6, String(tip));
+  const canopy = buildSkin("canopy", {
+    through: ["ridge", "waist"],
+    lines: {
+      ridge: [
+        [0, 0.6, 0.4],
+        [0, 0.9, 1.0],
+        [0, 0.6, 1.6],
+      ] as V3[],
+      waist: [
+        [0, 0.6, 0.4],
+        [0.3, 0.6, 1.0],
+        [0, 0.6, 1.6],
+      ] as V3[],
+    },
+    under: "flat",
+    sections: [],
+  } as unknown as SkinSpec);
+  assert.equal(canopy.mesh.check?.ok, true);
+  assert.equal(
+    canopy.report.filter((l) => /made a point end/.test(l)).length,
+    2,
+  );
+});
+
+test("automatic stations take every point of every line: a gently bent spine is not cut across", () => {
+  // bends of about 3 degrees, under the old 8 degree bend rule
+  const spine: V3[] = Array.from(
+    { length: 7 },
+    (_, i) => [0, 0.5 + 0.05 * Math.sin(i * 0.9), i * 1.5 - 4] as V3,
+  );
+  const chine: V3[] = [
+    [0.6, 0, -4],
+    [0.6, 0, 5],
+  ];
+  const b = buildSkin("hull", {
+    through: ["spine", "chine"],
+    lines: { spine, chine },
+    under: 0.5,
+    sections: [],
+  } as unknown as SkinSpec);
+  const P = b.mesh.positions;
+  for (const q of spine) {
+    let d = Infinity;
+    for (let i = 0; i < P.length; i += 3)
+      d = Math.min(
+        d,
+        Math.hypot(P[i] - q[0], P[i + 1] - q[1], P[i + 2] - q[2]),
+      );
+    assert.ok(d < 1e-3, `spine point ${q.join(", ")} ${d} m off`);
+  }
+});
+
+test("corners_from snaps a point to the nearest line station within the snap distance, and says how far", () => {
+  const lines = {
+    top: [
+      [0.6, 0.25, -3],
+      [0.6, 0.25, 2],
+    ] as V3[],
+  };
+  const points = {
+    low_rear: [0.6, -0.3, -2.56] as V3,
+    low_front: [0.6, -0.3, 2] as V3,
+  };
+  const spec = {
+    through: ["top"],
+    lines,
+    corners_from: ["low_rear", "low_front"],
+    points,
+    sections: [],
+  };
+  const a = buildSkin("hull", spec as unknown as SkinSpec);
+  assert.equal(a.mesh.check?.ok, true);
+  assert.ok(
+    a.report.some((l) =>
+      /snap to the nearest station within 0\.5 m \(10 % of the body's length.*snapped low_rear 0\.44 m/.test(
+        l,
+      ),
+    ),
+    a.report.join("\n"),
+  );
+  assert.match(a.report[0], /2 sections/);
+  // a smaller snap: the point makes a station of its own (three stations)
+  const b = resolveThrough("hull", { ...spec, snap: 0.2 });
+  assert.equal(b.spec.sections.length, 3);
+  assert.ok(
+    b.report.some((l) =>
+      /within 0\.2 m; 1 farther made stations of their own/.test(l),
+    ),
+    b.report.join("\n"),
   );
 });

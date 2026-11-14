@@ -5,6 +5,7 @@
 // Plates are in plate.ts.
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
+import { metres } from "./geom.ts";
 import type { V2 } from "./geom.ts";
 import type { PolyPoint } from "./outline.ts";
 import type { EndSpec, SkinSection, SkinSpec } from "./skin.ts";
@@ -30,6 +31,8 @@ export interface ThroughSpec {
   corners_from?: string[];
   /** Lifted points by name (from the lifted file), metres. */
   points?: Record<string, Vec3>;
+  /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the body's length). */
+  snap?: number;
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -57,7 +60,10 @@ function endNear(line: Vec3[], s: number): V2 {
   return [p[0], p[1]];
 }
 
-/** Stations where the lines end and bend (turn over 8 degrees), merged within 2 % of the span. */
+/**
+ * Stations at every point of every line (so no span between stations cuts a line's corner) and
+ * where the lines bend, merged where they lie within 2 % of the span of each other.
+ */
 export function autoStations(lines: Vec3[][]): number[] {
   const zs: number[] = [];
   let lo = Infinity;
@@ -66,8 +72,8 @@ export function autoStations(lines: Vec3[][]): number[] {
     for (const p of l) {
       lo = Math.min(lo, p[2]);
       hi = Math.max(hi, p[2]);
+      zs.push(p[2]);
     }
-    zs.push(l[0][2], l[l.length - 1][2]);
     // bends: compare directions over a few points so pixel noise does not count
     const k = Math.max(1, Math.floor(l.length / 12));
     for (let i = k; i + k < l.length; i += k) {
@@ -85,13 +91,23 @@ export function autoStations(lines: Vec3[][]): number[] {
   }
   zs.sort((a, b) => a - b);
   const tol = 0.02 * (hi - lo);
-  const out: number[] = [];
-  for (const z of zs)
-    if (!out.length || z - out[out.length - 1] > tol) out.push(z);
-    else out[out.length - 1] = (out[out.length - 1] + z) / 2;
+  // clusters no wider than the tolerance (no drift along a densely traced line); the ends exact
+  const groups: number[][] = [];
+  for (const z of zs) {
+    const g = groups[groups.length - 1];
+    if (g && z - g[0] <= tol) g.push(z);
+    else groups.push([z]);
+  }
+  const out = groups.map((g) =>
+    g[0] === lo
+      ? lo
+      : g[g.length - 1] === hi
+        ? hi
+        : g.reduce((a, b) => a + b, 0) / g.length,
+  );
   if (out.length) {
-    out[0] = Math.max(out[0], lo);
-    out[out.length - 1] = Math.min(out[out.length - 1], hi);
+    out[0] = lo;
+    out[out.length - 1] = hi;
   }
   return out;
 }
@@ -159,23 +175,42 @@ export function resolveThrough(
       op,
       `lines: { "${keelName}": [[0,y,z], ...] }`,
     );
-  const S = (
-    spec.stations ??
-    autoStations([
-      ...(keel ? [...lines, keel] : lines),
-      // single points count as line ends, clustered within 5 % of their span (lifted points of
-      // one station differ by a few centimetres)
-      ...clusterZ(
-        singles.map((s) => s.at[2]),
-        0.05,
-      ).map((z): Vec3[] => [
-        [0, 0, z],
-        [0, 0, z],
-      ]),
-    ])
-  )
-    .slice()
-    .sort((a, b) => a - b);
+  const report: string[] = [];
+  let S: number[];
+  if (spec.stations) S = spec.stations.slice().sort((a, b) => a - b);
+  else {
+    const withKeel = keel ? [...lines, keel] : lines;
+    const base = withKeel.length ? autoStations(withKeel) : [];
+    // single points snap to the nearest line station within `snap` (default 10 % of the body's
+    // length); the others are clustered within 5 % of their span into stations of their own
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const z of [...base, ...singles.map((p) => p.at[2])]) {
+      lo = Math.min(lo, z);
+      hi = Math.max(hi, z);
+    }
+    const snap = spec.snap ?? 0.1 * (hi - lo);
+    const own: number[] = [];
+    const snapped: string[] = [];
+    for (const p of singles) {
+      if (!base.length) {
+        own.push(p.at[2]);
+        continue;
+      }
+      const near = base.reduce((a, b) =>
+        Math.abs(b - p.at[2]) < Math.abs(a - p.at[2]) ? b : a,
+      );
+      const d = Math.abs(near - p.at[2]);
+      if (d <= snap) {
+        if (d > 1e-3) snapped.push(`${p.name} ${metres(d)}`);
+      } else own.push(p.at[2]);
+    }
+    S = [...base, ...clusterZ(own, 0.05)].sort((a, b) => a - b);
+    if (singles.length && base.length)
+      report.push(
+        `corners_from: points snap to the nearest station within ${metres(snap)}${spec.snap === undefined ? " (10 % of the body's length; snap: m to change)" : ""}${snapped.length ? `; snapped ${snapped.join(", ")}` : ""}${own.length ? `; ${own.length} farther made stations of their own` : ""}.`,
+      );
+  }
   // each single point gives a corner at its nearest station
   const singleAt = singles.map((p) =>
     S.reduce(
@@ -191,8 +226,9 @@ export function resolveThrough(
       "give stations: [z0, z1, ...] in metres",
     );
   const mirror = spec.mirror ?? true;
-  const report: string[] = [];
-  const sections: SkinSection[] = S.map((s, si) => {
+  // corners closer than this are one point: a station where every line meets is a point end
+  const meetTol = Math.max(2e-3, 0.005 * (S[S.length - 1] - S[0]));
+  const buildAt = (s: number, si: number): { sec: SkinSection; meet?: V2 } => {
     const cs: Corner[] = [];
     lines.forEach((l, i) => {
       const n = names[i];
@@ -235,6 +271,25 @@ export function resolveThrough(
           assumed: assumed ?? "mirrored",
         });
     });
+    {
+      const all = [...cs.map((c) => c.at)];
+      if (keel) {
+        const kp = crossAt(keel, s) ?? endNear(keel, s);
+        all.push([0, kp[1]]);
+      }
+      if (
+        all.length &&
+        all.every(
+          (q) => Math.hypot(q[0] - all[0][0], q[1] - all[0][1]) <= meetTol,
+        )
+      ) {
+        const m: V2 = [
+          all.reduce((a, q) => a + q[0], 0) / all.length,
+          all.reduce((a, q) => a + q[1], 0) / all.length,
+        ];
+        return { sec: { name: `st${si + 1}`, at: s }, meet: m };
+      }
+    }
     const u = spec.under;
     if (u === "mirror_top") {
       const wide = cs.reduce((a, b) =>
@@ -306,18 +361,73 @@ export function resolveThrough(
     report.push(
       `station ${si + 1} at z ${s.toFixed(3)} m: found ${found.join(", ") || "none"}${ass.length ? `; assumed ${ass.join(", ")}` : ""}.`,
     );
-    return { name: `st${si + 1}`, at: s - S[0], offset: off, points: pts };
-  });
+    return { sec: { name: `st${si + 1}`, at: s, offset: off, points: pts } };
+  };
+  const built = S.map(buildAt);
+  // stations where every line meets in one point: point ends made by the tool
+  const ends: { start?: EndSpec; end?: EndSpec } = { ...(spec.ends ?? {}) };
+  const inner = built.findIndex(
+    (b, i) => b.meet && i > 0 && i < built.length - 1,
+  );
+  if (inner >= 0)
+    throw fail(
+      `every line meets in one point at station ${inner + 1} (z ${S[inner].toFixed(3)} m), inside the body: a skin cannot pass through a point`,
+      op,
+      "make two bodies that meet there, or end the lines before that station",
+    );
+  let keep = built;
+  const pointEnd = (
+    which: "start" | "end",
+    b: (typeof built)[0],
+    next: (typeof built)[0],
+  ) => {
+    const len = Math.abs((b.sec.at as number) - (next.sec.at as number));
+    if (spec.ends?.[which] !== undefined)
+      report.push(
+        `the stated ${which === "end" ? "end" : "start"} is replaced: the lines meet in one point there.`,
+      );
+    ends[which] = { kind: "point", length: len, apex: b.meet! };
+    report.push(
+      `${which === "end" ? "front" : "rear"} station at z ${(b.sec.at as number).toFixed(3)} m: every line meets at (${b.meet!.map((x) => x.toFixed(3)).join(", ")}) m, made a point end ${metres(len)} long.`,
+    );
+  };
+  if (keep.length > 2 && keep[keep.length - 1].meet) {
+    pointEnd("end", keep[keep.length - 1], keep[keep.length - 2]);
+    keep = keep.slice(0, -1);
+  }
+  if (keep.length === 2 && keep[0].meet && !keep[1].meet && built.length > 2) {
+    // both ends are points round one station: a second station halfway to the rear point
+    const a = keep[0].sec.at as number;
+    const b = keep[1].sec.at as number;
+    const mid = buildAt((a + b) / 2, -1);
+    if (!mid.meet) keep = [keep[0], mid, keep[1]];
+  }
+  if (keep.length > 2 && keep[0].meet) {
+    pointEnd("start", keep[0], keep[1]);
+    keep = keep.slice(1);
+  }
+  if (keep.some((b) => b.meet))
+    throw fail(
+      "the lines meet in one point at both of only two stations",
+      op,
+      "give a station between, stations: [z0, z1, z2]",
+    );
+  const s0 = keep[0].sec.at as number;
+  const sL = keep[keep.length - 1].sec.at as number;
+  const sections = keep.map((b) => ({
+    ...b.sec,
+    at: (b.sec.at as number) - s0,
+  }));
   return {
     spec: {
       spine: {
-        start: [0, 0, S[0]],
+        start: [0, 0, s0],
         dir: [0, 0, 1],
-        length: S[S.length - 1] - S[0],
+        length: sL - s0,
       },
       sections,
       between: spec.between,
-      ends: spec.ends,
+      ends,
       detail: spec.detail,
     },
     report,

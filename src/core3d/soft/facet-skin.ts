@@ -751,7 +751,7 @@ export function facetSkinSpec(
       );
     } else if (e.kind === "point") {
       const L = e.length ?? ext / 2;
-      tip = addV(place(spine.at(s0 + dir * L), c2));
+      tip = addV(place(spine.at(s0 + dir * L), e.apex ?? c2));
       endText.push(`${name} point: one fan of ${R} triangles`);
     } else endText.push(`${name} flat: one polygon facet`);
     endRows.push({ rows, tip });
