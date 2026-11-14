@@ -544,9 +544,11 @@ function subjectMask(
   const keep = new Uint8Array(P.sizes.length);
   for (let i = 0; i < W * H; i++)
     if (insideOf[i] && P.lab[i] >= 0) keep[P.lab[i]] = 1;
-  const out = new Uint8Array(W * H);
+  const kept = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++)
-    if (P.lab[i] >= 0 && keep[P.lab[i]]) out[i] = 1;
+    if (P.lab[i] >= 0 && keep[P.lab[i]]) kept[i] = 1;
+  // closed by 3 px (a thin dark seam must not join a hole to the backdrop)
+  const out = grow(grow(kept, W, H, 3), W, H, -3);
   // holes filled: background parts not touching the picture border
   const inv = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) inv[i] = out[i] ? 0 : 1;
@@ -1393,7 +1395,7 @@ export function cameraFromLook(
     maskMethod = "the mask given";
   } else {
     mask = colourMask(start, margin);
-    maskMethod = `colours (hue over brightness, so a shadow on the backdrop stays backdrop): the backdrop's 8 colours (k-means) from outside the model's start outline grown by ${2 * margin} px against the subject's 8 from inside it shrunk by ${margin} px; each pixel to the nearer, specks out, holes under 0.4 % of the subject filled, parts touching the start kept; learnt again from the refined outline, then also holes lying inside the refined render filled (subject parts the backdrop's colours share)`;
+    maskMethod = `colours (hue over brightness, so a shadow on the backdrop stays backdrop): the backdrop's 8 colours (k-means) from outside the model's start outline grown by ${2 * margin} px against the subject's 8 from inside it shrunk by ${margin} px; each pixel to the nearer, specks out, closed by 3 px, holes under 0.4 % of the subject filled, parts touching the start kept; learnt again from the refined outline, then also holes lying inside the refined render filled (subject parts the backdrop's colours share)`;
   }
   lap("mask");
 
