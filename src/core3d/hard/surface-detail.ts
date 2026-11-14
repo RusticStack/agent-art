@@ -47,6 +47,10 @@ export interface TextureSpec {
   max?: number;
   turn?: number;
   one_side?: boolean;
+  /** Openings inside the outline the cells keep out of (a ring ref gives its opening). */
+  holes?: OutlineSpec[];
+  /** The outline is a band round an opening (set by a ref with ring: true). */
+  ring?: boolean;
 }
 
 function bad(cause: string, where: string, retry: string): never {
@@ -92,6 +96,7 @@ export function applyTexture(
       "give pitch: 0.0015, depth: 0.0003",
     );
   const poly = outlinePoints(outlinePrims(s.outline));
+  const holes = (s.holes ?? []).map((h) => outlinePoints(outlinePrims(h)));
   const b = bounds2(poly);
   const margin = s.margin ?? s.pitch / 2;
   const max = s.max ?? TEXTURE_MAX;
@@ -143,9 +148,10 @@ export function applyTexture(
         [0, -1],
         [1, 0],
         [-1, 0],
-      ].every(([du, dv]) =>
-        insidePoly(poly, [u + du! * reach[0]!, v + dv! * reach[1]!]),
-      );
+      ].every(([du, dv]) => {
+        const q: [number, number] = [u + du! * reach[0]!, v + dv! * reach[1]!];
+        return insidePoly(poly, q) && !holes.some((h) => insidePoly(h, q));
+      });
       if (!ok) {
         dropped++;
         continue;
@@ -175,6 +181,7 @@ export function applyTexture(
       ...(s.at ? { at: s.at } : {}),
       ...(s.turn ? { turn: s.turn } : {}),
       ...(s.one_side ? { one_side: true } : {}),
+      ...(s.ring ? { ring: true } : {}),
       allow_overlap: true,
     });
     body.rename(

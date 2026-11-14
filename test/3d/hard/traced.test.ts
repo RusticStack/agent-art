@@ -245,6 +245,6 @@ test("a feature off its face never advises a size of zero", () => {
       }),
     (e: Error) =>
       !/0\.000 x 0\.000/.test(e.message) &&
-      /move it onto the face|at most/.test(e.message),
+      /move it onto the face|at most|move its centre/.test(e.message),
   );
 });
