@@ -5,6 +5,7 @@
 //                                                edges labelled along x, y, z or free from the camera, the
 //                                                graph lifted as a whole from proven seeds; a picture
 //   ... "drop_lines":[n], "drop_corners":[c], "join":[["c3","c8"]], "add":[["c2","c9"]]
+//   ... "min_length":px, "max_lines":k, "add_lines":[n], "lines":[n]  line choice in a busy region
 //   ... "labels":{"e3":"z"|"free"|null}, "parallel":[["e1","e4"]], "faces":{"f2":"level"|"vertical"|
 //       {"parallel_to":"f3"}|null}, "seeds":{"c4":{"y":m}|{"plane":..}|{"point":"<lifted>"}|{"twin":..}|null}
 //   ... "twin_part":"<part>"                     the mirrored copy's graph (another part) or the part

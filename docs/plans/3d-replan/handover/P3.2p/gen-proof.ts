@@ -87,6 +87,10 @@ const near = await call({
   twin_part: "podfar",
   show3d: true,
 });
+fs.writeFileSync(
+  path.join(out, "pod-reply.json"),
+  JSON.stringify(near, null, 1),
+);
 const podCalls = calls;
 const podTyped = typed;
 const podMiss = missTo(podPts.map(toSolved));
