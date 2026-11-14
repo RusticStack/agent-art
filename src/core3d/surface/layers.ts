@@ -14,10 +14,12 @@ import fs from "node:fs";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { PLANES } from "../kernel/exact/section.ts";
 import type { PlaneName } from "../kernel/exact/section.ts";
-import { placedOutline } from "../ref/placed.ts";
+import { placedOutline, referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { Bake } from "./bake.ts";
 import { Bvh } from "./bvh.ts";
+import { topology } from "./topology.ts";
+import type { Topology } from "./topology.ts";
 import { materialExtensions, materialOf } from "./materials.ts";
 import type { Assignment, Material, MaterialSpec } from "./materials.ts";
 import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
@@ -40,10 +42,27 @@ export interface MaskTerm extends Selector {
   outline?: {
     ref?: string;
     loop?: V2[];
+    /** Points in picture pixels on `picture` (a plain view with a scale), drawn round the panel. */
+    points_px?: V2[];
     view: PlaneName;
     picture?: string;
     /** Also behind the first surface the view meets (default false). */
     through?: boolean;
+    /** "near" (default): the faces that look toward the view; "both": also those that look away (the far side, seen through the model). */
+    side?: "near" | "both";
+  };
+  /**
+   * A band along an edge or a path: texels whose distance to it lies from `offset` to `offset +
+   * width` metres. `between` names the two faces whose shared edge it runs along (selectors);
+   * `path` is a polyline in metres. `count` bands `pitch` metres apart make stripes.
+   */
+  band?: {
+    between?: [Selector, Selector];
+    path?: V3[];
+    width: number;
+    offset?: number;
+    count?: number;
+    pitch?: number;
   };
   /** Within `radius` metres of a landmark, a point or a face's centre. */
   near?: { landmark?: string; point?: V3; face?: string; radius: number };
@@ -271,6 +290,7 @@ export function compose(
   const touched: Record<string, number> = {};
   const masks = new Map<string, Float32Array>();
   let bvh: Bvh | null = null;
+  let topo: Topology | null = null;
   // region centres now, for a lost name answered by place
   let centres: V3[] | null = null;
   const centresNow = (): V3[] => {
@@ -420,6 +440,58 @@ export function compose(
     ];
     return { centre, normal, up, right, set };
   };
+  /** Picture pixels on a plain-view picture to that view's plane, metres (as traced outlines are placed). */
+  const pointsToPlane = (
+    pts: V2[],
+    picture: string | undefined,
+    view: PlaneName,
+    what: string,
+  ): V2[] => {
+    if (!ctx.refs)
+      throw new LostError(
+        `points_px in ${what}: the document has no references`,
+      );
+    const refs = referencesOf(ctx.refs);
+    const pic = refs.pictures.find((p) => p.name === picture);
+    if (!pic)
+      throw new LostError(
+        `points_px in ${what}: picture "${picture}" is not in the set (${refs.pictures.map((p) => p.name).join(", ") || "none"})`,
+      );
+    if (!pic.scale)
+      throw new Error(
+        `points_px in ${what}: picture "${pic.name}" has no scale`,
+      );
+    if (pic.view !== view)
+      notes.push(
+        `${what}: points on the ${pic.view} picture projected along ${view}`,
+      );
+    const mpp = pic.scale.metres_per_px;
+    const given = ctx.origin_px;
+    const o: V2 = (Array.isArray(given) ? given : given?.[pic.name]) ?? [
+      pic.size_px[0] / 2,
+      pic.size_px[1] / 2,
+    ];
+    const sx = pic.mirrored ? -1 : 1;
+    return pts.map(([x, y]) => [sx * (x - o[0]) * mpp, -(y - o[1]) * mpp]);
+  };
+  /** Segments (6 numbers each) of the mesh edges between a face of A and a face of B. */
+  const sharedEdges = (A: Uint8Array, B: Uint8Array): number[] => {
+    topo ??= topology(mesh);
+    const out: number[] = [];
+    const P = mesh.positions,
+      tr = mesh.triangles;
+    for (let t = 0; t < tr.length / 3; t++) {
+      if (!A[mesh.region[t]]) continue;
+      for (let k = 0; k < 3; k++) {
+        const q = topo.nb[t * 3 + k];
+        if (q < 0 || !B[mesh.region[q]] || A[mesh.region[q]]) continue;
+        const a = tr[t * 3 + k] * 3,
+          c = tr[t * 3 + ((k + 1) % 3)] * 3;
+        out.push(P[a], P[a + 1], P[a + 2], P[c], P[c + 1], P[c + 2]);
+      }
+    }
+    return out;
+  };
   const pointOf = (
     at: { landmark?: string; point?: V3; face?: string },
     what: string,
@@ -517,9 +589,16 @@ export function compose(
             `${what}: outline "${o.ref}" is traced on the ${placed.plane} view; projected along ${o.view}`,
           );
       } else if (o.loop && o.loop.length >= 3) poly = o.loop;
+      else if (o.points_px && o.points_px.length >= 3)
+        poly = pointsToPlane(o.points_px, o.picture, o.view, what);
       else
         throw new Error(
-          `${what}: outline needs ref (a traced outline) or loop (3 or more [u, v] points in metres)`,
+          `${what}: outline needs ref (a traced outline), loop (3 or more [u, v] points in metres) or points_px (3 or more picture pixels, with picture)`,
+        );
+      const both = o.side === "both";
+      if (o.side !== undefined && o.side !== "near" && !both)
+        throw new Error(
+          `${what}: outline side "${o.side}" is not near or both`,
         );
       const ax = viewAxes(o.view);
       const s = term.soft ?? texel;
@@ -538,22 +617,15 @@ export function compose(
           b.normal[i * 3] * ax.n[0] +
           b.normal[i * 3 + 1] * ax.n[1] +
           b.normal[i * 3 + 2] * ax.n[2];
-        let w =
-          facing > 0.05 ? ramp(-polyDistance(poly, u, v), 0, Infinity, s) : 0;
+        const toward = facing > 0.05 ? 1 : both && facing < -0.05 ? -1 : 0;
+        let w = toward ? ramp(-polyDistance(poly, u, v), 0, Infinity, s) : 0;
         if (w > 0 && !o.through) {
           bvh ??= new Bvh(mesh.positions, mesh.triangles);
           const e = texel * 0.5;
-          if (
-            bvh.anyHit(
-              x + ax.n[0] * e,
-              y + ax.n[1] * e,
-              z + ax.n[2] * e,
-              ax.n[0],
-              ax.n[1],
-              ax.n[2],
-              1e3,
-            )
-          ) {
+          const dx = ax.n[0] * toward,
+            dy = ax.n[1] * toward,
+            dz = ax.n[2] * toward;
+          if (bvh.anyHit(x + dx * e, y + dy * e, z + dz * e, dx, dy, dz, 1e3)) {
             w = 0;
             hidden++;
           }
@@ -564,6 +636,50 @@ export function compose(
         notes.push(
           `${what}: ${hidden} texels inside the outline are hidden from the ${o.view} view and left out`,
         );
+    }
+    if (term.band) {
+      const bd = term.band;
+      if (!(bd.width > 0))
+        throw new Error(`${what}: band needs width in metres above 0`);
+      const off = bd.offset ?? 0;
+      const count = Math.max(1, Math.round(bd.count ?? 1));
+      const pitch = bd.pitch ?? bd.width * 2;
+      if (count > 1 && !(pitch > 0))
+        throw new Error(`${what}: band pitch must be metres above 0`);
+      let segs: number[];
+      if (bd.between) {
+        if (bd.between.length !== 2)
+          throw new Error(
+            `${what}: band between takes two selectors, e.g. [{ face: "a:top" }, { face: "a:side" }]`,
+          );
+        const A = faceSet(bd.between[0], what),
+          B = faceSet(bd.between[1], what);
+        segs = sharedEdges(A, B);
+        if (!segs.length)
+          throw new LostError(
+            `band in ${what}: the two faces share no edge (they do not touch)`,
+          );
+      } else if (bd.path && bd.path.length >= 2) {
+        segs = [];
+        for (let k = 0; k + 1 < bd.path.length; k++)
+          segs.push(...bd.path[k], ...bd.path[k + 1]);
+      } else
+        throw new Error(
+          `${what}: band needs between: [faceA, faceB] (their shared edge) or path: [[x, y, z], ...] in metres`,
+        );
+      const reach = off + (count - 1) * pitch + bd.width;
+      const dist = distanceToSegments(segs, b, reach + texel);
+      const s = term.soft ?? texel;
+      for (let i = 0; i < N; i++) {
+        if (!m[i]) continue;
+        const d = dist[i];
+        let w = 0;
+        for (let k = 0; k < count && w < 1; k++) {
+          const lo = off + k * pitch;
+          w = Math.max(w, ramp(d, lo, lo + bd.width, s));
+        }
+        m[i] *= w;
+      }
     }
     if (term.use) {
       const u = masks.get(term.use);
@@ -979,4 +1095,77 @@ export function stackLine(f: Flattened): string {
     .join(", ");
   const zero = f.applied.filter((id) => f.touched[id] === 0);
   return `layers: ${f.applied.length} applied, ${f.lost.length} lost |${lost} ${parts}${zero.length ? ` | touched nothing: ${zero.join(", ")} (check its names and mask)` : ""}${f.notes.length ? ` | ${f.notes.join("; ")}` : ""} | ${f.ms.toFixed(0)} ms`;
+}
+
+/**
+ * Distance in metres from each covered texel's surface point to the nearest segment (6 numbers
+ * each), up to `reach` (Infinity beyond it). A grid of `reach`-sized cells keeps it local.
+ */
+export function distanceToSegments(
+  segs: number[],
+  b: Bake,
+  reach: number,
+): Float32Array {
+  const N = b.size * b.size;
+  const out = new Float32Array(N).fill(Infinity);
+  const E = segs.length / 6;
+  const cell = Math.max(reach, 1e-6);
+  const grid = new Map<string, number[]>();
+  const key = (i: number, j: number, k: number) => `${i},${j},${k}`;
+  for (let e = 0; e < E; e++) {
+    const o = e * 6;
+    const lo = [0, 1, 2].map((a) => Math.min(segs[o + a], segs[o + 3 + a]));
+    const hi = [0, 1, 2].map((a) => Math.max(segs[o + a], segs[o + 3 + a]));
+    for (let i = Math.floor(lo[0] / cell); i <= Math.floor(hi[0] / cell); i++)
+      for (let j = Math.floor(lo[1] / cell); j <= Math.floor(hi[1] / cell); j++)
+        for (
+          let k = Math.floor(lo[2] / cell);
+          k <= Math.floor(hi[2] / cell);
+          k++
+        ) {
+          const g = key(i, j, k);
+          let l = grid.get(g);
+          if (!l) grid.set(g, (l = []));
+          l.push(e);
+        }
+  }
+  for (let i = 0; i < N; i++) {
+    if (b.face[i] < 0) continue;
+    const x = b.position[i * 3],
+      y = b.position[i * 3 + 1],
+      z = b.position[i * 3 + 2];
+    const ci = Math.floor(x / cell),
+      cj = Math.floor(y / cell),
+      ck = Math.floor(z / cell);
+    let best = Infinity;
+    for (let di = -1; di <= 1; di++)
+      for (let dj = -1; dj <= 1; dj++)
+        for (let dk = -1; dk <= 1; dk++) {
+          const l = grid.get(key(ci + di, cj + dj, ck + dk));
+          if (!l) continue;
+          for (const e of l) {
+            const o = e * 6;
+            const ex = segs[o + 3] - segs[o],
+              ey = segs[o + 4] - segs[o + 1],
+              ez = segs[o + 5] - segs[o + 2];
+            const L2 = ex * ex + ey * ey + ez * ez;
+            let f =
+              L2 > 0
+                ? ((x - segs[o]) * ex +
+                    (y - segs[o + 1]) * ey +
+                    (z - segs[o + 2]) * ez) /
+                  L2
+                : 0;
+            f = f < 0 ? 0 : f > 1 ? 1 : f;
+            const d = Math.hypot(
+              x - segs[o] - ex * f,
+              y - segs[o + 1] - ey * f,
+              z - segs[o + 2] - ez * f,
+            );
+            if (d < best) best = d;
+          }
+        }
+    out[i] = best <= reach ? best : Infinity;
+  }
+  return out;
 }
