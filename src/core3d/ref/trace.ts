@@ -5,6 +5,12 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { craftInPicture } from "./craftview.ts";
 import { fairOp } from "./fairop.ts";
+import {
+  listOutline,
+  OutlineMetresError,
+  restateOutline,
+  sectionByRegion,
+} from "./outline-metres.ts";
 import { basename, dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -359,6 +365,13 @@ Other ops:
  {"op":"fair","outline":"top_pod"}   a fair line over an accepted trace (few corners, straight runs, smooth curves within "tol" px,
       default 2), stored beside it as "top_pod.fair"; bodies then build on it. "corners":5, "symmetric":true|false, "angle":20;
       {"op":"fair","outline":"top_pod","move":{"3":[x,y]},"add":[[x,y]],"remove":[2]} corners by number; {"op":"fair","all":true}
+ {"op":"outline_points","outline":"front_all","box":[3.5,-1.5,5.2,0.5],"limit":40,"simplify":0.02}   a stored outline's
+      points in metres in its view's axes (front x,y; left z,y; top x,z) as [number, a, b]; "box" and "limit" narrow it
+ {"op":"restate","outline":"left_pod","move":{"5":[a,b]},"delete":[7],"insert":[{"after":3,"at":[a,b]}],
+  "replace":{"from":4,"to":9,"points":[[a,b],...]}}   change it by those numbers in metres; reply: area change,
+      largest move; the first version is kept: {"op":"restate","outline":"left_pod","restore":true}
+ {"op":"section","outline":"front_all","box":[x0,y0,x1,y1],"name":"pod"} (or "span":[x0,x1])   a planform section's
+      numbers from the part of a front or rear outline in the region, with the points it used, to state as they are
  {"op":"scale","from":[x,y],"to":[x,y],"metres":0.12}   one known length on this picture: sizes and section loops in metres
  {"op":"mask","png":"<path>"} or {"op":"mask","polygon":[[x,y],...]}   a mask's border as one more contour
  {"op":"list"}                                  pictures, outlines, the parts ledger, and pending outlines
@@ -3345,6 +3358,29 @@ async function runOp(
         );
       }
     }
+    case "outline_points":
+    case "restate":
+    case "section": {
+      // stored outlines in metres by point number; a section from a region (outline-metres.ts)
+      try {
+        if (op === "restate") {
+          const r = restateOutline(loadDoc(st), call);
+          saveDoc(st, r.doc);
+          return { st, reply: r.reply as Reply };
+        }
+        const reply =
+          op === "section"
+            ? sectionByRegion(loadDoc(st), call)
+            : listOutline(loadDoc(st), call);
+        return { st, reply: reply as Reply };
+      } catch (e) {
+        if (e instanceof OutlineMetresError) throw new Fail(e.message, e.retry);
+        throw new Fail(
+          `${op}: ${errText(e)}`,
+          `{"op":"outline_points","outline":"<accepted outline>"}`,
+        );
+      }
+    }
     case "points":
       return {
         st,
@@ -3856,7 +3892,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, fair, cutout, part, camera, points, scene, lift, drop, suggest, lines, facets, compare, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, fair, outline_points, restate, section, cutout, part, camera, points, scene, lift, drop, suggest, lines, facets, compare, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
