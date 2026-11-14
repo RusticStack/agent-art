@@ -251,9 +251,19 @@ const tryBuild = (
     );
   }
 };
-const lines = { spine, chine, low, keel, ridge, waist };
+// P3.2l: the spine band edge, two corners lifted on the plane through the spine that is level
+// across (S27), then on along the canopy sill (S28) and the back deck at the same width (S29).
+const band: V3[] = [
+  P("nose"),
+  P("band_a"),
+  P("band_b"),
+  P("can_w2_l"),
+  [P("can_w2_l")[0], P("back_top")[1], P("back_top")[2]],
+  [P("can_w2_l")[0], P("back_top")[1], deckEnd],
+];
+const lines = { spine, band, chine, low, keel, ridge, waist };
 tryBuild("hull", {
-  through: ["spine", "chine", "low"],
+  through: (process.env.HULL_LINES ?? "spine,band,chine,low").split(","),
   lines,
   under: { keel: "keel" },
   crown: Number(process.env.CROWN ?? 0.18), // S12 band raised 0.18 m
@@ -261,7 +271,15 @@ tryBuild("hull", {
 });
 tryBuild(
   "canopy",
-  { through: ["ridge", "waist"], lines, under: "flat", sections: [] },
+  {
+    through: ["ridge", "waist"],
+    lines,
+    under: "flat",
+    // S30 a shoulder corner line 0.4 of the way down the canopy section, 0.12 m out: the glazing
+    // reads as a rounded hump, not a roof (the picture shows no sharp ridge crease on the glazing)
+    flank: [{ at: 0.4, out: 0.12 }],
+    sections: [],
+  },
   { into: "hull", weld: 0.05 },
 );
 tryBuild(
@@ -463,7 +481,15 @@ const look = {
 };
 const studio = new Studio();
 const mesh = fromRegionMesh(m, "clay");
-const base = { edges: "both", light: { key: "upper_front_left", ratio: 4 } };
+// the key light from the picture camera's side and above; the coloured block and the glazing flat
+const base = {
+  edges: "both",
+  light: { key: "upper_front_left", ratio: 4 },
+  flat: [
+    { region: "tail", colour: "#b8252b" },
+    { region: "canopy", colour: "#b0662c" },
+  ],
+};
 const write = async (name: string, opts: Record<string, unknown>) => {
   const s = await studio.sheet(mesh, { ...base, ...opts });
   const file = path.join(out, `${name}.png`);
@@ -478,6 +504,16 @@ await write("over", {
   reference: { file: st.picture, view },
 });
 await write("beside", { views: [view], tile: 1000 });
+await write("close-nose", {
+  views: ["front_left", "left", "top", "front"],
+  close: {
+    box: [
+      [-1.6, -1.2, -6.5],
+      [1.6, 1.4, 0.4],
+    ],
+    pad: 0.2,
+  },
+});
 for (const c of ["canopy", "pod", "tail", "wing"].filter((n) =>
   bodies.some((b) => b.name === n),
 ))
