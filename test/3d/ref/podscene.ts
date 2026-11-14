@@ -61,8 +61,8 @@ export function joinMeshes(ms: FitMesh[]): FitMesh {
   const idx: number[] = [];
   for (const m of ms) {
     const o = pos.length / 3;
-    pos.push(...m.positions);
-    for (const i of m.indices) idx.push(i + o);
+    pos.push(...Array.from(m.positions));
+    for (const i of Array.from(m.indices)) idx.push(i + o);
   }
   return { positions: Float64Array.from(pos), indices: Uint32Array.from(idx) };
 }

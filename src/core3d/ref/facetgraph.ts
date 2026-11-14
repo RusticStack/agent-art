@@ -331,7 +331,7 @@ export function proposeLifts(
     return rng / 2 ** 32;
   };
   const faceOrder = g.faces
-    .map((f, i) => i)
+    .map((_, i) => i)
     .sort((a, b) => g.faces[b].length - g.faces[a].length);
   const failed: number[] = [];
   for (const fi of faceOrder) {
