@@ -256,6 +256,36 @@ function setupLook(scene, rig, model, L) {
       .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
     scene.add(g);
     look.ground = g;
+    if (L.shadows !== false) {
+      // the key's shadow on the mat: the model's outline cast along the key onto the mat, blurred
+      // to the stated softness and laid on it as a texture (bilinear), so its edge is smooth at
+      // every tile size; the mat no longer takes the shadow map (its texels made stair steps)
+      g.receiveShadow = false;
+      let d = kd.clone().applyQuaternion(qInv);
+      if (L.shadow_length !== undefined) {
+        // a stated length per unit of height: the key's side kept, its elevation for the mat only
+        const h = new THREE.Vector3(d.x, 0, d.z);
+        if (h.lengthSq() < 1e-9) h.set(1, 0, 0);
+        h.normalize();
+        const el = Math.atan2(1, Math.max(1e-3, L.shadow_length));
+        d = h.multiplyScalar(Math.cos(el)).add(new THREE.Vector3(0, Math.sin(el), 0));
+      }
+      if (d.y > 0.02) {
+        look.matShadow = matShadow(p, R, minY, d.normalize(), L.shadow ?? 0.35, soft);
+        look.matShadow.local.premultiply(rot);
+        scene.add(look.matShadow.mesh);
+        // the frame holds the shadow: its corners count in the fit of views from above
+        const fp = look.matShadow.corners;
+        const v3 = new THREE.Vector3();
+        look.framePts = new Float32Array(fp.length);
+        for (let i = 0; i < fp.length; i += 3) {
+          v3.set(fp[i], fp[i + 1], fp[i + 2]).applyMatrix4(rot);
+          look.framePts[i] = v3.x;
+          look.framePts[i + 1] = v3.y;
+          look.framePts[i + 2] = v3.z;
+        }
+      }
+    }
     if (L.shadows !== false && (L.contact ?? 0.6) > 0) {
       look.contact = contactShadow(p, R, minY, L.contact ?? 0.6, soft, L.contact_mm);
       look.contact.local.premultiply(rot);
@@ -363,13 +393,127 @@ function contactShadow(pts, R, minY, strength, soft, contactMm) {
   return { mesh, local };
 }
 
+// The key's cast shadow on the mat (model coordinates in the mat's frame, up +y): every triangle
+// cast along the key direction d onto the mat's plane and filled on a grid of half the softness
+// (a quarter of the softness, at most 2048 cells a side), three box blurs of the softness (a gaussian of\n// half the softness), drawn as a dark
+// see-through sheet just over the mat with bilinear filtering. Returns the mesh, its local
+// placement and the sheet's four corners (for framing).
+function matShadow(pts, R, minY, d, strength, soft) {
+  const n = pts.length / 3;
+  const px = new Float32Array(n),
+    pz = new Float32Array(n);
+  let x0 = Infinity,
+    x1 = -Infinity,
+    z0 = Infinity,
+    z1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const t = (pts[i * 3 + 1] - minY) / d.y;
+    px[i] = pts[i * 3] - d.x * t;
+    pz[i] = pts[i * 3 + 2] - d.z * t;
+    x0 = Math.min(x0, px[i], pts[i * 3]);
+    x1 = Math.max(x1, px[i], pts[i * 3]);
+    z0 = Math.min(z0, pz[i], pts[i * 3 + 2]);
+    z1 = Math.max(z1, pz[i], pts[i * 3 + 2]);
+  }
+  const m = soft * 4;
+  x0 -= m;
+  x1 += m;
+  z0 -= m;
+  z1 += m;
+  const cell = Math.max(soft / 4, Math.max(x1 - x0, z1 - z0) / 2048);
+  const NX = Math.max(8, Math.ceil((x1 - x0) / cell)),
+    NZ = Math.max(8, Math.ceil((z1 - z0) / cell));
+  x1 = x0 + NX * cell;
+  z1 = z0 + NZ * cell;
+  const cov = new Float32Array(NX * NZ);
+  // fill: column from x, row from z (row 0 at +z, as the sheet's texture lies); 2 x 2 samples a cell
+  for (let t = 0; t < n; t += 3) {
+    const P = [0, 1, 2].map((k) => [(px[t + k] - x0) / cell, (z1 - pz[t + k]) / cell]);
+    const det =
+      (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]);
+    if (Math.abs(det) < 1e-12) continue;
+    const cx0 = Math.max(0, Math.floor(Math.min(P[0][0], P[1][0], P[2][0]))),
+      cx1 = Math.min(NX - 1, Math.ceil(Math.max(P[0][0], P[1][0], P[2][0])));
+    const cy0 = Math.max(0, Math.floor(Math.min(P[0][1], P[1][1], P[2][1]))),
+      cy1 = Math.min(NZ - 1, Math.ceil(Math.max(P[0][1], P[1][1], P[2][1])));
+    for (let y = cy0; y <= cy1; y++)
+      for (let x = cx0; x <= cx1; x++) {
+        let c = 0;
+        for (const [ox, oy] of [
+          [0.25, 0.25],
+          [0.75, 0.25],
+          [0.25, 0.75],
+          [0.75, 0.75],
+        ]) {
+          const qx = x + ox,
+            qy = y + oy;
+          const a = ((P[1][0] - qx) * (P[2][1] - qy) - (P[2][0] - qx) * (P[1][1] - qy)) / det;
+          const b = ((P[2][0] - qx) * (P[0][1] - qy) - (P[0][0] - qx) * (P[2][1] - qy)) / det;
+          if (a >= 0 && b >= 0 && a + b <= 1) c += 0.25;
+        }
+        if (c > cov[y * NX + x]) cov[y * NX + x] = c;
+      }
+  }
+  // three box blurs, each over the softness (about a gaussian of that spread)
+  const r = Math.max(1, Math.round(soft / cell / 2));
+  let a = cov;
+  // (three passes of a box as wide as the softness: about a gaussian of half of it)
+  for (let k = 0; k < 3; k++) {
+    const h = new Float32Array(NX * NZ);
+    for (let y = 0; y < NZ; y++) {
+      let s = 0;
+      for (let x = -r; x <= r; x++) s += a[y * NX + Math.min(NX - 1, Math.max(0, x))];
+      for (let x = 0; x < NX; x++) {
+        h[y * NX + x] = s / (2 * r + 1);
+        s += a[y * NX + Math.min(NX - 1, x + r + 1)] - a[y * NX + Math.max(0, x - r)];
+      }
+    }
+    const v = new Float32Array(NX * NZ);
+    for (let x = 0; x < NX; x++) {
+      let s = 0;
+      for (let y = -r; y <= r; y++) s += h[Math.min(NZ - 1, Math.max(0, y)) * NX + x];
+      for (let y = 0; y < NZ; y++) {
+        v[y * NX + x] = s / (2 * r + 1);
+        s += h[Math.min(NZ - 1, y + r + 1) * NX + x] - h[Math.max(0, y - r) * NX + x];
+      }
+    }
+    a = v;
+  }
+  const rgba = new Uint8Array(NX * NZ * 4);
+  for (let i = 0; i < NX * NZ; i++) rgba[i * 4 + 3] = Math.round(255 * Math.min(1, a[i]) * strength);
+  const tex = new THREE.DataTexture(rgba, NX, NZ, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(x1 - x0, z1 - z0),
+    new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  mesh.matrixAutoUpdate = false;
+  mesh.renderOrder = 1;
+  const y = minY - R * 0.0045;
+  const local = new THREE.Matrix4()
+    .makeTranslation((x0 + x1) / 2, y, (z0 + z1) / 2)
+    .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+  const corners = new Float32Array([x0, y, z0, x1, y, z0, x0, y, z1, x1, y, z1]);
+  return { mesh, local, corners, cell, size: [NX, NZ] };
+}
+
 // The value each plane direction takes in the look's light: a small square of each colour facing
 // up (the mat's up), toward the key's side, away from it and down, rendered alone under the same
 // lights (model, mat and shadows hidden) and read back as sRGB luminance 0..255.
 function valueProbe(scene, rig, model, colours) {
   const look = model.look;
   const r = renderer();
-  const hidden = [model.mesh, look.ground, look.contact && look.contact.mesh].filter(Boolean);
+  const hidden = [model.mesh, look.ground, look.contact && look.contact.mesh, look.matShadow && look.matShadow.mesh].filter(Boolean);
   const was = hidden.map((o) => o.visible);
   hidden.forEach((o) => (o.visible = false));
   model.mesh.quaternion.identity();
@@ -498,6 +642,11 @@ function syncLook(look, rig, model) {
   if (look.contact) {
     const m = look.contact.mesh;
     m.matrix.multiplyMatrices(model.mesh.matrixWorld, look.contact.local);
+    m.matrixWorld.copy(m.matrix);
+  }
+  if (look.matShadow) {
+    const m = look.matShadow.mesh;
+    m.matrix.multiplyMatrices(model.mesh.matrixWorld, look.matShadow.local);
     m.matrixWorld.copy(m.matrix);
   }
 }
@@ -825,6 +974,18 @@ function turnedBounds(model, q, focus) {
     if (v.z < b.z0) b.z0 = v.z;
     if (v.z > b.z1) b.z1 = v.z;
     if (!focus) {
+      if (v.x < b.x0) b.x0 = v.x;
+      if (v.x > b.x1) b.x1 = v.x;
+      if (v.y < b.y0) b.y0 = v.y;
+      if (v.y > b.y1) b.y1 = v.y;
+    }
+  }
+  // the look's cast shadow on the mat is framed too in views from above (more than 10 degrees)
+  const look = model.look;
+  if (!focus && look && look.framePts && look.upM.clone().applyQuaternion(q).z > 0.17) {
+    const f = look.framePts;
+    for (let i = 0; i < f.length; i += 3) {
+      v.set(f[i], f[i + 1], f[i + 2]).applyQuaternion(q);
       if (v.x < b.x0) b.x0 = v.x;
       if (v.x > b.x1) b.x1 = v.x;
       if (v.y < b.y0) b.y0 = v.y;

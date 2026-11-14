@@ -313,6 +313,8 @@ export type LookExtras = {
   contact_mm?: number;
   /** Darkness of the key's cast shadow on the mat, 0..1 (default 0.35). */
   shadow?: number;
+  /** The cast shadow's length on the mat per unit of height (default from the key's elevation: 1 / tan). */
+  shadow_length?: number;
   /** The studio colour behind the model in every tile (default the mat's colour). */
   backdrop?: string;
   /** Colours whose top, lit side, far side and under faces are measured in this light; the reply says which steps hold. */
@@ -389,6 +391,7 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
     ["soft_mm", 0.05, 100],
     ["contact_mm", 0, 1000],
     ["shadow", 0, 1],
+    ["shadow_length", 0, 50],
     ["step", 0, 128],
   ] as const) {
     const v = out[k];
@@ -400,7 +403,7 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
 }
 
 function lookText(l: LookLight): string {
-  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
+  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it${l.shadows === false ? "" : `, the key's shadow cast on it smooth (blurred to the softness, bilinear)${l.shadow_length !== undefined ? ` ${l.shadow_length} x the height long` : ""} and framed in views from above`}` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
 }
 
 /** The reply's value-step check: each colour's top, lit side, far side and under in the look's light. */
