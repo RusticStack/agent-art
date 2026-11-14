@@ -14,7 +14,10 @@ import { facetBody, joinBodies } from "../../../../../src/core3d/soft/join.ts";
 
 type V3 = [number, number, number];
 const [stateFile, out, ...flags] = process.argv.slice(2);
-const only = flags.find((f) => f.startsWith("only="))?.slice(5).split(",");
+const only = flags
+  .find((f) => f.startsWith("only="))
+  ?.slice(5)
+  .split(",");
 const sheets = !flags.includes("nosheets");
 fs.mkdirSync(out, { recursive: true });
 const st = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
@@ -23,7 +26,9 @@ const st = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
   height: number;
   doc: string;
 };
-const lifted = JSON.parse(fs.readFileSync(stateFile.replace(/\.json$/, "-lifted.json"), "utf8")) as {
+const lifted = JSON.parse(
+  fs.readFileSync(stateFile.replace(/\.json$/, "-lifted.json"), "utf8"),
+) as {
   points: Record<string, V3>;
   lines: Record<string, V3[]>;
 };
@@ -33,7 +38,11 @@ const P = (n: string): V3 => {
   return p;
 };
 const log = (s: string) => console.log(s);
-const at = (p: V3, o: Partial<Record<"x" | "y" | "z", number>>): V3 => [o.x ?? p[0], o.y ?? p[1], o.z ?? p[2]];
+const at = (p: V3, o: Partial<Record<"x" | "y" | "z", number>>): V3 => [
+  o.x ?? p[0],
+  o.y ?? p[1],
+  o.z ?? p[2],
+];
 
 // ---- hull: spine on the centre, the lifted chine pair, a crown band and a flank line ----
 const deckEnd = P("bk_9")[2]; // the back deck's rear edge
@@ -51,9 +60,13 @@ const chineLifted = lifted.lines.chine;
 const chineEnd = chineLifted[chineLifted.length - 1];
 const root = P("root_le_l");
 // The upper chine: the lifted pair, then the back deck's side edge.
-const chine: V3[] = [P("nose"), ...chineLifted, P("bk_7"), P("bk_8"), at(P("bk_8"), { z: deckEnd })].sort(
-  (a, b) => b[2] - a[2],
-) as V3[];
+const chine: V3[] = [
+  P("nose"),
+  ...chineLifted,
+  P("bk_7"),
+  P("bk_8"),
+  at(P("bk_8"), { z: deckEnd }),
+].sort((a, b) => b[2] - a[2]) as V3[];
 // The lower chine (widest line): the far-silhouette pairs, the plate root, the plate's rear root.
 const low: V3[] = [
   P("nose"),
@@ -145,11 +158,17 @@ const ring = (z: number, r: number, tag: string) =>
   Object.fromEntries(
     Array.from({ length: 8 }, (_, i) => {
       const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      return [`${tag}${i}`, [nc[0] + r * Math.cos(a), nc[1] + r * Math.sin(a), z] as V3];
+      return [
+        `${tag}${i}`,
+        [nc[0] + r * Math.cos(a), nc[1] + r * Math.sin(a), z] as V3,
+      ];
     }),
   );
 // S9 nozzle 0.5 m across at its root, 0.42 m at its mouth, 1.0 m long
-const nozPts = { ...ring(rz + 0.3, 0.5, "a"), ...ring(P("pod_rt")[2] - 0.2, 0.42, "b") };
+const nozPts = {
+  ...ring(rz + 0.3, 0.5, "a"),
+  ...ring(P("pod_rt")[2] - 0.2, 0.42, "b"),
+};
 
 // ---- rear block on the centre: from the back deck to its pointed rear ----
 // S10 the rear block's sides at x 1.4 (the deck's side), its bottom at the plate's height
@@ -164,7 +183,9 @@ const tailPts: Record<string, V3> = {
 // ---- fin: a small plate out of the rear block's side, its proportions from its marks ----
 // S11 the fin root sits on the rear block at the block's lower edge; length and span from fin marks
 const fy = P("tail_low")[1] - 0.3;
-const fLen = Math.hypot(P("fin_2")[0] - P("fin_1")[0], P("fin_2")[2] - P("fin_1")[2]) * 0.6;
+const fLen =
+  Math.hypot(P("fin_2")[0] - P("fin_1")[0], P("fin_2")[2] - P("fin_1")[2]) *
+  0.6;
 const fz0 = P("tail_low")[2] - 0.2;
 const finOutline: V3[] = [
   [1.2, fy, fz0],
@@ -173,16 +194,30 @@ const finOutline: V3[] = [
   [1.2, fy, fz0 - 1.6],
 ];
 
-const bodies: { name: string; body: unknown; mirror?: boolean; into?: string; weld?: number }[] = [];
-const tryBuild = (name: string, spec: unknown, extra: Record<string, unknown> = {}) => {
+const bodies: {
+  name: string;
+  body: unknown;
+  mirror?: boolean;
+  into?: string;
+  weld?: number;
+}[] = [];
+const tryBuild = (
+  name: string,
+  spec: unknown,
+  extra: Record<string, unknown> = {},
+) => {
   if (only && !only.includes(name)) return;
   try {
     const body = buildSkin(name, spec as never);
     const r = body.report as string[];
-    log(`${name}: ${body.mesh.triangles.length / 3} tris; ${r[0]}${r.find((x) => x.startsWith("front station")) ? " | " + r.find((x) => x.startsWith("front station")) : ""}`);
+    log(
+      `${name}: ${body.mesh.triangles.length / 3} tris; ${r[0]}${r.find((x) => x.startsWith("front station")) ? " | " + r.find((x) => x.startsWith("front station")) : ""}`,
+    );
     bodies.push({ name, body, ...extra });
   } catch (e) {
-    log(`${name} REFUSED: ${(e as Error).message.split("\n").slice(0, 3).join(" ")}`);
+    log(
+      `${name} REFUSED: ${(e as Error).message.split("\n").slice(0, 3).join(" ")}`,
+    );
   }
 };
 const lines = { spine, chine, low, keel, ridge, waist };
@@ -193,31 +228,80 @@ tryBuild("hull", {
   crown: Number(process.env.CROWN ?? 0.18), // S12 band raised 0.18 m
   sections: [],
 });
-tryBuild("canopy", { through: ["ridge", "waist"], lines, under: "flat", sections: [] }, { into: "hull", weld: 0.05 });
+tryBuild(
+  "canopy",
+  { through: ["ridge", "waist"], lines, under: "flat", sections: [] },
+  { into: "hull", weld: 0.05 },
+);
 tryBuild(
   "wing",
-  { plate: { outline: wingOutline, thickness: { root: 0.32, tip: 0.2 }, edge: { taper: 0.18 }, face: "top" }, sections: [] },
+  {
+    plate: {
+      outline: wingOutline,
+      thickness: { root: 0.32, tip: 0.2 },
+      edge: { taper: 0.18 },
+      face: "top",
+    },
+    sections: [],
+  },
   { mirror: true, into: "hull", weld: 0.05 },
 ); // S14 plate 0.32 m at the root, 0.2 m at the tip, edges tapered over 0.18 m
 tryBuild(
   "rail",
-  { plate: { outline: railOutline, thickness: 0.32, edge: { taper: 0.14 }, face: "bottom" }, sections: [] },
+  {
+    plate: {
+      outline: railOutline,
+      thickness: 0.32,
+      edge: { taper: 0.14 },
+      face: "bottom",
+    },
+    sections: [],
+  },
   { mirror: true, into: "wing", weld: 0.04 },
 ); // S15 rail 0.32 m high
 tryBuild(
   "pod",
-  { corners_from: Object.keys(podPts), points: podPts, mirror: false, snap: 0.3, sections: [] },
+  {
+    corners_from: Object.keys(podPts),
+    points: podPts,
+    mirror: false,
+    snap: 0.3,
+    sections: [],
+  },
   { mirror: true, into: "wing", weld: 0.05 },
 );
 tryBuild(
   "nozzle",
-  { corners_from: Object.keys(nozPts), points: nozPts, mirror: false, snap: 0.2, sections: [] },
+  {
+    corners_from: Object.keys(nozPts),
+    points: nozPts,
+    mirror: false,
+    snap: 0.2,
+    sections: [],
+  },
   { mirror: true, into: "pod", weld: 0.04 },
 );
-tryBuild("tail", { corners_from: Object.keys(tailPts), points: tailPts, snap: 0.3, sections: [] }, { into: "hull", weld: 0.05 });
+tryBuild(
+  "tail",
+  {
+    corners_from: Object.keys(tailPts),
+    points: tailPts,
+    snap: 0.3,
+    sections: [],
+  },
+  { into: "hull", weld: 0.05 },
+);
 tryBuild(
   "fin",
-  { plate: { outline: finOutline, thickness: 0.16, edge: { taper: 0.06 }, face: "mid" }, sections: [] },
+  {
+    plate: {
+      outline: finOutline,
+      thickness: 0.16,
+      edge: { taper: 0.06 },
+      face: "mid",
+    },
+    sections: [],
+  },
   { mirror: true, into: "tail", weld: 0.04 },
 );
 
@@ -225,20 +309,33 @@ const k = await MeshKernel.load();
 let m;
 try {
   const joined = joinBodies(k, "craft", bodies as never);
-  log(`joined: ${(joined.report as string[]).filter((x) => /^(join|welds|contact)/.test(x)).join(" | ").slice(0, 900)}`);
-  const f = facetBody(k, joined, { size: Number(process.env.SIZE ?? 0.5), symmetry: true });
+  log(
+    `joined: ${(joined.report as string[])
+      .filter((x) => /^(join|welds|contact)/.test(x))
+      .join(" | ")
+      .slice(0, 900)}`,
+  );
+  const f = facetBody(k, joined, {
+    size: Number(process.env.SIZE ?? 0.5),
+    symmetry: true,
+  });
   log(`faceted: ${(f.report as string[])[0]}`);
   m = f.mesh;
 } catch (e) {
   log(`JOIN FAULT: ${(e as Error).message.split("\n").slice(0, 4).join(" ")}`);
   process.exit(1);
 }
-log(`model: ${m.triangles.length / 3} triangles, ${m.check?.ok ? "valid" : `not valid: ${m.check?.message}`}`);
+log(
+  `model: ${m.triangles.length / 3} triangles, ${m.check?.ok ? "valid" : `not valid: ${m.check?.message}`}`,
+);
 fs.writeFileSync(path.join(out, "model.json"), JSON.stringify(meshToJSON(m)));
 if (!sheets) process.exit(0);
 
 const doc = JSON.parse(fs.readFileSync(st.doc, "utf8"));
-const look = { ...doc.references.pictures[0].camera, aspect: st.width / st.height };
+const look = {
+  ...doc.references.pictures[0].camera,
+  aspect: st.width / st.height,
+};
 const studio = new Studio();
 const mesh = fromRegionMesh(m, "clay");
 const base = { edges: "both", light: { key: "upper_front_left", ratio: 4 } };
@@ -250,8 +347,17 @@ const write = async (name: string, opts: Record<string, unknown>) => {
 };
 const view = { camera: look, name: "picture camera" };
 await write("views", {});
-await write("over", { views: [view], tile: 1000, reference: { file: st.picture, view } });
+await write("over", {
+  views: [view],
+  tile: 1000,
+  reference: { file: st.picture, view },
+});
 await write("beside", { views: [view], tile: 1000 });
-for (const c of ["canopy", "pod", "tail", "wing"].filter((n) => bodies.some((b) => b.name === n)))
-  await write(`close-${c}`, { views: ["front_left", "left", "top", "back_left"], close: { region: c, pad: 0.4 } });
+for (const c of ["canopy", "pod", "tail", "wing"].filter((n) =>
+  bodies.some((b) => b.name === n),
+))
+  await write(`close-${c}`, {
+    views: ["front_left", "left", "top", "back_left"],
+    close: { region: c, pad: 0.4 },
+  });
 await studio.close();
