@@ -133,6 +133,8 @@ export interface Cad {
   faces(shape: ShapeRef): ShapeRef[];
   edges(shape: ShapeRef): ShapeRef[];
   same(a: ShapeRef, b: ShapeRef): boolean;
+  /** The same sub-shape with the same orientation and place (a face's normal is the same). */
+  equal(a: ShapeRef, b: ShapeRef): boolean;
   hash(a: ShapeRef): number;
   faceInfo(face: ShapeRef): FaceInfo;
   edgeInfo(edge: ShapeRef): EdgeInfo;
@@ -495,6 +497,7 @@ function makeCad(OC: any, R: any): Cad {
     faces: (shape) => explore(shape, "face"),
     edges: (shape) => explore(shape, "edge"),
     same: (a, b) => raw(a).IsSame(raw(b)),
+    equal: (a, b) => raw(a).IsEqual(raw(b)),
     hash: (a) => OC.ReplicadShapeHasher.HashCode(raw(a), HASH_MAX),
     faceInfo(face) {
       return local(() => {

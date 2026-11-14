@@ -56,6 +56,8 @@ export interface FinishSpec {
   rules?: FinishRule[];
   /** Clamp for every rule. */
   clamp?: boolean;
+  /** List every refused edge in the reply (default: grouped by reason when there are many). */
+  detail?: boolean;
 }
 
 export const DEFAULT_RULE: FinishRule = { chamfer: 0.0005, edges: "outer" };
@@ -208,6 +210,8 @@ export interface EdgeOutcome {
   asked: number;
   size: number;
   at: Vec3;
+  /** Clamped after the library refused the size asked (not by its faces' room). */
+  smaller?: boolean;
 }
 
 export interface FinishReport {
@@ -218,6 +222,8 @@ export interface FinishReport {
   refused: (EdgeOutcome & { why: string })[];
   newFaces: number;
   closed: boolean;
+  /** Every refused edge listed in the reply, not grouped. */
+  detail?: boolean;
 }
 
 const reports = new WeakMap<Part, FinishReport>();
@@ -233,8 +239,28 @@ export function finishLine(r: FinishReport): string {
   return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}`;
 }
 
-/** The detail under the line: which edges were clamped and which were refused, and where. */
-export function finishDetails(r: FinishReport, max = 8): string[] {
+/** The group a refusal reason belongs to (one line each in the reply). */
+export function refusalGroup(why: string): string {
+  if (why.startsWith(NO_ROOM))
+    return "no room: a join or cut meets the edge away from its ends";
+  if (why.startsWith(TOO_SHORT)) return TOO_SHORT;
+  if (why.startsWith("a finish applied before"))
+    return "a finish applied before it in this step cut into its faces";
+  return "the library refused the size there";
+}
+
+/**
+ * The detail under the line: which edges were clamped and which were refused, and where.
+ * Up to `max` refused edges are listed one by one; more are grouped by reason with a count
+ * and three example places, unless `detail` asks for every edge.
+ */
+export function finishDetails(
+  r: FinishReport,
+  max = 8,
+  detail = r.detail ?? false,
+): string[] {
+  if (!detail && r.refused.length > max) return groupedDetails(r, max);
+  if (detail) max = Infinity;
   const out: string[] = [];
   const list = <T>(xs: T[], f: (x: T) => string, head: string) => {
     if (!xs.length) return;
@@ -242,11 +268,7 @@ export function finishDetails(r: FinishReport, max = 8): string[] {
       `${head}: ${xs.slice(0, max).map(f).join("; ")}${xs.length > max ? `; and ${xs.length - max} more` : ""}`,
     );
   };
-  list(
-    r.clamped,
-    (c) => `"${c.edge}" ${fmt(c.asked)} -> ${fmt(c.size)} m`,
-    "clamped",
-  );
+  list(r.clamped, clampText, "clamped");
   const short = r.refused.filter((c) => c.why.startsWith(TOO_SHORT));
   if (short.length)
     out.push(
@@ -263,6 +285,51 @@ export function finishDetails(r: FinishReport, max = 8): string[] {
       `"${c.edge}" (${c.kind} ${fmt(c.asked)} m) at ${fmtP(c.at)} m: ${c.why}`,
     "refused",
   );
+  return out;
+}
+
+function groupedDetails(r: FinishReport, max: number): string[] {
+  const out: string[] = [];
+  if (r.clamped.length)
+    out.push(
+      `clamped (${r.clamped.length}): ${r.clamped
+        .slice(0, 3)
+        .map(clampText)
+        .join(
+          "; ",
+        )}${r.clamped.length > 3 ? `; and ${r.clamped.length - 3} more` : ""}`,
+    );
+  const groups = new Map<string, FinishReport["refused"]>();
+  for (const c of r.refused) {
+    const g = refusalGroup(c.why);
+    groups.set(g, [...(groups.get(g) ?? []), c]);
+  }
+  out.push(
+    `refused ${r.refused.length} in ${groups.size} group(s), largest first; detail: true lists every edge`,
+  );
+  for (const [g, list] of [...groups].sort(
+    (a, b) => b[1].length - a[1].length,
+  )) {
+    // three examples from different kinds of edge where there are such
+    const seen = new Set<string>();
+    const ex: typeof list = [];
+    for (const c of list)
+      if (ex.length < 3 && !seen.has(edgeKind(c.edge))) {
+        seen.add(edgeKind(c.edge));
+        ex.push(c);
+      }
+    for (const c of list) if (ex.length < 3 && !ex.includes(c)) ex.push(c);
+    const works = list.filter((c) => /m works alone/.test(c.why)).length;
+    out.push(
+      `- ${g} (${list.length}${seen.size > 1 ? `, ${new Set(list.map((c) => edgeKind(c.edge))).size} kinds of edge` : ""}${works ? `; a smaller size works alone on ${works}` : ""}): ${ex
+        .map(
+          (c) =>
+            `"${c.edge}" at ${fmtP(c.at)} m${c.size > 0 && c.size < c.asked ? ` (${fmt(c.size)} m tried)` : ""}`,
+        )
+        .join("; ")}`,
+    );
+  }
+  void max;
   return out;
 }
 
@@ -288,8 +355,13 @@ export function placeWords(p: Part, at: Vec3): string {
 const MARGIN = 0.9;
 const TOO_SHORT = "too short: under twice the size";
 const NO_ROOM = "no room";
+const SMALLER = "the library refused the size asked there";
+const clampText = (c: EdgeOutcome) =>
+  `"${c.edge}" ${fmt(c.asked)} -> ${fmt(c.size)} m${c.smaller ? ` (${SMALLER})` : ""}`;
 /** Refused edges probed for a smaller size that works alone, per step. */
 const PROBES = 6;
+/** Library calls per step for the smaller sizes clamp tries on refused edges. */
+const RETRY_CALLS = 40;
 
 /** An edge name with pattern copy numbers and piece numbers taken out: the same edge on every copy. */
 const edgeBase = (edge: string) => edge.replace(/#\d+/g, "");
@@ -321,7 +393,7 @@ function check(spec: unknown): FinishSpec {
         `{ chamfer: 0.0005, edges: "outer" } or { fillet: 0.002, edges: "up" }`,
       );
   });
-  return { rules, clamp: s.clamp };
+  return { rules, clamp: s.clamp, detail: s.detail };
 }
 
 interface Want {
@@ -412,6 +484,7 @@ export function runFinish(
       refused: [],
       newFaces: 0,
       closed: true,
+      ...(spec.detail ? { detail: true } : {}),
     };
     // 2. sizes checked per edge against what its two faces allow (co-selected edges share a face)
     const tooLarge: { w: Want; allows: number }[] = [];
@@ -610,6 +683,73 @@ export function runFinish(
         ...outcome(w ?? w0),
         why: `${TOO_SHORT}: ${fmt(byName.get(w0.edge)!.length)} m long${w ? "" : ", and an earlier finish removed it"}`,
       });
+    }
+    // 5. clamp: an edge the library refused at its size gets a smaller size where one goes
+    // (the probe's answer, else a half and a quarter), tried on the part itself, one call per
+    // kind of edge; what goes is clamped and said, the rest stays refused
+    const anyClamp = spec.clamp || rules.some((r) => r.clamp);
+    if (anyClamp) {
+      const byKind = new Map<string, number[]>();
+      report.refused.forEach((c, i) => {
+        if (refusalGroup(c.why) !== "the library refused the size there")
+          return;
+        if (!(rules[claim.get(c.edge) ?? 0]?.clamp ?? spec.clamp)) return;
+        const k = `${c.kind} ${edgeKind(c.edge)}`;
+        byKind.set(k, [...(byKind.get(k) ?? []), i]);
+      });
+      let calls = 0;
+      const moved = new Set<number>();
+      for (const idx of byKind.values()) {
+        const first = report.refused[idx[0]!]!;
+        const probed = /; ([\d.]+) m works alone/.exec(first.why);
+        const sizes = [
+          ...(probed ? [Number(probed[1])] : []),
+          floor5(first.size / 2),
+          floor5(first.size / 4),
+        ].filter((v, i, a) => v >= 1e-4 && a.indexOf(v) === i);
+        for (const size of sizes) {
+          if (calls >= RETRY_CALLS) break;
+          const live = idx
+            .map((i) => ({ i, w: report.refused[i]! }))
+            .map(({ i, w }) => {
+              const want: Want = {
+                edge: w.edge,
+                kind: w.kind,
+                asked: w.asked,
+                size,
+                rule: claim.get(w.edge) ?? 0,
+              };
+              return { i, want: present(want) ? want : relocate(want) };
+            })
+            .filter((x) => x.want && !moved.has(x.i)) as {
+            i: number;
+            want: Want;
+          }[];
+          if (!live.length) break;
+          calls++;
+          if (
+            applySet(
+              cad,
+              p,
+              step,
+              first.kind,
+              live.map((x) => x.want),
+            )
+          ) {
+            for (const x of live) {
+              moved.add(x.i);
+              report.clamped.push({
+                ...outcome(x.want),
+                size,
+                smaller: true,
+              });
+            }
+            break;
+          }
+        }
+      }
+      if (moved.size)
+        report.refused = report.refused.filter((_, i) => !moved.has(i));
     }
     const m = p.measure();
     report.closed = m.closed && m.solids === 1;

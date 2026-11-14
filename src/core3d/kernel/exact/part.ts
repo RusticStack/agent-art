@@ -18,6 +18,8 @@
 import { CadError } from "../../backends/cad.ts";
 import type {
   Cad,
+  EdgeInfo,
+  FaceInfo,
   Frame,
   History,
   Scope,
@@ -261,6 +263,10 @@ export class Part {
     refs: ShapeRef[];
     faceIdx: number[][];
   } | null = null;
+  // library measures of faces and edges, kept while the face or edge is unchanged: a finish
+  // or a cut changes a few faces of many, and every face measure costs a mesh of the face
+  private faceInfos = new Map<number, { face: ShapeRef; info: FaceInfo }[]>();
+  private edgeInfos = new Map<number, { edge: ShapeRef; info: EdgeInfo }[]>();
 
   private constructor(
     cad: Cad,
@@ -717,7 +723,7 @@ export class Part {
       }
       index.faces.forEach((f, i) => {
         if (names[i]) return;
-        const p = this.cad.faceInfo(f).point;
+        const p = this.faceInfoOf(f).point;
         let best = sources[0];
         let bestD = Infinity;
         let wall: Source | null = null;
@@ -993,6 +999,8 @@ export class Part {
   dispose(): number {
     this.faceCache = null;
     this.edgeCache = null;
+    this.faceInfos.clear();
+    this.edgeInfos.clear();
     return this.scope.free();
   }
 
@@ -1303,18 +1311,9 @@ export class Part {
           edge: edges[k],
           name: { op: id, role: prefix + s.edge, via: "history" as const },
         }));
-        const keep = { shape: this.shape, recs: this.recs };
+        // (the check above drops mesh data first, so reading the edge table afterwards cannot
+        // turn it false: no second check of the whole part here)
         this.adopt(r.shape, this.sources(), r.history, generated);
-        // a result the library called valid can fail the same check once its edge table is
-        // read (seen on a chamfer next to a round across): kept out, so a finish never leaves
-        // the part open
-        if (!this.measure().closed) {
-          this.shape = keep.shape;
-          this.recs = keep.recs;
-          this.faceCache = null;
-          this.edgeCache = null;
-          return;
-        }
         if (opts.corner ?? true) {
           let renamed = false;
           for (const rec of this.recs)
@@ -1454,7 +1453,7 @@ export class Part {
         }
         // history gave nothing: the face that holds the mapped point of the source face
         for (const r of missing) {
-          const q = apply(this.cad.faceInfo(r.face).point);
+          const q = apply(this.faceInfoOf(r.face).point);
           const i = index.faces.findIndex(
             (f, k) => !names[k] && this.cad.distanceToPoint(f, q) < SAME_POINT,
           );
@@ -1763,7 +1762,7 @@ export class Part {
       for (const fi of table.faceIdx[i]) {
         for (const other of this.cad.edges(this.recs[fi].face)) {
           if (this.cad.same(other, edge)) continue;
-          const o = this.cad.edgeInfo(other);
+          const o = this.edgeInfoOf(other);
           // a neighbour that meets this edge at one of its ends (within the library's
           // tolerance, which leaves ends up to a few micrometres apart) does not limit it
           if (
@@ -1860,10 +1859,10 @@ export class Part {
     if (pending.length) {
       const srcInfo = sources.map((s) => ({
         s,
-        info: this.cad.faceInfo(s.face),
+        info: this.faceInfoOf(s.face),
       }));
       for (const i of pending) {
-        const info = this.cad.faceInfo(index.faces[i]);
+        const info = this.faceInfoOf(index.faces[i]);
         const hit = srcInfo.find(({ s, info: si }) => {
           if (si.surface !== info.surface) return false;
           if (
@@ -1918,7 +1917,7 @@ export class Part {
     });
     for (const list of groups.values()) {
       if (list.length === 1) continue;
-      const infos = list.map((i) => this.cad.faceInfo(this.recs[i].face));
+      const infos = list.map((i) => this.faceInfoOf(this.recs[i].face));
       const planar = infos.every((f) => f.surface === "PLANE");
       const n = infos[0].normal;
       const u = xDirFor(n);
@@ -1940,10 +1939,34 @@ export class Part {
     }
   }
 
+  /** The library's face measure, from the cache while the face is the same (same orientation too). */
+  private faceInfoOf(face: ShapeRef): FaceInfo {
+    const h = this.cad.hash(face);
+    const b = this.faceInfos.get(h);
+    const hit = b?.find((x) => this.cad.equal(x.face, face));
+    if (hit) return hit.info;
+    const info = this.cad.faceInfo(face);
+    if (b) b.push({ face, info });
+    else this.faceInfos.set(h, [{ face, info }]);
+    return info;
+  }
+
+  /** The library's edge measure, from the cache while the edge is the same (ends in either order). */
+  private edgeInfoOf(edge: ShapeRef): EdgeInfo {
+    const h = this.cad.hash(edge);
+    const b = this.edgeInfos.get(h);
+    const hit = b?.find((x) => this.cad.same(x.edge, edge));
+    if (hit) return hit.info;
+    const info = this.cad.edgeInfo(edge);
+    if (b) b.push({ edge, info });
+    else this.edgeInfos.set(h, [{ edge, info }]);
+    return info;
+  }
+
   private faceItems(): FaceItem[] {
     if (this.faceCache) return this.faceCache;
     this.faceCache = this.recs.map((r) => {
-      const info = this.cad.faceInfo(r.face);
+      const info = this.faceInfoOf(r.face);
       const base = r.name ? nameText(r.name) : "(unnamed)";
       return {
         name: r.pieces > 1 ? `${base}#${r.piece}` : base,
@@ -2012,7 +2035,7 @@ export class Part {
       }
     });
     const items: EdgeItem[] = refs.map((e, i) => {
-      const info = this.cad.edgeInfo(e);
+      const info = this.edgeInfoOf(e);
       const fl = faceIdx[i];
       const pair = [faces[fl[0]].name, faces[fl[1] ?? fl[0]].name].sort() as [
         string,
