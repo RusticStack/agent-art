@@ -17,6 +17,7 @@ import {
   frameBands,
   hullBody,
   intakeShip,
+  proofCraft,
   sillHalves,
   sunkCanopyShip,
 } from "../../../../../test/3d/soft/detail-cases.ts";
@@ -231,6 +232,49 @@ if (want("examples")) {
     views: ["front_left", "left", "back_left", "front"],
     close: { region: ["lip:lip.top", "intake:mouth.wall"], pad: 0.15 },
     flat: wellCol(t.mesh),
+  });
+}
+if (want("craft")) {
+  const t0 = Date.now();
+  const c = proofCraft(k);
+  console.log(`time ${Date.now() - t0} ms`);
+  for (const l of c.report) console.log(l);
+  // shown turned half round about Y, so the nose points to +Z as the axis rule states
+  const m = { ...c.mesh, positions: Float64Array.from(c.mesh.positions) };
+  for (let i = 0; i < m.positions.length; i += 3) {
+    m.positions[i] = -m.positions[i];
+    m.positions[i + 2] = -m.positions[i + 2];
+  }
+  const has = (s: string) =>
+    m.regions.filter((r) => r.name.includes(s)).map((r) => r.name);
+  const col = [
+    ...panes(m),
+    ...has("floor").map((r) => ({ region: r, colour: "#d06020" })),
+    ...has(".wall").map((r) => ({ region: r, colour: "#806040" })),
+  ];
+  await sheet("craft-views", m, { flat: col });
+  await sheet("craft-canopy", m, {
+    views: ["front_left", "top", "left", "back_right"],
+    close: { region: has("glazing"), pad: 0.25 },
+    flat: col,
+  });
+  await sheet("craft-plate", m, {
+    views: ["front_left", "top", "front", "back_left"],
+    close: { region: has("wing:left."), pad: 0.2 },
+    flat: col,
+  });
+  await sheet("craft-intake", m, {
+    views: ["front_left", "left", "back_left", "front"],
+    close: { region: has("intake:left"), pad: 0.25 },
+    flat: col,
+  });
+  await sheet("craft-rear", m, {
+    views: ["back_left", "back", "back_right", "left"],
+    close: {
+      region: has(".wall").filter((r) => r.startsWith("hull:")),
+      pad: 0.4,
+    },
+    flat: col,
   });
 }
 await studio.close();

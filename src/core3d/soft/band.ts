@@ -152,6 +152,45 @@ function buildStrip(
     drop.delete(line.length - 1);
     line = line.filter((_, i) => !drop.has(i));
   }
+  // at a sharp turn the section lies on the bisector, reaching w/2 / cos(half turn) inward:
+  // samples closer than that on either side would cross it, so they go (sharpest turn first)
+  for (let pass = 0; pass < 4; pass++) {
+    const n0 = line.length;
+    let worst = -1;
+    let worstCos = 1;
+    for (let i = 0; i < n0; i++) {
+      if (!closed && (i === 0 || i === n0 - 1)) continue;
+      const a = line[(i - 1 + n0) % n0].at;
+      const c = line[(i + 1) % n0].at;
+      const tin = norm(sub(line[i].at, a));
+      const tout = norm(sub(c, line[i].at));
+      const cs = dot(tin, tout);
+      const half = Math.sqrt(Math.max(0, (1 + cs) / 2));
+      const reach =
+        ((w / 2) * Math.sqrt(Math.max(0, 1 - half * half))) /
+        Math.max(half, 0.3);
+      const near = (j: number) => dist(line[j].at, line[i].at) < reach;
+      if (
+        cs < 0.87 &&
+        (near((i - 1 + n0) % n0) || near((i + 1) % n0)) &&
+        cs < worstCos
+      ) {
+        worst = i;
+        worstCos = cs;
+      }
+    }
+    if (worst < 0) break;
+    const a = line[worst].at;
+    const half = Math.sqrt(Math.max(0, (1 + worstCos) / 2));
+    const reach =
+      ((w / 2) * Math.sqrt(Math.max(0, 1 - half * half))) / Math.max(half, 0.3);
+    line = line.filter(
+      (p, i) =>
+        i === worst ||
+        (!closed && (i === 0 || i === n0 - 1)) ||
+        dist(p.at, a) >= reach,
+    );
+  }
   if (line.length < 2)
     throw fail(
       `band ${b.name} is shorter than one step on the surface`,
@@ -466,6 +505,59 @@ function namePanes(
   return { count: panes.length, areas: panes.map((p) => p.area) };
 }
 
+/** The mesh without its inner shells (pieces of negative volume, voids), checked again. */
+function dropInnerShells(m: RegionMesh): { mesh: RegionMesh; dropped: number } {
+  const T = m.triangles;
+  const nT = T.length / 3;
+  const weld = weldMap(m);
+  const V = m.positions.length / 3;
+  const byEdge = new Map<number, number[]>();
+  for (let t = 0; t < nT; t++)
+    for (let e = 0; e < 3; e++) {
+      const a = weld[T[t * 3 + e]];
+      const b = weld[T[t * 3 + ((e + 1) % 3)]];
+      const key = Math.min(a, b) * V + Math.max(a, b);
+      (byEdge.get(key) ?? byEdge.set(key, []).get(key)!).push(t);
+    }
+  const comp = new Int32Array(nT).fill(-1);
+  const vols: number[] = [];
+  for (let s = 0; s < nT; s++) {
+    if (comp[s] >= 0) continue;
+    const id = vols.length;
+    vols.push(0);
+    comp[s] = id;
+    const stack = [s];
+    while (stack.length) {
+      const t = stack.pop() as number;
+      const a = pointOf(m.positions, T[t * 3]);
+      const b = pointOf(m.positions, T[t * 3 + 1]);
+      const c = pointOf(m.positions, T[t * 3 + 2]);
+      vols[id] += dot(a, cross(b, c)) / 6;
+      for (let e = 0; e < 3; e++) {
+        const x = weld[T[t * 3 + e]];
+        const y = weld[T[t * 3 + ((e + 1) % 3)]];
+        for (const u of byEdge.get(Math.min(x, y) * V + Math.max(x, y)) ?? [])
+          if (comp[u] < 0) {
+            comp[u] = id;
+            stack.push(u);
+          }
+      }
+    }
+  }
+  const keepT: number[] = [];
+  for (let t = 0; t < nT; t++) if (vols[comp[t]] > 0) keepT.push(t);
+  const dropped = vols.filter((v) => v <= 0).length;
+  const tris = new Uint32Array(keepT.length * 3);
+  const reg = new Uint32Array(keepT.length);
+  keepT.forEach((t, i) => {
+    tris.set(T.subarray(t * 3, t * 3 + 3), i * 3);
+    reg[i] = m.region[t];
+  });
+  const out: RegionMesh = { ...m, triangles: tris, region: reg };
+  out.check = checkMesh(out);
+  return { mesh: out, dropped };
+}
+
 /** Bands laid on a body and united with it (see the file head). */
 export function addBands(
   k: MeshKernel,
@@ -489,9 +581,15 @@ export function addBands(
         'name: "ridge"',
       );
     seen.add(b.name);
-    if (!Array.isArray(b.points) || b.points.length < 2)
+    if (
+      !Array.isArray(b.points) ||
+      b.points.length < 2 ||
+      !b.points.every(
+        (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite),
+      )
+    )
       throw fail(
-        `band ${b.name} needs 2 or more points`,
+        `band ${b.name} needs 2 or more points, each [x, y, z] in metres (got ${JSON.stringify(b.points)?.slice(0, 120)})`,
         `${op}, band ${b.name}`,
         "points: [[x,y,z], [x,y,z]]",
       );
@@ -553,13 +651,32 @@ export function addBands(
     built.push(buildStrip(S, op, b, pts));
   });
   const baseName = body.mesh.regions[0]?.op ?? "body";
-  const j = joinBodies(k, op, [
+  const parts = [
     { name: baseName, body },
     ...built.map((s, i) => ({
       name: `${op}.${bands[i].name}`,
       body: { mesh: s.mesh, lines: [], landmarks: [], report: [] } as SoftBody,
     })),
-  ]);
+  ];
+  let j: Pick<SoftBody, "mesh" | "lines" | "landmarks">;
+  try {
+    j = joinBodies(k, op, parts);
+  } catch (e) {
+    // a band over a dip of the body can close a pocket under it: the union is then a body with
+    // a void shell; the pocket is filled (its shell dropped) and the reply says so
+    if (!/floating/.test(String((e as Error).message))) throw e;
+    const u = k.combineMany(
+      "union",
+      parts.map((p) => p.body.mesh),
+      op,
+    );
+    const f = dropInnerShells(u);
+    if (!f.mesh.check?.ok) throw e;
+    j = { mesh: f.mesh, lines: body.lines, landmarks: body.landmarks };
+    notes.push(
+      `${f.dropped} closed pocket${f.dropped === 1 ? "" : "s"} between a band and the body filled (seams not named there)`,
+    );
+  }
   const mesh = j.mesh;
   const bandRegion = (r: string) => r.startsWith(`${op}:`);
   let paneNote = "";

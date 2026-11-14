@@ -6,6 +6,8 @@ import { buildSkin } from "../../../src/core3d/soft/skin.ts";
 import { facetBody, joinBodies } from "../../../src/core3d/soft/join.ts";
 import { addBands, type BandSpec } from "../../../src/core3d/soft/band.ts";
 import { cutRecesses } from "../../../src/core3d/soft/recess.ts";
+import { buildPlate } from "../../../src/core3d/soft/plate.ts";
+import { hullLines, rearSteps } from "./stepped-cases.ts";
 import type { SoftBody } from "../../../src/core3d/soft/types.ts";
 
 /** A hull along z (nose at +z) with a flat deck at y 0.5 and chamfered flanks. */
@@ -85,6 +87,7 @@ export function sillHalves(
 }
 /** Points no closer than d (the ends kept). */
 function thin(p: Vec3[], d: number): Vec3[] {
+  if (p.length < 2) return [...p];
   const out = [p[0]];
   for (const q of p.slice(1, -1)) {
     const l = out[out.length - 1];
@@ -243,4 +246,167 @@ export function intakeShip(k: MeshKernel, body?: SoftBody): SoftBody {
       },
     ],
   });
+}
+
+/**
+ * The proof craft: a stepped hull through lines (nose toward -z as the stepped case states it),
+ * a framed canopy sunk into a well on the spine, intake mouths under lip bands on both flanks,
+ * and mirrored wing plates with an edge per side, a slot and a rail.
+ */
+export function proofCraft(k: MeshKernel): SoftBody {
+  const hull0 = facetBody(
+    k,
+    buildSkin("hull", {
+      sections: [],
+      through: ["spine", "chine"],
+      lines: hullLines,
+      under: 0.6,
+      steps: rearSteps,
+    } as never),
+    { size: 0.4 },
+  );
+  const well = cutRecesses(k, hull0, "well", {
+    recesses: [
+      {
+        name: "well",
+        points: [
+          [-0.42, 1.2, 2.05],
+          [0.42, 1.2, 2.05],
+          [0.42, 1.2, 4.85],
+          [-0.42, 1.2, 4.85],
+        ],
+        depth: 0.05,
+        wall: 15,
+        along: [0, -1, 0],
+      },
+    ],
+  });
+  const fr = well.mesh.regions.findIndex((r) => r.name === "well:well.floor");
+  let floorY = Infinity;
+  for (let t = 0; t < well.mesh.region.length; t++)
+    if (well.mesh.region[t] === fr)
+      for (let q = 0; q < 3; q++)
+        floorY = Math.min(
+          floorY,
+          well.mesh.positions[well.mesh.triangles[t * 3 + q] * 3 + 1],
+        );
+  const canopy = facetBody(
+    k,
+    buildSkin("canopy", {
+      spine: { start: [0, floorY + 0.1, 2.6] },
+      sections: [
+        { at: 0, w: 0.45, h: 0.6, round: 0.15 },
+        { at: 0.6, w: 0.7, h: 0.8, round: 0.25 },
+        { at: 1.6, w: 0.7, h: 0.8, round: 0.25 },
+      ],
+      ends: {
+        start: { kind: "dome", length: 0.45 },
+        end: { kind: "dome", length: 0.6 },
+      },
+    } as never),
+    { size: 0.2 },
+  );
+  const ship = joinBodies(k, "ship", [
+    { name: "hull", body: well },
+    { name: "canopy", body: canopy },
+  ]);
+  const sill = sillHalves(ship, "ship:seam.hull.canopy");
+  const deck = Math.min(...[...sill.front, ...sill.rear].map((p) => p[1]));
+  const framed = addBands(k, ship, "frame", {
+    bands: frameBands(k, ship, sill, {
+      deck,
+      zf: 3.1,
+      zr: 4.0,
+      w: 0.05,
+      h: 0.03,
+    }),
+    glazing: true,
+  });
+  // intake mouths on both flanks, under the chine
+  const mouth = (s: number): Vec3[] => [
+    [s * 0.7, 0.5, 5.8],
+    [s * 0.7, 0.5, 6.7],
+    [s * 0.66, 0.95, 6.7],
+    [s * 0.66, 0.95, 5.8],
+  ];
+  const lip = (s: number): Vec3[] => [
+    [s * 0.71, 0.44, 5.74],
+    [s * 0.71, 0.44, 6.76],
+    [s * 0.65, 1.01, 6.76],
+    [s * 0.65, 1.01, 5.74],
+  ];
+  const cut = cutRecesses(k, framed, "intake", {
+    recesses: [
+      { name: "left", points: mouth(1), depth: 0.3, wall: 8 },
+      { name: "right", points: mouth(-1), depth: 0.3, wall: 8 },
+    ],
+  });
+  const lips = addBands(k, cut, "lip", {
+    bands: [
+      {
+        name: "left",
+        points: lip(1),
+        closed: true,
+        width: 0.05,
+        height: 0.035,
+        step: 0.08,
+      },
+      {
+        name: "right",
+        points: lip(-1),
+        closed: true,
+        width: 0.05,
+        height: 0.035,
+        step: 0.08,
+      },
+    ],
+  });
+  // the wing: thin edge toward the nose (side 4 here), square root, chamfered tip
+  const plate = buildPlate("wing", {
+    outline: [
+      [0.85, 0.45, 5.4],
+      [3.4, 0.45, 5.0],
+      [3.4, 0.45, 4.3],
+      [0.85, 0.45, 2.6],
+    ],
+    thickness: { root: 0.14, tip: 0.07 },
+    edge: [
+      { side: 3, taper: 0.3 },
+      { side: "root", square: true },
+      { side: "tip", chamfer: 0.025 },
+      { side: 1, taper: 0.08, thickness: 0.03 },
+    ],
+  });
+  const slotted = cutRecesses(k, plate, "wingcut", {
+    recesses: [
+      {
+        name: "slot",
+        slot: {
+          from: [1.6, 0.6, 4.6],
+          to: [2.9, 0.6, 4.55],
+          width: 0.08,
+          round: true,
+        },
+        depth: 0.03,
+      },
+    ],
+  });
+  const railed = addBands(k, slotted, "wingrail", {
+    bands: [
+      {
+        name: "rail",
+        points: [
+          [1.4, 0.6, 3.6],
+          [3.2, 0.6, 4.55],
+        ],
+        width: 0.05,
+        height: 0.03,
+        bevel: 0.01,
+      },
+    ],
+  });
+  return joinBodies(k, "craft", [
+    { name: "body", body: lips },
+    { name: "wing", body: railed, mirror: true },
+  ]);
 }
