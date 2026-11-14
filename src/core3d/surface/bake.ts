@@ -23,7 +23,7 @@ export interface BakeOptions {
     | { rays?: number; distance?: number; step?: number; smooth?: number }
     | false;
   curvature?: {
-    /** How far from an edge the curvature reaches, millimetres (default 0.8; at least one texel). */
+    /** How far from an edge the curvature reaches, millimetres (default 1.25: a 1.5 mm chamfer reads as edge, a 3 mm boss keeps a middle; at least one texel). */
     width_mm?: number;
     /** The same in metres (older form; `width_mm` wins). */
     radius?: number;
@@ -312,7 +312,7 @@ export function bake(
   const radius =
     wmm !== undefined
       ? wmm / 1000
-      : (opts.curvature?.radius ?? Math.max(0.0008, 1 / layout.density));
+      : (opts.curvature?.radius ?? Math.max(0.00125, 1 / layout.density));
   if (!(radius > 0))
     throw new Error(`bake: curvature radius ${radius} must be metres above 0`);
   const facetAngle = ((opts.curvature?.facets ?? 20) * Math.PI) / 180;
