@@ -4,7 +4,7 @@
 // silhouettes, as the tracing service stores them. Metres; Y up, faces +Z, its left is +X.
 import fs from "node:fs";
 import path from "node:path";
-import { createDoc } from "../../../src/core3d/doc/index.ts";
+import { createDoc, type AssetDoc } from "../../../src/core3d/doc/index.ts";
 import {
   addOutline,
   addPicture,
@@ -165,6 +165,11 @@ export function extrude(
 
 /** One picture per flat view with the mesh's silhouette as outline "silhouette" (pictures "pic_<view>"). */
 export function referencesOfMesh(dir: string, truth: RegionMesh): References {
+  return refsOf(docOfMesh(dir, truth));
+}
+
+/** The tracing document behind `referencesOfMesh`. */
+export function docOfMesh(dir: string, truth: RegionMesh): AssetDoc {
   let doc = createDoc({ name: "form" }).doc;
   fs.mkdirSync(dir, { recursive: true });
   for (const view of VIEWS) {
@@ -186,7 +191,7 @@ export function referencesOfMesh(dir: string, truth: RegionMesh): References {
       segments: segsFromPx(maskOutline(silhouetteMask([truth], view))),
     }).result.doc;
   }
-  return refsOf(doc);
+  return doc;
 }
 
 const AT = { xc: 3, w: 0.6, yb: -0.5, H: 1 };
