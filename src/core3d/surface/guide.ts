@@ -66,6 +66,8 @@ export interface Guide {
   hidden: number;
   camera: PictureCamera;
   picture: { width: number; height: number };
+  /** The picture itself (RGBA), for its white balance. */
+  image?: { width: number; height: number; data: ArrayLike<number> };
   ms: number;
 }
 
@@ -232,6 +234,7 @@ export function projectGuide(
     hidden,
     camera: cam,
     picture: { width: W, height: H },
+    image: img,
     ms: performance.now() - t0,
   };
 }
@@ -265,7 +268,7 @@ export function withGuide(
 
 // ---------------------------------------------------------------- palette
 
-export type RoughnessClass = "matte" | "satin" | "gloss" | "metal";
+export type RoughnessClass = "matte" | "satin" | "gloss" | "metal" | "not seen";
 
 /** Roughness and metallic each class proposes. */
 export const CLASS_VALUES: Record<
@@ -276,6 +279,8 @@ export const CLASS_VALUES: Record<
   satin: { roughness: 0.55, metallic: 0 },
   gloss: { roughness: 0.25, metallic: 0 },
   metal: { roughness: 0.35, metallic: 1 },
+  // no highlight could be seen (no texel at the mirror angle of the key): a middle value to correct
+  "not seen": { roughness: 0.6, metallic: 0 },
 };
 
 export interface PaletteRow {
@@ -300,7 +305,20 @@ export interface PaletteRow {
     /** Saturation of the middle tone and of the highlights (0..1). */
     sat: number;
     satHigh: number;
+    /** Texels seen at the mirror angle of the key light (where a highlight would show); -1: unknown (no light). */
+    mirror: number;
   };
+  /** Per picture: its own reading (white balance and light of that picture), when read per picture. */
+  readings?: {
+    picture: string;
+    colour: string;
+    texels: number;
+    class: RoughnessClass;
+  }[];
+  /** Largest channel difference between the pictures' readings (0..255). */
+  spread?: number;
+  /** Darker than the stated floor: check by eye. */
+  dark?: boolean;
   /** Too few texels seen to say (under 30): the row is a guess. */
   weak: boolean;
   /** Texels of another colour inside the body (a panel, a decal), left out of the row. */
@@ -389,6 +407,8 @@ export function samplePalette(
     light?: { key: V3; ambient: number };
     /** The mesh, with `light`: texels another part shades from the key are lit by the ambient share only. */
     mesh?: RegionMesh;
+    /** White balance: linear gains per channel taken out of every picture colour first (from balanceGuide). */
+    balance?: V3;
   } = {},
 ): PaletteRow[] {
   const by = opts.by ?? "body";
@@ -403,6 +423,9 @@ export function samplePalette(
   const shadows =
     light && opts.mesh ? castShadow(opts.mesh, b, light.key) : null;
   const total = new Int32Array(groups.length);
+  const mirror = new Int32Array(groups.length);
+  const cosMirror = Math.cos((20 * Math.PI) / 180);
+  const gain = opts.balance;
   const N = b.size * b.size;
   for (let i = 0; i < N; i++) {
     if (!b.covered[i] || b.face[i] < 0) continue;
@@ -423,6 +446,31 @@ export function samplePalette(
     let r = gd.rgb[i * 3],
       gg = gd.rgb[i * 3 + 1],
       bb = gd.rgb[i * 3 + 2];
+    if (gain) {
+      r = toSrgb(toLinear(r) * gain[0]);
+      gg = toSrgb(toLinear(gg) * gain[1]);
+      bb = toSrgb(toLinear(bb) * gain[2]);
+    }
+    if (light && !shadows?.[i]) {
+      // would this picture show the key's highlight here? (the key mirrored about the normal points at the camera)
+      const n: V3 = [b.normal[i * 3], b.normal[i * 3 + 1], b.normal[i * 3 + 2]];
+      const k = light.key;
+      const nk = n[0] * k[0] + n[1] * k[1] + n[2] * k[2];
+      if (nk > 0) {
+        const X: V3 = [
+          b.position[i * 3],
+          b.position[i * 3 + 1],
+          b.position[i * 3 + 2],
+        ];
+        const v = towardCamera(gd.camera, X);
+        const R = [
+          2 * nk * n[0] - k[0],
+          2 * nk * n[1] - k[1],
+          2 * nk * n[2] - k[2],
+        ];
+        if (R[0] * v[0] + R[1] * v[1] + R[2] * v[2] > cosMirror) mirror[g]++;
+      }
+    }
     if (light) {
       // the light taken out: divided (in linear light) by how much of it reaches this normal
       const k = light.key;
@@ -469,13 +517,17 @@ export function samplePalette(
     const l20 = at(0.2),
       l50 = at(0.5),
       l95 = at(0.95);
-    const rise = (l95 - l50) / Math.max(l50, 0.03);
+    // (a near-black body's middle tone is noise-level: its rise is measured from at least 0.08)
+    const rise = (l95 - l50) / Math.max(l50, 0.08);
     const sat = satOf(med[0], med[1], med[2]);
     const satHigh = satOf(hm[0], hm[1], hm[2]);
     // highlights that keep the body's tint on a tinted body, or a bright grey that rises: metal
     // (a white highlight on a tinted body is a clear coat or plastic: satin or gloss by how far it rises)
+    // no rise: matte only where the picture could have shown a highlight (texels at the key's
+    // mirror angle); else the picture says nothing about the finish
+    const sawMirror = light ? mirror[g] >= Math.max(5, n * 0.01) : false;
     let cls: RoughnessClass;
-    if (rise < 0.45) cls = "matte";
+    if (rise < 0.45) cls = sawMirror ? "matte" : "not seen";
     else if (
       (sat > 0.2 && satHigh > sat * 0.6) ||
       (l50 > 0.3 && sat < 0.15 && satHigh < 0.2)
@@ -498,6 +550,7 @@ export function samplePalette(
         rise: +rise.toFixed(2),
         sat: +sat.toFixed(2),
         satHigh: +satHigh.toFixed(2),
+        mirror: light ? mirror[g] : -1,
       },
       weak: n < (opts.minTexels ?? 30),
     });
@@ -509,6 +562,7 @@ export function samplePalette(
 export function paletteTable(rows: PaletteRow[]): string {
   const head =
     "body | colour | class (rough, metal) | evidence: texels seen (share), brightness p20/p50/p95, highlight rise, saturation mid/high";
+  // (a class "not seen": no texel at the key's mirror angle, so the picture cannot show a highlight)
   const lines = rows.map(
     (r) =>
       `${r.name} | ${r.colour} | ${r.class} (${r.roughness}, ${r.metallic}) | ${r.evidence.texels} (${Math.round(r.evidence.share * 100)} %${r.evidence.delit ? ", light taken out" : ""}), ${r.evidence.l20}/${r.evidence.l50}/${r.evidence.l95}, rise ${r.evidence.rise}, sat ${r.evidence.sat}/${r.evidence.satHigh}${r.others ? `, ${r.others} of another colour left out` : ""}${r.weak ? " WEAK: few texels seen" : ""}`,
@@ -519,6 +573,309 @@ export function paletteTable(rows: PaletteRow[]): string {
     head,
     ...lines,
     unseen,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------- white balance, per picture
+
+/**
+ * What in a picture is neutral grey: a box of picture pixels, the texels of a body or region the
+ * picture sees, or its background (the picture's border). `value` is that grey's true colour when
+ * known (then the exposure is set too); without it only the cast is taken out, the brightness kept.
+ */
+export interface Neutral {
+  box_px?: [number, number, number, number];
+  body?: string;
+  region?: string;
+  background?: boolean;
+  value?: string;
+}
+
+export interface Balance {
+  /** Linear gains per channel that turn the neutral grey. */
+  gains: V3;
+  /** The neutral as the picture shows it, sRGB. */
+  seen: V3;
+  /** What was taken as neutral, in words. */
+  from: string;
+  /** The tool chose it (the agent stated none). */
+  proposed: boolean;
+  /** The cast removed, in words ("none" under 2 %). */
+  cast: string;
+}
+
+const median3 = (s: number[]): V3 => {
+  const n = s.length / 3;
+  return [0, 1, 2].map((c) => {
+    const v: number[] = [];
+    for (let k = 0; k < n; k++) v.push(s[k * 3 + c]);
+    v.sort((x, y) => x - y);
+    return v[Math.floor(n / 2)] ?? 0;
+  }) as V3;
+};
+
+const HUES: [number, string][] = [
+  [15, "red"],
+  [45, "orange"],
+  [70, "yellow"],
+  [150, "green"],
+  [195, "teal"],
+  [255, "blue"],
+  [290, "violet"],
+  [335, "magenta"],
+  [361, "red"],
+];
+
+/** A cast in words: its hue and strength. */
+export function castWords(seen: V3): string {
+  const sat = satOf(seen[0], seen[1], seen[2]);
+  if (sat < 0.02) return "none";
+  const h = hueOf(seen[0], seen[1], seen[2]);
+  const name = HUES.find(([lim]) => h < lim)![1];
+  return `${name} ${Math.round(sat * 100)} %`;
+}
+
+/**
+ * The white balance of one picture from a neutral stated by the agent, or proposed by the tool:
+ * the picture's border when it is greyish (saturation under 0.35). Returns null when no neutral is
+ * stated and the border is too coloured to be one (state one).
+ */
+export function balanceGuide(
+  g: Guide,
+  b: Bake,
+  neutral?: Neutral,
+  owners?: Map<string, string>,
+): Balance | null {
+  let samples: number[] = [];
+  let from: string;
+  const proposed = !neutral;
+  const img = g.image;
+  if (neutral?.box_px) {
+    if (!img) throw new Error("balance: the picture is not loaded");
+    const [x0, y0, x1, y1] = neutral.box_px.map(Math.round);
+    for (
+      let y = Math.max(0, Math.min(y0, y1));
+      y < Math.min(img.height, Math.max(y0, y1));
+      y++
+    )
+      for (
+        let x = Math.max(0, Math.min(x0, x1));
+        x < Math.min(img.width, Math.max(x0, x1));
+        x++
+      ) {
+        const o = (y * img.width + x) * 4;
+        samples.push(img.data[o], img.data[o + 1], img.data[o + 2]);
+      }
+    from = `picture box [${neutral.box_px.join(", ")}] px`;
+  } else if (neutral?.body || neutral?.region) {
+    const want = (neutral.body ?? neutral.region)!;
+    for (let i = 0; i < b.size * b.size; i++) {
+      if (!b.covered[i] || b.face[i] < 0 || !(g.weight[i] > 0.5)) continue;
+      const name = b.faceNames[b.face[i]];
+      const hit = neutral.body
+        ? bodyOf(name, owners) === want
+        : name === want ||
+          name.startsWith(`${want}:`) ||
+          name.startsWith(`${want}#`);
+      if (hit) samples.push(g.rgb[i * 3], g.rgb[i * 3 + 1], g.rgb[i * 3 + 2]);
+    }
+    from = `${neutral.body ? "body" : "region"} "${want}" as seen`;
+  } else {
+    if (!img) throw new Error("balance: the picture is not loaded");
+    // the border: the outer 4 % all round
+    const W = img.width,
+      H = img.height;
+    const m = Math.max(1, Math.round(Math.min(W, H) * 0.04));
+    const step = Math.max(1, Math.round(Math.max(W, H) / 400));
+    const push = (x: number, y: number) => {
+      const o = (y * W + x) * 4;
+      samples.push(img.data[o], img.data[o + 1], img.data[o + 2]);
+    };
+    for (let y = 0; y < H; y += step)
+      for (let x = 0; x < W; x += step)
+        if (x < m || x >= W - m || y < m || y >= H - m) push(x, y);
+    from = "the picture's border (its background)";
+  }
+  if (samples.length < 30)
+    throw new Error(
+      `balance: ${samples.length / 3} pixels of ${from}; too few (10 or more)`,
+    );
+  // the middle of the brightness range: no highlight, no shadow
+  const n = samples.length / 3;
+  const Ls = [...Array(n).keys()].map((k) =>
+    luma(samples[k * 3], samples[k * 3 + 1], samples[k * 3 + 2]),
+  );
+  const order = [...Array(n).keys()].sort((a, c) => Ls[a] - Ls[c] || a - c);
+  samples = order
+    .slice(
+      Math.floor(n * 0.2),
+      Math.max(Math.floor(n * 0.2) + 1, Math.ceil(n * 0.8)),
+    )
+    .flatMap((k) => [samples[k * 3], samples[k * 3 + 1], samples[k * 3 + 2]]);
+  const seen = median3(samples);
+  if (proposed && satOf(seen[0], seen[1], seen[2]) > 0.35) return null;
+  const lin = seen.map(toLinear) as V3;
+  let target: V3;
+  if (neutral?.value) {
+    const v = neutral.value.replace("#", "");
+    if (!/^[0-9a-fA-F]{6}$/.test(v))
+      throw new Error(
+        `balance: neutral value "${neutral.value}" must be "#rrggbb"`,
+      );
+    target = [0, 2, 4].map((k) =>
+      toLinear(parseInt(v.slice(k, k + 2), 16)),
+    ) as V3;
+  } else {
+    const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    target = [L, L, L];
+  }
+  const gains = lin.map((v, c) => (v > 1e-4 ? target[c] / v : 1)) as V3;
+  return { gains, seen, from, proposed, cast: castWords(seen) };
+}
+
+/**
+ * Exposure between pictures: each picture's readings are scaled (in linear light) so the bodies it
+ * shares with the reference picture agree in brightness (the median ratio over two or more shared
+ * bodies). The reference is `ref`, else the picture with the most texels. Returns a line per picture.
+ */
+export function matchExposure(
+  per: { picture: string; rows: PaletteRow[] }[],
+  ref?: string,
+): string[] {
+  if (per.length < 2) return [];
+  const total = (p: { rows: PaletteRow[] }) =>
+    p.rows.reduce((s, r) => s + r.evidence.texels, 0);
+  const base =
+    per.find((p) => p.picture === ref) ??
+    [...per].sort((a, b) => total(b) - total(a))[0];
+  const lumOf = (h: string) =>
+    linLuma(
+      parseInt(h.slice(1, 3), 16),
+      parseInt(h.slice(3, 5), 16),
+      parseInt(h.slice(5, 7), 16),
+    );
+  const lines: string[] = [];
+  for (const p of per) {
+    if (p === base) continue;
+    const ratios: number[] = [];
+    for (const r of p.rows) {
+      const q = base.rows.find((x) => x.name === r.name);
+      if (!q || r.weak || q.weak) continue;
+      const a = lumOf(r.colour),
+        b = lumOf(q.colour);
+      if (a > 0.01 && b > 0.01) ratios.push(a / b);
+    }
+    if (ratios.length < 2) {
+      lines.push(
+        `picture ${p.picture}: exposure kept (${ratios.length} body shared with ${base.picture}; 2 needed)`,
+      );
+      continue;
+    }
+    ratios.sort((a, b) => a - b);
+    const k = ratios[Math.floor(ratios.length / 2)];
+    for (const r of p.rows) {
+      const c = [1, 3, 5].map((o) =>
+        toSrgb(toLinear(parseInt(r.colour.slice(o, o + 2), 16)) / k),
+      );
+      r.colour = hex(c);
+    }
+    lines.push(
+      `picture ${p.picture}: exposure x${(1 / k).toFixed(2)} to match picture ${base.picture} over ${ratios.length} shared bodies`,
+    );
+  }
+  return lines;
+}
+
+/** Readings of one body from several pictures merged:texel-weighted in linear light, every reading kept, the spread stated. */
+export function mergeReadings(
+  per: { picture: string; rows: PaletteRow[] }[],
+  floor = 0.1,
+): PaletteRow[] {
+  const names = [
+    ...new Set(per.flatMap((p) => p.rows.map((r) => r.name))),
+  ].sort();
+  const rgb = (h: string) =>
+    [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
+  const rank = (c: RoughnessClass) =>
+    c === "not seen" ? 0 : c === "matte" ? 1 : 2;
+  const out: PaletteRow[] = [];
+  for (const name of names) {
+    const rs: { picture: string; row: PaletteRow }[] = [];
+    for (const p of per) {
+      const row = p.rows.find((r) => r.name === name);
+      if (row) rs.push({ picture: p.picture, row });
+    }
+    let w = 0;
+    const acc = [0, 0, 0];
+    for (const { row } of rs) {
+      const c = rgb(row.colour);
+      const k = row.evidence.texels * (row.weak ? 0.1 : 1);
+      for (let q = 0; q < 3; q++) acc[q] += toLinear(c[q]) * k;
+      w += k;
+    }
+    const colour = acc.map((v) => toSrgb(v / (w || 1)));
+    let spread = 0;
+    for (const a of rs)
+      for (const c of rs) {
+        const x = rgb(a.row.colour),
+          y = rgb(c.row.colour);
+        spread = Math.max(spread, ...x.map((v, q) => Math.abs(v - y[q])));
+      }
+    // the class: a highlight seen in any picture outranks none; matte (seen at the mirror angle) outranks not seen
+    const best = [...rs].sort(
+      (a, c) =>
+        rank(c.row.class) - rank(a.row.class) ||
+        c.row.evidence.texels - a.row.evidence.texels,
+    )[0].row;
+    const most = [...rs].sort(
+      (a, c) => c.row.evidence.texels - a.row.evidence.texels,
+    )[0].row;
+    out.push({
+      ...most,
+      colour: hex(colour),
+      class: best.class,
+      ...CLASS_VALUES[best.class],
+      evidence: {
+        ...most.evidence,
+        texels: rs.reduce((s, x) => s + x.row.evidence.texels, 0),
+      },
+      weak: rs.every((x) => x.row.weak),
+      readings: rs.map((x) => ({
+        picture: x.picture,
+        colour: x.row.colour,
+        texels: x.row.evidence.texels,
+        class: x.row.class,
+      })),
+      spread,
+      dark: luma(colour[0], colour[1], colour[2]) < floor,
+    });
+  }
+  return out;
+}
+
+/** The per-picture palette as a short table: body, colour, class, each picture's reading, the difference, flags. */
+export function readingsTable(rows: PaletteRow[], floor = 0.1): string {
+  const head =
+    "body | colour | class (rough, metal) | per picture: colour (texels, class) | difference (largest channel) | flags";
+  const lines = rows.map((r) => {
+    const flags: string[] = [];
+    if (r.dark) flags.push(`dark: check by eye (under ${floor} brightness)`);
+    if ((r.spread ?? 0) > 24) flags.push("pictures disagree: check by eye");
+    if (r.class === "not seen")
+      flags.push("finish not seen: no highlight angle in any picture");
+    if (r.weak) flags.push("WEAK: few texels seen");
+    const per = (r.readings ?? [])
+      .map((x) => `${x.picture} ${x.colour} (${x.texels}, ${x.class})`)
+      .join("; ");
+    const diff =
+      r.readings && r.readings.length > 1 ? `${r.spread}` : "one picture";
+    return `${r.name} | ${r.colour} | ${r.class} (${r.roughness}, ${r.metallic}) | ${per} | ${diff}${flags.length ? ` | ${flags.join("; ")}` : ""}`;
+  });
+  return [
+    `palette: ${rows.length} rows, read per picture (its own white balance and light), then merged (proposals: correct, then assign)`,
+    head,
+    ...lines,
+    "bodies not in the table were not seen by any picture",
   ].join("\n");
 }
 

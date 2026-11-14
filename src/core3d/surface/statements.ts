@@ -28,14 +28,23 @@ import { bake, bakeLine } from "./bake.ts";
 import type { Bake, BakeOptions } from "./bake.ts";
 import { compose, LAYER_KINDS, materialsText, stackLine } from "./layers.ts";
 import {
+  balanceGuide,
   fitLight,
+  matchExposure,
+  mergeReadings,
   paletteAssignments,
-  paletteTable,
   projectGuide,
+  readingsTable,
   samplePalette,
   withGuide,
 } from "./guide.ts";
-import type { Guide, PaletteRow, PictureCamera } from "./guide.ts";
+import type {
+  Balance,
+  Guide,
+  Neutral,
+  PaletteRow,
+  PictureCamera,
+} from "./guide.ts";
 import { referencesOf } from "../ref/placed.ts";
 import { materialOf } from "./materials.ts";
 import type { Assignment, MaterialSpec } from "./materials.ts";
@@ -71,6 +80,8 @@ export interface GuideSpec {
   export?: boolean;
   /** Faces turned further than this from the camera are left out, degrees (default 70). */
   grazing?: number;
+  /** What in this picture is neutral grey (its white balance); default: the tool proposes the picture's border. "none": no balance. */
+  neutral?: Neutral | "none";
 }
 
 export function surfaceOf(doc: AssetDoc): SurfaceSpec {
@@ -305,6 +316,8 @@ export interface SurfaceResult {
   maps: Flattened;
   /** The guides, projected; empty without guides. */
   guides: Guide[];
+  /** The guides' ids, in the same order. */
+  guideIds: string[];
   /** The base colour sheets show: the maps' own with the guides over it at their strengths. */
   sheetColor: Uint8ClampedArray;
   /** The reply: the most important fact first. */
@@ -470,6 +483,7 @@ export function evaluateSurface(
     bake: baked,
     maps,
     guides,
+    guideIds: [...ids],
     sheetColor,
     reply: lines.join("\n"),
     ms: performance.now() - t0,
@@ -485,8 +499,15 @@ export function readGuides(
   doc: AssetDoc,
   mesh: RegionMesh,
   by: "body" | "region" = "body",
+  opts: {
+    /** Colours darker than this (sRGB brightness 0..1, default 0.1) are flagged "dark: check by eye". */
+    floor?: number;
+  } = {},
 ): {
+  /** The light of the picture that explains most; `lights` has every picture's. */
   light?: ReturnType<typeof fitLight>;
+  lights: Record<string, ReturnType<typeof fitLight> | undefined>;
+  balances: Record<string, Balance | null>;
   rows: PaletteRow[];
   text: string;
 } {
@@ -495,17 +516,72 @@ export function readGuides(
       "no guides: add one with guide({ id, picture, camera? }) first",
     );
   const owners = bodyOwners(doc.ops);
-  let light: ReturnType<typeof fitLight> | undefined;
-  let lightText: string;
-  try {
-    light = fitLight(r.bake, r.guides, owners, mesh);
-    const k = light.key.map((v) => v.toFixed(2)).join(", ");
-    lightText = `light: key toward [${k}] (world), ambient ${light.ambient}, explains ${Math.round(light.explained * 100)} % of the brightness change over ${light.texels} texels (${light.shadowed} in cast shadow left out)`;
-  } catch (e) {
-    lightText = `light: not fitted (${(e as Error).message}); colours are read as seen`;
-  }
-  const rows = samplePalette(r.bake, r.guides, { owners, by, light, mesh });
-  return { light, rows, text: `${lightText}\n${paletteTable(rows)}` };
+  const specs = surfaceOf(doc).guides ?? [];
+  const floor = opts.floor ?? 0.1;
+  // every picture on its own: its white balance, its light, its palette; never pooled
+  const lights: Record<string, ReturnType<typeof fitLight> | undefined> = {};
+  const balances: Record<string, Balance | null> = {};
+  const per: { picture: string; rows: PaletteRow[] }[] = [];
+  const head: string[] = [];
+  r.guides.forEach((g, k) => {
+    const id = r.guideIds?.[k] ?? `g${k + 1}`;
+    const spec = specs.find((s) => s.id === id);
+    let bal: Balance | null = null;
+    let balText: string;
+    if (spec?.neutral === "none") balText = "no white balance (neutral: none)";
+    else {
+      try {
+        bal = balanceGuide(g, r.bake, spec?.neutral, owners);
+        balText = bal
+          ? `neutral ${bal.proposed ? "PROPOSED" : "stated"}: ${bal.from}, seen as #${bal.seen.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}; cast removed: ${bal.cast} (gains R ${bal.gains[0].toFixed(2)} G ${bal.gains[1].toFixed(2)} B ${bal.gains[2].toFixed(2)})`
+          : "no neutral: the border is coloured; state one with neutral: { box_px | body | region }";
+      } catch (e) {
+        balText = `no white balance (${(e as Error).message})`;
+      }
+    }
+    balances[id] = bal;
+    let light: ReturnType<typeof fitLight> | undefined;
+    let lightText: string;
+    try {
+      light = fitLight(r.bake, [g], owners, mesh);
+      lightText = `key toward [${light.key.map((v) => v.toFixed(2)).join(", ")}] (world), ambient ${light.ambient}, explains ${Math.round(light.explained * 100)} % over ${light.texels} texels`;
+    } catch (e) {
+      lightText = `light not fitted (${(e as Error).message}); colours read as seen`;
+    }
+    lights[id] = light;
+    per.push({
+      picture: id,
+      rows: samplePalette(r.bake, [g], {
+        owners,
+        by,
+        light,
+        mesh,
+        balance: bal?.gains,
+      }),
+    });
+    head.push(`picture ${id}: ${balText}; ${lightText}`);
+  });
+  // exposure: to the picture whose neutral has a stated value, else the one under the most neutral
+  // light (the smallest cast removed)
+  const castOf = (id: string) => {
+    const b = balances[id];
+    return b ? Math.max(...b.gains.map((v) => Math.abs(Math.log(v)))) : 9;
+  };
+  const valued =
+    specs.find((s) => typeof s.neutral === "object" && s.neutral.value)?.id ??
+    [...per].sort((a, b) => castOf(a.picture) - castOf(b.picture))[0].picture;
+  head.push(...matchExposure(per, valued));
+  const rows = mergeReadings(per, floor);
+  const light = Object.values(lights)
+    .filter((l): l is NonNullable<typeof l> => !!l)
+    .sort((a, b) => b.explained - a.explained)[0];
+  return {
+    light,
+    lights,
+    balances,
+    rows,
+    text: `${head.join("\n")}\n${readingsTable(rows, floor)}`,
+  };
 }
 
 /** A guide's picture file and camera: a reference picture by name (plain view with a scale), or a path with its camera. */
