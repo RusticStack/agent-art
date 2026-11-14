@@ -1042,8 +1042,13 @@ export function overlaySvg(
       `<text x="${r.picture[0] + 6 * sw}" y="${r.picture[1] - 4 * sw}" font-size="${11 * sw}" fill="#00e5ff" font-family="sans-serif">${esc(r.name)} ${r.px.toFixed(1)}</text>`,
     );
   }
-  // legend
-  const shown = [...paths.keys()].sort((a, b) => a - b);
+  // legend: the bodies with the most edge drawn, at most 24
+  const shown = [...paths.keys()]
+    .sort(
+      (a, b) => paths.get(b)!.join(" ").length - paths.get(a)!.join(" ").length,
+    )
+    .slice(0, 24)
+    .sort((a, b) => a - b);
   const fs = 12 * sw;
   out.push(
     `<rect x="0" y="0" width="${Math.min(W, 200 * sw)}" height="${(shown.length + 1) * (fs + 2) + 4}" fill="#000" fill-opacity="0.55"/>`,
