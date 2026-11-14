@@ -44,9 +44,11 @@ import {
   pointsOp,
   symmetryCamera,
   writeLifted,
+  type CropRec,
   type LiftStore,
   type OutlineOf,
 } from "./liftop.ts";
+import { drawMarks, marksView, writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
 import { lookSheet, resolveView } from "../look/sheet.ts";
 import { gradientAt, type Gradient } from "./edges.ts";
@@ -187,9 +189,22 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
   {"line":"wing_edge","plane":"wing"}],"planes":{"wing":{"through":["a","b","c"]}},
   "lines":[{"name":"chine","left":"chine_l","right":"chine_r"}]}
       through the picture's camera: pairs, points or traced lines on a plane ("symmetry", a name,
-      {"point","normal"} or {"through":[3 lifted points]}), and traced line pairs (accepted outlines or
-      [[x,y],...]; the twins along them are found by the tool). Reply: metres, residual px, what is
-      inconsistent; the file <state>-lifted.json holds "points" and "lines" for skins ("through").
+      {"point","normal"}, {"through":[3 or more lifted points],"tolerance":0.05} (least squares; the
+      residual per point is reported, refused over the tolerance) or {"parallel_to":"ground"|"symmetry"|
+      "<plane>","through":"<point>"}), and traced line pairs (accepted outlines or [[x,y],...]; the twins
+      along them are found by the tool). Reply: metres, residual px, what is inconsistent; the file
+      <state>-lifted.json holds "points" and "lines" for skins ("through").
+      "hidden":[{"point":"p","plane":"<plane>"},{"point":"q","on_line":"<lifted line>"|["a","b"]},
+      {"point":"r","same":{"y":"<lifted point>"}}]: a point whose twin is not visible, by one rule;
+      named as assumed in the reply and drawn as a purple diamond.
+      "chains":{"pod_top":["a","b","c"]}: a lifted line through lifted points in order (first name
+      repeated at the end: closed), for skins ("through", plate outlines).
+ "show":true on points, camera and lift: the marks picture (marks numbered, twin lines toward the
+      vanishing point, red when one misses it, lifted lines drawn back, axes and a ground grid); "crop":
+      "<crop name>" or [x,y,w,h] for a close one. "show3d":true on lift: the lifted points and lines as a
+      mesh file for node src/core3d/look/cli.ts (8 views) before any body is built.
+ {"op":"crop","name":"pod","rect":[x,y,w,h]} then {"op":"points","in":"pod","points":{"a":[x,y]}}: marks
+      read in the crop picture's own pixels.
 
 Edge following (free curves), three calls:
  {"op":"start","picture":"<path>","view":"left","name":"grip","points":[[x,y],...],"closed":true}
@@ -283,6 +298,8 @@ type State = {
   points?: Record<string, Pt>;
   /** Points, lines and planes lifted to 3D (ops camera with mirror, lift). */
   lifted?: LiftStore;
+  /** Named crops (op crop with "name"), for marks given in crop pixels and close marks pictures. */
+  crops?: Record<string, CropRec>;
 };
 
 type Reply = Record<string, unknown>;
@@ -2063,6 +2080,65 @@ function liftedFile(stateFile: string): string {
   return stateFile.replace(/\.json$/i, "") + "-lifted.json";
 }
 
+/** The picture's camera as a basis, or null when it has none. */
+function pictureBasis(st: State) {
+  const pic = refsOf(loadDoc(st)).pictures.find(
+    (p) => p.name === st.pictureName,
+  );
+  const cam = pic?.camera as
+    | {
+        fov: number;
+        position: V3;
+        target: V3;
+        matrix?: number[];
+        projection?: number[];
+      }
+    | undefined;
+  return cam ? basisFromLook(cam, st.width, st.height) : null;
+}
+
+/**
+ * "show":true on points, lift and camera: the marks picture ("crop": a crop name or [x,y,w,h]);
+ * "show3d":true on lift: the lifted model as a mesh for the look CLI.
+ */
+async function showMarks(
+  stateFile: string,
+  st: State,
+  call: Record<string, unknown>,
+  reply: Reply,
+): Promise<Reply> {
+  if (call.show3d === true && st.lifted) {
+    const file = stateFile.replace(/\.json$/i, "") + "-lifted-mesh.json";
+    reply.model = file;
+    reply.model_note = writeLiftedMesh(st.lifted, file);
+    reply.look = `node src/core3d/look/cli.ts ${file} <out.png>: the 8 standard views. Points not on one plate, a pod below its plate, a line that bends away: repair the marks or state a plane before building.`;
+  }
+  if (call.show !== true) return reply;
+  let view;
+  try {
+    view = marksView(
+      st,
+      call.crop,
+      call.zoom !== undefined ? Number(call.zoom) : undefined,
+    );
+  } catch (e) {
+    throw new Fail(
+      (e as Error).message,
+      `{"op":"crop","name":"<name>","rect":[x,y,w,h]} first, or "crop":[x,y,w,h]`,
+    );
+  }
+  const out = outPath(stateFile, st, "marks");
+  const B = pictureBasis(st);
+  const d = await drawMarks(st.picture, st, B, view, out);
+  reply.marks_picture = out;
+  const bad = d.checks.filter((c) => c.bad);
+  if (d.checks.length)
+    reply.twins = bad.length
+      ? `${bad.map((c) => `${c.name} misses the vanishing point by ${Math.round(c.missPx * 10) / 10} px`).join("; ")} (red in the picture): left and right not twins, or one mark is off`
+      : `all ${d.checks.length} twin lines meet in one vanishing point (worst ${Math.round(Math.max(...d.checks.map((c) => c.missPx)) * 10) / 10} px)`;
+  return reply;
+}
+
 /** Accepted outlines as dense picture lines, for lifting. */
 function outlineOfState(st: State): OutlineOf {
   return (name) => {
@@ -2272,6 +2348,16 @@ async function runOp(
       );
       const out = outPath(stateFile, st, "crop");
       const d = await drawCrop(st.picture, rect, zoom, out);
+      const cname = typeof call.name === "string" ? call.name : null;
+      if (cname) {
+        st.crops ??= {};
+        // the crop picture's margin for labels: 46 px left, 20 px top (draw.ts)
+        st.crops[cname] = {
+          rect: [rect.x, rect.y, rect.w, rect.h],
+          zoom,
+          margin: [46, 20],
+        };
+      }
       return {
         st,
         reply: {
@@ -2280,7 +2366,10 @@ async function runOp(
           rect: [rect.x, rect.y, rect.w, rect.h],
           zoom,
           size_px: [d.width, d.height],
-          next: 'Open it. Read rough points off the grid labels (picture pixels), then {"op":"start","name":"...","points":[[x,y],...],"closed":true} (closed:false for an open line).',
+          ...(cname ? { crop: cname } : {}),
+          next: cname
+            ? `Open it. Marks in this crop's own pixels: {"op":"points","in":"${cname}","points":{"name":[x,y]}}; a close marks picture: "show":true,"crop":"${cname}".`
+            : 'Open it. Read rough points off the grid labels (picture pixels), then {"op":"start","name":"...","points":[[x,y],...],"closed":true} (closed:false for an open line).',
         },
       };
     }
@@ -2434,34 +2523,29 @@ async function runOp(
         reply.file = liftedFile(stateFile);
         writeLifted(st, reply.file as string);
         reply.next = `The camera is stored on the picture. Lift more with {"op":"lift","pairs":[...],"lines":[{"name":"chine","left":"<outline>","right":"<outline>"}]}; check it with a look sheet over the picture.`;
-        return { st, reply };
+        return { st, reply: await showMarks(stateFile, st, call, reply) };
       }
       return { st, reply: await cameraOp(stateFile, st, call) };
     case "points":
-      return { st, reply: pointsOp(st, call) };
+      return {
+        st,
+        reply: await showMarks(stateFile, st, call, pointsOp(st, call)),
+      };
     case "lift": {
-      const pic = refsOf(loadDoc(st)).pictures.find(
-        (p) => p.name === st.pictureName,
-      );
-      const cam = pic?.camera as
-        | {
-            fov: number;
-            position: V3;
-            target: V3;
-            matrix?: number[];
-            projection?: number[];
-          }
-        | undefined;
-      if (!cam)
+      const B = pictureBasis(st);
+      if (!B)
         throw new Fail(
           "this picture has no camera yet",
           '{"op":"camera","mirror":[...],"length":{...}} (or with "mesh") first',
         );
-      const B = basisFromLook(cam, st.width, st.height);
-      return {
+      const reply = liftOp(
         st,
-        reply: liftOp(st, call, B, outlineOfState(st), liftedFile(stateFile)),
-      };
+        call,
+        B,
+        outlineOfState(st),
+        liftedFile(stateFile),
+      );
+      return { st, reply: await showMarks(stateFile, st, call, reply) };
     }
     case "adjust": {
       const o = cur(st);

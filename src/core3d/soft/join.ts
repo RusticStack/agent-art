@@ -16,6 +16,7 @@ import { weldMap } from "../kernel/mesh/validity.ts";
 import type { SeededOptions, SeededReport } from "../kernel/mesh/seeded.ts";
 import { boxOf, dist, metres, PointGrid, pointOf } from "./geom.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
+import { closestBetween, weldPiece, type Closest } from "./weld.ts";
 import type { CornerRule, StationRule } from "./facet-skin.ts";
 
 export interface JoinPart {
@@ -26,6 +27,10 @@ export interface JoinPart {
   mirror?: boolean;
   /** Cut this body away from the union of the others (an intake mouth, a recess). */
   subtract?: boolean;
+  /** Close this body toward a neighbour: a weld piece runs its nearest patch into that body. */
+  into?: string;
+  /** How deep the weld runs inside the neighbour, metres (default 0.05). */
+  weld?: number;
 }
 
 const fail = (
@@ -197,6 +202,42 @@ export function joinBodies(
       "give parts: [{ name, body }, ...]",
     );
   const all: { name: string; body: SoftBody; cut: boolean }[] = [];
+  const welds: string[] = [];
+  const withWelds: JoinPart[] = [...parts];
+  for (const p of parts) {
+    if (p.into === undefined) continue;
+    const t = parts.find((q) => q.name === p.into);
+    if (!t)
+      throw fail(
+        "join.into",
+        `body ${p.name} is to be welded into "${p.into}", which is not among the bodies`,
+        `${op}, body ${p.name}`,
+        `into: one of ${parts.map((q) => q.name).join(", ")}`,
+      );
+    const w = p.weld ?? 0.05;
+    const r = weldPiece(
+      k,
+      p.body.mesh,
+      t.body.mesh,
+      w,
+      `${p.name}_weld`,
+      insideMesh,
+    );
+    const at = (v: Vec3) => `(${v.map((x) => x.toFixed(2)).join(", ")})`;
+    if (!r.piece) {
+      welds.push(`${p.name} into ${p.into}: already overlapping, no weld`);
+      continue;
+    }
+    welds.push(
+      `${p.name} into ${p.into}: gap ${metres(r.closest.gap)} between ${at(r.closest.onA)} and ${at(r.closest.onB)} m, welded ${metres(w)} deep`,
+    );
+    withWelds.push({
+      name: `${p.name}_weld`,
+      body: { mesh: r.piece, lines: [], landmarks: [], report: [] },
+      mirror: p.mirror,
+    });
+  }
+  parts = withWelds;
   for (const p of parts) {
     if (p.mirror) {
       const [a, b] = mirrorPair(p.name, p.body);
@@ -338,6 +379,7 @@ export function joinBodies(
       report.seams.length
         ? `seams: ${report.seams.map((s) => `${s.name.slice(op.length + 1)} ${metres(s.length)}`).join("; ")}.`
         : "seams: none (the bodies do not touch).",
+      ...(welds.length ? [`welds: ${welds.join("; ")}.`] : []),
     ],
     join: report,
     structure: {
@@ -348,6 +390,14 @@ export function joinBodies(
   };
   if (!c?.ok) {
     const f = c?.faults[0];
+    const gaps = floating(bodies.filter((b) => !b.cut));
+    if (gaps.length)
+      throw fail(
+        "join.union",
+        `the union is in more than one piece: ${gaps.map((g) => `${g.name} does not reach any other body; nearest is ${g.other}, ${metres(g.gap)} away between (${g.onA.map((x) => x.toFixed(2)).join(", ")}) and (${g.onB.map((x) => x.toFixed(2)).join(", ")}) m`).join("; ")}`,
+        `${op}, body ${gaps[0].name}`,
+        `move ${gaps[0].name} onto ${gaps[0].other}, or weld it: { name: "${gaps[0].name}", into: "${gaps[0].other}", weld: 0.05 }`,
+      );
     throw fail(
       "join.union",
       `the union of ${bodies.map((b) => b.name).join(", ")} is not valid: ${c?.message}`,
@@ -356,6 +406,66 @@ export function joinBodies(
         : op,
       "move the bodies so they overlap clearly (not just touch) where they meet, or join fewer at once",
     );
+  }
+  return out;
+}
+
+/**
+ * Bodies that touch no other: for each, the nearest other body, the gap and where (metres). Groups
+ * of touching bodies are found first, so a body is named only when its group stays apart.
+ */
+function floating(
+  bodies: { name: string; body: SoftBody }[],
+): { name: string; other: string; gap: number; onA: Vec3; onB: Vec3 }[] {
+  const n = bodies.length;
+  const near: Closest[][] = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++) {
+      const c = closestBetween(
+        bodies[i].body.mesh,
+        bodies[j].body.mesh,
+        insideMesh,
+      );
+      near[i][j] = c;
+      near[j][i] = { gap: c.gap, onA: c.onB, onB: c.onA };
+    }
+  // groups of touching bodies
+  const group = bodies.map((_, i) => i);
+  const root = (i: number): number =>
+    group[i] === i ? i : (group[i] = root(group[i]));
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++)
+      if (near[i][j].gap < 1e-4) group[root(i)] = root(j);
+  const groups = new Set(bodies.map((_, i) => root(i)));
+  if (groups.size < 2) return [];
+  // the largest group is the main body; every other group is reported by its nearest member
+  const size = new Map<number, number>();
+  for (let i = 0; i < n; i++) size.set(root(i), (size.get(root(i)) ?? 0) + 1);
+  const main = [...size.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  const out: {
+    name: string;
+    other: string;
+    gap: number;
+    onA: Vec3;
+    onB: Vec3;
+  }[] = [];
+  for (const g of groups) {
+    if (g === main) continue;
+    let best: { i: number; j: number; c: Closest } | null = null;
+    for (let i = 0; i < n; i++) {
+      if (root(i) !== g) continue;
+      for (let j = 0; j < n; j++)
+        if (root(j) !== g && (!best || near[i][j].gap < best.c.gap))
+          best = { i, j, c: near[i][j] };
+    }
+    if (best)
+      out.push({
+        name: bodies[best.i].name,
+        other: bodies[best.j].name,
+        gap: best.c.gap,
+        onA: best.c.onA,
+        onB: best.c.onB,
+      });
   }
   return out;
 }

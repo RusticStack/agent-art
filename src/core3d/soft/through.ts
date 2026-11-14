@@ -26,6 +26,10 @@ export interface ThroughSpec {
   between?: "ruled" | "smooth";
   ends?: { start?: EndSpec; end?: EndSpec };
   detail?: number;
+  /** Single lifted points that give a corner at their nearest station (mirrored as lines are). */
+  corners_from?: string[];
+  /** Lifted points by name (from the lifted file), metres. */
+  points?: Record<string, Vec3>;
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -94,6 +98,20 @@ export function autoStations(lines: Vec3[][]): number[] {
 
 type Corner = { name: string; at: V2; assumed?: string };
 
+/** Values clustered where neighbours lie within `frac` of the whole span; the mean of each. */
+function clusterZ(zs: number[], frac: number): number[] {
+  if (!zs.length) return [];
+  const s = zs.slice().sort((a, b) => a - b);
+  const tol = frac * (s[s.length - 1] - s[0]);
+  const out: number[][] = [[s[0]]];
+  for (const z of s.slice(1)) {
+    const c = out[out.length - 1];
+    if (z - c[c.length - 1] <= tol) c.push(z);
+    else out.push([z]);
+  }
+  return out.map((c) => c.reduce((a, b) => a + b, 0) / c.length);
+}
+
 /**
  * The skin spec through lifted lines: per station the corners found, mirrored, and the underside
  * by its rule. Returns the resolved spec and one report line per station.
@@ -102,8 +120,22 @@ export function resolveThrough(
   op: string,
   spec: ThroughSpec,
 ): { spec: SkinSpec; report: string[] } {
-  const names = spec.through;
-  if (!Array.isArray(names) || !names.length)
+  const names = spec.through ?? [];
+  const singles = (spec.corners_from ?? []).map((n) => {
+    const p = spec.points?.[n];
+    if (!p)
+      throw fail(
+        `no lifted point "${n}" for corners_from`,
+        op,
+        `points: { "${n}": [x,y,z] } from the trace tool's lifted file; known: ${Object.keys(
+          spec.points ?? {},
+        )
+          .slice(0, 30)
+          .join(", ")}`,
+      );
+    return { name: n, at: p };
+  });
+  if ((!Array.isArray(names) || !names.length) && !singles.length)
     throw fail(
       "through names no line",
       op,
@@ -127,9 +159,31 @@ export function resolveThrough(
       op,
       `lines: { "${keelName}": [[0,y,z], ...] }`,
     );
-  const S = (spec.stations ?? autoStations(keel ? [...lines, keel] : lines))
+  const S = (
+    spec.stations ??
+    autoStations([
+      ...(keel ? [...lines, keel] : lines),
+      // single points count as line ends, clustered within 5 % of their span (lifted points of
+      // one station differ by a few centimetres)
+      ...clusterZ(
+        singles.map((s) => s.at[2]),
+        0.05,
+      ).map((z): Vec3[] => [
+        [0, 0, z],
+        [0, 0, z],
+      ]),
+    ])
+  )
     .slice()
     .sort((a, b) => a - b);
+  // each single point gives a corner at its nearest station
+  const singleAt = singles.map((p) =>
+    S.reduce(
+      (best, s, i) =>
+        Math.abs(s - p.at[2]) < Math.abs(S[best] - p.at[2]) ? i : best,
+      0,
+    ),
+  );
   if (S.length < 2)
     throw fail(
       "the lines give fewer than 2 stations",
@@ -156,6 +210,28 @@ export function resolveThrough(
         cs.push({
           name: `${n}_r`,
           at: [-p[0], p[1]],
+          assumed: assumed ?? "mirrored",
+        });
+    });
+    singles.forEach((p, k) => {
+      if (singleAt[k] !== si) return;
+      const off = p.at[2] - s;
+      const assumed =
+        Math.abs(off) > 1e-3
+          ? `point ${off > 0 ? "ahead of" : "behind"} this station by ${Math.abs(off).toFixed(3)} m: taken here`
+          : undefined;
+      const onPlane = Math.abs(p.at[0]) < 1e-3;
+      if (!mirror || !onPlane)
+        cs.push({
+          name: mirror ? `${p.name}_l` : p.name,
+          at: [p.at[0], p.at[1]],
+          assumed,
+        });
+      else cs.push({ name: p.name, at: [0, p.at[1]], assumed });
+      if (mirror && !onPlane)
+        cs.push({
+          name: `${p.name}_r`,
+          at: [-p.at[0], p.at[1]],
           assumed: assumed ?? "mirrored",
         });
     });

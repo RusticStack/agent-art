@@ -313,6 +313,118 @@ export function planeThrough(a: V3, b: V3, c: V3): Plane {
   return { point: a, normal: unit(cross(sub(b, a), sub(c, a))) };
 }
 
+/**
+ * Least-squares plane through three or more points: the normal is the direction of least spread
+ * (smallest eigenvector of the scatter, by inverse iteration). `residual` is each point's signed
+ * distance from the plane, metres.
+ */
+export function planeFit(pts: V3[]): Plane & { residual: number[] } {
+  if (pts.length < 3) throw new Error("a plane needs at least 3 points");
+  const c: V3 = [0, 1, 2].map(
+    (k) => pts.reduce((s, p) => s + p[k], 0) / pts.length,
+  ) as V3;
+  const S = [0, 1, 2].map((i) =>
+    [0, 1, 2].map((j) =>
+      pts.reduce((s, p) => s + (p[i] - c[i]) * (p[j] - c[j]), 0),
+    ),
+  );
+  const tr = S[0][0] + S[1][1] + S[2][2] || 1;
+  // inverse iteration on S + eps I: converges to the smallest eigenvector
+  const A = S.map((r, i) => r.map((v, j) => v + (i === j ? 1e-9 * tr : 0)));
+  // start: the normal of the three points farthest apart (well away from the plane's directions)
+  let n: V3 = unit(
+    cross(sub(pts[1], pts[0]), sub(pts[pts.length - 1], pts[0])),
+  );
+  if (!Number.isFinite(n[0]) || Math.hypot(...n) < 0.5) n = [0, 1, 0];
+  n = unit(addv(n, [1e-3, 2e-3, 3e-3]));
+  for (let it = 0; it < 40; it++) {
+    const x = solve(A, n);
+    if (!x) break;
+    n = unit(x as V3);
+  }
+  if (n[1] < 0 || (n[1] === 0 && n[0] < 0)) n = mul(n, -1);
+  return {
+    point: c,
+    normal: n,
+    residual: pts.map((p) => dot(sub(p, c), n)),
+  };
+}
+
+/** The plane with this normal through a point. */
+export function planeAt(normal: V3, point: V3): Plane {
+  return { point, normal: unit(normal) };
+}
+
+/**
+ * A point on the ray of `p` nearest a 3D polyline (a hidden twin on a lifted line). Returns the
+ * point on the ray and how far it misses the line, metres.
+ */
+export function liftNearLine(
+  B: Basis,
+  p: Px,
+  line: V3[],
+): { at: V3; missM: number } | null {
+  const d = rayOf(B, p);
+  let best: { at: V3; missM: number } | null = null;
+  for (let i = 0; i + 1 < line.length; i++) {
+    const a = line[i];
+    const e = sub(line[i + 1], a);
+    // closest points between the ray P + s d (s > 0) and the segment a + t e (0 <= t <= 1)
+    const w = sub(B.P, a);
+    const A11 = dot(d, d);
+    const A12 = -dot(d, e);
+    const A22 = dot(e, e);
+    const b1 = -dot(d, w);
+    const b2 = dot(e, w);
+    const det = A11 * A22 - A12 * A12;
+    let s: number;
+    let t: number;
+    if (Math.abs(det) < 1e-14) {
+      t = 0;
+      s = b1 / A11;
+    } else {
+      s = (b1 * A22 - A12 * b2) / det;
+      t = (A11 * b2 - A12 * b1) / det;
+    }
+    t = Math.max(0, Math.min(1, t));
+    // re-solve s for the clamped t
+    const q = addv(a, mul(e, t));
+    s = Math.max(1e-6, dot(sub(q, B.P), d));
+    const X = addv(B.P, mul(d, s));
+    const miss = Math.hypot(...sub(X, q));
+    if (!best || miss < best.missM) best = { at: X, missM: miss };
+  }
+  return best;
+}
+
+/**
+ * A point on the ray of `p` whose stated coordinates match a target (`same: {y: 0.4}` puts it at
+ * height 0.4 m): least squares along the ray. Returns the point and the rms miss, metres.
+ */
+export function liftSame(
+  B: Basis,
+  p: Px,
+  want: Partial<Record<0 | 1 | 2, number>>,
+): { at: V3; missM: number } | null {
+  const d = rayOf(B, p);
+  let num = 0;
+  let den = 0;
+  const ks = Object.keys(want).map(Number) as (0 | 1 | 2)[];
+  for (const k of ks) {
+    num += d[k] * ((want[k] as number) - B.P[k]);
+    den += d[k] * d[k];
+  }
+  if (den < 1e-12) return null;
+  const s = num / den;
+  if (s <= 0) return null;
+  const X = addv(B.P, mul(d, s));
+  const miss = Math.sqrt(
+    ks.reduce((a: number, k) => a + (X[k] - (want[k] as number)) ** 2, 0) /
+      ks.length,
+  );
+  return { at: X, missM: miss };
+}
+
 // ---------------------------------------------------------------- camera from symmetry
 
 export type SymPairObs = { name: string; left: Px; right: Px };
