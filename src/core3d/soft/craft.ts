@@ -46,7 +46,7 @@ import {
 import { seatInto, type SeatOptions } from "./seat.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
 import { buildPlanform, type PlanformSpec } from "./planform.ts";
-import { buildCanopy, topOf, type CanopySpec } from "./canopy.ts";
+import { buildCanopy, canopyFoot, topOf, type CanopySpec } from "./canopy.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildSkin, type SkinSpec } from "./skin.ts";
 import { buildStepped } from "./steps.ts";
@@ -491,6 +491,23 @@ export function buildCraft(
       );
     return b;
   };
+  // a canopy's plan: its outline in metres [x, z], or a traced top-view outline's points
+  const canopyPlan = (
+    cs: CanopySpec,
+    name: string,
+    refs: ReturnType<typeof refsFor>,
+  ): V2[] => {
+    if (typeof cs.outline !== "string") return cs.outline;
+    const o = findOutline(refs, cs.outline);
+    const f = viewFrame(refs, o.picture, { origin_px: origin });
+    if (f.view !== "top" && f.view !== "bottom")
+      throw fail(
+        `canopy ${name}: outline ${o.name} is in the ${f.view} view; its plan is a top-view outline`,
+        name,
+        '{ "outline": "top_canopy" }',
+      );
+    return outlineWorld(o, f, 4).map((p) => [p[0], p[2]] as V2);
+  };
   const buildOne = (it: CraftBody, s: Record<string, unknown>): SoftBody => {
     let b: SoftBody;
     const refs = refsFor(it);
@@ -548,18 +565,47 @@ export function buildCraft(
       case "skin":
         b = buildSkin(it.name, s as unknown as SkinSpec);
         break;
-      case "planform":
-        // one skin for hull, wings and pods: a plan and span stations (soft/planform.ts)
+      case "planform": {
+        // one skin for hull, wings and pods: a plan and span stations (soft/planform.ts); a
+        // faceted canopy on it gives it its foot as a hard panel line (they share that edge row)
+        const ps = s as { facets?: PlanformSpec["facets"] };
+        const feet = ps.facets
+          ? spec.bodies.flatMap((c) => {
+              const cs = (c.spec ?? {}) as unknown as CanopySpec;
+              if (c.kind !== "canopy" || cs.on !== it.name || !cs.facets)
+                return [];
+              const fo = typeof cs.facets === "object" ? cs.facets : {};
+              const { zs, ws } = canopyFoot(
+                canopyPlan(cs, c.name, refsFor(c)),
+                fo.along,
+              );
+              return [
+                {
+                  name: `canopy ${c.name} foot`,
+                  pts: zs.map((z, j) => [ws[j], z] as V2),
+                },
+              ];
+            })
+          : [];
         b = buildPlanform(
           it.name,
           {
             ...(origin ? { origin_px: origin } : {}),
             ...s,
+            ...(feet.length
+              ? {
+                  facets: {
+                    ...ps.facets!,
+                    lines: [...(ps.facets!.lines ?? []), ...feet],
+                  },
+                }
+              : {}),
             ...(it.fair === false || !fair ? { fair: false } : {}),
           } as unknown as PlanformSpec,
           { refs },
         );
         break;
+      }
       case "steps":
         b = buildStepped(it.name, s as never, buildSkin);
         break;
@@ -575,25 +621,48 @@ export function buildCraft(
         const under = need(cs.on, it.name) as SoftBody & {
           planform?: { heights: (x: number, z: number) => { top: number } };
         };
-        const base = under.planform
-          ? (x: number, z: number) => under.planform!.heights(x, z).top
-          : (x: number, z: number) => topOf(under.mesh, x, z);
-        // a traced top-view outline as the plan: its points in metres [x, z]
-        const plan =
-          typeof cs.outline === "string"
-            ? (() => {
-                const o = findOutline(refs, cs.outline as unknown as string);
-                const f = viewFrame(refs, o.picture, { origin_px: origin });
-                if (f.view !== "top" && f.view !== "bottom")
-                  throw fail(
-                    `canopy ${it.name}: outline ${o.name} is in the ${f.view} view; its plan is a top-view outline`,
-                    it.name,
-                    '{ "outline": "top_canopy" }',
-                  );
-                return outlineWorld(o, f, 4).map((p) => [p[0], p[2]] as V2);
-              })()
-            : cs.outline;
-        b = buildCanopy(it.name, { ...cs, outline: plan }, base);
+        // faceted: on the body as built (its panels); smooth: on its smooth top
+        const base =
+          under.planform && !cs.facets
+            ? (x: number, z: number) => under.planform!.heights(x, z).top
+            : (x: number, z: number) => topOf(under.mesh, x, z);
+        const plan = canopyPlan(cs, it.name, refs);
+        // its back sloping into a stated block: that block's front face and top there
+        let back = cs.back;
+        if (back?.into && (back.z === undefined || back.y === undefined)) {
+          const blk = need(back.into, it.name);
+          const P = blk.mesh.positions;
+          let zf = -Infinity;
+          for (let i = 2; i < P.length; i += 3) zf = Math.max(zf, P[i]);
+          const zIn = back.z ?? zf - 0.02;
+          back = {
+            ...back,
+            z: zIn,
+            y: back.y ?? topOf(blk.mesh, 0, zIn) ?? undefined,
+          };
+        }
+        // faceted on a panelled planform: its foot is the edge row that body built for it
+        const footRow = cs.facets
+          ? (
+              under as SoftBody & {
+                planform?: {
+                  plan?: { layout?: { name?: string; pts: V2[] }[] };
+                };
+              }
+            ).planform?.plan?.layout?.find(
+              (l) => l.name === `canopy ${it.name} foot`,
+            )?.pts
+          : undefined;
+        b = buildCanopy(
+          it.name,
+          {
+            ...cs,
+            outline: plan,
+            ...(back ? { back } : {}),
+            ...(footRow ? { foot: footRow } : {}),
+          },
+          base,
+        );
         if (typeof cs.outline === "string")
           b.report = [
             b.report[0],
@@ -732,7 +801,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|hollow |raised panel |character line |notch |spine |crease |canopy )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy )/.test(
           l,
         ),
       ))
