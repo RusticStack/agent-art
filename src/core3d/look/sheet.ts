@@ -36,6 +36,11 @@ export type Camera = {
   az?: number;
   el?: number;
   distance?: number;
+  /**
+   * Degrees the camera turns about its view axis after aiming (with position or az/el). Positive
+   * turns the camera anticlockwise as it looks, so the model turns clockwise in the picture.
+   */
+  roll?: number;
   /** Camera to world, 16 numbers, column-major (as three.js `matrixWorld`). */
   matrix?: number[];
   /** Projection, 16 numbers, column-major. Replaces fov. */
@@ -96,6 +101,12 @@ function checkCamera(c: Camera): Camera {
     throw new Error("look: camera projection needs 16 numbers (column-major)");
   if (c.position !== undefined && !finite(c.position, 3))
     throw new Error("look: camera position needs [x, y, z] in metres");
+  if (c.roll !== undefined && !Number.isFinite(c.roll))
+    throw new Error("look: camera roll needs degrees");
+  if (c.roll && c.matrix)
+    throw new Error(
+      "look: camera roll goes with a position or az/el; a matrix already holds the roll",
+    );
   if (c.target !== undefined && !finite(c.target, 3))
     throw new Error("look: camera target needs [x, y, z] in metres");
   if (!c.matrix && !c.position && !(Number(c.distance) > 0))
