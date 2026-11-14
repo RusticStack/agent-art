@@ -111,6 +111,12 @@ test("cut ends are one flat face with a recess; the rim is sharp", () => {
   const rear = regionVerts(b.mesh, "body:cut.pod_rear");
   const zr = rear.map((p) => p[2]);
   assert.ok(Math.max(...zr) - Math.min(...zr) < 0.02, "the rear cut is flat");
+  // the rear face keeps the pod's full section (0.2 to about -0.55 m), not a lip
+  const yr = rear.map((p) => p[1]);
+  assert.ok(Math.max(...yr) > 0.15, `rear face top ${Math.max(...yr)}`);
+  assert.ok(Math.min(...yr) < -0.45, `rear face bottom ${Math.min(...yr)}`);
+  const h = b.planform.heights(3, -2.8);
+  assert.ok(h.top - h.bot > 0.6, `section at the cut ${h.top - h.bot}`);
   assert.ok(b.mesh.hardEdges.length > 0);
 });
 

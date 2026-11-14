@@ -291,6 +291,8 @@ export interface PlanMesh2 {
   hard: [number, number][];
   smallest2: number;
   rounds: number;
+  /** The largest gap between the flat triangles and the smooth skin, and where (plan point). */
+  dev: { err: number; at: V2 };
 }
 
 /**
@@ -446,13 +448,13 @@ export function planMesh(
     if (l) l.push(q);
     else grid.set(k, [q]);
   };
-  const gnear = (q: V2): boolean => {
+  const gnear = (q: V2, lim = opts.least): boolean => {
     const cx = Math.floor(q[0] / cell);
     const cz = Math.floor(q[1] / cell);
     for (let i = -1; i <= 1; i++)
       for (let j = -1; j <= 1; j++)
         for (const p of grid.get(`${cx + i},${cz + j}`) ?? [])
-          if (Math.hypot(p[0] - q[0], p[1] - q[1]) < opts.least) return true;
+          if (Math.hypot(p[0] - q[0], p[1] - q[1]) < lim) return true;
     return false;
   };
   for (const b of allBorder) gadd(b.p);
@@ -631,7 +633,25 @@ export function planMesh(
       smallest2,
       minAngle2(fin.pts[a], fin.pts[b], fin.pts[c]),
     );
-  return { pts: fin.pts, tris, bound, hard, smallest2, rounds };
+  // the largest gap left between the flat triangles and the smooth skin
+  const dev = { err: 0, at: [0, 0] as V2 };
+  for (const [a, b, c] of tris) {
+    const P = [fin.pts[a], fin.pts[b], fin.pts[c]];
+    const H = P.map(hAt);
+    for (const w of SAMPLES) {
+      const q: V2 = [
+        w[0] * P[0][0] + w[1] * P[1][0] + w[2] * P[2][0],
+        w[0] * P[0][1] + w[1] * P[1][1] + w[2] * P[2][1],
+      ];
+      const h = hAt(q);
+      const err = Math.max(
+        Math.abs(h.top - (w[0] * H[0].top + w[1] * H[1].top + w[2] * H[2].top)),
+        Math.abs(h.bot - (w[0] * H[0].bot + w[1] * H[1].bot + w[2] * H[2].bot)),
+      );
+      if (err > dev.err) ((dev.err = err), (dev.at = q));
+    }
+  }
+  return { pts: fin.pts, tris, bound, hard, smallest2, rounds, dev };
 }
 
 /** Whether the plan with these lines as edges can be triangulated (one plain pass). */

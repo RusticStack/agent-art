@@ -85,6 +85,9 @@ export interface Agreement {
   w: number[];
 }
 
+/** How far inside a cut end its section is taken, metres. */
+const CUT_HOLD = 0.04;
+
 const DEFAULT_EDGE: Required<EdgeSection> = {
   kind: "round",
   r: 0.25,
@@ -280,8 +283,33 @@ export class PlanField {
   }
 
   /** Top and bottom heights at (x, z), every statement applied. */
+  /**
+   * The point whose section a plan point takes: near a cut end, the section held CUT_HOLD inside
+   * the cut (traced side views end a pixel or two short or chamfered: the cut face would close to a
+   * lip there).
+   */
+  private held(x: number, z: number): V2 {
+    const p: V2 = [x, z];
+    let best: BorderSeg | null = null;
+    let bd = Infinity;
+    for (const s of this.border) {
+      const d = segDist(p, s.a, s.b);
+      if (d < bd) ((bd = d), (best = s));
+    }
+    if (!best?.cut || bd >= CUT_HOLD) return p;
+    const dx = best.b[0] - best.a[0];
+    const dz = best.b[1] - best.a[1];
+    const L = Math.hypot(dx, dz) || 1;
+    const k = CUT_HOLD - bd;
+    // the side of the cut with the thicker section is the body's inside
+    const q1: V2 = [x - (dz / L) * k, z + (dx / L) * k];
+    const q2: V2 = [x + (dz / L) * k, z - (dx / L) * k];
+    return this.raw(q1[0], q1[1]).h >= this.raw(q2[0], q2[1]).h ? q1 : q2;
+  }
+
   heights(x: number, z: number): { top: number; bot: number; d: number } {
-    const { m, h } = this.mapped(x, z);
+    const [hx, hz] = this.held(x, z);
+    const { m, h } = this.mapped(hx, hz);
     const { d, e } = this.edge(x, z);
     let ht = h * e;
     const least = this.hMin * Math.min(1, d / 0.05);

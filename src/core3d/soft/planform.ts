@@ -140,6 +140,8 @@ export interface PlanformInfo {
   smallest: number;
   under5: number;
   views: string[];
+  /** The smooth skin's top and bottom height at a plan point (before facets), and its distance to the plan's edge. */
+  heights: (x: number, z: number) => { top: number; bot: number; d: number };
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -155,6 +157,9 @@ function refOf(refs: References, r: OutlineRef, fair: boolean): OutlineRef {
   if (!f) return r;
   return typeof r === "string" ? `${name}.fair` : { ...r, ref: `${name}.fair` };
 }
+
+/** How far past a side profile's end its end section holds, metres. */
+const END_HOLD = 0.05;
 
 /** Upper and lower line of a closed side-view outline, as a table over z. */
 function profileTable(pl: V2[] /* [z, y] */) {
@@ -174,14 +179,24 @@ function profileTable(pl: V2[] /* [z, y] */) {
     );
     const ys = crossings(sw, z);
     if (ys.length >= 2) last = { t: ys[ys.length - 1], b: ys[0] };
-    top[i] = last ? last.t : 0;
-    bot[i] = last ? last.b : 0;
+    top[i] = last ? last.t : NaN;
+    bot[i] = last ? last.b : NaN;
   }
+  // a vertical end gives no crossings at its first samples: they take the first found section
+  // (before, they were zero: a cut end at the profile's start collapsed to a lip)
+  const first = top.findIndex((v) => !Number.isNaN(v));
+  for (let i = 0; i < n; i++)
+    if (Number.isNaN(top[i])) {
+      top[i] = first >= 0 ? top[first] : 0;
+      bot[i] = first >= 0 ? bot[first] : 0;
+    }
   return {
     z0,
     z1,
     at(z: number): { t: number; b: number } | null {
-      if (z < z0 - 1e-6 || z > z1 + 1e-6) return null;
+      // views traced from different pictures end a few pixels apart: the end section is held
+      // that far past the profile's end (a cut end stays full height up to the plan's edge)
+      if (z < z0 - END_HOLD || z > z1 + END_HOLD) return null;
       z = Math.min(z1, Math.max(z0, z));
       const f = ((z - z0) / (z1 - z0)) * (n - 1);
       const k = Math.min(n - 2, Math.floor(f));
@@ -936,7 +951,7 @@ export function buildPlanform(
   const tris = mesh.triangles.length / 3;
   const ok = mesh.check.ok;
   const report = [
-    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet ? ` (facets: least size ${facet.size} m, within ${r3(tol)} m of the smooth skin)` : ""}; smallest angle ${r3(smallest)} deg, ${under5} triangles under 5 deg`,
+    `planform ${op}: one skin for hull, wings and pods from plan ${planR.o.name} and ${profiles.length} span station${profiles.length > 1 ? "s" : ""}; ${ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; ${tris} triangles, ${faces} flat faces${facet ? ` (facets: least size ${facet.size} m, aimed within ${r3(tol)} m of the smooth skin; largest gap ${r3(pm.dev.err)} m at plan [${pm.dev.at.map(r3).join(", ")}])` : ""}; smallest angle ${r3(smallest)} deg, ${under5} triangles under 5 deg`,
     ...checks.map(
       (g) =>
         `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m (${g.worst_side}) at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`,
@@ -969,6 +984,7 @@ export function buildPlanform(
       smallest: r3(smallest),
       under5,
       views: viewWords,
+      heights: (x: number, z: number) => field.heights(Math.abs(x), z),
     },
   };
 }
