@@ -422,7 +422,14 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
       ? -1
       : typeof spec.symmetry === "object" && spec.symmetry.snap !== undefined
         ? spec.symmetry.snap
-        : Math.max(0.01, 0.03 * box);
+        : // 3 % of the size, but never a tenth of the body's half width (a narrow end stays off it)
+          Math.max(
+            0.01,
+            Math.min(
+              0.03 * box,
+              0.1 * Math.max(...P0.map((p) => Math.abs(p[0]))),
+            ),
+          );
   const fixed = new Set((spec.fixed ?? []).map((n) => of(n, "fixed")));
   const onPlane = new Set<number>();
   const snapped: string[] = [];

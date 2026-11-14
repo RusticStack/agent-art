@@ -3014,8 +3014,16 @@ async function runOp(
       };
     case "compare":
       return { st, reply: await compareOp(stateFile, st, call) };
-    case "lines":
-      return { st, reply: await linesOp(st, call, facetDeps(stateFile, st)) };
+    case "lines": {
+      const reply = await linesOp(st, call, facetDeps(stateFile, st));
+      // the store's corner numbers are marks by number: {"corner":N}
+      if (st.lines)
+        st.suggested = {
+          corners: st.lines.corners,
+          edges: st.lines.lines.map((l) => ({ n: l.n, a: l.a, b: l.b })),
+        };
+      return { st, reply };
+    }
     case "facets":
       return { st, reply: await facetsOp(st, call, facetDeps(stateFile, st)) };
     case "scene":

@@ -55,7 +55,9 @@ try {
   const b = buildFacets(part, {
     ...body,
     ...(part === "hull" ? { symmetry: true } : {}),
-    close: process.argv[5] ? JSON.parse(process.argv[5]) : "hull_of_open_border",
+    close: process.argv[5]
+      ? JSON.parse(process.argv[5])
+      : "hull_of_open_border",
   });
   console.log(b.report.join("\n"));
 } catch (e) {
