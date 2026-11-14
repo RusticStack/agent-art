@@ -1,0 +1,530 @@
+// Phase 2 gate, second run: the compact weapon rebuilt as ONE document with depth (widths,
+// sections, swell, offsets), frames with holes, round parts, features and patterns by ref,
+// weld and finish. The tracing state is private and stays outside the repository: its document
+// path is the first argument.
+//
+// Run: node docs/plans/3d-replan/handover/P2.7b/build.ts <tracing doc .asset.json> <out> <pass 1..5> [nofinish]
+//   pass 1 bodies and depth; 2 frames and round parts; 3 features; 4 small detail; 5 finish.
+// Writes <out>/weapon.json (kernel mesh JSON) and <out>/recipe.json; prints one line per step.
+//
+// Picture points ("px") are the side view's pixels; the script turns them into metres with
+// the tracing state's scale and the world origin at pixel (778, 260). Outlines named by ref
+// that are missing from the tracing state are skipped with one line, so a pass can run on an
+// older state.
+import fs from "node:fs";
+import path from "node:path";
+import { loadCad } from "../../../../../src/core3d/backends/cad.ts";
+import {
+  addOps,
+  createDoc,
+  Rebuilder,
+} from "../../../../../src/core3d/doc/index.ts";
+import type { JsonObject, Stage } from "../../../../../src/core3d/doc/index.ts";
+import { buildEvaluator } from "../../../../../src/core3d/hard/evaluator.ts";
+import type { HardValue } from "../../../../../src/core3d/hard/evaluator.ts";
+import { featureReply } from "../../../../../src/core3d/hard/features.ts";
+import {
+  finishDetails,
+  finishLine,
+  finishReport,
+} from "../../../../../src/core3d/hard/finish.ts";
+import { formLine } from "../../../../../src/core3d/hard/forms.ts";
+import { faceList, refLines } from "../../../../../src/core3d/hard/refs.ts";
+import { Part } from "../../../../../src/core3d/kernel/exact/part.ts";
+import { meshToJSON } from "../../../../../src/core3d/kernel/mesh/types.ts";
+import { partMesh } from "../../../../../src/core3d/place/index.ts";
+
+const [docPath, out = "evidence/P2.7b/run", passArg = "4", flag] =
+  process.argv.slice(2);
+if (!docPath) {
+  console.log("usage: build.ts <tracing doc> <out> <pass 1..5> [nofinish]");
+  process.exit(2);
+}
+const PASS = Number(passArg);
+const ORIGIN: [number, number] = [778, 260];
+const tdoc = JSON.parse(fs.readFileSync(docPath, "utf8"));
+const mpp: number = tdoc.references.pictures[0].scale.metres_per_px;
+const traced = new Set<string>(
+  tdoc.references.outlines.map((o: { name: string }) => o.name),
+);
+const has = (n: string) => {
+  if (!traced.has(n)) console.log(`skip: no traced outline "${n}"`);
+  return traced.has(n);
+};
+/** Picture pixel to world: [X, Y, Z] with X across (given), Y up, Z toward the muzzle. */
+const px = (x: number, y: number, X = 0): [number, number, number] => [
+  X,
+  -(y - ORIGIN[1]) * mpp,
+  -(x - ORIGIN[0]) * mpp,
+];
+const Y = (y: number) => -(y - ORIGIN[1]) * mpp;
+const Z = (x: number) => -(x - ORIGIN[0]) * mpp;
+/** Position along a left-view outline's u (u runs toward the butt). */
+const U = (x: number) => (x - ORIGIN[0]) * mpp;
+const L = (p: number) => p * mpp;
+
+type Step = {
+  id: string;
+  kind: string;
+  stage: Stage;
+  inputs: string[];
+  params: unknown;
+};
+const steps: Step[] = [];
+const add = (
+  id: string,
+  kind: string,
+  stage: Stage,
+  inputs: string[],
+  params: unknown,
+) => steps.push({ id, kind, stage, inputs, params });
+const head = new Map<string, string>();
+const part = (n: string) => head.get(n) ?? n;
+/** A feature step on a part; the part's head moves to it. */
+const feat = (id: string, kind: string, host: string, params: unknown) => {
+  add(id, kind, "features", [part(host)], params);
+  head.set(host, id);
+};
+const at = (x: number, y: number) => [
+  { rel: "offset_from", point: px(x, y), by: [0, 0] },
+];
+
+// ---------- pass 1: bodies at their own widths, with their cross-sections ----------
+
+// the lettered housing: vertical sides up to the panel break, a wide bevel to a narrower top
+const housingSection = {
+  start: [-0.02, Y(240)],
+  segments: [
+    { to: [0.02, Y(240)] },
+    { to: [0.02, Y(95)] },
+    { to: [0.011, Y(30)] },
+    { to: [0.011, Y(-5)] },
+    { to: [-0.011, Y(-5)] },
+    { to: [-0.011, Y(30)] },
+    { to: [-0.02, Y(95)] },
+  ],
+  close: true,
+};
+const HOUSING = has("housing2") ? "housing2" : "housing";
+// [id, outline ref, width, across, extra]
+const BODIES: [string, string, number, unknown, object?][] = [
+  ["receiver", "receiver", 0.03, { chamfer: 0.0015 }],
+  ["housing", HOUSING, 0.04, { section: housingSection }],
+  ["shroud", "shroud", 0.034, { chamfer: 0.004 }],
+  ["cheek", "cheek", 0.034, { round: 0.005 }],
+  ["muzzle", "muzzle", 0.026, { chamfer: 0.002 }],
+  ["front_plate", "front_plate", 0.03, { chamfer: 0.002 }],
+  ["fore_tube", "fore_tube", 0.03, { round: 0.008 }],
+  ["lower", "lower", 0.032, { chamfer: 0.003 }],
+  ["trigger_housing", "trigger_housing", 0.028, { chamfer: 0.0015 }],
+  ["foregrip", "foregrip", 0.022, { round: 0.004 }],
+  [
+    "frame",
+    "frame",
+    0.03,
+    { round: 0.004 },
+    {
+      // the grip about as wide as the core, the stock bar thinner, the rear upright between
+      swell: [
+        { at: U(800), width: 0.03 },
+        { at: U(1000), width: 0.03 },
+        { at: U(1090), width: 0.018 },
+        { at: U(1320), width: 0.018 },
+        { at: U(1365), width: 0.026 },
+        { at: U(1455), width: 0.026 },
+      ],
+      ...(PASS >= 2 && has("stock_opening")
+        ? { holes: [{ ref: "stock_opening" }] }
+        : {}),
+    },
+  ],
+  ["pad_bracket", "pad_bracket", 0.03, { chamfer: 0.001 }],
+  ["butt_pad", "butt_pad", 0.04, { round: 0.006 }],
+  ["notch_block", "notch_block", 0.03, { chamfer: 0.0005 }],
+  ["top_strip", "top_strip", 0.012, { chamfer: 0.002 }],
+  ["front_block", "front_block", 0.03, { chamfer: 0.001 }],
+  ["fg_bracket_front", "fg_bracket_front", 0.034, "flat"],
+  ["fg_bracket_rear", "fg_bracket_rear", 0.034, "flat"],
+];
+if (PASS < 2) {
+  // pass 1 only: the round parts as slabs from their outlines, so the block-out is complete
+  BODIES.push(["coil", "coil", 0.0336, { round: 0.008 }]);
+  BODIES.push(["strut_link_1", "strut_link_1", 0.008, "flat"]);
+  BODIES.push(["strut_link_2", "strut_link_2", 0.008, "flat"]);
+}
+for (const [id, ref, width, across, extra] of BODIES)
+  add(id, "profile", "form", [], {
+    outline: { ref },
+    width,
+    across,
+    ...(extra ?? {}),
+  });
+// the fuse box: near side only
+add("fuse_box", "profile", "form", [], {
+  outline: { ref: "fuse_box" },
+  width: 0.01,
+  centre: 0.016,
+  across: { chamfer: 0.0015 },
+});
+const ALL = [...BODIES.map(([n]) => n), "fuse_box"];
+
+// ---------- pass 2: round parts (bodies along an axis) ----------
+
+/** A round rod along Z between two picture x, at picture y, radius r, centred X. */
+const rodZ = (
+  id: string,
+  x0: number,
+  x1: number,
+  y: number,
+  r: number,
+  X = 0,
+) => {
+  const c = { circle: { center: [X, Y(y)], radius: r } };
+  add(id, "body", "form", [], {
+    along: "z",
+    stations: [
+      { at: Math.min(Z(x0), Z(x1)), name: "a", section: c },
+      { at: Math.max(Z(x0), Z(x1)), name: "b", section: c },
+    ],
+  });
+  ALL.push(id);
+};
+// the barrel from the muzzle block to the coil (not traced): every pass
+rodZ("barrel", 140, 166, 252, 0.009);
+if (PASS >= 2) {
+  // coil ring (traced height 103 px) and the drum behind it, the barrel to the muzzle
+  rodZ("coil", 165, 196, 253, 0.0168);
+  rodZ("drum", 194, 276, 255, 0.0142);
+  // the round parts seen through the windows of the core and the cheek
+  rodZ("mag", 470, 672, 253, 0.0095);
+  rodZ("tube", 276, 428, 258, 0.0105);
+  rodZ("cyl", 1188, 1348, 233, 0.0072);
+  // knurled ends of the cheek rod: short wider rings
+  rodZ("cyl_end_1", 1185, 1206, 233, 0.0082);
+  rodZ("cyl_end_2", 1328, 1349, 233, 0.0082);
+  // the two rods from the stock upright to the pad bracket
+  rodZ("strut_1", 1400, 1452, 326, 0.004);
+  rodZ("strut_2", 1400, 1452, 425, 0.004);
+  // the hinge pin behind the housing, upright
+  {
+    const c = { circle: { center: [0, Z(635)], radius: 0.0024 } };
+    add("hinge", "body", "form", [], {
+      along: "y",
+      stations: [
+        { at: Y(185), name: "a", section: c },
+        { at: Y(125), name: "b", section: c },
+      ],
+    });
+    ALL.push("hinge");
+  }
+  // three bent pipes from the front block over into the housing, near side
+  const pipes: [number, number][] = [
+    [116, 168],
+    [125, 178],
+    [134, 188],
+  ];
+  pipes.forEach(([xv, yh], k) => {
+    add(`pipe_${k + 1}`, "bar", "form", [], {
+      section: { circle: { center: [0, 0], radius: 0.0017 } },
+      path: {
+        points: [px(xv, 222, 0.0155), px(xv, yh, 0.0155), px(262, yh, 0.0155)],
+        radius: 0.006,
+      },
+    });
+    ALL.push(`pipe_${k + 1}`);
+  });
+}
+
+// ---------- pass 2: frames with openings; pass 3: features ----------
+
+if (PASS >= 2) {
+  feat("fg_hole", "framed", "foregrip", {
+    outline: { ref: "foregrip_hole" },
+    rim: { width: 0.003, height: 0.0012, depth: 0.0008 },
+    depth: "through",
+  });
+  feat("guard", "framed", "trigger_housing", {
+    outline: { ref: "guard_opening" },
+    rim: { width: 0.0025, height: 0.0015, depth: 0.001 },
+    depth: "through",
+  });
+}
+if (PASS >= 3) {
+  // windows of the core: deep pockets the round parts sit in
+  feat("mag_well", "pocket", "receiver", {
+    outline: { ref: "mag_window", offset: -0.0025 },
+    depth: 0.008,
+  });
+  feat("chamber", "pocket", "receiver", {
+    outline: { ref: "chamber_window", offset: -0.0025 },
+    depth: 0.008,
+  });
+  // the cheek window goes through: the rod shows from both sides
+  feat("cheek_win", "opening", "cheek", {
+    outline: { ref: "cheek_window", offset: -0.0015 },
+    depth: "through",
+  });
+  // muzzle castellations through the side
+  for (const [k, n] of ["mz_open_1", "mz_open_2"].entries())
+    if (has(n))
+      feat(`mz${k + 1}`, "opening", "muzzle", {
+        outline: { ref: n },
+        depth: "through",
+      });
+  // notch recesses on the notch block
+  for (const [id, x0, x1] of [
+    ["n1", 931, 969],
+    ["n2", 1001, 1041],
+  ] as const)
+    feat(id, "pocket", "notch_block", {
+      face: "left",
+      outline: { rect: [L(x1 - x0), L(38)] },
+      depth: 0.004,
+      at: at((x0 + x1) / 2, 209),
+    });
+  // housing: the framed slotted window with four ribs, two long slots, the round button
+  if (has("hs_window")) {
+    feat("hs_win", "pocket", "housing", {
+      outline: { ref: "hs_window" },
+      depth: 0.004,
+    });
+    feat("hs_ribs", "pattern", "housing", {
+      on: "hs_win:floor.left",
+      feature: {
+        kind: "boss",
+        outline: { slot: [0.016, 0.0025] },
+        height: 0.0025,
+        turn: 90,
+      },
+      layout: { type: "row", from: [-0.012, 0], to: [0.012, 0], count: 4 },
+      one_side: true,
+    });
+  }
+  for (const n of ["hs_slot_a", "hs_slot_b"])
+    if (has(n))
+      feat(n, "pocket", "housing", {
+        outline: { ref: n },
+        depth: 0.0015,
+      });
+  // shroud: the lit groove along it and its panel line
+  if (has("shroud_groove2"))
+    feat("sh_groove", "pocket", "shroud", {
+      outline: { ref: "shroud_groove2" },
+      depth: 0.001,
+    });
+  if (has("shroud_panel"))
+    feat("sh_panel", "plate", "shroud", {
+      outline: { ref: "shroud_panel" },
+      height: 0.0004,
+      gap: 0.0006,
+    });
+  // lower band: the slot the red rod lies in, and the rod
+  if (has("red_rod")) {
+    feat("rod_slot", "pocket", "lower", {
+      outline: { ref: "red_rod" },
+      depth: 0.003,
+    });
+    const o = tdoc.references.outlines.find(
+      (q: { name: string }) => q.name === "red_rod",
+    );
+    const [bx, by, bw, bh] = o.bounds_px as number[];
+    // half sunk: centre on the slot floor plane, radius half the traced height
+    rodZ(
+      "rod",
+      bx + bh / 2,
+      bx + bw - bh / 2,
+      by + bh / 2,
+      L(bh / 2),
+      0.016 - 0.003,
+    );
+  }
+  // grip: recessed textured panel
+  if (has("grip_panel"))
+    feat("g_panel", "pocket", "frame", {
+      outline: { ref: "grip_panel" },
+      depth: 0.001,
+    });
+}
+
+// ---------- pass 4: small detail ----------
+
+if (PASS >= 4) {
+  // foregrip ribs on its raked front
+  feat("fg_ribs", "pattern", "foregrip", {
+    on: { toward: [0, -0.5, 1] },
+    preset: "ribs",
+    count: 13,
+  });
+  // fasteners: a boss with a hex socket, placed by the traced outlines
+  const FAST: [string, string, number][] = [
+    ["fastener_1", "foregrip", 0.0045],
+    ["fastener_2", "foregrip", 0.0045],
+    ["fastener_3", "trigger_housing", 0.003],
+    ["fastener_4", "frame", 0.0045],
+  ];
+  for (const [n, host, d] of [
+    ["fastener_5", "trigger_housing", 0.004],
+    ["fastener_6", "trigger_housing", 0.004],
+    ["fastener_7", "frame", 0.004],
+    ["fastener_8", "frame", 0.004],
+    ["fastener_9", "frame", 0.004],
+    ["fastener_10", "pad_bracket", 0.004],
+    ["fastener_11", "pad_bracket", 0.004],
+    ["fastener_12", "trigger_housing", 0.005],
+    ["fastener_13", "foregrip", 0.005],
+  ] as const)
+    if (traced.has(n)) FAST.push([n, host, d]);
+  for (const [n, host, d] of FAST) {
+    if (!has(n)) continue;
+    const id = n.replace("fastener_", "f");
+    feat(id, "boss", host, {
+      outline: { circle: d },
+      at: { ref: n },
+      height: 0.001,
+      slope: 15,
+      allow_overlap: true,
+    });
+    feat(`${id}s`, "pocket", host, {
+      face: `${id}:top.left`,
+      outline: { polygon: 6, size: d * 0.6 },
+      depth: 0.0007,
+      one_side: true,
+    });
+  }
+  // round button on the housing, ring bosses on the front plate, orange pins on the shroud
+  if (has("hs_button"))
+    feat("hs_btn", "boss", "housing", {
+      outline: { ref: "hs_button" },
+      height: 0.0015,
+      slope: 20,
+    });
+  for (const [k, n] of ["fp_ring_1", "fp_ring_2"].entries())
+    if (has(n)) {
+      feat(`fpr${k + 1}`, "boss", "front_plate", {
+        outline: { ref: n },
+        height: 0.0015,
+        slope: 10,
+      });
+      feat(`fpr${k + 1}h`, "pocket", "front_plate", {
+        face: `fpr${k + 1}:top.left`,
+        outline: { circle: 0.0045 },
+        depth: 0.001,
+        one_side: true,
+      });
+    }
+  if (has("fp_slot"))
+    feat("fp_sl", "pocket", "front_plate", {
+      outline: { ref: "fp_slot" },
+      depth: 0.001,
+    });
+  for (const [k, n] of ["pin_a", "pin_b"].entries())
+    if (has(n))
+      feat(`pin${k + 1}`, "boss", "shroud", {
+        outline: { ref: n },
+        height: 0.0008,
+      });
+  // plates: warning plate, red tab, fuse label, selector, stock clips
+  for (const [n, host, h] of [
+    ["warn_plate", "shroud", 0.0005],
+    ["red_tab", "receiver", 0.0025],
+    ["fuse_label", "fuse_box", 0.0008],
+    ["selector", "frame", 0.0015],
+    ["clip_1", "frame", 0.0015],
+    ["clip_2", "frame", 0.0015],
+  ] as const)
+    if (has(n))
+      feat(`p_${n}`, "boss", host, {
+        outline: { ref: n },
+        height: h,
+        allow_overlap: true,
+      });
+  // trigger blade inside the guard
+  if (has("trigger")) {
+    add("trigger", "profile", "form", [], {
+      outline: { ref: "trigger" },
+      width: 0.006,
+      across: { round: 0.002 },
+    });
+    ALL.push("trigger");
+  }
+  // gear teeth on the coil's near face: a ring of short ribs
+  add("coil_teeth", "pattern", "features", [part("coil")], {
+    on: "left",
+    feature: {
+      kind: "pocket",
+      outline: { rect: [0.0012, 0.004] },
+      depth: 0.0008,
+    },
+    layout: { type: "circle", count: 24, radius: 0.0145 },
+  });
+  head.set("coil", "coil_teeth");
+}
+
+const inputs = ALL.map(part);
+add("gun", "union", "features", inputs, { weld: 0.0008 });
+if (PASS >= 5 && flag !== "nofinish")
+  add("fin", "finish", "finish", ["gun"], {
+    clamp: true,
+    rules: [{ chamfer: 0.0006, edges: "outer" }],
+  });
+
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "recipe.json"), JSON.stringify(steps, null, 1));
+const cad = await loadCad();
+const d0 = createDoc({
+  name: "weapon",
+  solids: [{ name: "w", kind: "exact" }],
+}).doc;
+const doc = addOps(
+  d0,
+  steps.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    solid: "w",
+    stage: s.stage,
+    params: s.params as JsonObject,
+    inputs: s.inputs,
+    names: [],
+  })),
+).doc;
+const rb = new Rebuilder<HardValue>(
+  buildEvaluator(cad, { refs: tdoc, origin_px: ORIGIN }),
+);
+const t = performance.now();
+const r = await rb.rebuild(doc);
+console.log(
+  `pass ${PASS}: statements ${steps.length}, ran ${r.ran.length}, ${Math.round(performance.now() - t)} ms, ok ${r.ok}`,
+);
+if (r.error) console.log(`error at ${r.error.id}: ${r.error.message}`);
+const verbose = process.env.VERBOSE === "1";
+for (const s of steps) {
+  const v = r.results.get(s.id);
+  if (!(v instanceof Part) || s.kind === "finish") continue;
+  const extra = [...refLines(v), featureReply(v) ?? ""].filter(Boolean);
+  if (
+    verbose ||
+    s.kind === "union" ||
+    extra.some((l) => /refus|skip|used|reduced/.test(l))
+  )
+    console.log(
+      `${formLine(s.id, v)}${extra.length ? `\n  ${extra.join("\n  ")}` : ""}`,
+    );
+}
+if (process.env.FACES) {
+  const v = r.results.get(process.env.FACES);
+  if (v instanceof Part)
+    for (const l of faceList(cad, v)) console.log(`  ${l}`);
+}
+const last = r.results.get(steps[steps.length - 1]!.id);
+if (!(last instanceof Part)) process.exit(1);
+const rep = finishReport(last);
+if (rep) {
+  console.log(finishLine(rep));
+  for (const l of finishDetails(rep)) console.log(`  ${l}`);
+}
+const mesh = partMesh(cad, last, 0.0002);
+fs.writeFileSync(
+  path.join(out, "weapon.json"),
+  JSON.stringify(meshToJSON(mesh)),
+);
+console.log(`-> ${path.join(out, "weapon.json")}`);
