@@ -125,6 +125,10 @@ export interface DecalSpec {
   align?: "left" | "center" | "right";
   /** Letter spacing, share of the cap height (default 0). */
   spacing?: number;
+  /** Text: the width of its widest line, mm; the letter spacing is set to fit (not with `spacing`). */
+  width_mm?: number;
+  /** Text: lean of the letters, degrees (+ leans right). */
+  slant?: number;
   /** Gap between lines, share of the cap height (default 0.5). */
   line_gap?: number;
   stencil?: boolean;
@@ -561,8 +565,26 @@ function contentOf(
       weight: d.weight,
       tracking: d.spacing ?? 0,
       stencil: !!d.stencil,
+      slant: d.slant ?? 0,
       where: what,
     };
+    // a stated line width: the letter spacing that makes the widest line that wide
+    if (d.width_mm !== undefined && d.spacing === undefined) {
+      if (!(d.width_mm > 0))
+        throw new Error(`${what}: width_mm must be above 0`);
+      const at = (tr: number) =>
+        Math.max(
+          ...lines.map((l) =>
+            l.trim()
+              ? vfontWidth(vfontText(l, what), { ...opts, tracking: tr })
+              : 0,
+          ),
+        );
+      const w0 = at(0),
+        w1 = at(1);
+      if (w1 > w0)
+        opts.tracking = Math.max(-0.3, (d.width_mm / H - w0) / (w1 - w0));
+    }
     const widths = lines.map((l) =>
       l.trim() ? vfontWidth(vfontText(l, what), opts) * H : 0,
     );

@@ -161,6 +161,20 @@ test("text on a face: size in mm and texels, a box behind it, alignment and line
     /serial on blk:base\.left: text "UNIT 7" \/ "A-12 \/ B" in a label box, [\d.]+ x [\d.]+ mm, cap 4 mm = 12(\.\d)? texels at \d+ texels\/m/,
   );
   assert.ok(t.cap_texels! < 8);
+  // a stated line width sets the letter spacing; a slant leans the letters without changing it
+  const w = run(mesh, layout, maps, [
+    decal("wide", {
+      face: "blk:base.left",
+      text: "SPACED OUT",
+      height_mm: 4,
+      width_mm: 70,
+      slant: 12,
+    }),
+  ]);
+  assert.ok(
+    Math.abs(w.decals[0].size_mm[0] - 70) < 0.5,
+    `${w.decals[0].size_mm}`,
+  );
   // an unknown glyph is refused with the set the font has
   assert.throws(
     () =>
