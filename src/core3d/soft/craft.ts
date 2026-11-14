@@ -7,7 +7,13 @@
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
 import { fitToViews, type FitOutline, type ViewHandle } from "../fit/views.ts";
 import { findWalls, wallWords } from "./walls.ts";
-import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
+import {
+  isPanelLook,
+  isSeededLook,
+  seededLook,
+  type PanelLook,
+  type SeededLook,
+} from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
@@ -18,7 +24,12 @@ import {
   type OutlineRequest,
 } from "../compare/outlines.ts";
 import type { References } from "../ref/refset.ts";
-import { findOutline, outlineWorld, viewFrame } from "../ref/views.ts";
+import {
+  findOutline,
+  outlinePoints,
+  outlineWorld,
+  viewFrame,
+} from "../ref/views.ts";
 import { buildBridge, type BridgeSpec } from "./bridge.ts";
 import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
 import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
@@ -40,6 +51,73 @@ export interface PlateFromOutline extends Omit<PlateSpec, "outline"> {
   x?: number;
   /** Picture pixels between corners read off the outline (default 12). */
   step?: number;
+  /**
+   * A surface that droops or rises from its root (a stabiliser traced from above): an outline
+   * traced in the rear or front view whose middle line gives the root height and the slope out to
+   * the tip. Sets `y` and `dihedral` (both may still be stated to override one).
+   */
+  droop?: string;
+}
+
+/** Root height and dihedral of a top-view plate from a rear or front outline's middle line. */
+export function droopFrom(
+  refs: References,
+  s: PlateFromOutline,
+  origin: CraftSpec["origin_px"],
+): { y: number; dihedral: number; words: string } {
+  const o = findOutline(refs, s.droop!);
+  const f = viewFrame(refs, o.picture, { origin_px: origin });
+  if (f.view !== "back" && f.view !== "front")
+    throw fail(
+      `droop: outline ${o.name} is in the ${f.view} view; it must be traced in the rear or front view`,
+      o.name,
+      '{ "droop": "back_fin" }',
+    );
+  const plan = findOutline(refs, s.outline as string, s.picture);
+  const pf = viewFrame(refs, plan.picture, { origin_px: origin });
+  const xs = outlineWorld(plan, pf, 4).map((p) => p[0]);
+  const rootX = Math.min(...xs.map((x) => Math.abs(x)));
+  const tipX = Math.max(...xs.map((x) => Math.abs(x)));
+  // the middle line: in bins across |x|, the middle of the outline's height there, on the side the
+  // outline is traced (a mirrored surface may be traced on the other side in the rear view)
+  const all = outlineWorld(o, f, 1);
+  const side = Math.sign(all.reduce((a, p) => a + p[0], 0)) || 1;
+  const pts = all.filter((p) => Math.sign(p[0]) === side);
+  const bins = 12;
+  const mid: [number, number][] = [];
+  for (let k = 0; k < bins; k++) {
+    const a = rootX + ((tipX - rootX) * k) / bins;
+    const b = rootX + ((tipX - rootX) * (k + 1)) / bins;
+    const ys = pts
+      .filter((p) => Math.abs(p[0]) >= a && Math.abs(p[0]) < b)
+      .map((p) => p[1]);
+    if (ys.length >= 2)
+      mid.push([(a + b) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]);
+  }
+  if (mid.length < 2)
+    throw fail(
+      `droop: outline ${o.name} has too little of it between the plate's root (x ${rootX.toFixed(2)} m) and tip (x ${tipX.toFixed(2)} m)`,
+      o.name,
+      "trace the surface in the rear view from its root to its tip",
+    );
+  const n = mid.length;
+  const mx = mid.reduce((a, p) => a + p[0], 0) / n;
+  const my = mid.reduce((a, p) => a + p[1], 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (const [x, y] of mid) {
+    sxy += (x - mx) * (y - my);
+    sxx += (x - mx) ** 2;
+  }
+  const slope = sxx > 0 ? sxy / sxx : 0;
+  const y = my + slope * (rootX - mx);
+  const dihedral = (Math.atan(slope) * 180) / Math.PI;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  return {
+    y,
+    dihedral,
+    words: `droop from ${o.name} (${f.view} view, middle line over ${n} places from x ${r3(rootX)} to ${r3(tipX)} m): root height ${r3(y)} m, ${dihedral < 0 ? "droops" : "rises"} ${r3(Math.abs(dihedral))} deg (dihedral ${r3(dihedral)})`,
+  };
 }
 
 export interface CraftBody {
@@ -66,6 +144,75 @@ export interface CraftBody {
     handles: (ViewHandle & { path?: string })[];
     outlines: (string | FitOutline)[];
   };
+  /**
+   * Place the built body where one outline in one view has it: the body moves in that view's
+   * plane only (in the front or rear view: height and width), so the middle of its silhouette
+   * there meets the middle of the outline. A mirrored body is measured on the outline's side.
+   * `{ "outline": "front_pod" }`; `"keep": ["x"]` holds an axis.
+   */
+  place?: { outline: string; picture?: string; keep?: ("x" | "y" | "z")[] };
+}
+
+/** A body moved so its silhouette's middle in one view meets an outline's (see CraftBody.place). */
+export function placeByView(
+  refs: References,
+  b: SoftBody,
+  it: Pick<CraftBody, "name" | "place" | "mirror">,
+  origin: CraftSpec["origin_px"],
+): string {
+  const pl = it.place!;
+  const o = findOutline(refs, pl.outline, pl.picture);
+  const f = viewFrame(refs, o.picture, { origin_px: origin });
+  const box = (pts: [number, number][]) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const [x, y] of pts) {
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    return [(x0 + x1) / 2, (y0 + y1) / 2] as V2;
+  };
+  const target = f.toWorld(box(outlinePoints(o, 1) as V2[]));
+  const P = b.mesh.positions;
+  // a mirrored body: the copy on the outline's side
+  const cx = (() => {
+    let s = 0;
+    for (let i = 0; i < P.length; i += 3) s += P[i];
+    return s / (P.length / 3);
+  })();
+  const flip =
+    !!it.mirror &&
+    Math.sign(cx) !== Math.sign(target[0]) &&
+    Math.abs(target[0]) > 1e-6;
+  const px: V2[] = [];
+  for (let i = 0; i < P.length; i += 3)
+    px.push(f.projector.px([flip ? -P[i] : P[i], P[i + 1], P[i + 2]]) as V2);
+  const now = f.toWorld(box(px));
+  const d: Vec3 = [0, 1, 2].map((k) => target[k] - now[k]) as Vec3;
+  for (const a of pl.keep ?? []) d["xyz".indexOf(a)] = 0;
+  if (flip) d[0] = -d[0];
+  for (let i = 0; i < P.length; i += 3) {
+    P[i] += d[0];
+    P[i + 1] += d[1];
+    P[i + 2] += d[2];
+  }
+  for (const l of b.lines)
+    l.points = l.points.map(
+      (p) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]] as Vec3,
+    );
+  for (const l of b.landmarks)
+    l.at = [l.at[0] + d[0], l.at[1] + d[1], l.at[2] + d[2]] as Vec3;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const moved = ["x", "y", "z"]
+    .map((a, k) =>
+      Math.abs(d[k]) > 5e-4 ? `${a} ${d[k] > 0 ? "+" : ""}${r3(d[k])}` : "",
+    )
+    .filter(Boolean);
+  return `placed by ${o.name} in the ${f.view} view: moved ${moved.length ? `${moved.join(", ")} m` : "0 m (already there)"}; its silhouette's middle there was [${now.map(r3).join(", ")}] m, now the outline's [${target.map(r3).join(", ")}] m (the axis across the view not moved)`;
 }
 
 export interface CraftSpec {
@@ -80,9 +227,11 @@ export interface CraftSpec {
   origin_px?: Record<string, V2>;
   /**
    * The whole joined craft as flat facets of irregular triangles and quads between kept creases
-   * and seams, sized by `size` metres: `{ "method": "seeded", "size": 0.3 }`.
+   * and seams, sized by `size` metres: `{ "method": "seeded", "size": 0.3 }`. Or
+   * `{ "method": "panels", "size": 0.6, "tolerance": 0.02 }`: every from_views body without its own
+   * facets is built as flat panels before the join.
    */
-  facets?: SeededLook;
+  facets?: SeededLook | PanelLook;
   /**
    * Walls: flat faces taller than this (metres, default 0.2) that stand nearly square to the
    * surface round them and are not stated steps are named in the reply; false: no check.
@@ -143,7 +292,15 @@ export function plateFromOutline(
         p[2],
       ] as Vec3,
   );
-  const { outline: _o, picture: _p, x: _x, y: _y, step: _s, ...rest } = s;
+  const {
+    outline: _o,
+    picture: _p,
+    x: _x,
+    y: _y,
+    step: _s,
+    droop: _d,
+    ...rest
+  } = s;
   return { ...(rest as Omit<PlateSpec, "outline">), outline: pts };
 }
 
@@ -164,9 +321,11 @@ export function plateLying(
     return null;
   }
   if (view !== "top" && view !== "bottom") return null;
+  // its droop read from a rear or front outline: the top view is its plan, nothing to warn of
+  if (s.droop) return null;
   const d = Math.abs(s.dihedral ?? 0);
   if (d >= 45) return null;
-  return `warning: this plate is traced in the ${view} view and turned ${s.dihedral ?? 0} deg, so it lies ${d} deg from flat (a plate sticking out sideways); a fin or blade that stands up is traced in the side view: { "kind": "from_views", "spec": { "along": "y", "plan": "<side view outline>", "thick": { "root": 0.1, "tip": 0.04 }, "section": { "family": "wedge" }, "cant": 15, "x": <root x>, "on": "<body under it>" } }`;
+  return `warning: this plate is traced in the ${view} view and turned ${s.dihedral ?? 0} deg, so it lies ${d} deg from flat. Right for a surface that sticks out sideways (a stabiliser, a wing): read its root height and droop from the rear view with "droop": "<rear outline>". If it stands up instead (a fin), trace it in the side view: { "kind": "from_views", "spec": { "along": "y", "plan": "<side view outline>", "thick": { "root": 0.1, "tip": 0.04 }, "section": { "family": "wedge" }, "cant": 15, "x": <root x>, "on": "<body under it>" } }`;
 }
 
 /** Set a number at a dot path in a copy of a spec ("thick.root", "sections.0.at"). */
@@ -223,6 +382,28 @@ function fitBody(
   };
 }
 
+/**
+ * The bodies welded (directly or through another) into the named ones: left out of a join with
+ * them, since they would float.
+ */
+export function weldedInto(
+  bodies: Pick<CraftBody, "name" | "weld">[],
+  out: string[],
+): string[] {
+  const left = new Set(out);
+  const added: string[] = [];
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const it of bodies)
+      if (!left.has(it.name) && it.weld && left.has(it.weld.into)) {
+        left.add(it.name);
+        added.push(it.name);
+        grew = true;
+      }
+  }
+  return added;
+}
+
 /** Evaluate a craft document (see the module comment). */
 export function buildCraft(
   op: string,
@@ -263,10 +444,22 @@ export function buildCraft(
         );
         break;
       case "plate": {
-        const ps = s as unknown as PlateFromOutline;
+        let ps = s as unknown as PlateFromOutline;
+        let droopWords = "";
+        if (ps.droop) {
+          const d = droopFrom(refs, ps, origin);
+          droopWords = d.words;
+          ps = {
+            ...ps,
+            y: ps.y ?? d.y,
+            dihedral: ps.dihedral ?? d.dihedral,
+          };
+        }
         b = buildPlate(it.name, plateFromOutline(refs, ps, origin));
         const lying = plateLying(refs, ps);
-        if (lying) b.report = [b.report[0], lying, ...b.report.slice(1)];
+        const extra = [droopWords, lying].filter((x): x is string => !!x);
+        if (extra.length)
+          b.report = [b.report[0], ...extra, ...b.report.slice(1)];
         break;
       }
       case "bridge": {
@@ -306,6 +499,9 @@ export function buildCraft(
   };
   for (const it of spec.bodies) {
     let s = it.spec ?? {};
+    // craft panels: every view-driven body without its own facets is faceted as panels
+    if (isPanelLook(spec.facets) && it.kind === "from_views" && !s.facets)
+      s = { ...s, facets: spec.facets };
     let fitWords: string[] = [];
     if (it.fit) {
       const f = fitBody(it, s, buildOne, refs, origin, spec.tolerance);
@@ -315,6 +511,10 @@ export function buildCraft(
     let b = buildOne(it, s);
     if (fitWords.length)
       b.report = [b.report[0], ...fitWords, ...b.report.slice(1)];
+    if (it.place) {
+      const w = placeByView(refs, b, it, origin);
+      b.report = [b.report[0], w, ...b.report.slice(1)];
+    }
     if (it.continue)
       b = continueInto(it.name, b, need(it.continue.into, it.name), {
         length: it.continue.length,
@@ -375,7 +575,9 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after)/.test(l),
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from)/.test(
+          l,
+        ),
       ))
         lines.push(`  ${it.name}: ${l}`);
   }
@@ -393,9 +595,19 @@ export function buildCraft(
     const left = spec.bodies.filter(
       (it) => !(bodies.find((b) => b.name === it.name) as { ok: boolean }).ok,
     );
+    const notValid = left.map((b) => b.name);
+    for (const n of weldedInto(spec.bodies, notValid))
+      left.push(spec.bodies.find((b) => b.name === n)!);
     if (left.length)
       lines.push(
-        `left out of the join (not valid): ${left.map((b) => b.name).join(", ")}`,
+        `left out of the join (not valid): ${notValid.join(", ")}${
+          left.length > notValid.length
+            ? `; with them, welded into them: ${left
+                .filter((b) => !notValid.includes(b.name))
+                .map((b) => b.name)
+                .join(", ")}`
+            : ""
+        }`,
       );
     const parts: JoinPart[] = spec.bodies
       .filter((it) => !left.includes(it))
@@ -432,7 +644,7 @@ export function buildCraft(
   }
   // the faceted look on the whole joined craft
   let plain: RegionMesh | null = null;
-  if (joined && spec.facets) {
+  if (joined && spec.facets && !isPanelLook(spec.facets)) {
     if (!isSeededLook(spec.facets))
       throw fail(
         'craft facets takes { "method": "seeded", "size": <metres> }',

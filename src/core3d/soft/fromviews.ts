@@ -11,7 +11,13 @@
 // plane (x 0, or the plan's own middle for a mass off the centre plane), and its outline is checked
 // against the plan, the profile and the envelope in their views.
 // Axes: metres, Y up, the body faces +Z, its left is +X.
-import { isSeededLook, seededLook, type SeededLook } from "./fvfacets.ts";
+import {
+  facetOpts,
+  isSeededLook,
+  seededLook,
+  type PanelLook,
+  type SeededLook,
+} from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import { silhouetteGap, type OutlineGap } from "../compare/outlines.ts";
@@ -184,8 +190,10 @@ export interface FromViewsSpec {
    * Facets of about this size, metres: stations stay edges only at outline corners, crease and
    * bump ends and where the surface bends more than `tol` (default 3 % of the size); flat bands
    * between corners become one face across stations. Without it the body is the plain loft.
+   * `{ "method": "panels", "size": 0.6, "tolerance": 0.02 }`: flat faces between straight creases,
+   * one or two per panel between two kept corner lines and two kept stations (see fvloft.ts).
    */
-  facets?: number | { size: number; tol?: number } | SeededLook;
+  facets?: number | { size: number; tol?: number } | SeededLook | PanelLook;
   /** Picture pixel of the world origin per picture name (default: stored, else the largest outline's centre). */
   origin_px?: Record<string, V2>;
 }
@@ -571,10 +579,55 @@ export function resampleHalf(h: Half, n: number): Half {
   };
 }
 
+/**
+ * Two traced halves on one point set: both sampled at the union of their corners' arc fractions
+ * (fractions closer than `merge` taken as one), named top, c1 .. keel, the same in both.
+ */
+export function commonHalves(a: Half, b: Half, merge = 0.03): [Half, Half] {
+  const ta = arcParams(a);
+  const tb = arcParams(b);
+  const all = [...ta, ...tb].sort((x, y) => x - y);
+  const ts: number[] = [];
+  for (const t of all) {
+    const last = ts[ts.length - 1];
+    if (last === undefined || t - last > merge) ts.push(t);
+    // two corners within the merge distance: one point at their middle (the ends stay 0 and 1)
+    else if (last > 0 && t < 1) ts[ts.length - 1] = (last + t) / 2;
+  }
+  ts[0] = 0;
+  if (ts[ts.length - 1] < 1 - merge) ts.push(1);
+  else ts[ts.length - 1] = 1;
+  const names = ts.map((_, k) =>
+    k === 0 ? "top" : k === ts.length - 1 ? "keel" : `c${k}`,
+  );
+  const at = (h: Half, hts: number[]): Half => {
+    const pts = ts.map((t) => atParam(h, hts, t));
+    pts[0] = [0, pts[0][1]];
+    pts[pts.length - 1] = [0, pts[pts.length - 1][1]];
+    return { pts, names: [...names] };
+  };
+  return [at(a, ta), at(b, tb)];
+}
+
 /** Two halves blended: both sampled at the union of their corners' arc fractions. */
 export function blendHalf(a: Half, b: Half, t: number): Half {
   if (t <= 0) return a;
   if (t >= 1) return b;
+  // two halves on one point set (the same names in the same order): point to point. Sampling
+  // both at the union of their arc fractions would put two points where each had one, at
+  // fractions that differ by less than a step, and the rows at the two ends would have half as
+  // many points as the rows between, which folds the skin there
+  if (
+    a.names.length === b.names.length &&
+    a.names.every((n, i) => n === b.names[i])
+  )
+    return {
+      pts: a.pts.map((p, i): V2 => [
+        p[0] + t * (b.pts[i][0] - p[0]),
+        p[1] + t * (b.pts[i][1] - p[1]),
+      ]),
+      names: [...a.names],
+    };
   const ta = arcParams(a);
   const tb = arcParams(b);
   const all: { t: number; name: string }[] = [];
@@ -711,6 +764,76 @@ function insertAt(
   h.pts.splice(i, 0, p);
   h.names.splice(i, 0, name);
   h.sharp.splice(i, 0, sharp);
+}
+
+/**
+ * A point put in off the path (a crease read from two views) can make the path cross itself or
+ * turn back next to it, which folds the skin: its plain neighbours (not top, keel, a crease or a
+ * bump) go until the path is simple there.
+ */
+function untangle(h: AbsHalf, i: number): void {
+  const cross = (a: V2, b: V2, c: V2, d: V2) => {
+    const o = (p: V2, q: V2, r: V2) =>
+      (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+  };
+  const plain = (k: number) =>
+    k > 0 && k < h.pts.length - 1 && !/^(crease|bump)\./.test(h.names[k]);
+  for (let guard = 0; guard < 6; guard++) {
+    const k = h.names.indexOf(h.names[i]);
+    if (k < 0) return;
+    let bad = -1;
+    // the two segments at the point against every other segment
+    for (const [s0, s1] of [
+      [k - 1, k],
+      [k, k + 1],
+    ]) {
+      if (s0 < 0 || s1 >= h.pts.length) continue;
+      for (let j = 1; j < h.pts.length; j++) {
+        if (j - 1 === s0 || j === s0 || j - 1 === s1 || j === s1) continue;
+        if (cross(h.pts[s0], h.pts[s1], h.pts[j - 1], h.pts[j])) {
+          // drop the plain end of the crossed segment nearest the point
+          const cand = [j - 1, j].filter(plain);
+          if (cand.length)
+            bad = cand.reduce((x, y) =>
+              Math.hypot(h.pts[x][0] - h.pts[k][0], h.pts[x][1] - h.pts[k][1]) <
+              Math.hypot(h.pts[y][0] - h.pts[k][0], h.pts[y][1] - h.pts[k][1])
+                ? x
+                : y,
+            );
+          break;
+        }
+      }
+      if (bad >= 0) break;
+    }
+    // a turn back of over 160 degrees at the point: its nearer plain neighbour goes
+    if (bad < 0 && k > 0 && k < h.pts.length - 1) {
+      const a = h.pts[k - 1];
+      const b = h.pts[k];
+      const c = h.pts[k + 1];
+      const u = [a[0] - b[0], a[1] - b[1]];
+      const w = [c[0] - b[0], c[1] - b[1]];
+      const cos =
+        (u[0] * w[0] + u[1] * w[1]) /
+        ((Math.hypot(u[0], u[1]) || 1) * (Math.hypot(w[0], w[1]) || 1));
+      if (cos > Math.cos((20 * Math.PI) / 180)) {
+        const cand = [k - 1, k + 1].filter(plain);
+        if (cand.length)
+          bad = cand.reduce((x, y) =>
+            Math.hypot(h.pts[x][0] - b[0], h.pts[x][1] - b[1]) <
+            Math.hypot(h.pts[y][0] - b[0], h.pts[y][1] - b[1])
+              ? x
+              : y,
+          );
+      }
+    }
+    if (bad < 0) return;
+    const name = h.names[i];
+    h.pts.splice(bad, 1);
+    h.names.splice(bad, 1);
+    h.sharp.splice(bad, 1);
+    i = h.names.indexOf(name);
+  }
 }
 
 /** The point of the path nearest to p: segment index (insert before i). */
@@ -1029,27 +1152,35 @@ export function buildFromViews(
       return { at: s.at, half, label };
     })
     .sort((a, b) => a.at - b.at);
-  // front and rear traced sections in one statement: at the nose and tail stations
-  for (const [key, at] of [
-    ["rear", stationsZ[0]],
-    ["front", stationsZ[stationsZ.length - 1]],
-  ] as const) {
-    const ref = spec.section?.[key];
-    if (!ref) continue;
-    // both halves on one set of points (equal arc steps, the same names), so the blend
-    // between nose and tail joins point to point
-    stated.push({
-      at,
-      half: resampleHalf(
-        outlineHalf(
-          resolve(refs, ref, origin, op, `section ${key}`, ["front", "back"]),
+  // front and rear traced sections in one statement: at the nose and tail stations. Both halves
+  // go on one set of points, the corners of both at their arc fractions (sharp corners stay
+  // corner lines), so the blend between nose and tail joins point to point
+  const fr = (["rear", "front"] as const)
+    .filter((key) => spec.section?.[key])
+    .map((key) => ({
+      key,
+      at: key === "rear" ? stationsZ[0] : stationsZ[stationsZ.length - 1],
+      ref: spec.section![key] as string,
+      half: outlineHalf(
+        resolve(
+          refs,
+          spec.section![key] as string,
+          origin,
+          op,
+          `section ${key}`,
+          ["front", "back"],
         ),
-        16,
       ),
-      label: `ref ${ref} (${key})`,
+    }));
+  const common = fr.length === 2 ? commonHalves(fr[0].half, fr[1].half) : null;
+  fr.forEach((s, i) => {
+    stated.push({
+      at: s.at,
+      half: common ? common[i] : s.half,
+      label: `ref ${s.ref} (${s.key})`,
     });
     stated.sort((a, b) => a.at - b.at);
-  }
+  });
   const defHalf = spec.section?.ref
     ? outlineHalf(
         resolve(
@@ -1318,6 +1449,7 @@ export function buildFromViews(
         const p: V2 = [Math.min(half, Math.abs(xv - c)), yv];
         const i = nearestSeg(h, p);
         insertAt(h, i, p, nm, true);
+        untangle(h, i);
       } else if (xv !== null) {
         const u = Math.min(half * 0.995, Math.abs(xv - c));
         const at = upperAt(h, u);
@@ -1444,6 +1576,38 @@ export function buildFromViews(
     const T = L[L.length - 1] || 1;
     return L.map((l) => l / T);
   };
+  // a plain corner that lies before a crease or bump point at one station and after it at another
+  // would cross it between them (the skin folds): it goes at every station
+  {
+    const plainName = (nm: string) =>
+      nm !== "top" && nm !== "keel" && !/^(crease|bump)\./.test(nm);
+    const side = new Map<string, number>();
+    const swap = new Set<string>();
+    for (const r of rows) {
+      const idx = new Map(r.h.names.map((nm, i) => [nm, i]));
+      for (const [x, ix] of idx) {
+        if (plainName(x)) continue;
+        for (const [y, iy] of idx) {
+          if (!plainName(y)) continue;
+          const key = `${x}|${y}`;
+          const s = Math.sign(iy - ix);
+          const was = side.get(key);
+          if (was === undefined) side.set(key, s);
+          else if (was !== s) swap.add(y);
+        }
+      }
+    }
+    if (swap.size)
+      for (const r of rows) {
+        const keep = r.h.names.map((nm) => !swap.has(nm));
+        if (keep.every(Boolean)) continue;
+        r.h = {
+          pts: r.h.pts.filter((_, i) => keep[i]),
+          names: r.h.names.filter((_, i) => keep[i]),
+          sharp: r.h.sharp.filter((_, i) => keep[i]),
+        };
+      }
+  }
   // one order of names for all stations: the station with the most corners first, the others' extra
   // names placed by their mean fraction along the path
   const mean = new Map<string, { sum: number; n: number }>();
@@ -1598,10 +1762,7 @@ export function buildFromViews(
     ends as { start: LoftEnd; end: LoftEnd },
     spec.facets && !isSeededLook(spec.facets)
       ? {
-          facet:
-            typeof spec.facets === "number"
-              ? { size: spec.facets }
-              : spec.facets,
+          facet: facetOpts(spec.facets),
           // the row nearest each kept z (stations closer than the gap were merged)
           keep: lkeep,
         }
@@ -1861,9 +2022,17 @@ function endSteps(
     let clamped = 0;
     if (st.to) {
       const ring = ringOf(st.to);
+      // the directions from the middle never turn back round the ring (an end section that is not
+      // star shaped about its middle would give a ring that crosses itself)
+      let lastA = 0;
+      const dirs = cur.pts.map(([u, v]) => {
+        const a = Math.max(lastA, Math.atan2(u, v - vm));
+        lastA = a;
+        return [Math.sin(a), vm + Math.cos(a)] as V2;
+      });
       // the traced outline stays inside the end section (in every direction from its middle)
-      pts = cur.pts.map(([u, v]) => {
-        const q = ring(u, v, vm);
+      pts = cur.pts.map(([u, v], i) => {
+        const q = ring(dirs[i][0], dirs[i][1], vm);
         const rc = Math.hypot(u, v - vm);
         const ri = Math.hypot(q[0], q[1] - vm);
         if (ri > 0.85 * rc && ri > 0) {
@@ -1933,6 +2102,18 @@ function setOuter(h: AbsHalf, y: number | null): number {
   for (let i = k + 1; i < h.pts.length - 1 && h.pts[i][0] >= umax - tol; i++)
     if (h.pts[i][1] > h.pts[i - 1][1] - gap)
       h.pts[i] = [h.pts[i][0], h.pts[i - 1][1] - gap];
+  // the points next to it further in: a point on the upper side below the moved one (or on the
+  // lower side above it) would turn the path back and fold the skin; it goes onto the moved point
+  // (the loft welds the two, so that band has no faces there)
+  const yk = h.pts[k][1];
+  for (let i = k - 1; i >= 1; i--) {
+    if (h.pts[i][1] >= yk + gap) break;
+    h.pts[i] = [h.pts[k][0], yk];
+  }
+  for (let i = k + 1; i < h.pts.length - 1; i++) {
+    if (h.pts[i][1] <= yk - gap) break;
+    h.pts[i] = [h.pts[k][0], yk];
+  }
   return k;
 }
 

@@ -10,7 +10,12 @@
 // against the plan and the thickness profile in their views.
 // Axes: metres, Y up, the craft faces +Z, its left is +X. The chord runs along z (leading edge at
 // the larger z).
-import { isSeededLook, seededLook } from "./fvfacets.ts";
+import {
+  facetOpts,
+  isPanelLook,
+  isSeededLook,
+  seededLook,
+} from "./fvfacets.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
@@ -566,7 +571,12 @@ export function buildAlongSpan(
       op,
       "check that plan and thickness profile are this body's outlines and overlap along the span",
     );
-  const body = loftRows(op, rows, { start: "flat", end: "flat" });
+  const body = loftRows(
+    op,
+    rows,
+    { start: "flat", end: "flat" },
+    isPanelLook(spec.facets) ? { facet: facetOpts(spec.facets) } : {},
+  );
   // local (X = middle + u, Y = chord, Z = span) to world
   const m = body.mesh;
   const P3 = m.positions;

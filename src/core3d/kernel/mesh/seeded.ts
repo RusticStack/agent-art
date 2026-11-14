@@ -1055,7 +1055,9 @@ function attempt(
   // be spanned from one of its line corners and cut through the skin next to it: it keeps the
   // vertex farthest from its lines as a corner
   {
-    const nC = Math.max(0, ...Array.from(chart)) + 1;
+    // a loop, not a spread: one argument per triangle overflows the stack on a whole craft
+    let nC = 0;
+    for (const c of chart) if (c + 1 > nC) nC = c + 1;
     const has = new Uint8Array(nC);
     const far = new Int32Array(nC).fill(-1);
     const nrm: Vec3[] = Array.from({ length: nC }, () => [0, 0, 0] as Vec3);
