@@ -26,6 +26,7 @@ import { bodyOf as bodyOfName, nearestNames, resolve } from "./select.ts";
 import type { Form, Selector } from "./select.ts";
 import type { UVLayout } from "./unwrap.ts";
 import { renderDecal } from "./decal.ts";
+import { RELIEF_EDGE_MM, reliefNormal } from "./normalmap.ts";
 import type { DecalHost, DecalReport, DecalSpec, SymbolName } from "./decal.ts";
 import {
   EDGE_DEFAULTS,
@@ -169,6 +170,8 @@ export interface StackDefaults {
   colour?: Colour;
   roughness?: number;
   metallic?: number;
+  /** Width of a relief edge in the normal map, mm (default 0.3, at least one texel): the slope is depth over this. */
+  relief_edge_mm?: number;
 }
 
 /** Materials of the asset: named ones and the assignments, applied under the layers in order. */
@@ -212,6 +215,12 @@ export interface Flattened {
   sheetOverlay?: Uint8ClampedArray;
   /** Relief in metres per texel (raised and engraved decals, ribbed patterns); null when none. */
   height: Float32Array | null;
+  /**
+   * The relief as a tangent-space normal map (RGBA8, glTF normalTexture: X +u, Y toward -v, Z out;
+   * edges `StackDefaults.relief_edge_mm` wide); null when there is no relief. The exporter writes
+   * this as the material's normalTexture.
+   */
+  normal: Uint8ClampedArray | null;
   /** Reply lines of edge lines, wear, patterns and lettering contrast. */
   effects: string[];
   notes: string[];
@@ -1280,6 +1289,24 @@ export function compose(
           };
           const grey = (v: number) => [v * 255, v * 255, v * 255];
           let col: number[] | null = ink.rgb ? null : ink.colour;
+          let engravedFill = false;
+          if (col && ink.text && ink.effect === "engraved") {
+            // engraved ink darkens the face (multiply): its contrast is the darkened face against
+            // the face; where no darkening reaches the least contrast (a dark face), the cut is
+            // filled with a paint that does
+            const c = engravedContrast(
+              compositeLayers(baseStack, N * 4),
+              a,
+              col,
+              L.decal.contrast ?? "auto",
+              L.decal.min_contrast ?? 3,
+            );
+            if (c) {
+              col = c.ink;
+              engravedFill = c.fill;
+              effects.push(`lettering "${L.id}": ${c.text}`);
+            }
+          }
           if (
             col &&
             ink.text &&
@@ -1319,8 +1346,10 @@ export function compose(
           }
           switch (ink.effect) {
             case "engraved":
-              // cut into the surface: the base darkened, rougher
-              baseStack.push(layerOf(col, "multiply"));
+              // cut into the surface: the base darkened (or filled with a paint), rougher
+              baseStack.push(
+                layerOf(col, engravedFill ? undefined : "multiply"),
+              );
               roughStack.push(layerOf(grey(ink.roughness ?? 0.85)));
               break;
             case "emissive":
@@ -1524,6 +1553,19 @@ export function compose(
     mr[i * 4 + 2] = metal[i * 4];
     mr[i * 4 + 3] = 255;
   }
+  let normal: Uint8ClampedArray | null = null;
+  const relief = height as Float32Array | null; // set inside the layer closures
+  if (relief) {
+    const rn = reliefNormal(
+      mesh,
+      layout,
+      b,
+      relief,
+      defaults.relief_edge_mm ?? RELIEF_EDGE_MM,
+    );
+    normal = rn.normal;
+    effects.push(rn.text);
+  }
   return {
     size: S,
     baseColor,
@@ -1538,6 +1580,7 @@ export function compose(
     decals,
     sheetOverlay,
     height,
+    normal,
     effects,
     notes,
     ms: performance.now() - t0,
@@ -1610,6 +1653,62 @@ export function inkContrast(
   return {
     ink: best,
     text: `${said} is under ${min}: ${lighter ? "a lighter" : "a darker"} ink ${hexOf(best)} chosen (contrast ${r1.toFixed(1)}); contrast: "keep" leaves the stated ink`,
+  };
+}
+
+/**
+ * Engraved lettering against its face: the ink multiplies the face, so what shows is face x ink.
+ * Below `min` with "auto" the ink darkens in 5 % steps toward black; when even black cannot reach
+ * `min` (a face too dark to darken further) the cut is filled with a paint chosen by `inkContrast`.
+ */
+export function engravedContrast(
+  under: Uint8ClampedArray,
+  cover: Float32Array,
+  ink: number[],
+  mode: "auto" | "keep",
+  min: number,
+): { ink: number[]; fill: boolean; text: string } | null {
+  const face = [0, 0, 0];
+  let w = 0;
+  for (let i = 0; i < cover.length; i++) {
+    const a = cover[i];
+    if (!(a > 0.5)) continue;
+    for (let q = 0; q < 3; q++) face[q] += under[i * 4 + q] * a;
+    w += a;
+  }
+  if (!w) return null;
+  for (let q = 0; q < 3; q++) face[q] /= w;
+  const shows = (k: number[]) => face.map((v, q) => (v * k[q]) / 255);
+  const r0 = contrastRatio(shows(ink), face);
+  const said = `engraved contrast ${r0.toFixed(1)} of ink ${hexOf(ink)} (showing ${hexOf(shows(ink))}) against the face ${hexOf(face)}`;
+  if (mode === "keep")
+    return { ink, fill: false, text: `${said}, kept (contrast: "keep")` };
+  if (r0 >= min)
+    return { ink, fill: false, text: `${said}, kept (at least ${min})` };
+  const darkest = contrastRatio([0, 0, 0], face);
+  if (darkest >= min) {
+    let best = ink;
+    for (let t = 0.05; t <= 1.0001; t += 0.05) {
+      best = ink.map((v) => v * (1 - t));
+      if (contrastRatio(shows(best), face) >= min) break;
+    }
+    return {
+      ink: best,
+      fill: false,
+      text: `${said} is under ${min}: a darker ink ${hexOf(best)} chosen (contrast ${contrastRatio(shows(best), face).toFixed(1)}); contrast: "keep" leaves the stated ink`,
+    };
+  }
+  const c = inkContrast(
+    under,
+    cover,
+    [Math.max(ink[0], 200), Math.max(ink[1], 200), Math.max(ink[2], 200)],
+    "auto",
+    min,
+  )!;
+  return {
+    ink: c.ink,
+    fill: true,
+    text: `${said} is under ${min}, and no darker ink reaches it on a face this dark (black gives ${darkest.toFixed(1)}): the cut is filled with paint ${hexOf(c.ink)} (contrast ${contrastRatio(c.ink, face).toFixed(1)}); contrast: "keep" leaves the stated ink`,
   };
 }
 
