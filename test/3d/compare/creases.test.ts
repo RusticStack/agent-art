@@ -193,13 +193,98 @@ test("the trace op compare: creases and the outline through the picture's camera
     assert.match(text, /outline: mean gap [\d.]+ px/);
     assert.ok(fs.existsSync(String(r.picture)), String(r.picture));
     // the candidate numbers in the reply are marks by number
-    const m = /edge \d+: \d+ px, corner (\d+) to corner (\d+)/.exec(text);
+    const m = /line (\d+): \d+ px, corner (\d+) to corner (\d+)/.exec(text);
     assert.ok(m, text);
     r = await run(state, {
       op: "points",
-      points: { a: { corner: Number(m![1]) }, b: { corner: Number(m![2]) } },
+      points: { a: { corner: Number(m![2]) }, b: { corner: Number(m![3]) } },
     });
     assert.equal(r.ok, true, JSON.stringify(r));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("compare can be counted: fixed line numbers, a part's rectangle, ignored lines, the list file, the change", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-creases-"));
+  try {
+    const pic = path.join(dir, "hull.png");
+    fs.writeFileSync(pic, await encodePng(raster));
+    const state = path.join(dir, "s.json");
+    let r = await run(state, { op: "open", picture: pic, view: "perspective" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const st = JSON.parse(fs.readFileSync(state, "utf8")) as { doc: string };
+    const doc = JSON.parse(fs.readFileSync(st.doc, "utf8"));
+    doc.references.pictures[0].camera = lookOfBasis(B, W, H, [0, 0, 0]);
+    fs.writeFileSync(st.doc, JSON.stringify(doc));
+    const write = (f: string, mm: ReturnType<typeof hullMesh>) =>
+      fs.writeFileSync(
+        f,
+        JSON.stringify({
+          positions: Array.from(mm.positions),
+          indices: Array.from(mm.indices),
+        }),
+      );
+    const bad = path.join(dir, "bad.json");
+    const good = path.join(dir, "good.json");
+    write(bad, hullMesh({ move: { corner: 1, by: [-0.12, 0.02] }, drop: 2 }));
+    write(good, hullMesh());
+    // first compare: the whole picture
+    r = await run(state, { op: "compare", mesh: bad });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(
+      String(r.change),
+      /^first compare: picture lines with a crease \d+ of \d+/,
+    );
+    const t1 = (r.creases as string[]).join("\n");
+    const first = /line (\d+): (\d+) px/.exec(t1);
+    assert.ok(first, t1);
+    // the same state, the same numbers: a second compare names the same line the same way
+    r = await run(state, { op: "compare", mesh: bad });
+    assert.match(
+      (r.creases as string[]).join("\n"),
+      new RegExp(`line ${first![1]}: ${first![2]} px`),
+    );
+    assert.match(
+      String(r.change),
+      /^since the last compare: .* (\d+) -> \1 of/,
+    );
+    // a line marked not a border keeps its number and is no longer counted
+    r = await run(state, {
+      op: "lines",
+      ignore: { [first![1]]: "reflection" },
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    r = await run(state, { op: "compare", mesh: bad, file: true });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.doesNotMatch(
+      (r.creases as string[]).join("\n"),
+      new RegExp(`line ${first![1]}:`),
+    );
+    assert.match(String(r.ignored), /^1 lines marked not a border/);
+    const list = JSON.parse(fs.readFileSync(String(r.list), "utf8"));
+    assert.ok(Array.isArray(list.lines_with_no_crease));
+    const px = list.lines_with_no_crease.map((x: { px: number }) => x.px);
+    assert.deepEqual(
+      px,
+      [...px].sort((a: number, b: number) => b - a),
+    );
+    // a rectangle: the counts are its own, and a better model shows the change for that rectangle
+    const rect = [0, 0, W / 2, H];
+    r = await run(state, { op: "compare", mesh: bad, rect });
+    assert.match(String(r.part), /^rect 0,0,500,600: counts/);
+    const before = /picture lines with a crease (\d+) of (\d+)/.exec(
+      String(r.change),
+    )!;
+    r = await run(state, { op: "compare", mesh: good, rect });
+    const after = /-> (\d+) of \d+ -> (\d+)/.exec(String(r.change))!;
+    assert.ok(after, String(r.change));
+    assert.equal(after[2], before[2], "the same lines are judged");
+    assert.ok(Number(after[1]) >= Number(before[1]), String(r.change));
+    // the whole picture judges at least the lines of the half
+    r = await run(state, { op: "compare", mesh: good });
+    const whole = /-> \d+ of \d+ -> (\d+)/.exec(String(r.change))!;
+    assert.ok(Number(whole[1]) >= Number(before[2]));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

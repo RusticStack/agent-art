@@ -122,7 +122,16 @@ import {
   type WholeShape,
 } from "./stated.ts";
 import { suggest, twinCandidates } from "./suggest.ts";
-import { rankTwins, twinLine as twinText } from "./twins.ts";
+import { noPlausibleTwin, rankTwins, twinLine as twinText } from "./twins.ts";
+import {
+  ensureLines,
+  FacetFail,
+  facetsOp,
+  linesOp,
+  type Deps as FacetDeps,
+  type GraphRec,
+} from "./facetop.ts";
+import { linesIn, type CompareCounts, type LineStore } from "./linestore.ts";
 import {
   drawSuggest,
   drawCrop,
@@ -244,14 +253,28 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       same part (inside the mirrored region of its lifted marks) come first, then other parts, each
       with the pair residual and lifted place it would give; one already in a pair is said to be.
       A lifted pair over 3 x the other pairs' rms ("warn":{"pair_x":k}) is named at once.
+ {"op":"lines"}: the picture's straight lines found once ("rect", "sensitivity", "min_length" 15 px)
+      and numbered longest first; the numbers stay until "refresh":true. "ignore":{"<n>":"reflection"}
+      keeps a line that is not a border (reflection, paint, dirt) out of every count; "count":[n] undoes it.
+ {"op":"facets","part":"pod","rect":[x,y,w,h]}: a facet body proposed from the lines in the region:
+      ends within "join_px" (8) run on to the line they stop short of, ends together are one corner,
+      an end on a line's middle splits it. Each corner gets a lift rule: a pair with a corner on its
+      twin line (green), on the plane of a face whose other corners are lifted (cyan), or none (red).
+      Repair by number: "drop_lines":[L], "drop_corners":["c4"], "join":[["c3","c8"]],
+      "add":[["c2","c9"]], "twin":{"c5":<store corner n> or [x,y]}; "accept":true marks <part>_c<n>,
+      lifts them and writes the body's corners, edges and view under "facets" in the lifted file.
  {"op":"compare","mesh":"<model>","outline":"<closed outline or mask>","lines":["<traced line>"],
   "parts":[{"picture":"<mask or outline>","model":"<region>"}]}: the model through the picture's
       camera. Its creases (facets meeting at over "crease_deg", default 12) and outline edges against
-      the picture's straight lines (suggest "facets" over the model's box, "sensitivity" 1,
-      "min_length" 25 px; plus traced lines), within "near_px" 4 and "angle_deg" 10. Reply: creases
-      on a line (count, share of length), picture lines inside the silhouette with no crease
-      (longest first, ends as corner numbers for marks), creases with no line, the outline's worst
-      gaps, each part's gap. Sheet: green on a line, orange no line, magenta line with no crease.
+      the picture's straight lines (the state's line store, op "lines": found once, fixed numbers,
+      "refresh":true finds them again; plus traced lines), within "near_px" 4 and "angle_deg" 10.
+      "part":"<part>" (its facet graph's region or its marks' box) or "rect":[x,y,w,h] limits both
+      the lines and the model's creases and gives that region's own counts; ignored lines are left
+      out and counted; "file":true writes every list to a JSON file ("list"). "change" states the
+      counts against the last compare of the same part. Reply: creases on a line (count, share of
+      length), picture lines inside the silhouette with no crease (longest first, ends as corner
+      numbers for marks), creases with no line, the outline's worst gaps, each part's gap. Sheet:
+      green on a line, orange no line, magenta line with no crease.
  {"op":"suggest",...,"kind":"facets"} (or "sensitivity":1 to 4): edges are the picture's straight
       borders, faint ones too, longest first ("min_length" px leaves short marks out); corners are
       where they meet and their free ends.
@@ -364,6 +387,10 @@ type State = {
   scene?: SceneStore;
   /** The last mark candidates (op suggest). */
   suggested?: LiftState["suggested"];
+  /** The picture's lines with fixed numbers (op lines; found by facets and compare when missing). */
+  lines?: LineStore;
+  /** Facet graphs per part (op facets). */
+  facetGraphs?: Record<string, GraphRec>;
 };
 
 type Reply = Record<string, unknown>;
@@ -444,6 +471,17 @@ async function work(st: State, o: Outline): Promise<Work> {
 
 function autoZoom(rect: Rect, maxPx = 1400): number {
   return Math.max(1, Math.min(8, Math.floor(maxPx / Math.max(rect.w, rect.h))));
+}
+
+/** What the facet ops need from the trace state (facetop.ts). */
+function facetDeps(stateFile: string, st: State): FacetDeps {
+  return {
+    raster: () => picture(st),
+    basis: () => pictureBasis(st),
+    out: (kind) => outPath(stateFile, st, kind),
+    outlineOf: outlineOfState(st),
+    liftedFile: liftedFile(stateFile),
+  };
 }
 
 function outPath(stateFile: string, st: State, kind: string): string {
@@ -2345,64 +2383,77 @@ async function compareOp(
   }
   const W = st.width;
   const H = st.height;
-  // where to look for picture lines: the model's box through the camera, 30 px round it
-  let rect = call.rect as number[] | undefined;
-  if (rect === undefined) {
-    let x0 = W;
-    let y0 = H;
-    let x1 = 0;
-    let y1 = 0;
-    const p = mesh.positions;
-    for (let i = 0; i < p.length / 3; i++) {
-      const d: V3 = [
-        p[3 * i] - B.P[0],
-        p[3 * i + 1] - B.P[1],
-        p[3 * i + 2] - B.P[2],
+  // the picture's lines: the state's line store (found once, fixed numbers; "refresh":true finds
+  // them again over "rect" or the whole picture), limited to a part or a rectangle when stated
+  const S = await ensureLines(
+    st,
+    {
+      refresh: call.refresh,
+      rect: call.refresh ? call.rect : undefined,
+      sensitivity: call.sensitivity,
+    },
+    facetDeps(stateFile, st),
+  );
+  let within: [number, number, number, number] | null = null;
+  let key = "";
+  if (typeof call.part === "string") {
+    key = call.part;
+    const g = st.facetGraphs?.[call.part];
+    const marks = Object.entries(st.points ?? {})
+      .filter(([n]) => (st as LiftState).markPart?.[n] === call.part)
+      .map(([, p]) => p);
+    if (g && g.rect[2] > 0) within = g.rect;
+    else if (marks.length >= 2) {
+      const xs = marks.map((p) => p[0]);
+      const ys = marks.map((p) => p[1]);
+      const pad =
+        0.15 *
+        Math.max(
+          Math.max(...xs) - Math.min(...xs),
+          Math.max(...ys) - Math.min(...ys),
+        );
+      within = [
+        Math.min(...xs) - pad,
+        Math.min(...ys) - pad,
+        Math.max(...xs) - Math.min(...xs) + 2 * pad,
+        Math.max(...ys) - Math.min(...ys) + 2 * pad,
       ];
-      const z = d[0] * B.f[0] + d[1] * B.f[1] + d[2] * B.f[2];
-      if (z <= 1e-9) continue;
-      const x =
-        B.cx + (B.F * (d[0] * B.r[0] + d[1] * B.r[1] + d[2] * B.r[2])) / z;
-      const y =
-        B.cy - (B.F * (d[0] * B.u[0] + d[1] * B.u[1] + d[2] * B.u[2])) / z;
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x);
-      y1 = Math.max(y1, y);
-    }
-    const r0 = clampRect(
-      { x: x0 - 30, y: y0 - 30, w: x1 - x0 + 60, h: y1 - y0 + 60 },
-      W,
-      H,
-    );
-    rect = [r0.x, r0.y, r0.w, r0.h];
+    } else
+      throw new Fail(
+        `part ${call.part}: no region (no facet graph and fewer than 2 marks of the part)`,
+        '"rect":[x,y,w,h], or mark the part first ({"op":"points","part":"<part>",...} or {"op":"facets","part":"<part>","rect":[...]})',
+      );
+  } else if (call.rect !== undefined && !call.refresh) {
+    const r = call.rect as number[];
+    if (!Array.isArray(r) || r.length !== 4 || !r.every(Number.isFinite))
+      throw new Fail(
+        "rect must be [x,y,w,h] in picture pixels",
+        '"rect":[100,200,600,400]',
+      );
+    within = r as [number, number, number, number];
+    key = `rect ${r.map(Math.round).join(",")}`;
   }
-  if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite))
-    throw new Fail(
-      "rect must be [x,y,w,h] in picture pixels",
-      '"rect":[100,200,600,400]',
-    );
-  const raster = await decode(st.picture);
-  const found = suggest(raster, rect as [number, number, number, number], {
-    kind: "facets",
-    sensitivity: call.sensitivity !== undefined ? Number(call.sensitivity) : 1,
-    min_length: call.min_length !== undefined ? Number(call.min_length) : 25,
-  });
-  // the numbers in the reply are these candidates' (marks by number take them)
-  st.suggested = found;
-  const lines: PictureLine[] = found.edges.map((e) => ({
-    name: `edge ${e.n}`,
-    a: e.a,
-    b: e.b,
-    ends: [e.from, e.to],
-    contrast: e.contrast,
-  }));
+  const minLen = call.min_length !== undefined ? Number(call.min_length) : 25;
+  // marks by number ("corner N") take the store's corners
+  st.suggested = {
+    corners: S.corners,
+    edges: S.lines.map((l) => ({ n: l.n, a: l.a, b: l.b })),
+  };
   const cornerAt = (p: Pt): number | null => {
-    const c = found.corners.find(
+    const c = S.corners.find(
       (q) => Math.hypot(q.at[0] - p[0], q.at[1] - p[1]) <= 3,
     );
     return c ? c.n : null;
   };
+  const lines: PictureLine[] = linesIn(S, within, 4).map((l) => ({
+    name: `line ${l.n}`,
+    a: l.a,
+    b: l.b,
+    ends: [cornerAt(l.a), cornerAt(l.b)],
+    contrast: l.contrast,
+  }));
+  const ignoredHere =
+    linesIn(S, within, 4, true).length - linesIn(S, within, 4).length;
   for (const name of (call.lines ?? []) as unknown[]) {
     const o = st.outlines.find(
       (x) => x.accepted && x.name === String(name) && x.segments,
@@ -2452,10 +2503,68 @@ async function compareOp(
     crease_deg: num("crease_deg"),
     near_px: num("near_px"),
     angle_deg: num("angle_deg"),
-    min_length: num("min_length"),
+    min_length: minLen,
     outline: outline as [number, number][] | undefined,
+    ...(within ? { within } : {}),
   });
   const reply: Reply = { ok: true, creases: c.reply };
+  if (key)
+    reply.part = `${key}: counts of the lines and the model's creases inside [${within!.map(Math.round).join(", ")}] only`;
+  if (ignoredHere)
+    reply.ignored = `${ignoredHere} lines marked not a border are not counted ({"op":"lines"} lists them)`;
+  // the change since the last compare of the same part (lines keep their numbers between calls)
+  const cr = c.pieces.filter((p) => p.kind === "crease");
+  const judged = c.lines.filter((l) => l.inside);
+  const now: CompareCounts = {
+    creases: cr.length,
+    creases_on_line: cr.filter((p) => p.matched).length,
+    lines: judged.length,
+    lines_with_crease: judged.filter((l) => l.matched).length,
+  };
+  S.compares ??= {};
+  const was = S.compares[key];
+  reply.change = was
+    ? `since the last compare${key ? ` of ${key}` : ""}: picture lines with a crease ${was.lines_with_crease} -> ${now.lines_with_crease} of ${was.lines} -> ${now.lines}; creases on a line ${was.creases_on_line} -> ${now.creases_on_line} of ${was.creases} -> ${now.creases}`
+    : `first compare${key ? ` of ${key}` : ""}: picture lines with a crease ${now.lines_with_crease} of ${now.lines}; creases on a line ${now.creases_on_line} of ${now.creases}`;
+  S.compares[key] = now;
+  if (call.file === true) {
+    const listFile = outPath(stateFile, st, "compare").replace(
+      /\.png$/,
+      ".json",
+    );
+    writeFileSync(
+      listFile,
+      JSON.stringify(
+        {
+          counts: now,
+          lines_with_no_crease: c.missing.map((r) => ({
+            line: r.line.name,
+            px: Math.round(r.lengthPx),
+            a: r.line.a,
+            b: r.line.b,
+            ends: r.line.ends,
+            covered: Math.round(r.covered * 100) / 100,
+          })),
+          lines_with_crease: judged
+            .filter((l) => l.matched)
+            .map((r) => ({ line: r.line.name, px: Math.round(r.lengthPx) })),
+          creases_with_no_line: cr
+            .filter((p) => !p.matched)
+            .map((p) => ({
+              crease: p.n,
+              px: Math.round(p.lengthPx),
+              a: p.a,
+              b: p.b,
+              edge: p.edge,
+              nearest: p.nearest,
+            })),
+        },
+        null,
+        1,
+      ),
+    );
+    reply.list = listFile;
+  }
   // parts through the same camera (perspective part compare)
   if (call.parts !== undefined) {
     const pairs = await cameraPairs(file, mesh, st, call.parts);
@@ -2711,6 +2820,15 @@ async function runOp(
                       (c) =>
                         `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
                     ),
+                ...(ranked &&
+                noPlausibleTwin(ranked.ranked, Number(call.within ?? 3))
+                  ? {
+                      twin_none: noPlausibleTwin(
+                        ranked.ranked,
+                        Number(call.within ?? 3),
+                      ),
+                    }
+                  : {}),
                 ...(ranked && !ranked.part
                   ? {
                       twin_part: `the mark has no part: mark it with "part":"<name>" (or "in":"<crop>") to rank candidates of the same part first`,
@@ -2896,6 +3014,18 @@ async function runOp(
       };
     case "compare":
       return { st, reply: await compareOp(stateFile, st, call) };
+    case "lines": {
+      const reply = await linesOp(st, call, facetDeps(stateFile, st));
+      // the store's corner numbers are marks by number: {"corner":N}
+      if (st.lines)
+        st.suggested = {
+          corners: st.lines.corners,
+          edges: st.lines.lines.map((l) => ({ n: l.n, a: l.a, b: l.b })),
+        };
+      return { st, reply };
+    }
+    case "facets":
+      return { st, reply: await facetsOp(st, call, facetDeps(stateFile, st)) };
     case "scene":
       return {
         st,
@@ -3294,7 +3424,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, suggest, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, suggest, lines, facets, compare, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
@@ -3311,7 +3441,7 @@ export async function run(
     writeFileSync(stateFile, JSON.stringify(st));
     return reply;
   } catch (e) {
-    if (e instanceof Fail || e instanceof LiftFail)
+    if (e instanceof Fail || e instanceof LiftFail || e instanceof FacetFail)
       return { ok: false, error: e.message, next: e.next };
     const err = e as Error;
     return {
