@@ -26,8 +26,11 @@ import type { SoftBody } from "./types.ts";
 export interface CanopySpec {
   /** The body it sits on (built earlier in the craft). */
   on?: string;
-  /** Its plan outline, [x, z] metres, across the centre line (mirrored from the +x half). */
-  outline: V2[];
+  /**
+   * Its plan outline, [x, z] metres, across the centre line (mirrored from the +x half); in a craft
+   * also the name of a traced top-view outline.
+   */
+  outline: V2[] | string;
   /** Height of the bubble above the body's top, metres. */
   height: number;
   /** The bubble rounds over this distance in from the outline (default 0.8 of its half width). */

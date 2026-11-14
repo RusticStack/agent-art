@@ -49,7 +49,7 @@ import {
   simplifyLoop,
   type BorderPoint,
 } from "./planform-mesh.ts";
-import { panelMesh } from "./planform-panels.ts";
+import { CORNER_ROW, panelMesh } from "./planform-panels.ts";
 import { skinGap, type SkinGap } from "./skin-gap.ts";
 import {
   clampParams,
@@ -835,7 +835,14 @@ export function buildPlanform(
     `span: ${profiles.length} station${profiles.length > 1 ? "s" : ""}: ${profiles
       .map(
         (p) =>
-          `${p.st.name} at x ${r3(p.st.x)} m (${p.r ? `profile ${p.r.o.name}` : "wing section"}, ${p.st.tangent})`,
+          `${p.st.name} at x ${r3(p.st.x)} m (${p.r ? `profile ${p.r.o.name}` : "wing section"}, ${p.st.tangent}${(() => {
+            const k = sectionRanges.findIndex(
+              (r) => p.st.x >= r.x0 - 1e-6 && p.st.x <= r.x1 + 1e-6,
+            );
+            return k >= 0
+              ? `; in section ${k + 1} ${sectionRanges[k].s.name}: ${describeParams(sectionRanges[k].p)}`
+              : "";
+          })()})`,
       )
       .join("; ")}`,
   );
@@ -1266,7 +1273,7 @@ export function buildPlanform(
         {
           size: facet.size,
           tol,
-          rows: spec.edge_rows ?? FACET_ROWS,
+          rows: spec.edge_rows ?? [...FACET_ROWS, CORNER_ROW],
           roundOnly: spec.edge_rows ? 0 : 0.3,
           angle: facet.angle ?? 12,
         },
@@ -1571,7 +1578,7 @@ export function buildPlanform(
     ...words,
     `edge: ${baseEdge.kind}${baseEdge.kind === "cut" ? "" : `, closing over ${baseEdge.r} m`}${spec.edges?.length ? `; ${spec.edges.length} stretch${spec.edges.length > 1 ? "es" : ""} stated` : ""}`,
     panels
-      ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? FACET_ROWS).join(", ")} of its closing distance${spec.edge_rows ? "" : ", the first on round edges only"}), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.crossings ? `${panels.stats.crossings} crossings of two lines moved onto a point of the first beside them (nearer than ${r3(Math.max(0.01, 0.3 * facet!.size))} m); ` : ""}${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
+      ? `panels: ${panels.stats.points} plan points; ${panels.stats.rows} rows along the edge (at ${(spec.edge_rows ?? FACET_ROWS).join(", ")} of its closing distance${spec.edge_rows ? "" : ", the first on round edges only; on a designed edge also where its smaller corner meets its flat"}), ${panels.stats.lines} crease, spine, step and station lines, ${panels.stats.columns} columns and ${panels.stats.lengthRows} rows across the length; quads split along the flatter diagonal (${panels.stats.flips} flips); ${panels.stats.crossings ? `${panels.stats.crossings} crossings of two lines moved onto a point of the first beside them (nearer than ${r3(Math.max(0.01, 0.3 * facet!.size))} m); ` : ""}${panels.stats.removed} points left out for thin triangles, ${panels.stats.added} added where the panels left the skin by over ${r3(2 * tol)} m; least angle ${r3(panels.stats.least3d)} deg at plan [${panels.stats.leastAt.map(r3).join(", ")}], ${panels.stats.under10} triangles under 10 deg, ${panels.stats.under15} under 15 deg (top and bottom skin, before the edge walls and cut faces)`
       : `mesh: ${pm.pts.length} plan points after ${pm.rounds} rounds (a point where the facets left the skin by over ${r3(tol)} m, none nearer than ${r3(least)} m); ${src.filter((k) => k < conLines.length).length} crease and spine lines and ${src.filter((k) => k >= conLines.length).length} rows along the edge kept as edges`,
     ...(panels?.stats.snapped ?? [])
       .filter((s) => s.src >= 0 && s.onto >= 0)

@@ -578,7 +578,28 @@ export function buildCraft(
         const base = under.planform
           ? (x: number, z: number) => under.planform!.heights(x, z).top
           : (x: number, z: number) => topOf(under.mesh, x, z);
-        b = buildCanopy(it.name, cs, base);
+        // a traced top-view outline as the plan: its points in metres [x, z]
+        const plan =
+          typeof cs.outline === "string"
+            ? (() => {
+                const o = findOutline(refs, cs.outline as unknown as string);
+                const f = viewFrame(refs, o.picture, { origin_px: origin });
+                if (f.view !== "top" && f.view !== "bottom")
+                  throw fail(
+                    `canopy ${it.name}: outline ${o.name} is in the ${f.view} view; its plan is a top-view outline`,
+                    it.name,
+                    '{ "outline": "top_canopy" }',
+                  );
+                return outlineWorld(o, f, 4).map((p) => [p[0], p[2]] as V2);
+              })()
+            : cs.outline;
+        b = buildCanopy(it.name, { ...cs, outline: plan }, base);
+        if (typeof cs.outline === "string")
+          b.report = [
+            b.report[0],
+            `canopy ${it.name}: its plan is the traced outline ${cs.outline} (${plan.length} points)`,
+            ...b.report.slice(1),
+          ];
         break;
       }
       default:
@@ -711,7 +732,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|hollow |raised panel |character line |notch |spine |crease |canopy )/.test(
           l,
         ),
       ))

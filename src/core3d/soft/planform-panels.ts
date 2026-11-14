@@ -24,6 +24,8 @@ import {
 } from "./planform-mesh.ts";
 
 const EPS = 1e-9;
+/** A row share standing for the line where a designed edge's smaller corner meets its flat. */
+export const CORNER_ROW = -1;
 const DEG = 180 / Math.PI;
 
 /** A layout line: a polyline on the plan; `hard` lines are edges of the skin (creases, spines). */
@@ -265,13 +267,24 @@ export function panelMesh(
   const allSegs: (BorderSeg & { off: number[] })[] = [];
   // a row nearer the edge than `roundOnly` of its closing distance is kept on round edges only
   // (a round edge turns fastest there; a designed or sharp edge has its own corners)
+  // a designed edge (a box section) also takes a row where its smaller corner meets its flat (the
+  // top's or the belly's): the row share CORNER_ROW stands for that line, so top and bottom both
+  // turn on a row, unless a stated row lies within 0.15 of the edge's r of it
+  const cornerShare = (s: Seg): number => {
+    const d = s.edge.design;
+    if (s.edge.kind !== "designed" || !d || !(s.edge.r > 0)) return 0;
+    const f = Math.min(d.r_top ?? s.edge.r, d.r_bottom ?? s.edge.r) / s.edge.r;
+    return opts.rows.some((g) => g > 0 && Math.abs(g - f) < 0.15) ? 0 : f;
+  };
   const offOf = (s: Seg, a: V2, b: V2, f: number) =>
     isCentre(a, b) ||
     s.cut ||
     s.edge.kind === "cut" ||
-    (f < (opts.roundOnly ?? 0) && s.edge.kind !== "round")
+    (f >= 0 && f < (opts.roundOnly ?? 0) && s.edge.kind !== "round")
       ? 0
-      : f * s.edge.r;
+      : f === CORNER_ROW
+        ? cornerShare(s) * s.edge.r
+        : f * s.edge.r;
   for (const L of loopsR)
     for (let i = 0; i < L.length; i++) {
       const a = L[i];
@@ -480,7 +493,13 @@ export function panelMesh(
     if (!inPlan(q) || q[0] < Math.min(size * 0.3, 0.05)) return false;
     // clear of the edge and of the outermost row
     for (const s of allSegs)
-      if (segDist(q, s.a, s.b) < Math.min(...s.off, Infinity) + size * 0.2)
+      if (
+        segDist(q, s.a, s.b) <
+        (s.off.some((o) => o > 0)
+          ? Math.min(...s.off.filter((o) => o > 0))
+          : 0) +
+          size * 0.2
+      )
         return false;
     return true;
   };
