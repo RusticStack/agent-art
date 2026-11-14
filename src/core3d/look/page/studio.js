@@ -145,6 +145,313 @@ function studioScene(light) {
   return { scene, rig };
 }
 
+// The look's light (asked for by `look`, never in clay sheets by default): the key casts shadows
+// (a shadow map), a light from straight above the model (its own +Y) lights top faces and casts a
+// soft shadow onto a plain ground mat under the model (the contact shadow), ambient comes from
+// above (sky white, ground dark) so top faces read lighter than sides and undersides, and the
+// fill and bounce are low. Lights and mat follow the model's own axes in every view.
+function setupLook(scene, rig, model, L) {
+  // the mat lies under the model along `up` (model axes, default +y): every part of the look is
+  // worked out in a frame where up is +y, then turned back
+  const upM = new THREE.Vector3(...(L.up || [0, 1, 0])).normalize();
+  const qUp = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), upM);
+  const qInv = qUp.clone().invert();
+  const p0 = model.pts;
+  const p = new Float32Array(p0.length);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p0.length; i += 3) {
+    v.set(p0[i], p0[i + 1], p0[i + 2]).applyQuaternion(qInv);
+    p[i] = v.x;
+    p[i + 1] = v.y;
+    p[i + 2] = v.z;
+  }
+  let R = 0,
+    minY = Infinity;
+  for (let i = 0; i < p.length; i += 3) {
+    R = Math.max(R, Math.hypot(p[i], p[i + 1], p[i + 2]));
+    minY = Math.min(minY, p[i + 1]);
+  }
+  R = Math.max(R, 1e-3);
+  // shadow softness, metres: the shadow map's texel is a third of it (PCF over about three texels)
+  const soft = Math.max(1e-4, (L.soft_mm ?? 2.5) / 1000);
+  const mapSize = Math.min(4096, Math.max(512, 2 ** Math.round(Math.log2((3.2 * R) / (soft / 3)))));
+  const rot = new THREE.Matrix4().makeRotationFromQuaternion(qUp);
+  // the key stays with the model, as in a photo: a world key when the sheet states one, else the look's own
+  const kd = rig.userData.keyWorld
+    ? rig.userData.keyWorld.clone()
+    : new THREE.Vector3(...(L.dir || [-0.45, 0.8, 0.45]));
+  const look = { R, minY, L, keyModel: kd.normalize(), upM };
+  const key = rig.userData.key;
+  const keyStrength = L.key ?? key.intensity;
+  key.intensity = 0; // the shadow key below takes its place, in its direction
+  const sk = new THREE.DirectionalLight(0xffffff, keyStrength);
+  if (L.shadows !== false) {
+    sk.castShadow = true;
+    sk.shadow.mapSize.set(mapSize, mapSize);
+    const c = sk.shadow.camera;
+    c.left = -R * 1.6;
+    c.right = R * 1.6;
+    c.top = R * 1.6;
+    c.bottom = -R * 1.6;
+    c.near = R * 0.2;
+    c.far = R * 8;
+    sk.shadow.bias = -0.0003;
+    sk.shadow.normalBias = ((3.2 * R) / mapSize) * 1.5;
+    sk.shadow.radius = 3;
+  }
+  look.soft = soft;
+  look.mapSize = mapSize;
+  scene.add(sk, sk.target);
+  look.key = sk;
+  if (L.top > 0) {
+    const top = new THREE.DirectionalLight(0xffffff, L.top);
+    top.castShadow = false; // the contact shadow is drawn on the mat below (a shadow map from straight above bands)
+    top.shadow.mapSize.set(512, 512);
+    const c = top.shadow.camera;
+    c.left = -R * 1.6;
+    c.right = R * 1.6;
+    c.top = R * 1.6;
+    c.bottom = -R * 1.6;
+    c.near = R * 0.2;
+    c.far = R * 8;
+    top.shadow.bias = -0.0005;
+    top.shadow.normalBias = ((3.2 * R) / 512) * 1.5;
+    top.shadow.radius = 10; // soft, about R / 16 wide: a contact shadow, not a second hard outline
+    scene.add(top, top.target);
+    look.top = top;
+  }
+  for (const o of scene.children)
+    if (o.isHemisphereLight) {
+      o.intensity = L.ambient ?? 0.55;
+      o.color.set("#ffffff");
+      o.groundColor.set(L.underside ?? "#2a2e34");
+      look.hemi = o;
+    }
+  // fill (rig's second light), rim and bounce turned down: planes read by their direction to the key and the sky
+  const [, fill, rim] = rig.children;
+  if (fill) fill.intensity = L.fill ?? 0.25;
+  if (rim) rim.intensity = L.rim ?? 0.2;
+  rig.userData.bounce.intensity = 0;
+  if (L.environment !== undefined) scene.environmentIntensity = L.environment;
+  model.mesh.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (o.material) o.material.shadowSide = THREE.BackSide;
+  });
+  // every tile on the same studio: the backdrop is the mat's own colour, and the mat draws only
+  // the shadows on it (a shadow catcher), so a mat seen edge-on or from below leaves the same
+  // plain studio and no line where it ends
+  scene.background = new THREE.Color(L.backdrop || L.ground || "#8d9196");
+  if (L.ground) {
+    const g = new THREE.Mesh(
+      new THREE.PlaneGeometry(R * 40, R * 40),
+      new THREE.ShadowMaterial({ color: 0x000000, opacity: L.shadow ?? 0.35 }),
+    );
+    g.receiveShadow = true;
+    g.matrixAutoUpdate = false;
+    look.groundLocal = rot
+      .clone()
+      .multiply(new THREE.Matrix4().makeTranslation(0, minY - R * 0.006, 0))
+      .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+    scene.add(g);
+    look.ground = g;
+    if (L.shadows !== false && (L.contact ?? 0.6) > 0) {
+      look.contact = contactShadow(p, R, minY, L.contact ?? 0.6, soft, L.contact_mm);
+      look.contact.local.premultiply(rot);
+      scene.add(look.contact.mesh);
+    }
+  }
+  return look;
+}
+
+// The contact shadow: the model seen from below, each point weighted by how close it is to the
+// mat (full at the mat, none from R / 4 up), blurred, drawn as a dark see-through sheet just over
+// the mat. Model coordinates (centred); the sheet follows the model like the mat.
+function contactShadow(pts, R, minY, strength, soft, contactMm) {
+  const S = 3.2 * R;
+  const N = Math.min(1024, Math.max(256, Math.ceil(S / (soft / 2))));
+  const cell = S / N;
+  const near = new Float32Array(N * N);
+  // only what touches the mat: within contact_mm of it (default 3 mm, at most R / 4)
+  const reach = Math.min(R * 0.25, (contactMm ?? 3) / 1000);
+  const close = (y) => Math.max(0, 1 - (y - minY) / reach);
+  for (let t = 0; t < pts.length; t += 9) {
+    const ys = [pts[t + 1], pts[t + 4], pts[t + 7]];
+    if (Math.min(...ys) - minY > reach) continue;
+    // grid: column from x, row from z (row 0 at +z, as the sheet's texture lies)
+    const P = [0, 1, 2].map((k) => [
+      (pts[t + k * 3] + S / 2) / cell,
+      (S / 2 - pts[t + k * 3 + 2]) / cell,
+      close(ys[k]),
+    ]);
+    const x0 = Math.max(0, Math.floor(Math.min(P[0][0], P[1][0], P[2][0]))),
+      x1 = Math.min(N - 1, Math.ceil(Math.max(P[0][0], P[1][0], P[2][0])));
+    const y0 = Math.max(0, Math.floor(Math.min(P[0][1], P[1][1], P[2][1]))),
+      y1 = Math.min(N - 1, Math.ceil(Math.max(P[0][1], P[1][1], P[2][1])));
+    const det =
+      (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) -
+      (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]);
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        let v;
+        if (Math.abs(det) < 1e-9) v = Math.max(P[0][2], P[1][2], P[2][2]);
+        else {
+          const px = x + 0.5,
+            py = y + 0.5;
+          const a =
+            ((P[1][0] - px) * (P[2][1] - py) - (P[2][0] - px) * (P[1][1] - py)) / det;
+          const b =
+            ((P[2][0] - px) * (P[0][1] - py) - (P[0][0] - px) * (P[2][1] - py)) / det;
+          const c = 1 - a - b;
+          if (a < -0.05 || b < -0.05 || c < -0.05) continue;
+          v = a * P[0][2] + b * P[1][2] + c * P[2][2];
+        }
+        if (v > near[y * N + x]) near[y * N + x] = v;
+      }
+  }
+  // three box blurs (about a gaussian), radius 5 cells: R / 16
+  const blur = (a, r) => {
+    const out = new Float32Array(N * N);
+    for (let pass = 0; pass < 2; pass++) {
+      const src = pass ? out.slice() : a;
+      for (let y = 0; y < N; y++) {
+        let s = 0;
+        for (let k = -r; k <= r; k++) {
+          const i = pass ? Math.min(N - 1, Math.max(0, k)) * N + y : y * N + Math.min(N - 1, Math.max(0, k));
+          s += src[i];
+        }
+        for (let x = 0; x < N; x++) {
+          const at = pass ? x * N + y : y * N + x;
+          out[at] = s / (2 * r + 1);
+          const add = Math.min(N - 1, x + r + 1),
+            sub = Math.max(0, x - r);
+          s += pass ? src[add * N + y] - src[sub * N + y] : src[y * N + add] - src[y * N + sub];
+        }
+      }
+    }
+    return out;
+  };
+  let b = near;
+  // three box blurs (about a gaussian) whose spread is the stated softness
+  const br = Math.max(1, Math.round(soft / cell / 2));
+  for (let k = 0; k < 3; k++) b = blur(b, br);
+  const rgba = new Uint8Array(N * N * 4);
+  for (let i = 0; i < N * N; i++)
+    rgba[i * 4 + 3] = Math.round(255 * Math.min(1, b[i] * 1.6) * strength);
+  const tex = new THREE.DataTexture(rgba, N, N, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(S, S),
+    new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  mesh.matrixAutoUpdate = false;
+  mesh.renderOrder = 1;
+  const local = new THREE.Matrix4()
+    .makeTranslation(0, minY - R * 0.003, 0)
+    .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+  return { mesh, local };
+}
+
+// The value each plane direction takes in the look's light: a small square of each colour facing
+// up (the mat's up), toward the key's side, away from it and down, rendered alone under the same
+// lights (model, mat and shadows hidden) and read back as sRGB luminance 0..255.
+function valueProbe(scene, rig, model, colours) {
+  const look = model.look;
+  const r = renderer();
+  const hidden = [model.mesh, look.ground, look.contact && look.contact.mesh].filter(Boolean);
+  const was = hidden.map((o) => o.visible);
+  hidden.forEach((o) => (o.visible = false));
+  model.mesh.quaternion.identity();
+  model.mesh.position.set(0, 0, 0);
+  model.mesh.updateMatrixWorld(true);
+  rig.quaternion.identity();
+  rig.updateMatrixWorld(true);
+  syncLook(look, rig, model);
+  const up = look.upM.clone();
+  const side = look.keyModel.clone().addScaledVector(up, -look.keyModel.dot(up));
+  if (side.lengthSq() < 1e-6) side.set(1, 0, 0).addScaledVector(up, -up.x);
+  side.normalize();
+  const dirs = { top: up, lit: side, far: side.clone().negate(), under: up.clone().negate() };
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.01, 0.01));
+  scene.add(plane);
+  const cam = new THREE.OrthographicCamera(-0.002, 0.002, 0.002, -0.002, 0.001, 1);
+  const tmp = new OffscreenCanvas(4, 4);
+  const tctx = tmp.getContext("2d", { willReadFrequently: true });
+  r.setSize(4, 4, false);
+  const out = [];
+  for (const c of colours) {
+    plane.material = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(c),
+      roughness: 0.7,
+      metalness: 0,
+      envMapIntensity: ENV_INTENSITY,
+      flatShading: true,
+    });
+    const row = { colour: c };
+    for (const [k, n] of Object.entries(dirs)) {
+      plane.position.set(0, 0, 0);
+      plane.lookAt(n);
+      plane.updateMatrixWorld(true);
+      cam.position.copy(n).multiplyScalar(0.1);
+      cam.up.copy(Math.abs(n.y) > 0.9 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0));
+      cam.lookAt(0, 0, 0);
+      cam.updateMatrixWorld(true);
+      r.render(scene, cam);
+      tctx.clearRect(0, 0, 4, 4);
+      tctx.drawImage(r.domElement, 0, 0, 4, 4, 0, 0, 4, 4);
+      const d = tctx.getImageData(1, 1, 1, 1).data;
+      row[k] = Math.round(0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2]);
+    }
+    plane.material.dispose();
+    out.push(row);
+  }
+  scene.remove(plane);
+  plane.geometry.dispose();
+  hidden.forEach((o, i) => (o.visible = was[i]));
+  return out;
+}
+
+// Places the look's lights and mat for the view just set up (the model's turn and the rig's).
+function syncLook(look, rig, model) {
+  const at = model.mesh.position.clone();
+  const dir = look.keyModel.clone().applyQuaternion(model.mesh.quaternion);
+  look.key.position.copy(at).addScaledVector(dir, look.R * 4);
+  look.key.target.position.copy(at);
+  look.key.updateMatrixWorld(true);
+  look.key.target.updateMatrixWorld(true);
+  const up = look.upM.clone().applyQuaternion(model.mesh.quaternion);
+  if (look.top) {
+    look.top.position.copy(at).addScaledVector(up, look.R * 4);
+    look.top.target.position.copy(at);
+    look.top.updateMatrixWorld(true);
+    look.top.target.updateMatrixWorld(true);
+  }
+  if (look.hemi) {
+    look.hemi.position.copy(up);
+    look.hemi.updateMatrixWorld(true);
+  }
+  if (look.ground) {
+    look.ground.matrix.multiplyMatrices(model.mesh.matrixWorld, look.groundLocal);
+    look.ground.matrixWorld.copy(look.ground.matrix);
+  }
+  if (look.contact) {
+    const m = look.contact.mesh;
+    m.matrix.multiplyMatrices(model.mesh.matrixWorld, look.contact.local);
+    m.matrixWorld.copy(m.matrix);
+  }
+}
+
 function flatPositions(pos, idx) {
   const tri = idx.length / 3;
   const flat = new Float32Array(tri * 9);
@@ -212,6 +519,9 @@ function buildMesh(req) {
       emissive: new THREE.Color(t.emissive ? "#ffffff" : "#000000"),
       envMapIntensity: ENV_INTENSITY,
       flatShading: !smooth,
+      // relief (raised and engraved lettering, ribs, weave, knurl): a bump over the map's full range
+      bumpMap: t.height || null,
+      bumpScale: t.height ? 1.5 : 1,
     });
   } else if (useColors) {
     const fc = f32(req.faceColors);
@@ -379,7 +689,7 @@ function buildMesh(req) {
 // The surface maps of a texture request (PNG, base64) as textures in glTF orientation.
 async function loadMaps(tex) {
   const out = {};
-  for (const key of ["baseColor", "metallicRoughness", "emissive"]) {
+  for (const key of ["baseColor", "metallicRoughness", "emissive", "height"]) {
     if (!tex[key]) continue;
     const img = new Image();
     img.src = `data:image/png;base64,${tex[key]}`;
@@ -387,7 +697,9 @@ async function loadMaps(tex) {
     const t = new THREE.Texture(img);
     t.flipY = false;
     t.colorSpace =
-      key === "metallicRoughness" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      key === "metallicRoughness" || key === "height"
+        ? THREE.NoColorSpace
+        : THREE.SRGBColorSpace;
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.anisotropy = 8;
@@ -865,6 +1177,7 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
   const r = renderer();
   r.setSize(w, h, false);
   const { cam, mpp } = placeCamera(model, rig, view, w, h, opt);
+  if (model.look) syncLook(model.look, rig, model);
   r.render(scene, cam);
   ctx.drawImage(r.domElement, 0, 0, w, h, x, y, w, h);
   const placed = [];
@@ -1153,6 +1466,10 @@ async function sheet(req) {
   const model =
     req.glb && req.textured ? await buildTextured(req) : buildMesh(req);
   scene.add(model.mesh);
+  // shadows only for a sheet that asks for the look's light
+  renderer().shadowMap.enabled = !!req.look;
+  renderer().shadowMap.type = THREE.PCFShadowMap;
+  model.look = req.look ? setupLook(scene, rig, model, req.look) : null;
   const views = req.views;
   const rows = Math.ceil(views.length / cols);
   const focus = req.focus || null;
@@ -1467,13 +1784,19 @@ async function sheet(req) {
     }
   });
   if (model.regionGeo) model.regionGeo.dispose();
+  const backdrop = model.look ? `#${scene.background.getHexString()}` : BACKDROP;
+  const values =
+    model.look && req.look.check && req.look.check.length
+      ? valueProbe(scene, rig, model, req.look.check)
+      : null;
   const url = canvas.toDataURL("image/png");
   return {
     png: url.slice(url.indexOf(",") + 1),
     width,
     height,
     tiles,
-    backdrop: BACKDROP,
+    backdrop,
+    values,
     overlay,
     outlineKey,
   };

@@ -24,6 +24,27 @@ export interface Selector {
   role?: string | string[];
   /** Region names by pattern, `*` for any run of characters (`fastener_*:top`). */
   name?: string | string[];
+  /**
+   * Query by form of the operation that made the face (measured on its top face, `formsOf`):
+   * round (a top outline within 10 % of a circle), its diameter in millimetres from-to, and a
+   * recess cut into its top (a pocket or hole placed on it). A screw boss is
+   * `{ kind: "boss", round: true, diameter_mm: [2, 6] }`; a tab or lever is `round: false`.
+   */
+  round?: boolean;
+  diameter_mm?: [number, number];
+  recess?: boolean;
+}
+
+/** The form of an operation's part, measured on its top face. */
+export interface Form {
+  /** 4 pi area / perimeter² of the top outline: 1 a circle, 0.785 a square. */
+  roundness: number;
+  round: boolean;
+  /** Diameter of the circle of the same area, mm. */
+  diameter_mm: number;
+  /** Long and short side of the top outline, mm. */
+  size_mm: [number, number];
+  recess: boolean;
 }
 
 /** What a query needs besides the names: body owners and the kind of each operation. */
@@ -31,6 +52,8 @@ export interface SelectContext {
   owners?: Map<string, string>;
   /** Operation id to its kind (from the recipe, `opKinds`). */
   kinds?: Map<string, string>;
+  /** Operation id to its form (`formsOf`), for queries by form. */
+  forms?: Map<string, Form>;
 }
 
 /** Kind per operation id, from the recipe. */
@@ -64,6 +87,12 @@ export function roleOf(name: string): string {
   return role.split(/[._#|]/)[0].replace(/_\d+$/, "");
 }
 
+/** The operation id of a region name (before the first colon). */
+export const opOfName = (name: string): string => {
+  const i = name.indexOf(":");
+  return i < 0 ? name : name.slice(0, i);
+};
+
 const globRe = (g: string) =>
   new RegExp(
     `^${g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
@@ -93,6 +122,10 @@ export function bodyOwners(
 
 /** The body a region name belongs to. */
 export function bodyOf(name: string, owners?: Map<string, string>): string {
+  // a region given to a body by name (a finish strip between bodies, `stripOwners`); operation
+  // ids hold no colon, so a region name never meets one
+  const given = name.includes(":") ? owners?.get(name) : undefined;
+  if (given) return given;
   const i = name.indexOf(":");
   const op = i < 0 ? name : name.slice(0, i);
   const role = i < 0 ? "" : name.slice(i + 1);
@@ -130,6 +163,12 @@ export interface Resolved {
   missing: string[];
 }
 
+/**
+ * Key prefix in an owners map: a joined body (the whole model) whose finish strips were all given
+ * to neighbour bodies (`stripOwners`). A body selector naming it matches nothing and is not missing.
+ */
+export const JOINED_MARK = "\u0000joined:";
+
 /** Region indices a selector names. An empty selector names nothing. */
 export function resolve(
   names: string[],
@@ -154,13 +193,36 @@ export function resolve(
           any = true;
         }
       });
-      if (!any) missing.push(`${kind} "${n}"`);
+      if (!any && !(kind === "body" && owners?.has(JOINED_MARK + n)))
+        missing.push(`${kind} "${n}"`);
     }
   };
   pass("region", list(sel.region), matchRegion);
   pass("face", list(sel.face), matchFace);
+  const byForm =
+    sel.round !== undefined ||
+    sel.diameter_mm !== undefined ||
+    sel.recess !== undefined;
   const query =
-    sel.kind !== undefined || sel.role !== undefined || sel.name !== undefined;
+    sel.kind !== undefined ||
+    sel.role !== undefined ||
+    sel.name !== undefined ||
+    byForm;
+  if (byForm && !ctx.forms)
+    throw new Error(
+      "a query by form (round, diameter_mm, recess) needs the forms of the mesh (formsOf)",
+    );
+  if (
+    sel.diameter_mm !== undefined &&
+    !(
+      Array.isArray(sel.diameter_mm) &&
+      sel.diameter_mm.length === 2 &&
+      sel.diameter_mm.every((v) => Number.isFinite(v))
+    )
+  )
+    throw new Error(
+      `diameter_mm takes [from, to] in millimetres, e.g. [2, 6]; got ${JSON.stringify(sel.diameter_mm)}`,
+    );
   if (!query) {
     pass("body", list(sel.body), (name, n) => bodyOf(name, owners) === n);
     return { regions, missing };
@@ -178,11 +240,26 @@ export function resolve(
     roles.length ? `role ${roles.join("|")}` : "",
     pats.length ? `name ${list(sel.name).join("|")}` : "",
     bodies.length ? `body ${bodies.join("|")}` : "",
+    sel.round !== undefined ? `round ${sel.round}` : "",
+    sel.diameter_mm ? `diameter ${sel.diameter_mm.join("-")} mm` : "",
+    sel.recess !== undefined ? `recess ${sel.recess}` : "",
   ]
     .filter(Boolean)
     .join(", ");
   names.forEach((name, i) => {
     if (narrow && !within.has(i)) return;
+    if (byForm) {
+      const f = ctx.forms!.get(opOfName(name));
+      if (!f) return;
+      if (sel.round !== undefined && f.round !== sel.round) return;
+      if (
+        sel.diameter_mm &&
+        (f.diameter_mm < Math.min(...sel.diameter_mm) ||
+          f.diameter_mm > Math.max(...sel.diameter_mm))
+      )
+        return;
+      if (sel.recess !== undefined && f.recess !== sel.recess) return;
+    }
     if (kinds.length && !kinds.includes(kindOf(name, ctx.kinds))) return;
     if (roles.length) {
       const r = roleOf(name);

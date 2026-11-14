@@ -24,6 +24,7 @@ import { radiusAt, renameOp } from "./patterns-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { addRefLine } from "./refs.ts";
 import { roundFace } from "./round-detail.ts";
+import { checking } from "./check-mode.ts";
 import { dirWord, turnedAxis, upFor } from "./turned.ts";
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -335,7 +336,7 @@ export function applyFlutes(
     for (const t of tools) t.dispose();
     throw e;
   }
-  cutTools(body, tools);
+  if (!checking()) cutTools(body, tools);
   const line = `${count} flutes on "${p.on}" (radius ${mm(r)}), ${fmt(360 / count)} degrees apart from angle ${fmt(angle)}: ${mm(width)} wide, ${mm(depth)} deep, ${mm(length)} long, ${ends} ends; faces ${id}.<i>:floor, :wall, :end`;
   addRefLine(body, line);
   return line;
@@ -506,7 +507,7 @@ export function applyWindows(
       `give depth at most ${fmt(Math.floor(wall * 0.8 * 1e5) / 1e5)} m (a pocket that keeps a skin)${widthFix}${!bore ? "; or give the segment a bore (segments[k].bore: { d }) for windows through its wall" : ""}`,
     );
   }
-  cutTools(body, tools);
+  if (!checking()) cutTools(body, tools);
   const line = `${count} windows on "${p.on}" (radius ${mm(r)}${bore ? `, wall ${mm(wall)}` : ""}), ${fmt(360 / count)} degrees apart from angle ${fmt(Math.round(angle * 10) / 10)} (placed by ${how}; angle 0 points ${dirWord(F.up)}, 90 points ${dirWord(F.side)}): ${mm(width)} round x ${mm(length)} along, ${through ? (bore ? "through the wall" : "through") : `${mm(p.depth as number)} deep`}, ${ends} ends; faces ${id}.<i>:wall, :end${through && bore ? "" : ", :floor"}`;
   addRefLine(body, line);
   return line;

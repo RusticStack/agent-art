@@ -3,7 +3,7 @@
 // base raster and vector font; no browser needed.
 
 import { encodePNG } from "../../base/png.js";
-import { vfontPixels } from "../../base/vfont.js";
+import { VFONT_CHARS, vfontPixels } from "../../base/vfont.js";
 import type { Bake } from "./bake.ts";
 import type { UVLayout } from "./unwrap.ts";
 
@@ -217,7 +217,13 @@ export function uvSheet(
 ): Uint8Array {
   const px = opts.px ?? Math.min(1600, Math.max(800, l.size));
   const band = 40;
-  const c = new Canvas(px + 16, px + band + 16);
+  const bodyOfName = opts.bodyOf ?? ((n: string) => n.split(":")[0]);
+  // every body is named: on its chart where the name fits, else by a number keyed under the atlas
+  const names = uvLabels(l, px, bodyOfName);
+  const keyCols = Math.max(1, Math.floor(px / 230));
+  const keyRows = Math.ceil(names.unnamed.length / keyCols);
+  const keyH = keyRows ? keyRows * 17 + 30 : 0;
+  const c = new Canvas(px + 16, px + band + 16 + keyH);
   const X = (u: number) => 8 + u * px,
     Y = (v: number) => band + 8 + v * px;
   const bodyOf = opts.bodyOf ?? ((n: string) => n.split(":")[0]);
@@ -280,14 +286,52 @@ export function uvSheet(
           0.9,
         );
       }
-  const names = uvLabels(l, px, bodyOf);
   for (const n of names.placed)
     c.text(n.name, n.x, n.y, n.size, [255, 255, 255], true);
+  // the others: a number on their largest chart, the number and name in the key
+  const largest = new Map<string, number>();
+  for (const ch of l.charts) {
+    const b = bodyOf(l.regionNames[ch.region]);
+    const k = largest.get(b);
+    if (
+      k === undefined ||
+      ch.box[2] * ch.box[3] > l.charts[k].box[2] * l.charts[k].box[3]
+    )
+      largest.set(b, ch.id);
+  }
+  const kx = px / l.size;
+  names.unnamed.forEach((b, i) => {
+    const ch = l.charts[largest.get(b)!];
+    c.text(
+      String(i + 1),
+      8 + (ch.box[0] + ch.box[2] / 2) * kx - 4,
+      band + 8 + (ch.box[1] + ch.box[3] / 2) * kx - 5,
+      10,
+      [255, 255, 120],
+      true,
+    );
+    const col = i % keyCols,
+      row = Math.floor(i / keyCols);
+    c.text(
+      `${i + 1} ${[...b.toUpperCase()].map((ch) => (VFONT_CHARS.includes(ch) ? ch : "/")).join("")}`,
+      12 + col * 230,
+      px + band + 16 + 22 + row * 17,
+      11,
+      [235, 235, 200],
+    );
+  });
+  if (names.unnamed.length)
+    c.text(
+      `bodies by number (no room for the name on their charts):`,
+      12,
+      px + band + 16 + 4,
+      12,
+    );
   const unnamed = names.unnamed.length;
   const s = l.stats;
   c.text(
     opts.title ??
-      `uv ${l.size} x ${l.size}, ${s.charts} charts, ${Math.round(l.density)} texels/m, coverage ${(s.coverage * 100).toFixed(0)} %, worst stretch ${s.worstStretch.toFixed(3)}${unnamed ? `, ${unnamed} bodies not named (no free place on their charts)` : ""}`,
+      `uv ${l.size} x ${l.size}, ${s.charts} charts, ${Math.round(l.density)} texels/m, coverage ${(s.coverage * 100).toFixed(0)} %, worst stretch ${s.worstStretch.toFixed(3)}${unnamed ? `, ${unnamed} bodies named by number (key below)` : ""}`,
     10,
     12,
     15,
