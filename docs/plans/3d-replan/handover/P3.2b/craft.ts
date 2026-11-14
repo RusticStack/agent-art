@@ -57,6 +57,23 @@ const want = new Set(steps.length ? steps : ["build", "compare"]);
 fs.mkdirSync(cfg.out, { recursive: true });
 const k = await MeshKernel.load();
 
+// ---------------------------------------------------------------- section profiles
+// "profiles": { "<name>": [[u, v, "corner name"?], ...] } in units of the section's w and h; a section
+// { "profile": "<name>", "w": .., "h": .. } becomes a polygon of those corners.
+const profiles = (cfg as unknown as { profiles?: Record<string, [number, number, string?][]> }).profiles ?? {};
+for (const b of cfg.bodies)
+  for (const s of b.skin.sections as unknown as Record<string, unknown>[]) {
+    const pr = typeof s.profile === "string" ? profiles[s.profile] : undefined;
+    if (!pr) continue;
+    const w = s.w as number;
+    const h = s.h as number;
+    s.shape = "polygon";
+    s.points = pr.map(([u, v, n]) => (n ? { at: [u * w, v * h], name: n } : [u * w, v * h]));
+    delete s.profile;
+    delete s.w;
+    delete s.h;
+  }
+
 // ---------------------------------------------------------------- bodies side by side
 const built: { name: string; body: SoftBody; mirror?: string }[] = [];
 for (const b of cfg.bodies) {
@@ -108,7 +125,7 @@ function sideBySide(): {
   return { positions, triangles, region, regions };
 }
 
-const side = sideBySide();
+let side = sideBySide();
 fs.writeFileSync(
   path.join(cfg.out, "parts.json"),
   JSON.stringify({ ...side, hardEdges: [], landmarks: cfg.landmarks ?? [] }),
@@ -124,6 +141,7 @@ type St = {
   height: number;
   doc: string;
   masks: { name: string; png: string }[];
+  outlines?: { name: string; accepted?: boolean; closed?: boolean; segments?: unknown[] }[];
 };
 let look: Record<string, unknown> | null = null;
 let st: St | null = null;
@@ -135,19 +153,23 @@ if (cfg.state) {
 
 async function maskOf(name: string): Promise<Uint8Array> {
   const m = st!.masks.find((x) => x.name === name);
-  if (!m) throw new Error(`no mask ${name} in the state`);
+  const o = st!.outlines?.find((x) => x.name === name && x.accepted && x.closed);
+  if (!m && o) {
+    const { maskFromPolygon } = await import("../../../../../src/core3d/ref/mask.ts");
+    const { sampleSegments } = await import("../../../../../src/core3d/ref/fit.ts");
+    const cov = maskFromPolygon(sampleSegments(o.segments as never, 1), st!.width, st!.height);
+    return Uint8Array.from(cov.a, (v) => (v >= 0.5 ? 255 : 0));
+  }
+  if (!m) throw new Error(`no mask or accepted outline ${name} in the state`);
   const r = await decode(m.png);
   const out = new Uint8Array(st!.width * st!.height);
   for (let i = 0; i < out.length; i++) out[i] = r.data[i * r.channels];
   return out;
 }
 
-if (want.has("compare") && st && look) {
-  const W = st.width;
-  const H = st.height;
-  const B = basisFromLook(look as never, W, H);
-  const names = side.regions.map((r) => r.name);
-  const parts = [];
+type PartIn = { name: string; mask: Uint8Array; models: string[] };
+async function pictureParts(): Promise<PartIn[]> {
+  const out: PartIn[] = [];
   for (const p of cfg.parts ?? []) {
     let mask: Uint8Array;
     if (typeof p.picture === "string") mask = await maskOf(p.picture);
@@ -158,13 +180,80 @@ if (want.has("compare") && st && look) {
         for (let i = 0; i < mask.length; i++) if (o[i] >= 128) mask[i] = 0;
       }
     }
-    const models = Array.isArray(p.model) ? p.model : [p.model];
-    const tris = [
-      ...new Set(models.flatMap((m) => trianglesNamed(side.region, names, m))),
-    ];
-    if (!tris.length) console.log(`(${p.name}: no model triangles for ${models.join(", ")})`);
-    parts.push({ name: p.name, mask, tris });
+    out.push({ name: p.name, mask, models: Array.isArray(p.model) ? p.model : [p.model] });
   }
+  return out;
+}
+function withTris(ps: PartIn[]) {
+  const names = side.regions.map((r) => r.name);
+  return ps.map((p) => {
+    const tris = [...new Set(p.models.flatMap((m) => trianglesNamed(side.region, names, m)))];
+    if (!tris.length) console.log(`(${p.name}: no model triangles for ${p.models.join(", ")})`);
+    return { name: p.name, mask: p.mask, tris };
+  });
+}
+
+// ---------------------------------------------------------------- fit bodies over the picture
+// "fit": [{ "body": "pod", "parts": ["pod_near"], "what": ["size", "position"], "only"?: [handle names] }]
+// Nelder-Mead over the body's skin handles (fit/handles.ts) on the mean gap of the named parts.
+const fits = (cfg as unknown as { fit?: { body: string; parts: string[]; what?: string[]; only?: string[]; iters?: number }[] }).fit ?? [];
+if (want.has("fit") && st && look && fits.length) {
+  const { partHandles } = await import("../../../../../src/core3d/fit/handles.ts");
+  const { nelderMead } = await import("../../../../../src/core3d/ref/camera.ts");
+  const W = st.width;
+  const H = st.height;
+  const B = basisFromLook(look as never, W, H);
+  const all = await pictureParts();
+  for (const f of fits) {
+    const bi = cfg.bodies.findIndex((b) => b.name === f.body);
+    const op = { id: f.body, kind: "skin", params: cfg.bodies[bi].skin } as never;
+    let hs = partHandles(op, f.body, (f.what ?? ["size", "position"]) as never);
+    if (f.only) hs = hs.filter((h) => f.only!.includes(h.name));
+    const sel = all.filter((p) => f.parts.includes(p.name));
+    const p0 = cfg.bodies[bi].skin as unknown as Record<string, unknown>;
+    const x0 = hs.map((h) => h.get(p0 as never));
+    const apply = (x: number[]) => {
+      let p = p0;
+      hs.forEach((h, i) => {
+        p = h.set(p as never, x[i]) as never;
+      });
+      return p;
+    };
+    let evals = 0;
+    const cost = (x: number[]): number => {
+      evals++;
+      try {
+        const spec = apply(x) as unknown as SkinSpec;
+        built[bi] = { ...built[bi], body: buildSkin(f.body, cfg.detail ? { detail: cfg.detail, ...spec } : spec) };
+      } catch {
+        return 1e6;
+      }
+      side = sideBySide();
+      const r = comparePerspectiveParts({ positions: side.positions, indices: side.triangles }, B, W, H, withTris(sel));
+      return r.parts.reduce((a, q) => a + (Number.isFinite(q.meanPx) ? q.meanPx + 30 * (1 - q.overlap) : 1e4), 0);
+    };
+    const t = Date.now();
+    const c0 = cost(x0);
+    const steps = x0.map((v) => Math.max(0.05, Math.abs(v) * 0.08));
+    const best = nelderMead(cost, x0, steps, f.iters ?? 60);
+    const c1 = cost(best);
+    const keep = c1 < c0 ? best : x0;
+    cfg.bodies[bi].skin = apply(keep) as unknown as SkinSpec;
+    built[bi] = { ...built[bi], body: buildSkin(f.body, cfg.detail ? { detail: cfg.detail, ...cfg.bodies[bi].skin } : cfg.bodies[bi].skin) };
+    side = sideBySide();
+    console.log(
+      `fit ${f.body} on ${f.parts.join(", ")}: cost ${c0.toFixed(1)} -> ${Math.min(c0, c1).toFixed(1)} (${evals} rebuilds, ${Date.now() - t} ms)\n  ${hs.map((h, i) => `${h.name} ${x0[i].toFixed(3)} -> ${keep[i].toFixed(3)}`).join("\n  ")}`,
+    );
+  }
+  fs.writeFileSync(path.join(cfg.out, "fitted.config.json"), JSON.stringify(cfg, null, 1));
+  fs.writeFileSync(path.join(cfg.out, "parts.json"), JSON.stringify({ ...side, hardEdges: [], landmarks: cfg.landmarks ?? [] }));
+}
+
+if (want.has("compare") && st && look) {
+  const W = st.width;
+  const H = st.height;
+  const B = basisFromLook(look as never, W, H);
+  const parts = withTris(await pictureParts());
   const t = Date.now();
   const res = comparePerspectiveParts(
     { positions: side.positions, indices: side.triangles },
