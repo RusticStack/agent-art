@@ -91,6 +91,11 @@ export type LiftState = {
   lifted?: LiftStore;
   crops?: Record<string, CropRec>;
   scene?: SceneStore;
+  /** The last mark candidates (op "suggest"), for marks stated by number. */
+  suggested?: {
+    corners: { n: number; at: Px }[];
+    edges: { n: number; a: Px; b: Px }[];
+  };
 };
 
 /** A traced line of the picture by name: accepted outline points (px), dense. */
@@ -345,19 +350,68 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
       delete st.points[k];
       continue;
     }
-    let at = markOf(st, v, `points.${k}`).at;
-    if (crop && Array.isArray(v))
-      at = fromCrop(crop, at, `points.${k}`, String(call.in));
+    let at: Px;
+    let note = "";
+    const o = v as { corner?: unknown; edge?: unknown; end?: unknown };
+    if (
+      o &&
+      typeof o === "object" &&
+      !Array.isArray(o) &&
+      (o.corner !== undefined || o.edge !== undefined)
+    ) {
+      // a candidate by its number (op "suggest")
+      const S = st.suggested;
+      if (!S)
+        throw new LiftFail(
+          `points.${k}: no candidates yet`,
+          '{"op":"suggest","rect":[x,y,w,h]} first, then {"corner":12} or {"edge":7,"end":"a"}',
+        );
+      if (o.corner !== undefined) {
+        const c = S.corners.find((q) => q.n === Number(o.corner));
+        if (!c)
+          throw new LiftFail(
+            `points.${k}: no corner ${String(o.corner)} (1 to ${S.corners.length})`,
+            "a number from the suggest picture",
+          );
+        at = c.at;
+      } else {
+        const e = S.edges.find((q) => q.n === Number(o.edge));
+        if (!e || (o.end !== "a" && o.end !== "b"))
+          throw new LiftFail(
+            `points.${k}: edge ${String(o.edge)} with "end":"a" or "b" (edges 1 to ${S.edges.length})`,
+            '{"edge":7,"end":"a"}',
+          );
+        at = o.end === "a" ? e.a : e.b;
+      }
+    } else {
+      at = markOf(st, v, `points.${k}`).at;
+      if (crop && Array.isArray(v))
+        at = fromCrop(crop, at, `points.${k}`, String(call.in));
+      if (call.snap !== undefined && call.snap !== false && Array.isArray(v)) {
+        // a typed point moves to the nearest candidate corner within the radius
+        const radius = typeof call.snap === "number" ? call.snap : 4;
+        const near = (st.suggested?.corners ?? [])
+          .map((c) => ({ c, d: Math.hypot(c.at[0] - at[0], c.at[1] - at[1]) }))
+          .sort((a, b) => a.d - b.d)[0];
+        if (near && near.d <= radius) {
+          at = near.c.at;
+          note = ` snapped ${Math.round(near.d * 10) / 10} px to corner ${near.c.n}`;
+        } else
+          note = ` not snapped: no corner within ${radius} px${st.suggested ? "" : " (no suggest yet)"}`;
+      }
+    }
     inPicture(st, at, `points.${k}`);
     st.points[k] = at;
-    added.push(k);
+    added.push(
+      crop || note || (o && typeof o === "object" && !Array.isArray(o))
+        ? `${k} [${at.join(", ")}]${note}`
+        : k,
+    );
   }
   return {
     ok: true,
     marked: Object.keys(st.points).length,
-    added: crop
-      ? added.map((k) => `${k} [${st.points![k].join(", ")}]`)
-      : added,
+    added,
     next: '{"op":"camera","mirror":[{"left":"a_l","right":"a_r"},...],"centre":["nose_tip"],"along":[...],"length":{...}} or {"op":"lift",...} once the picture has a camera',
   };
 }

@@ -48,6 +48,7 @@ import {
   writeLifted,
   type CropRec,
   type SceneStore,
+  type LiftState,
   type LiftStore,
   type OutlineOf,
 } from "./liftop.ts";
@@ -114,7 +115,9 @@ import {
   type Step,
   type WholeShape,
 } from "./stated.ts";
+import { suggest, twinCandidates } from "./suggest.ts";
 import {
+  drawSuggest,
   drawCrop,
   drawCandidates,
   drawOverlay,
@@ -220,6 +223,12 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       ray misses that line by more than "tolerance_px" (default 3).
       Statements are kept: every lift is made again from its marks and statements after each lift
       and each camera solve, so results do not depend on the order of calls.
+ {"op":"suggest","rect":[x,y,w,h]} (or "crop":"<name>"): corner candidates (where straight edges meet)
+      and the straight edges between them, numbered on a picture. Then mark by number:
+      {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed marks move
+      to the nearest corner with "snap":true (4 px) or "snap":<px>, and the reply says how far.
+      "twin_of":"<mark>": the line through that mark toward the x vanishing point (pink) and the
+      corners within "within" px of it (default 3): the twin is one of them, chosen by number.
  {"op":"lift","drop":["pod_front","wing_"]} or {"op":"drop","names":[...]}: remove lifted points,
       lines, planes and their statements by name, or by prefix when no name matches.
  "show":true on points, camera, scene and lift: the marks picture (marks numbered, twin lines toward
@@ -326,6 +335,8 @@ type State = {
   crops?: Record<string, CropRec>;
   /** Scene line groups (op scene), for the camera op and the marks picture. */
   scene?: SceneStore;
+  /** The last mark candidates (op suggest). */
+  suggested?: LiftState["suggested"];
 };
 
 type Reply = Record<string, unknown>;
@@ -2401,6 +2412,87 @@ async function runOp(
         },
       };
     }
+    case "suggest": {
+      // corner and edge candidates from the picture's own edges, numbered on a picture
+      const a = (
+        typeof call.crop === "string"
+          ? st.crops?.[call.crop]?.rect
+          : (call.rect ?? [0, 0, st.width, st.height])
+      ) as number[] | undefined;
+      if (!Array.isArray(a) || a.length !== 4 || !a.every(Number.isFinite))
+        throw new Fail(
+          "suggest takes rect [x,y,w,h] in picture pixels or crop: a crop's name",
+          '{"op":"suggest","rect":[100,200,300,200]}',
+        );
+      const rect = clampRect(
+        { x: a[0], y: a[1], w: a[2], h: a[3] },
+        st.width,
+        st.height,
+      );
+      const raster = await decode(st.picture);
+      const found = suggest(raster, [rect.x, rect.y, rect.w, rect.h], {
+        max: Number(call.max ?? 80),
+      });
+      st.suggested = found;
+      let twin: ReturnType<typeof twinCandidates> | null = null;
+      let from: [number, number] | null = null;
+      if (call.twin_of !== undefined) {
+        const B = pictureBasis(st);
+        if (!B)
+          throw new Fail(
+            "twin_of needs the picture's camera",
+            '{"op":"camera",...} first',
+          );
+        from =
+          typeof call.twin_of === "string"
+            ? (st.points?.[call.twin_of] ?? null)
+            : (call.twin_of as [number, number]);
+        if (!from)
+          throw new Fail(
+            `twin_of: no mark "${String(call.twin_of)}"`,
+            '"twin_of":"<mark name>" or [x,y]',
+          );
+        twin = twinCandidates(B, from, found.corners, Number(call.within ?? 3));
+      }
+      const zoom = Math.max(
+        1,
+        Math.min(12, Number(call.zoom ?? autoZoom(rect))),
+      );
+      const out = outPath(stateFile, st, "suggest");
+      await drawSuggest(
+        st.picture,
+        rect,
+        zoom,
+        found.corners,
+        found.edges,
+        out,
+        twin && from
+          ? { from, dir: twin.dir, near: twin.near.map((c) => c.n) }
+          : undefined,
+      );
+      return {
+        st,
+        reply: {
+          ok: true,
+          picture: out,
+          corners: found.corners.length,
+          edges: found.edges.length,
+          ...(twin
+            ? {
+                twin_line: `through ${String(call.twin_of)} toward the x vanishing point ${twin.vp ? `[${twin.vp.map((x) => Math.round(x)).join(", ")}]` : "(at infinity)"}`,
+                twin_candidates: twin.near.map(
+                  (c) =>
+                    `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
+                ),
+              }
+            : {}),
+          corner_list: found.corners.map((c) => `${c.n} [${c.at.join(", ")}]`),
+          next: twin
+            ? `Open it. The twin is one of the pink corners: {"op":"points","points":{"<name>_r":{"corner":N}}}.`
+            : 'Open it. Mark by number: {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed points move to the nearest corner with "snap":true (radius 4 px) or "snap":<px>.',
+        },
+      };
+    }
     case "start": {
       const pts = call.points as unknown[];
       const closed = call.closed !== false;
@@ -2963,7 +3055,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, points, scene, lift, drop, suggest, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }
