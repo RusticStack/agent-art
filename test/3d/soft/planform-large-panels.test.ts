@@ -13,12 +13,8 @@ import {
   splitChords,
 } from "../../../src/core3d/soft/planform-mesh.ts";
 import { checkMesh } from "../../../src/core3d/kernel/mesh/validity.ts";
-import { faceAngles } from "../../../src/core3d/kernel/mesh/face-angles.ts";
 import { edgeOf, type V2 } from "../../../src/core3d/soft/planform-field.ts";
-import {
-  makeMesh,
-  type RegionMesh,
-} from "../../../src/core3d/kernel/mesh/types.ts";
+import { makeMesh } from "../../../src/core3d/kernel/mesh/types.ts";
 import {
   BOX,
   planformReferences,
