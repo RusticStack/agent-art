@@ -754,6 +754,119 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
         : set;
     return p.finishSet(kind, id, list);
   };
+  /** An across edge's place: the outline side it runs along, its points, and where. */
+  const placeOf = (e: { faces: string[]; mid: Vec3 }): string => {
+    // the outline's sides are "<id>:side_<k>" (traced) or "<id>:<k - 1>" (stated)
+    let k = 0;
+    for (const f of e.faces) {
+      const a = new RegExp(`^${id}:side_(\\d+)`).exec(f);
+      const b = new RegExp(`^${id}:(\\d+)(#\\d+)?$`).exec(f);
+      if (a) k = Number(a[1]);
+      else if (b) k = Number(b[1]) + 1;
+    }
+    const at = `(${fmt(dot(e.mid, ax.u))}, ${fmt(dot(e.mid, ax.v))}) m`;
+    return k
+      ? `side_${k} (outline points ${k - 1} to ${k > nSides ? 0 : k}) at ${at}`
+      : `edge ${e.faces.join("|")} at ${at}`;
+  };
+  let tightAt = "";
+  const nSides =
+    (spec.outline as { segments?: unknown[] }).segments?.length ?? 0;
+  /**
+   * Group test: the list in halves, each half tried alone, down to single edges; the edges
+   * refused alone get the largest of their face limit and a few halvings that the library takes
+   * together with the rest at their size. Named in the reply. False when no such set builds.
+   */
+  const localReduce = (kind: "chamfer" | "fillet", size: number): boolean => {
+    p.dispose();
+    p = fresh();
+    tried = false;
+    const items = acrossEdges(p).map((e) => ({
+      edge: e.name,
+      size: sizeAt(e.mid),
+      mid: e.mid,
+      faces: e.faces,
+      length: e.length,
+    }));
+    if (items.length < 2) return false;
+    const lim = p.limits(items.map((e) => e.edge));
+    const allow = new Map(items.map((e, k) => [e.edge, lim[k]!.allows]));
+    // greedy with groups: edges join the accepted set a chunk at a time; a chunk the library
+    // refuses with the accepted ones is halved down to single edges, and a single refused edge
+    // is a tight one (this finds edges that fail only together with their neighbours too)
+    let tries = 0;
+    const good: typeof items = [];
+    const refused: typeof items = [];
+    const tryAdd = (chunk: typeof items) => {
+      if (!chunk.length) return;
+      if (tries > 80) {
+        refused.push(...chunk);
+        return;
+      }
+      tries++;
+      const list = [...good, ...chunk].map((e) => ({
+        edge: e.edge,
+        size: e.size,
+      }));
+      if (attempt(kind, list)) {
+        good.push(...chunk);
+        return;
+      }
+      if (chunk.length === 1) {
+        refused.push(chunk[0]!);
+        return;
+      }
+      const h = chunk.length >> 1;
+      tryAdd(chunk.slice(0, h));
+      tryAdd(chunk.slice(h));
+    };
+    // long edges first: where a short side and a long one cannot both take the size, the short
+    // one is the tight corner and gives way
+    const order = [...items].sort((a, b) => b.length - a.length);
+    for (let k = 0; k < order.length; k += 8) tryAdd(order.slice(k, k + 8));
+    const badOf = (_: typeof items) => refused;
+    const bad = badOf(items);
+    if (bad.length)
+      tightAt = `; the library refuses it at ${bad
+        .slice(0, 3)
+        .map((e) => placeOf(e))
+        .join(
+          "; ",
+        )}${bad.length > 3 ? ` and ${bad.length - 3} more edge(s)` : ""}`;
+    if (!bad.length || bad.length > items.length / 2) return false;
+    const badSet = new Set(bad.map((e) => e.edge));
+    const sizes: [number, boolean][] = [];
+    for (let s = size / 2; s >= 0.0005; s /= 2) sizes.push([s, false]);
+    for (let s = size / 2; s >= 0.0005; s /= 2) sizes.push([s, true]);
+    for (const [s, capped] of sizes) {
+      const set = items.map((e) => ({
+        edge: e.edge,
+        size: badSet.has(e.edge)
+          ? floor5(
+              Math.min(s, e.size, capped ? 0.9 * (allow.get(e.edge) ?? s) : s),
+            )
+          : e.size,
+      }));
+      if (set.some((e) => !(e.size >= 1e-5))) continue;
+      if (attempt(kind, set)) {
+        const word = kind === "chamfer" ? "chamfer" : "round";
+        addRefLine(
+          p,
+          `across ${word} ${fmt(size)} m on the other ${items.length - bad.length} edge(s); reduced at the tight corner(s) only: ${bad
+            .slice(0, 4)
+            .map(
+              (e) =>
+                `${placeOf(e)} ${fmt(set.find((x) => x.edge === e.edge)!.size)} m`,
+            )
+            .join(
+              "; ",
+            )}${bad.length > 4 ? `; and ${bad.length - 4} more` : ""}`,
+        );
+        return true;
+      }
+    }
+    return false;
+  };
   try {
     const across = spec.across ?? "flat";
     if (across !== "flat" && typeof across === "object") {
@@ -783,6 +896,9 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             kind,
             items.map((e) => ({ edge: e.name, size: sizeAt(e.mid) })),
           );
+          // refused: find the edges the library refuses at this size (halves of the list tried
+          // apart) and reduce only those, the rest keep the stated size
+          if (!ok) ok = localReduce(kind, size);
           if (!ok) {
             // a short traced side: every edge gets the size its faces allow, up to the asked one
             const lim = p.limits(items.map((e) => e.name));
@@ -797,22 +913,32 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
               .filter((s) => s.size >= 1e-5);
             if (set.length === items.length && set.some((s) => s.size < size))
               ok = attempt(kind, set);
-            const n = set.filter((s) => s.size < size).length;
-            if (ok && n)
+            const small = set.filter((s) => s.size < size);
+            if (ok && small.length)
               addRefLine(
                 p,
-                `across ${fmt(size)} m: ${n} edge(s) along short sides take the size their faces allow (down to ${fmt(Math.min(...set.map((s) => s.size)))} m)`,
+                `across ${fmt(size)} m: ${small.length} edge(s) along short sides take the size their faces allow: ${small
+                  .slice(0, 4)
+                  .map(
+                    (s) =>
+                      `${placeOf(items.find((e) => e.name === s.edge)!)} ${fmt(s.size)} m`,
+                  )
+                  .join(
+                    "; ",
+                  )}${small.length > 4 ? `; and ${small.length - 4} more` : ""}`,
               );
           }
           // still refused (a tight corner the size cannot pass): the largest of a few halvings
           // that the library takes, said in the reply
-          for (let s = size / 2; !ok && s >= 0.0005; s /= 2) {
+          // with a swell, the other order (across first, the swell cuts after) is tried at the
+          // stated size before any size is halved everywhere
+          for (let s = size / 2; !ok && !(sw && first) && s >= 0.0005; s /= 2) {
             const t = Math.floor(s * 1e5) / 1e5;
             ok = attempt(kind, t);
             if (ok)
               addRefLine(
                 p,
-                `across ${kind === "chamfer" ? "chamfer" : "round"} ${fmt(size)} m refused by the library at a tight corner of the outline; ${fmt(t)} m used`,
+                `across ${kind === "chamfer" ? "chamfer" : "round"} ${fmt(size)} m refused by the library at a tight corner of the outline${tightAt}; ${fmt(t)} m used everywhere`,
               );
           }
         }
@@ -832,7 +958,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
           // advice: a size under every one tried (down to 0.0005 m), else none and why
           bad(
             id,
-            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m.`,
+            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m${tightAt}.`,
             Number.isFinite(small) && fits >= 1e-4 && fits < 0.0005
               ? `give at most ${fmt(fits)} m (the shortest side allows that), or use across: "flat"`
               : Number.isFinite(small) && fits < 1e-4
