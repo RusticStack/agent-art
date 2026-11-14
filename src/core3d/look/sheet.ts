@@ -313,12 +313,21 @@ export type LookExtras = {
   contact_mm?: number;
   /** Darkness of the key's cast shadow on the mat, 0..1 (default 0.35). */
   shadow?: number;
+  /** The cast shadow's length on the mat per unit of height (default from the key's elevation: 1 / tan). */
+  shadow_length?: number;
   /** The studio colour behind the model in every tile (default the mat's colour). */
   backdrop?: string;
   /** Colours whose top, lit side, far side and under faces are measured in this light; the reply says which steps hold. */
   check?: string[];
   /** The least value step (0..255 luminance) between top, sides and under (default 12). */
   step?: number;
+  /** Measure this light: a square of one material facing each normal (model axes), sRGB back in `Sheet.probe`. */
+  probe?: {
+    normals: V3[];
+    colour?: string;
+    roughness?: number;
+    metalness?: number;
+  };
 };
 
 /** The flat studio preset: flat clean planes (tops light, sides mid, undersides dark), cast and contact shadows on a grey mat. */
@@ -382,6 +391,7 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
     ["soft_mm", 0.05, 100],
     ["contact_mm", 0, 1000],
     ["shadow", 0, 1],
+    ["shadow_length", 0, 50],
     ["step", 0, 128],
   ] as const) {
     const v = out[k];
@@ -393,7 +403,7 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
 }
 
 function lookText(l: LookLight): string {
-  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
+  return `look: key toward [${(l.dir ?? []).join(", ")}] in the model's axes ${l.shadows === false ? "without" : "with cast"} shadows (soft ${l.soft_mm ?? 2.5} mm), light from above ${l.top}${l.ground ? `, the ${l.ground} mat under the model along [${(l.up ?? [0, 1, 0]).join(", ")}] on every tile but views from below, contact shadow from parts within ${l.contact_mm ?? 3} mm of it${l.shadows === false ? "" : `, the key's shadow cast on it smooth (blurred to the softness, bilinear)${l.shadow_length !== undefined ? ` ${l.shadow_length} x the height long` : ""} and framed in views from above`}` : ", no mat"}, ambient from above ${l.ambient}, fill ${l.fill}`;
 }
 
 /** The reply's value-step check: each colour's top, lit side, far side and under in the look's light. */
@@ -456,6 +466,8 @@ export type Sheet = {
   light: string;
   /** The look's value-step check (`look.check` colours), or null. */
   values: string | null;
+  /** The look's light probe (`look.probe`): sRGB per normal, or null. */
+  probe: [number, number, number][] | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -912,6 +924,11 @@ export class Studio {
                     heightRange: mesh.texture.heightRange ?? 0,
                   }
                 : {}),
+              ...(mesh.texture.normal
+                ? {
+                    normal: Buffer.from(mesh.texture.normal).toString("base64"),
+                  }
+                : {}),
             }
           : null,
       views: views as WireView[],
@@ -1067,6 +1084,8 @@ export class Studio {
             look?.step ?? 12,
           )
         : null,
+      probe:
+        (out as { probe?: [number, number, number][] | null }).probe ?? null,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,

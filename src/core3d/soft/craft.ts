@@ -37,9 +37,16 @@ import {
   type FromViewsSpec,
 } from "./fromviews.ts";
 import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
-import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
+import {
+  joinBodies,
+  mirrorPair,
+  type JoinPart,
+  type SeatZone,
+} from "./join.ts";
+import { seatInto, type SeatOptions } from "./seat.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
 import { buildPlanform, type PlanformSpec } from "./planform.ts";
+import { buildCanopy, topOf, type CanopySpec } from "./canopy.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildSkin, type SkinSpec } from "./skin.ts";
 import { buildStepped } from "./steps.ts";
@@ -128,7 +135,14 @@ export function droopFrom(
 
 export interface CraftBody {
   name: string;
-  kind: "from_views" | "plate" | "bridge" | "skin" | "steps" | "planform";
+  kind:
+    | "from_views"
+    | "plate"
+    | "bridge"
+    | "skin"
+    | "steps"
+    | "planform"
+    | "canopy";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -159,6 +173,13 @@ export interface CraftBody {
   place?: { outline: string; picture?: string; keep?: ("x" | "y" | "z")[] };
   /** false: this body builds on the traces as they are, not on their fair versions. */
   fair?: boolean;
+  /**
+   * Seat this body into the body it stands on before the join (soft/seat.ts): where its foot stands
+   * off that body by under `near` (default 0.01 m) or lies inside it by under `overlap` (default
+   * 0.02 m), the foot is extended along `dir` (default down) until it is `overlap` inside. A body
+   * whose spec has `on` (from_views, canopy) is seated on that body by default; `false` turns it off.
+   */
+  seat?: false | { on?: string; near?: number; overlap?: number; dir?: Vec3 };
 }
 
 /** A body moved so its silhouette's middle in one view meets an outline's (see CraftBody.place). */
@@ -418,6 +439,27 @@ export function weldedInto(
   return added;
 }
 
+/** Bodies this close where a union fails (metres) are seated one into the other and joined again. */
+export const GRAZE_NEAR = 0.01;
+
+/** The body a craft body is seated on and how (CraftBody.seat; `on` in its spec by default). */
+export function seatOn(it: CraftBody): (SeatOptions & { on: string }) | null {
+  if (it.seat === false) return null;
+  const s = it.seat ?? {};
+  const fromSpec = (it.spec as { on?: unknown } | undefined)?.on;
+  const on =
+    s.on ??
+    (typeof fromSpec === "string"
+      ? fromSpec
+      : typeof fromSpec === "object" && fromSpec !== null
+        ? (fromSpec as { body?: string }).body
+        : undefined);
+  if (!on) return null;
+  // a thin body stationed up the span (a fin) stands on its root: its own direction is not down
+  if (!it.seat && (it.spec as { along?: string }).along === "y") return null;
+  return { ...s, on };
+}
+
 /** Evaluate a craft document (see the module comment). */
 export function buildCraft(
   op: string,
@@ -521,9 +563,48 @@ export function buildCraft(
       case "steps":
         b = buildStepped(it.name, s as never, buildSkin);
         break;
+      case "canopy": {
+        // a bubble seated on an earlier body's top (soft/canopy.ts)
+        const cs = s as unknown as CanopySpec;
+        if (!cs.on)
+          throw fail(
+            `canopy ${it.name} needs "on": the body it sits on`,
+            it.name,
+            '{ "on": "body", "outline": [[-0.3, 3.4], [0.3, 3.4], [0.3, 1.6], [-0.3, 1.6]], "height": 0.25 }',
+          );
+        const under = need(cs.on, it.name) as SoftBody & {
+          planform?: { heights: (x: number, z: number) => { top: number } };
+        };
+        const base = under.planform
+          ? (x: number, z: number) => under.planform!.heights(x, z).top
+          : (x: number, z: number) => topOf(under.mesh, x, z);
+        // a traced top-view outline as the plan: its points in metres [x, z]
+        const plan =
+          typeof cs.outline === "string"
+            ? (() => {
+                const o = findOutline(refs, cs.outline as unknown as string);
+                const f = viewFrame(refs, o.picture, { origin_px: origin });
+                if (f.view !== "top" && f.view !== "bottom")
+                  throw fail(
+                    `canopy ${it.name}: outline ${o.name} is in the ${f.view} view; its plan is a top-view outline`,
+                    it.name,
+                    '{ "outline": "top_canopy" }',
+                  );
+                return outlineWorld(o, f, 4).map((p) => [p[0], p[2]] as V2);
+              })()
+            : cs.outline;
+        b = buildCanopy(it.name, { ...cs, outline: plan }, base);
+        if (typeof cs.outline === "string")
+          b.report = [
+            b.report[0],
+            `canopy ${it.name}: its plan is the traced outline ${cs.outline} (${plan.length} points)`,
+            ...b.report.slice(1),
+          ];
+        break;
+      }
       default:
         throw fail(
-          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, plate, bridge, skin, steps`,
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps`,
           it.name,
           '{ "kind": "from_views" }',
         );
@@ -556,6 +637,29 @@ export function buildCraft(
       b = runIn(it.name, b, need(ri.into, it.name), ri);
     built.set(it.name, b);
   }
+  // seated bodies: a foot that stands off or grazes the body under it is set into it (soft/seat.ts)
+  const seatWords: string[] = [];
+  const zones: SeatZone[] = [];
+  if (spec.join)
+    for (const it of spec.bodies) {
+      const on = seatOn(it);
+      if (!on || !built.has(on.on)) continue;
+      const base = built.get(on.on) as SoftBody;
+      const baseItem = spec.bodies.find((x) => x.name === on.on);
+      const baseMesh = baseItem?.mirror
+        ? concat([base.mesh, mirrorPair(on.on, base)[1].mesh])
+        : base.mesh;
+      const b = built.get(it.name) as SoftBody;
+      const r = seatInto(it.name, b.mesh, on.on, baseMesh, on);
+      if (!r.contact) continue;
+      seatWords.push(r.words);
+      if (r.zone)
+        zones.push({
+          pair: [it.name, on.on],
+          ...r.zone,
+          ...(it.mirror ? { mirror: true } : {}),
+        });
+    }
   // per body: validity and its own outlines against its own triangles
   const bodies: CraftResult["craft"]["bodies"] = [];
   for (const it of spec.bodies) {
@@ -628,7 +732,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|hollow |raised panel |character line |notch |spine |crease |canopy )/.test(
           l,
         ),
       ))
@@ -672,46 +776,68 @@ export function buildCraft(
           ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 }
           : {}),
       }));
+    lines.push(...seatWords);
     try {
-      try {
-        joined = joinBodies(opts.kernel, op, parts);
-      } catch (e0) {
-        // two bodies that graze (under 3 mm apart where the union fails): the second is moved 5 mm
-        // further into the first there, once, and the join tried again; the reply says so
-        const msg = (e0 as Error).message;
-        const m =
-          /the fault lies where ([\w.]+) and ([\w.]+) \(([\d.]+) (mm|m) from it\)/.exec(
-            msg,
+      // two bodies that still graze where the union fails (under `near` apart): the second's foot
+      // there is seated into the first along the line to the fault, and the join tried again (up to
+      // three times); the reply names each pair
+      for (let attempt = 0; ; attempt++) {
+        try {
+          joined = joinBodies(opts.kernel, op, parts, { zones });
+          break;
+        } catch (e0) {
+          const msg = (e0 as Error).message;
+          const m =
+            /the fault lies where ([\w.]+) and ([\w.]+) \(([\d.]+) (mm|m) from it\)/.exec(
+              msg,
+            );
+          const at = /at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\) m/.exec(msg);
+          const gap = m ? Number(m[3]) * (m[4] === "mm" ? 0.001 : 1) : Infinity;
+          if (attempt >= 3 || !m || !at || !(gap < GRAZE_NEAR)) throw e0;
+          const into = m[1].replace(/\.m$/, "").replace(/_weld$/, "");
+          const moved = m[2].replace(/\.m$/, "").replace(/_weld$/, "");
+          const k = parts.findIndex((p) => p.name === moved);
+          const j = parts.findIndex((p) => p.name === into);
+          if (k < 0 || j < 0) throw e0;
+          const fault: Vec3 = [Number(at[1]), Number(at[2]), Number(at[3])];
+          if (m[2].endsWith(".m")) fault[0] = -fault[0];
+          const pm = parts[k].body.mesh.positions;
+          const c: Vec3 = [0, 0, 0];
+          for (let i = 0; i < pm.length; i += 3)
+            for (let a = 0; a < 3; a++) c[a] += (pm[i + a] * 3) / pm.length;
+          const d: Vec3 = [fault[0] - c[0], fault[1] - c[1], fault[2] - c[2]];
+          const seated = {
+            ...parts[k].body,
+            mesh: {
+              ...parts[k].body.mesh,
+              positions: Float64Array.from(parts[k].body.mesh.positions),
+            },
+          };
+          const baseMesh = parts[j].mirror
+            ? concat([
+                parts[j].body.mesh,
+                mirrorPair(into, parts[j].body)[1].mesh,
+              ])
+            : parts[j].body.mesh;
+          const r = seatInto(moved, seated.mesh, into, baseMesh, {
+            dir: d,
+            near: GRAZE_NEAR,
+          });
+          if (!r.contact || !r.ok) throw e0;
+          parts[k] = { ...parts[k], body: seated };
+          built.set(moved, seated);
+          if (r.zone)
+            zones.push({
+              pair: [moved, into],
+              ...r.zone,
+              ...(parts[k].mirror ? { mirror: true } : {}),
+            });
+          lines.push(
+            `join: ${moved} and ${into} grazed (${m[3]} ${m[4]} apart at (${fault.map((v) => v.toFixed(3)).join(", ")}) m) where the union failed; ${r.words.replace(/^seat: /, "")}`,
           );
-        const at = /at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\) m/.exec(msg);
-        const gap = m ? Number(m[3]) * (m[4] === "mm" ? 0.001 : 1) : Infinity;
-        if (!m || !at || !(gap < 0.003)) throw e0;
-        const moved = m[2].replace(/\.m$/, "");
-        const k = parts.findIndex((p) => p.name === moved);
-        if (k < 0) throw e0;
-        const fault: Vec3 = [Number(at[1]), Number(at[2]), Number(at[3])];
-        if (m[2].endsWith(".m")) fault[0] = -fault[0];
-        const pm = parts[k].body.mesh.positions;
-        const c: Vec3 = [0, 0, 0];
-        for (let i = 0; i < pm.length; i += 3)
-          for (let a = 0; a < 3; a++) c[a] += (pm[i + a] * 3) / pm.length;
-        const d: Vec3 = [fault[0] - c[0], fault[1] - c[1], fault[2] - c[2]];
-        const L = Math.hypot(...d) || 1;
-        const step = 0.005;
-        const pos = Float64Array.from(pm);
-        for (let i = 0; i < pos.length; i += 3)
-          for (let a = 0; a < 3; a++) pos[i + a] += (d[a] / L) * step;
-        const snapped = {
-          ...parts[k].body,
-          mesh: { ...parts[k].body.mesh, positions: pos },
-        };
-        parts[k] = { ...parts[k], body: snapped };
-        joined = joinBodies(opts.kernel, op, parts);
-        built.set(moved, snapped);
-        lines.push(
-          `join: ${moved} and ${m[1].replace(/\.m$/, "")} grazed (${m[3]} ${m[4]} apart at (${fault.map((v) => v.toFixed(3)).join(", ")}) m): ${moved} moved ${step} m toward the fault, into ${m[1].replace(/\.m$/, "")}, and joined`,
-        );
+        }
       }
+      if (!joined) throw new Error("join: no result");
       lines.push(
         ...joined.report.filter((l) =>
           /^(join|welds|contact|slivers|seam)/.test(l),
