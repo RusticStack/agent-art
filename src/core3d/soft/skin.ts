@@ -32,12 +32,8 @@ import { earClip, starShaped } from "./cap.ts";
 import { keyedOutline, matchKeys, resample, spanLengths } from "./outline.ts";
 import type { KeyedOutline, OutlineSpec } from "./outline.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
-import {
-  plateSpec,
-  resolveThrough,
-  type PlateSpec,
-  type UnderSpec,
-} from "./through.ts";
+import { resolveThrough, type UnderSpec } from "./through.ts";
+import { buildPlate, type PlateSpec } from "./plate.ts";
 
 export interface SkinSection extends OutlineSpec {
   name?: string;
@@ -315,13 +311,8 @@ export function sideOfNormal(nu: number, nv: number): string {
 
 export function buildSkin(op: string, spec: SkinSpec): SoftBody {
   if (spec.plate) {
-    const b = buildSkin(op, {
-      ...plateSpec(op, spec.plate),
-      landmarks: spec.landmarks,
-    });
-    b.report.push(
-      `plate: ${spec.plate.outline.length} outline points, thickness ${metres(spec.plate.thickness)}, edge taper ${metres(spec.plate.taper ?? 0)}.`,
-    );
+    const b = buildPlate(op, spec.plate);
+    b.landmarks = (spec.landmarks ?? []).map((l) => resolveLandmark(b, op, l));
     return b;
   }
   if (spec.through || spec.corners_from) {
