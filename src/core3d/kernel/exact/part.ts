@@ -1207,6 +1207,57 @@ export class Part {
   }
 
   /**
+   * The same part in a new scope that holds only its shape, faces and the cached measures of
+   * the faces and edges it has now: every object earlier steps left in this part's scope is freed
+   * when this part is disposed afterwards (a long finish keeps millions). Names, marks, the log
+   * and the measures carry over; the library memory freed is reused, so the instance stops
+   * growing.
+   */
+  compact(): Part {
+    const scope = this.cad.scope();
+    const c = scope.run(() => {
+      const shape = this.cad.handle(this.shape);
+      const recs = this.recs.map((r) => ({
+        ...r,
+        face: this.cad.handle(r.face),
+      }));
+      return new Part(this.cad, this.id, scope, shape, recs);
+    });
+    for (const [k, v] of this.fine) c.fine.set(k, v);
+    c.log.push(...this.log.map((r) => ({ ...r })));
+    scope.run(() => {
+      const fh = new Set(
+        this.cad.faces(this.shape).map((f) => this.cad.hash(f)),
+      );
+      const eh = new Set(
+        this.cad.edges(this.shape).map((e) => this.cad.hash(e)),
+      );
+      for (const [h, v] of this.faceInfos)
+        if (fh.has(h))
+          c.faceInfos.set(
+            h,
+            v.map((x) => ({ face: this.cad.handle(x.face), info: x.info })),
+          );
+      for (const [h, v] of this.faceEdges)
+        if (fh.has(h))
+          c.faceEdges.set(
+            h,
+            v.map((x) => ({
+              face: this.cad.handle(x.face),
+              edges: x.edges.map((e) => this.cad.handle(e)),
+            })),
+          );
+      for (const [h, v] of this.edgeInfos)
+        if (eh.has(h))
+          c.edgeInfos.set(
+            h,
+            v.map((x) => ({ edge: this.cad.handle(x.edge), info: x.info })),
+          );
+    });
+    return c;
+  }
+
+  /**
    * The part as plain data (the library's bytes, the face names in face order, the fine-detail
    * marks), to rebuild it with `Part.unpack` in another library instance.
    */

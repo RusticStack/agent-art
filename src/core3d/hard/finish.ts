@@ -244,6 +244,8 @@ export interface FinishReport {
   build?: number;
   /** Seconds spent moving the part to the new instance and back. */
   moveMs?: number;
+  /** Library memory (bytes) and live library objects of the part after each stage of the step. */
+  stages?: { stage: string; ms: number; bytes: number; objects: number }[];
 }
 
 const reports = new WeakMap<Part, FinishReport>();
@@ -420,6 +422,8 @@ const clampText = (c: EdgeOutcome) =>
   `"${c.edge}" ${fmt(c.asked)} -> ${fmt(c.size)} m${c.smaller ? ` (${SMALLER})` : ""}`;
 /** Refused edges probed for a smaller size that works alone, per step. */
 const PROBES = 6;
+/** Library objects a finishing part's scope may hold before it is compacted (`Part.compact`). */
+const COMPACT_AT = 1_500_000;
 /** Library calls per step for the smaller sizes clamp tries on refused edges. */
 const RETRY_CALLS = 40;
 
@@ -612,7 +616,29 @@ function finishOnce(
 ): Part {
   const spec = check(specIn);
   const rules = spec.rules!;
-  const p = input.copy();
+  const t0 = performance.now();
+  const stages: NonNullable<FinishReport["stages"]> = [];
+  let p = input.copy();
+  const mark = (stage: string) =>
+    stages.push({
+      stage,
+      ms: Math.round(performance.now() - t0),
+      bytes: cad.memoryBytes(),
+      objects: p.scope.size,
+    });
+  mark("copy");
+  // between sets: when the part's scope holds more than COMPACT_AT objects (every library call
+  // leaves its results there), the part is copied into a new scope and the old one freed; the
+  // library reuses that memory, so the instance stops growing
+  let compactions = 0;
+  const compactNow = () => {
+    if (p.scope.size < COMPACT_AT) return;
+    const q = p.compact();
+    p.dispose();
+    p = q;
+    compactions++;
+    mark(`compacted ${compactions}`);
+  };
   let box: { min: Vec3; max: Vec3 } | undefined;
   const words = (at: Vec3) => placeWords(p, at, (box ??= p.bounds()));
   try {
@@ -731,6 +757,7 @@ function finishOnce(
     // 4. apply: largest sizes first; a refused set is split into edges of one kind (the same
     // edge on every copy of a pattern), then halved down to single edges; a kind of edge the
     // library refused alone is not tried again
+    mark("resolve and limits");
     const faces0 = p.names().length;
     const groups: Want[][] = [];
     for (const r of rules.map((_, i) => i)) {
@@ -752,6 +779,7 @@ function finishOnce(
     // kinds of edge the library refused alone: signature -> first edge and the probe's answer
     const failed = new Map<string, { edge: string; best: number | null }>();
     let probes = 0;
+    let sets = 0;
     const sig = (w: Want) =>
       `${w.kind} ${fmt(w.size)} ${edgeKind(w.orig ?? w.edge)} ${fmt(byName.get(w.orig ?? w.edge)!.length)}`;
     const refuse = (w: Want) => {
@@ -760,7 +788,7 @@ function finishOnce(
       if (seen) {
         report.refused.push({
           ...outcome(w),
-          why: `the library refused the same edge at "${seen.edge}", not tried again${seen.best !== null ? `; ${fmt(seen.best)} m works alone` : ""}`,
+          why: `the library refused this edge on another copy or piece at "${seen.edge}" (same faces, size and length), not tried again${seen.best !== null ? `; ${fmt(seen.best)} m works alone` : ""}`,
         });
         return;
       }
@@ -834,6 +862,8 @@ function finishOnce(
         return false;
       });
       if (!todo.length) return;
+      if (++sets % 100 === 0) mark(`${sets} sets`);
+      compactNow();
       if (applySet(cad, p, step, todo[0].kind, todo)) {
         report.done.push(...todo.map(outcome));
         return;
@@ -856,6 +886,7 @@ function finishOnce(
       apply(todo.slice(half));
     };
     for (const g of groups) {
+      compactNow();
       const sh = g.filter(isShort);
       // the common case: the whole set at once
       if (
@@ -868,8 +899,10 @@ function finishOnce(
       }
       shorts.push(...sh);
       apply(g.filter((w) => !isShort(w)));
+      mark(`rule ${g[0]!.rule} (${g.length} edges)`);
     }
     for (const w0 of shorts) {
+      compactNow();
       const w = present(w0) ? w0 : relocate(w0);
       if (w && applySet(cad, p, step, w.kind, [w])) {
         report.done.push(outcome(w));
@@ -884,6 +917,7 @@ function finishOnce(
         why: `${TOO_SHORT}: ${fmt(byName.get(w0.edge)!.length)} m long${w ? "" : ", and an earlier finish removed it"}`,
       });
     }
+    mark("short edges");
     // 5. clamp: an edge the library refused at its size gets a smaller size where one goes
     // (the probe's answer, else a half and a quarter), tried on the part itself, one call per
     // kind of edge; what goes is clamped and said, the rest stays refused
@@ -927,6 +961,7 @@ function finishOnce(
           }[];
           if (!live.length) break;
           calls++;
+          compactNow();
           if (
             applySet(
               cad,
@@ -949,8 +984,10 @@ function finishOnce(
       if (moved.size)
         report.refused = report.refused.filter((_, i) => !moved.has(i));
     }
+    mark("clamp");
     const m = p.measure();
     report.closed = m.closed && m.solids === 1;
+    report.stages = stages;
     report.newFaces = p.names().length - faces0;
     reports.set(p, report);
     finishedBy.set(p, step);
