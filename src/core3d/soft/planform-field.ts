@@ -140,6 +140,8 @@ export interface Hollow {
   /** A crease at the loop and the floor's edge (else smooth at both). */
   hard: boolean;
   surface: "top" | "bottom";
+  /** Per loop segment: it lies on the centre line (no rim there; the mirror carries the shape on). */
+  centre?: boolean[];
 }
 
 function inLoop(q: V2, p: V2[]): boolean {
@@ -490,13 +492,16 @@ export class PlanField {
       top += s.height * k * e;
     }
     for (const o of this.hollows) {
-      if (!inLoop(p, o.loop)) continue;
+      // (an outline closing on the centre line holds the centre line itself)
+      const pc: V2 = o.centre ? [Math.max(p[0], 1e-7), p[1]] : p;
+      if (!inLoop(pc, o.loop)) continue;
       let dl = Infinity;
       for (let i = 0; i < o.loop.length; i++)
-        dl = Math.min(
-          dl,
-          segDist(p, o.loop[i], o.loop[(i + 1) % o.loop.length]),
-        );
+        if (!o.centre?.[i])
+          dl = Math.min(
+            dl,
+            segDist(p, o.loop[i], o.loop[(i + 1) % o.loop.length]),
+          );
       const t = Math.min(1, dl / Math.max(1e-6, o.width));
       const k = (o.hard ? t : t * t * (3 - 2 * t)) * o.depth * e;
       if (o.surface === "top") top -= k;

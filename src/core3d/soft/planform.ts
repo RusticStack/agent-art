@@ -51,6 +51,12 @@ import {
 } from "./planform-mesh.ts";
 import { CORNER_ROW, panelMesh } from "./planform-panels.ts";
 import { stripWords } from "./strips.ts";
+import {
+  centreOutline,
+  insetOnCentre,
+  rimRuns,
+  type CentreOutline,
+} from "./centre-line.ts";
 import { faceAngles } from "../kernel/mesh/face-angles.ts";
 import { skinGap, type SkinGap } from "./skin-gap.ts";
 import {
@@ -990,6 +996,13 @@ export function buildPlanform(
     const r = res(l as OutlineRef, role, ["top", "bottom"]);
     return poly2(r, 0, 2, 1).map((p) => [Math.abs(p[0]), p[1]] as V2);
   };
+  // as given, both sides of the centre line (a sculpting outline is cut at x 0, not folded)
+  const lineRaw = (l: LineSpec, role: string): V2[] => {
+    if (Array.isArray(l) && Array.isArray(l[0]))
+      return (l as V2[]).map((p) => [p[0], p[1]] as V2);
+    const r = res(l as OutlineRef, role, ["top", "bottom"]);
+    return poly2(r, 0, 2, 1).map((p) => [p[0], p[1]] as V2);
+  };
   const conLines: V2[][] = [];
   // each layout line's name in the reply (where a thin panel lies, the lines meeting there)
   const lineName = new Map<V2[], string>();
@@ -1206,15 +1219,28 @@ export function buildPlanform(
         op,
         `{ "kind": "${s.kind}", "name": "${s.name}", "outline": [[0.6, 1], [0.9, 1], [0.9, -1], [0.6, -1]], "depth": 0.04, "rim": "hard" }`,
       );
-    const loop = lineOf(s.outline, `${s.kind} ${s.name}`);
+    const given = lineRaw(s.outline, `${s.kind} ${s.name}`);
     if (
-      loop.length > 2 &&
+      given.length > 2 &&
       Math.hypot(
-        loop[0][0] - loop[loop.length - 1][0],
-        loop[0][1] - loop[loop.length - 1][1],
+        given[0][0] - given[given.length - 1][0],
+        given[0][1] - given[given.length - 1][1],
       ) < 1e-9
     )
-      loop.pop();
+      given.pop();
+    // on the centre line: an outline across x 0 is cut there, one closing on x 0 has no rim there
+    let co: CentreOutline;
+    try {
+      co = centreOutline(given);
+    } catch (why) {
+      throw fail(
+        `${s.kind} ${s.name}: ${String(why)}`,
+        op,
+        `{ "kind": "${s.kind}", "name": "${s.name}", "outline": [[-0.3, 1], [0.3, 1], [0.3, -1], [-0.3, -1]] }`,
+      );
+    }
+    const loop = co.loop;
+    const onC = co.centre.some((c) => c) ? co.centre : undefined;
     const dep = Math.abs(s.depth ?? 0.03) * (s.kind === "raised" ? -1 : 1);
     const width = s.width ?? 0.04;
     const hard = (s.rim ?? "hard") === "hard";
@@ -1227,10 +1253,16 @@ export function buildPlanform(
       width,
       hard,
       surface,
+      ...(onC ? { centre: onC } : {}),
     });
-    const inner = offsetLoop(loop, width);
-    const rings = [...halves(loop), ...halves(inner)];
+    const inner = onC
+      ? insetOnCentre(loop, onC, width, offsetLoop)
+      : offsetLoop(loop, width);
+    const rings = onC
+      ? [...rimRuns(loop, onC), ...rimRuns(inner, onC)]
+      : [...halves(loop), ...halves(inner)];
     for (const r of rings) {
+      if (onC) toCentre.add(r);
       noSnap.set(r, rimStep(width));
       lineName.set(
         r,
@@ -1242,7 +1274,7 @@ export function buildPlanform(
     const xs = loop.map((q) => q[0]);
     const zs = loop.map((q) => q[1]);
     words.push(
-      `${s.kind === "raised" ? "raised panel" : "hollow"} ${s.name}: ${r3(Math.abs(dep))} m ${s.kind === "raised" ? "out of" : "into"} the ${surface} inside an outline ${r3(Math.max(...xs) - Math.min(...xs))} by ${r3(Math.max(...zs) - Math.min(...zs))} m (x ${r3(Math.min(...xs))} to ${r3(Math.max(...xs))}, z ${r3(Math.min(...zs))} to ${r3(Math.max(...zs))}), ${hard ? "hard" : "soft"} rim falling over ${width} m; its rim and the floor's edge are ${hard ? "hard" : "soft"} panel lines${outside ? `; warning: ${outside} of its points lie off the plan` : ""}`,
+      `${s.kind === "raised" ? "raised panel" : "hollow"} ${s.name}: ${r3(Math.abs(dep))} m ${s.kind === "raised" ? "out of" : "into"} the ${surface} inside an outline ${r3(Math.max(...xs) - Math.min(...xs))} by ${r3(Math.max(...zs) - Math.min(...zs))} m (x ${r3(Math.min(...xs))} to ${r3(Math.max(...xs))}, z ${r3(Math.min(...zs))} to ${r3(Math.max(...zs))}), ${hard ? "hard" : "soft"} rim falling over ${width} m; its rim and the floor's edge are ${hard ? "hard" : "soft"} panel lines${co.how === "crosses" ? `; it crosses the centre line: taken whole, its half at x >= 0 kept and mirrored (the given part at x < 0 lies within ${r3(co.mismatch)} m of that mirror)` : co.how === "closes" ? "; it closes on the centre line: no rim there, the mirror carries it on" : co.how === "mirrored" ? "; given at x < 0: its mirror taken" : ""}${outside ? `; warning: ${outside} of its points lie off the plan` : ""}`,
     );
   }
   for (const p of profiles)
