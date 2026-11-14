@@ -1213,6 +1213,9 @@ export function applyFeature(
               },
             ),
           );
+        // the section across first, on the whole closed band (no ends to stop at), then the
+        // clip to the face cuts it square where the face ends
+        if (spec.across) acrossNotes.push(bandAcross(t, id, sfx, spec.across));
         // past the face (off_face): kept to the face, so it ends where the face ends
         if (s.clip) {
           const clipId = `${id}_clip`;
@@ -1228,7 +1231,6 @@ export function applyFeature(
             merge: true,
           });
         }
-        if (spec.across) acrossNotes.push(bandAcross(t, id, sfx, spec.across));
         joinT(t);
         break;
       }
@@ -1441,8 +1443,9 @@ function bandAcross(
     const v = size / 2 ** k;
     try {
       // a refused finish leaves the part as it was
-      if (round > 0) t.fillet({ id: opId, edges: { names }, radius: v });
-      else t.chamfer({ id: opId, edges: { names }, distance: v });
+      if (round > 0)
+        t.fillet({ id: opId, edges: { names }, radius: v, ask: true });
+      else t.chamfer({ id: opId, edges: { names }, distance: v, ask: true });
       used = v;
     } catch (e) {
       last = e;

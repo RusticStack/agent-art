@@ -1079,8 +1079,10 @@ export class Part {
     edges: EdgeQuery;
     distance: number;
     sizes?: Record<string, number>;
+    /** Ask the library even when an edge seems too short by its faces (a chain of tangent pieces). */
+    ask?: boolean;
   }): this {
-    return this.finish("chamfer", a.id, a.edges, a.distance, a.sizes);
+    return this.finish("chamfer", a.id, a.edges, a.distance, a.sizes, a.ask);
   }
   /** Round the queried edges with `radius` metres; `sizes` sets other radii for edges by name. */
   fillet(a: {
@@ -1088,8 +1090,10 @@ export class Part {
     edges: EdgeQuery;
     radius: number;
     sizes?: Record<string, number>;
+    /** Ask the library even when an edge seems too short by its faces (a chain of tangent pieces). */
+    ask?: boolean;
   }): this {
-    return this.finish("fillet", a.id, a.edges, a.radius, a.sizes);
+    return this.finish("fillet", a.id, a.edges, a.radius, a.sizes, a.ask);
   }
 
   /** The frame of a planar face, by name: origin at its centre, normal outward. */
@@ -2003,6 +2007,7 @@ export class Part {
     query: EdgeQuery,
     size: number,
     sizes?: Record<string, number>,
+    ask = false,
   ): this {
     const t = performance.now();
     const res = this.edges(query);
@@ -2052,7 +2057,7 @@ export class Part {
       }
     };
     let done = false;
-    if (tooShort.length === 0) {
+    if (tooShort.length === 0 || ask) {
       this.scope.run(() => {
         try {
           const r = run(perEdge ? own : size);

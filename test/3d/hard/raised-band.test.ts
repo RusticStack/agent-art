@@ -114,6 +114,27 @@ test("a band with a round across: the top edges of the band are rounded (a bead 
   assert.ok(b.faces({}).items.some((f) => f.base.startsWith("lining:across")));
 });
 
+test("a band with inner: its inner edge is the opening grown by inner (a band off a rounded opening edge)", async () => {
+  const r = await build([
+    guard,
+    band({
+      outline: {
+        ref: "guard_opening",
+        offset: 0.003,
+        ring: true,
+        inner: 0.0015,
+      },
+    }),
+  ]);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
+  const b = r.results.get("lining") as Part;
+  const zc = -(537.5 - 600) * 0.00025;
+  const y0 = -(345 - 300) * 0.00025; // the opening's top edge
+  // 1 mm out of the opening: under inner, so the side itself; 2 mm out: the band
+  assert.ok(Math.abs(topX(b, y0 + 0.001, zc)! - 0.013) < 2e-4);
+  assert.ok(Math.abs(topX(b, y0 + 0.002, zc)! - 0.0142) < 2e-4);
+});
+
 test("a band past the face: refused naming off_face; with off_face it is clipped to the face", async () => {
   const r0 = await build([
     guard,
@@ -127,7 +148,7 @@ test("a band past the face: refused naming off_face; with off_face it is clipped
     band({
       outline: { ref: "guard_opening", offset: 0.005, ring: true },
       off_face: true,
-      across: { chamfer: 0.0005 },
+      across: { round: 0.0005 },
     }),
   ]);
   assert.equal(r.error, undefined, r.error?.message ?? "");

@@ -46,6 +46,8 @@ export interface RefSpec {
   clean?: number;
   /** A band round the outline (an opening): offset is its width, the opening stays open. */
   ring?: boolean;
+  /** A ring's inner edge: the opening grown by this much (metres, default 0: the opening's own edge). */
+  inner?: number;
 }
 
 export const isRef = (v: unknown): v is RefSpec =>
@@ -480,7 +482,11 @@ function featureParams(
     ) {
       // the opening itself, for kinds that keep out of it (a texture on the band, a raised band)
       const inner = ctx.loop(
-        { ...(outline as RefSpec), offset: 0, ring: false },
+        {
+          ...(outline as RefSpec),
+          offset: Number((outline as RefSpec).inner ?? 0),
+          ring: false,
+        },
         where,
         [],
       );
