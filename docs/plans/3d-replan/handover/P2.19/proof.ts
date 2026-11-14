@@ -3,9 +3,12 @@
 // the machine gun's table: check, cold without and with finish, warm after a late and an early
 // change, a second process from disk.
 // Run: node docs/plans/3d-replan/handover/P2.19/proof.ts <out> [finish]
-// env: MODE=check|build|both, WARM=late|early|both, LEAN=1, PERPART=0, DISK=1 (under AGENT_ART_HOME)
+// env: MODE=check|build|both, WARM=late|early|both, LEAN=1, PERPART=0, DISK=1 (under AGENT_ART_HOME),
+// CHAINUNION=1 (the union joined part after part), MESH=1 (writes <out>/model.json)
 
 import fs from "node:fs";
+import { meshToJSON } from "../../../../../src/core3d/kernel/mesh/types.ts";
+import { partMesh } from "../../../../../src/core3d/place/index.ts";
 import path from "node:path";
 import { loadCad } from "../../../../../src/core3d/backends/cad.ts";
 import { addOps, createDoc } from "../../../../../src/core3d/doc/index.ts";
@@ -88,7 +91,8 @@ steps.push({
   kind: "union",
   stage: "features",
   inputs: bodies.map((b) => head.get(b)!),
-  params: {},
+  // CHAINUNION=1: the union as P2.18 joined it (one part after another)
+  params: process.env.CHAINUNION ? { chain: true } : {},
 });
 if (flag === "finish")
   steps.push({
@@ -178,4 +182,13 @@ if (MODE === "build" || MODE === "both") {
     stamp(`warm build, ${w0} change`, t2, w);
   }
   fs.writeFileSync(path.join(out, "reply.txt"), buildReply(r).join("\n"));
+  const last = r.results.get(r.last!);
+  if (process.env.MESH && last instanceof Part) {
+    const file = path.join(out, "model.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify(meshToJSON(partMesh(cad, last, 0.0002))),
+    );
+    console.log(`-> ${file}`);
+  }
 }
