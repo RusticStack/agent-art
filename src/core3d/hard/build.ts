@@ -63,6 +63,13 @@ export interface Refusal {
 export interface BuildOptions extends RefOptions {
   /** Statements kept per cache entry: entries unused for this many builds are freed (default 2). */
   keep?: number;
+  /**
+   * Lean: free a statement's result as soon as every statement that takes it has run, keeping
+   * only what the build ends in, the parts a union takes, and every `lean`-th result along a
+   * body's chain of changes (a later build with a changed statement starts from the nearest
+   * kept one). Less library memory; `results` then holds only the kept results.
+   */
+  lean?: number;
 }
 
 export interface BuildReport {
@@ -212,6 +219,17 @@ export class HardBuilder {
     /** Statements check mode left uncut (their faces do not exist). */
     const uncut = new Set<string>();
     let stopped: string | null = null;
+    const opById = new Map(doc.ops.map((o) => [o.id, o]));
+    /** Uncut changes up the chain of first inputs before `op` (check mode). */
+    const uncutBefore = (op: Operation): number => {
+      let k = 0;
+      let c = opById.get(refOwner(op.inputs[0] ?? ""));
+      while (c) {
+        if (uncut.has(c.id)) k++;
+        c = opById.get(refOwner(c.inputs[0] ?? ""));
+      }
+      return k;
+    };
 
     for (const op0 of doc.ops) {
       let op = op0;
@@ -318,7 +336,21 @@ export class HardBuilder {
         ran.push({ id: op.id, ms: entry.ms });
       }
       entry.used = n;
-      refusals.push(...entry.refusals);
+      // check mode: a refusal on a body that earlier uncut changes would have changed (a cut
+      // that splits or moves the face it stands on) may not stand in the full build
+      const before = check ? uncutBefore(op) : 0;
+      refusals.push(
+        ...(before
+          ? entry.refusals.map((x) =>
+              x.class === "refused"
+                ? {
+                    ...x,
+                    cause: `${x.cause} (check mode: ${before} earlier change(s) on this body were not cut; the full build may place it otherwise)`,
+                  }
+                : x,
+            )
+          : entry.refusals),
+      );
       notes.push(...entry.notes);
       if (entry.refusals.some((r) => r.id === op.id && r.class === "refused")) {
         refused.add(op.id);
@@ -493,7 +525,7 @@ export class HardBuilder {
           kind: byId.get(refOwner(m[1]!))?.kind ?? "",
           class: "buried",
           code: "union.buried",
-          cause: `"${m[1]}" lies wholly inside the other parts and adds nothing visible${m[2]!.split(";")[0]}`,
+          cause: `"${m[1]}" lies wholly inside the other parts${m[2]!.split(";")[0]}`,
           place: `union "${op.id}"`,
           fix: `move "${m[1]}" out of the parts round it, or leave it out${m[2]!.includes("if an axis sign slipped") ? `;${m[2]!.split(";").slice(1).join(";")}` : ""}`,
         });

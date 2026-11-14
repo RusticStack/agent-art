@@ -1430,7 +1430,7 @@ function suggest(
       }
   }
   return tips.length
-    ? `give ${tips.join(", or ")}; or say clip: true to drop the copies that do not fit`
+    ? `give ${[...new Set(tips)].join(", or ")}; or say clip: true to drop the copies that do not fit`
     : "move or shrink the pattern, or say clip: true to drop the copies that do not fit";
 }
 
