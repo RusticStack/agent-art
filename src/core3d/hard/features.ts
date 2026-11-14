@@ -104,6 +104,8 @@ export interface FeatureSpec {
   allow_overlap?: boolean;
   /** The outline is a band round an opening (its centre lies in the opening); set by a ref with ring: true. */
   ring?: boolean;
+  /** A cut whose outline may run past the face's border: it cuts through the edge there. */
+  off_face?: boolean;
 }
 
 export class FeatureError extends KernelError {}
@@ -800,6 +802,7 @@ export function applyFeature(
 
   // ----- per site: face heights under the outline and the solid behind it -----
   const ready: Site[] = [];
+  const offNotes: string[] = [];
   for (const s of sites) {
     const poly = outlinePoints(
       grow
@@ -832,7 +835,9 @@ export function applyFeature(
         return h ? { q, w, h: BIG - h.t } : null;
       });
     let hs = heights(1);
-    if (!stepped && hs.some((h) => !h)) {
+    // a cut may be let run past the face's border (off_face: true): it cuts through the edge there
+    const offFace = spec.off_face === true && !raised;
+    if (!stepped && !offFace && hs.some((h) => !h)) {
       let lo = 0;
       let hi = 1;
       for (let i = 0; i < 14; i++) {
@@ -895,8 +900,36 @@ export function applyFeature(
         : "";
       // whichever changes the outline less: the move's length against the size lost
       const lost = Math.max(g[0] - cw, g[1] - ch);
-      const advice =
-        moveText && (!scaleText || move!.len <= lost)
+      // a band round an opening: scaling about its centre (in the opening) means nothing; how
+      // far inward the outline must come where it misses is the band width to take off
+      let ringText = "";
+      if (spec.ring) {
+        let worstIn = 0;
+        let missed = 0;
+        const all = sample(1);
+        all.forEach((q, i) => {
+          if (hs[i]) return;
+          missed++;
+          // step inward (toward the centre) to the first point on the face; the band is
+          // narrow, so the search stops well before the opening's far side
+          const L = Math.hypot(q[0], q[1]) || 1;
+          const u: V2 = [q[0] / L, q[1] / L];
+          let d = 0;
+          while (
+            d < Math.min(0.02, L) &&
+            !hitAt(world(s, [q[0] - u[0] * d, q[1] - u[1] * d]), s.n, only)
+          )
+            d += 0.0001;
+          worstIn = Math.max(worstIn, d);
+        });
+        ringText =
+          worstIn >= 0.0199
+            ? `the band reaches past the face at ${missed} of ${all.length} outline points; there the opening itself meets the face's border, so no narrower band closes round it on this face: give off_face: true (the band cuts through the edge there), or a band per side of the opening`
+            : `the band reaches past the face at ${missed} of ${all.length} outline points, at most ${fmtSmall(Math.ceil(worstIn * 1e5) / 1e5)} m; give an offset that much smaller (a narrower band), or off_face: true (the band cuts through the edge there)`;
+      }
+      const advice = ringText
+        ? ringText
+        : moveText && (!scaleText || move!.len <= lost)
           ? `${moveText}${scaleText ? `; or ${scaleText}` : ""}`
           : scaleText
             ? `${scaleText}${moveText ? `; or ${moveText}` : ", or move it inward"}`
@@ -909,7 +942,11 @@ export function applyFeature(
       );
     }
     const onFace = hs.filter(Boolean) as { q: V2; w: Vec3; h: number }[];
-    if (stepped)
+    if (offFace && hs.some((h) => !h))
+      offNotes.push(
+        `${hs.filter((h) => !h).length} of ${hs.length} outline points lie past the face${s.twin ? " (twin)" : ""}: cut through its edge there (off_face)`,
+      );
+    if (stepped || offFace)
       hs = hs.map(
         (h, i) => h ?? { q: sample(1)[i]!, w: world(s, sample(1)[i]!), h: 0 },
       );
@@ -1269,7 +1306,7 @@ export function applyFeature(
     ready.length > 1
       ? `; mirrored (${id}:*${first.sfx} and ${id}:*${ready[1]!.sfx})`
       : "";
-  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
+  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
   replies.set(body, text);
   return { text, names: [...names].sort() };
 }

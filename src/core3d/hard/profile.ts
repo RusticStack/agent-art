@@ -601,6 +601,14 @@ function swellTool(
   return t;
 }
 
+/** Places of edges, the same place on both sides said once ("(both sides)"); at most 4, then a count. */
+function placeList(all: string[]): string {
+  const n = new Map<string, number>();
+  for (const s of all) n.set(s, (n.get(s) ?? 0) + 1);
+  const u = [...n.entries()].map(([s, k]) => (k > 1 ? `${s} (both sides)` : s));
+  return `${u.slice(0, 4).join("; ")}${u.length > 4 ? `; and ${u.length - 4} more` : ""}`;
+}
+
 export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   if (!spec || !spec.outline || !Array.isArray(spec.outline.segments))
     bad(
@@ -852,15 +860,12 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
         const word = kind === "chamfer" ? "chamfer" : "round";
         addRefLine(
           p,
-          `across ${word} ${fmt(size)} m on the other ${items.length - bad.length} edge(s); reduced at the tight corner(s) only: ${bad
-            .slice(0, 4)
-            .map(
+          `across ${word} ${fmt(size)} m on the other ${items.length - bad.length} edge(s); reduced at the tight corner(s) only: ${placeList(
+            bad.map(
               (e) =>
                 `${placeOf(e)} ${fmt(set.find((x) => x.edge === e.edge)!.size)} m`,
-            )
-            .join(
-              "; ",
-            )}${bad.length > 4 ? `; and ${bad.length - 4} more` : ""}`,
+            ),
+          )}`,
         );
         return true;
       }
@@ -917,15 +922,12 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             if (ok && small.length)
               addRefLine(
                 p,
-                `across ${fmt(size)} m: ${small.length} edge(s) along short sides take the size their faces allow: ${small
-                  .slice(0, 4)
-                  .map(
+                `across ${fmt(size)} m: ${small.length} edge(s) along short sides take the size their faces allow: ${placeList(
+                  small.map(
                     (s) =>
                       `${placeOf(items.find((e) => e.name === s.edge)!)} ${fmt(s.size)} m`,
-                  )
-                  .join(
-                    "; ",
-                  )}${small.length > 4 ? `; and ${small.length - 4} more` : ""}`,
+                  ),
+                )}`,
               );
           }
           // still refused (a tight corner the size cannot pass): the largest of a few halvings

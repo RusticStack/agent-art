@@ -129,3 +129,26 @@ test("a small part in a recess, touching its wall, stands on the floor without a
     /stands on the floor of recess "rec"/,
   );
 });
+
+test("off_face: true lets a cut run past the face's border, and the reply says where", async () => {
+  const r = await build([
+    block,
+    {
+      id: "p",
+      kind: "pocket",
+      inputs: ["b"],
+      params: {
+        face: "b:side_left",
+        outline: { rect: [0.03, 0.01] },
+        depth: 0.001,
+        at: [{ rel: "offset_from", point: [0.015, 0.035, -0.05], by: [0, 0] }],
+        off_face: true,
+      },
+    },
+  ]);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
+  assert.match(
+    featureReply(r.results.get("p") as Part) ?? "",
+    /outline points lie past the face: cut through its edge there \(off_face\)/,
+  );
+});
