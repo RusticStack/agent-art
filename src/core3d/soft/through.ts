@@ -260,7 +260,12 @@ export interface PlateSpec {
   detail?: number;
 }
 
-/** A plate through a closed lifted outline: a skin of three sections along the outline's normal. */
+/**
+ * A plate through a closed lifted outline, built along the outline's long axis: at each station
+ * (the outline's corners projected on that axis) the section is the chord across the outline,
+ * given the thickness along the plate's normal, with its two edges tapered. Flat caps stay small
+ * however long and thin the plate is.
+ */
 export function plateSpec(op: string, p: PlateSpec): SkinSpec {
   const O = p.outline;
   if (!Array.isArray(O) || O.length < 3)
@@ -290,72 +295,129 @@ export function plateSpec(op: string, p: PlateSpec): SkinSpec {
       op,
       "give a closed outline that encloses an area",
     );
-  let t: Vec3 = [n[0] / nl, n[1] / nl, n[2] / nl];
-  if (t[1] < 0) t = [-t[0], -t[1], -t[2]];
-  // the skin's own section frame (as skin.ts builds it)
-  const up: Vec3 = Math.abs(t[1]) > 0.95 ? [0, 0, -Math.sign(t[1])] : [0, 1, 0];
-  const d = up[0] * t[0] + up[1] * t[1] + up[2] * t[2];
-  let v: Vec3 = [up[0] - t[0] * d, up[1] - t[1] * d, up[2] - t[2] * d];
-  const vl = Math.hypot(v[0], v[1], v[2]);
-  v = [v[0] / vl, v[1] / vl, v[2] / vl];
-  const u: Vec3 = [
-    v[1] * t[2] - v[2] * t[1],
-    v[2] * t[0] - v[0] * t[2],
-    v[0] * t[1] - v[1] * t[0],
-  ];
-  const flat: V2[] = O.map((q) => {
-    const w = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
-    return [
-      w[0] * u[0] + w[1] * u[1] + w[2] * u[2],
-      w[0] * v[0] + w[1] * v[1] + w[2] * v[2],
-    ];
-  });
-  const taper = p.taper ?? 0;
-  const inset = (pts: V2[], k: number): V2[] => {
-    if (k <= 0) return pts;
-    let a2 = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
-      a2 += a[0] * b[1] - b[0] * a[1];
+  let N: Vec3 = [n[0] / nl, n[1] / nl, n[2] / nl];
+  if (N[1] < 0) N = [-N[0], -N[1], -N[2]];
+  // two in-plane axes, then the long one by the spread of the points
+  const any: Vec3 = Math.abs(N[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const e1 = unit3(sub3(any, mul3(N, dot3(any, N))));
+  const e2 = cross3(N, e1);
+  let sxx = 0;
+  let syy = 0;
+  let sxy = 0;
+  for (const q of O) {
+    const w = sub3(q, c);
+    const x = dot3(w, e1);
+    const y = dot3(w, e2);
+    sxx += x * x;
+    syy += y * y;
+    sxy += x * y;
+  }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  let A = unit3(add3(mul3(e1, Math.cos(th)), mul3(e2, Math.sin(th))));
+  if (A[2] < 0 || (A[2] === 0 && A[0] < 0)) A = mul3(A, -1);
+  const along = O.map((q) => dot3(sub3(q, c), A));
+  const lo = Math.min(...along);
+  const hi = Math.max(...along);
+  const L = hi - lo;
+  const eps = 0.01 * L;
+  const S = [...new Set([lo + eps, ...along, hi - eps])]
+    .filter((s) => s >= lo + eps - 1e-9 && s <= hi - eps + 1e-9)
+    .sort((a, b) => a - b)
+    .filter((s, i, a) => i === 0 || s - a[i - 1] > 0.02 * L);
+  if (S.length < 2)
+    throw fail(
+      "the outline is too short along its long axis",
+      op,
+      "give a larger outline",
+    );
+  /** The two points where the plane across A at s cuts the outline. */
+  const chord = (s: number): [Vec3, Vec3] => {
+    const hits: Vec3[] = [];
+    for (let i = 0; i < O.length; i++) {
+      const a = O[i];
+      const b = O[(i + 1) % O.length];
+      const da = along[i] - s;
+      const db = along[(i + 1) % O.length] - s;
+      if ((da <= 0 && db > 0) || (da >= 0 && db < 0)) {
+        const t = da / (da - db);
+        hits.push(add3(a, mul3(sub3(b, a), t)));
+      }
     }
-    const s = a2 > 0 ? 1 : -1; // inward normal of an edge (dx, dy) is s * (-dy, dx)
-    return pts.map((q, i) => {
-      const a = pts[(i - 1 + pts.length) % pts.length];
-      const b = pts[(i + 1) % pts.length];
-      const n1 = norm2([-(q[1] - a[1]) * s, (q[0] - a[0]) * s]);
-      const n2 = norm2([-(b[1] - q[1]) * s, (b[0] - q[0]) * s]);
-      const m = norm2([n1[0] + n2[0], n1[1] + n2[1]]);
-      const cosh = Math.max(0.35, m[0] * n1[0] + m[1] * n1[1]);
-      return [q[0] + (m[0] * k) / cosh, q[1] + (m[1] * k) / cosh];
-    });
+    if (hits.length < 2)
+      throw fail(
+        "the outline is not convex across its long axis",
+        op,
+        "give a convex outline, or split the plate in two",
+      );
+    hits.sort((a, b) => dot3(a, cross3(A, N)) - dot3(b, cross3(A, N)));
+    return [hits[0], hits[hits.length - 1]];
   };
-  const sec = (at: number, pts: V2[]): SkinSection => ({
-    at,
-    points: pts.map((q, i) => ({ at: q, name: `p${i}` })),
-  });
   const h = p.thickness;
-  const back = p.face === "top" ? h : p.face === "bottom" ? 0 : h / 2;
-  const start: Vec3 = [
-    c[0] - t[0] * back,
-    c[1] - t[1] * back,
-    c[2] - t[2] * back,
-  ];
-  return {
-    spine: { start, dir: t, length: h },
-    sections:
+  const mid = p.face === "top" ? -h / 2 : p.face === "bottom" ? h / 2 : 0;
+  const taper = p.taper ?? 0;
+  // the skin's section frame for a spine along A (as skin.ts builds it)
+  const up: Vec3 = Math.abs(A[1]) > 0.95 ? [0, 0, -Math.sign(A[1])] : [0, 1, 0];
+  const V = unit3(sub3(up, mul3(A, dot3(up, A))));
+  const U = cross3(V, A);
+  const start = add3(add3(c, mul3(A, S[0])), mul3(N, mid));
+  const sections: SkinSection[] = S.map((s, si) => {
+    const [P1, P2] = chord(s);
+    const o = add3(c, mul3(A, s));
+    const w = Math.hypot(...sub3(P2, P1));
+    const k = Math.min(taper, 0.4 * w);
+    const dir = unit3(sub3(P2, P1));
+    const edge = 0.3 * h * (taper > 0 ? 1 : 10 / 3);
+    const pts: Vec3[] =
       taper > 0
         ? [
-            sec(0, inset(flat, taper)),
-            sec(h / 2, flat),
-            sec(h, inset(flat, taper)),
+            add3(P1, mul3(N, edge / 2)),
+            add3(add3(P1, mul3(dir, k)), mul3(N, h / 2)),
+            add3(add3(P2, mul3(dir, -k)), mul3(N, h / 2)),
+            add3(P2, mul3(N, edge / 2)),
+            add3(P2, mul3(N, -edge / 2)),
+            add3(add3(P2, mul3(dir, -k)), mul3(N, -h / 2)),
+            add3(add3(P1, mul3(dir, k)), mul3(N, -h / 2)),
+            add3(P1, mul3(N, -edge / 2)),
           ]
-        : [sec(0, flat), sec(h, flat)],
+        : [
+            add3(P1, mul3(N, h / 2)),
+            add3(P2, mul3(N, h / 2)),
+            add3(P2, mul3(N, -h / 2)),
+            add3(P1, mul3(N, -h / 2)),
+          ];
+    const base = add3(o, mul3(N, mid));
+    return {
+      name: `st${si + 1}`,
+      at: s - S[0],
+      points: pts.map((q, i) => {
+        const r = sub3(q, base);
+        return { at: [dot3(r, U), dot3(r, V)] as V2, name: `p${i}` };
+      }),
+    };
+  });
+  return {
+    spine: { start, dir: A, length: S[S.length - 1] - S[0] },
+    sections,
     detail: p.detail,
   };
 }
 
-function norm2(a: V2): V2 {
-  const l = Math.hypot(a[0], a[1]) || 1;
-  return [a[0] / l, a[1] / l];
-}
+const add3 = (a: Vec3, b: Vec3): Vec3 => [
+  a[0] + b[0],
+  a[1] + b[1],
+  a[2] + b[2],
+];
+const sub3 = (a: Vec3, b: Vec3): Vec3 => [
+  a[0] - b[0],
+  a[1] - b[1],
+  a[2] - b[2],
+];
+const mul3 = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const unit3 = (a: Vec3): Vec3 =>
+  mul3(a, 1 / (Math.hypot(a[0], a[1], a[2]) || 1));
