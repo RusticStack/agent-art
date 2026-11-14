@@ -72,7 +72,7 @@ test("finish in the evaluator runs on a new instance and comes back whole", asyn
   ).doc;
   const rb = new Rebuilder<HardValue>(buildEvaluator(cad));
   const r = await rb.rebuild(doc);
-  assert.ok(r.ok, r.error?.message);
+  assert.ok(r.ok, r.error?.message ?? "");
   const p = r.results.get("fin") as Part;
   assert.ok(p instanceof Part);
   assert.equal(p.cad, cad, "the result lives in the build's instance");

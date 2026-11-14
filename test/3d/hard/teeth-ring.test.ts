@@ -59,7 +59,7 @@ async function build(teeth: JsonObject) {
       ...s,
       solid: "w",
       stage: (s.kind === "body" ? "form" : "features") as never,
-      params: s.params as JsonObject,
+      params: s.params as unknown as JsonObject,
       names: [],
     })),
   ).doc;
@@ -68,7 +68,7 @@ async function build(teeth: JsonObject) {
 
 test("teeth over the whole face stop short of both rings, in three pieces", async () => {
   const r = await build({});
-  assert.ok(r.ok, r.error?.message);
+  assert.ok(r.ok, r.error?.message ?? "");
   const p = r.results.get("gear") as Part;
   const m = p.measure();
   assert.ok(m.closed);
@@ -99,7 +99,7 @@ test("teeth over the whole face stop short of both rings, in three pieces", asyn
 
 test('rings: "through" cuts the teeth across the rings', async () => {
   const r = await build({ rings: "through" });
-  assert.ok(r.ok, r.error?.message);
+  assert.ok(r.ok, r.error?.message ?? "");
   const p = r.results.get("gear") as Part;
   assert.ok(p.measure().closed);
   assert.doesNotMatch(refLines(p).join("\n"), /kept apart/);

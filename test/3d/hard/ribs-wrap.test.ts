@@ -72,7 +72,7 @@ async function build(body: string, ribs?: JsonObject) {
     });
   const doc = addOps(d0, ops as never).doc;
   const res = await new Rebuilder<HardValue>(buildEvaluator(cad)).rebuild(doc);
-  assert.ok(res.ok, res.error?.message);
+  assert.ok(res.ok, res.error?.message ?? "");
   return res.results.get(ribs ? "rb" : "b") as Part;
 }
 
