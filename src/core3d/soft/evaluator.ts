@@ -10,6 +10,8 @@
 //   recess  params RecessesSpec                              input 0: the body
 //   facet   params FacetBodyOptions                          input 0: the body
 //   from_views params FromViewsSpec (outlines of the reference set by name; the set is an evaluator option)
+//   run_in  params { length, dir?, flare? }                  input 0: the body, input 1: the body it runs into
+//   continue params { length }                               input 0: the body, input 1: the body it continues into
 // Every kind works on copies, so cached results never change.
 import type { EvalArgs, EvalOutput, Evaluator } from "../doc/rebuild.ts";
 import type { JsonObject } from "../doc/types.ts";
@@ -29,6 +31,7 @@ import { addBands } from "./band.ts";
 import type { BandsSpec } from "./band.ts";
 import { cutRecesses } from "./recess.ts";
 import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
+import { continueInto, runIn } from "./runin.ts";
 import { referencesOf, type RefSource } from "../ref/placed.ts";
 import type { RecessesSpec } from "./recess.ts";
 
@@ -127,6 +130,24 @@ export function softKinds(
     facet: (a) =>
       out(
         facetBody(k, inputBody(a, 0), a.params as unknown as FacetBodyOptions),
+      ),
+    run_in: (a) =>
+      out(
+        runIn(
+          a.op.id,
+          inputBody(a, 0),
+          inputBody(a, 1),
+          a.params as unknown as { length: number },
+        ),
+      ),
+    continue: (a) =>
+      out(
+        continueInto(
+          a.op.id,
+          inputBody(a, 0),
+          inputBody(a, 1),
+          a.params as unknown as { length: number },
+        ),
       ),
     from_views: (a) =>
       out(

@@ -50,3 +50,4 @@ export type {
   BumpSpec,
   Family,
 } from "./fromviews.ts";
+export { runIn, continueInto } from "./runin.ts";
