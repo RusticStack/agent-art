@@ -50,6 +50,12 @@ import {
   type BorderPoint,
 } from "./planform-mesh.ts";
 import { panelMesh } from "./planform-panels.ts";
+import {
+  clampParams,
+  describeParams,
+  proposeParams,
+  type DesignParams,
+} from "./designed.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
 
 export type LineSpec = V2[] | OutlineRef;
@@ -114,6 +120,26 @@ export interface PlanformSpec {
     side?: "left" | "right";
     width?: number;
   }[];
+  /**
+   * Sections across the span: between two span lines (`span`: [x from, x to] m, or a pod's top
+   * outline) the edge closes as a designed box (the numbers of the designed family: flat `top`,
+   * `shoulder` height, corner sharpness `n` / `n_bottom`, `side`, flat `belly`); `ref` proposes
+   * the numbers from a front or rear outline; the stations inside are flat across (`flat`: false
+   * keeps their tangent).
+   */
+  sections?: {
+    name: string;
+    span?: [number, number] | OutlineRef;
+    z?: [number, number];
+    ref?: OutlineRef;
+    flat?: boolean;
+    shoulder?: number;
+    top?: number;
+    belly?: number;
+    n?: number;
+    n_bottom?: number;
+    side?: number;
+  }[];
   /** Flat facets: no two points nearer than `size` m, a point only where the skin leaves the facets by over `tol`. */
   facets?: { size: number; tol?: number; angle?: number };
   /** Rows along the edge, as shares of the edge's closing distance r (default facets [0.4, 1], smooth [0.12, 0.35, 0.7]). */
@@ -167,6 +193,8 @@ function refOf(refs: References, r: OutlineRef, fair: boolean): OutlineRef {
 
 /** How far past a side profile's end its end section holds, metres. */
 const END_HOLD = 0.05;
+/** Faceted builds: a designed corner is taken from this fraction of its width (the side is a wall below). */
+const DESIGN_WALL = 0.15;
 
 /** Upper and lower line of a closed side-view outline, as a table over z. */
 function profileTable(pl: V2[] /* [z, y] */) {
@@ -345,6 +373,111 @@ export function buildPlanform(
     keep[i] = true;
     keep[j] = true;
   }
+  // sections across the span: a pod (or any swelling) between two span lines is a designed box
+  const sectionRanges: {
+    s: NonNullable<PlanformSpec["sections"]>[number];
+    x0: number;
+    x1: number;
+    z0: number;
+    z1: number;
+    p: DesignParams;
+    edge: Required<EdgeSection>;
+  }[] = [];
+  for (const s of spec.sections ?? []) {
+    let x0: number;
+    let x1: number;
+    let z0 = -Infinity;
+    let z1 = Infinity;
+    if (Array.isArray(s.span))
+      [x0, x1] = [Math.abs(s.span[0]), Math.abs(s.span[1])].sort(
+        (a, b) => a - b,
+      );
+    else if (s.span) {
+      const r = res(s.span, `section ${s.name}: span`, ["top", "bottom"]);
+      const pl = poly2(r, 0, 2, 1);
+      const xs = pl.map((p) => Math.abs(p[0]));
+      x0 = Math.min(...xs);
+      x1 = Math.max(...xs);
+      z0 = Math.min(...pl.map((p) => p[1]));
+      z1 = Math.max(...pl.map((p) => p[1]));
+    } else
+      throw fail(
+        `section ${s.name} needs a span: [x from, x to] metres or the pod's top outline`,
+        op,
+        `{ "name": "${s.name}", "span": "top_pod", "shoulder": 0.6, "n": 6 }`,
+      );
+    if (s.z) [z0, z1] = [Math.min(...s.z), Math.max(...s.z)];
+    const w = Math.max(0.01, (x1 - x0) / 2);
+    const held: Partial<DesignParams> = {};
+    for (const k of [
+      "shoulder",
+      "top",
+      "belly",
+      "n",
+      "n_bottom",
+      "side",
+    ] as const)
+      if (s[k] !== undefined) held[k] = s[k];
+    let p = clampParams(held);
+    let proposed = "";
+    if (s.ref) {
+      const r = res(s.ref, `section ${s.name}: ref`, ["front", "back"]);
+      const env = envelopeOf(r);
+      const xc = (x0 + x1) / 2;
+      const c = env(xc);
+      if (c && c.t > c.b) {
+        const H = c.t - c.b;
+        const up: V2[] = [];
+        const lo: V2[] = [];
+        for (let k = 0; k <= 24; k++) {
+          const u = k / 24;
+          const v = env(xc + u * w * 0.999);
+          if (!v) continue;
+          up.push([u, (v.t - c.b) / H]);
+          lo.push([u, (v.b - c.b) / H]);
+        }
+        const traced = [...up, ...lo.reverse()];
+        const fit = proposeParams(traced, held, w / H);
+        p = fit.params;
+        proposed = `; proposed from ${r.o.name} (its section at x ${r3(xc)} m, ${r3(2 * w)} x ${r3(H)} m): matches it with median ${r3(fit.median * H)} m, largest ${r3(fit.max * H)} m`;
+      } else
+        proposed = `; warning: ${r.o.name} has no section at x ${r3((x0 + x1) / 2)} m, numbers as stated`;
+    }
+    const edge = edgeOf({
+      kind: "designed",
+      r: Math.max((1 - p.top) * w, (1 - p.belly) * w),
+      design: {
+        shoulder: p.shoulder,
+        n: p.n,
+        n_bottom: p.n_bottom,
+        side: p.side,
+        r_top: Math.max(0.01, (1 - p.top) * w),
+        r_bottom: Math.max(0.01, (1 - p.belly) * w),
+      },
+    });
+    let n = 0;
+    for (let k = 0; k < dense.length; k++) {
+      const a = dense[k];
+      const b = dense[(k + 1) % dense.length];
+      if (a[0] <= 1e-9 && b[0] <= 1e-9) continue;
+      const mx = (a[0] + b[0]) / 2;
+      const mz = (a[1] + b[1]) / 2;
+      const m = 0.02;
+      if (mx < x0 - m || mx > x1 + m || mz < z0 - m || mz > z1 + m) continue;
+      if (segEdge[k] !== edge) {
+        segEdge[k] = edge;
+        n++;
+      }
+    }
+    sectionRanges.push({ s, x0, x1, z0, z1, p, edge });
+    words.push(
+      `section ${s.name} across x ${r3(x0)} to ${r3(x1)} m${s.flat === false ? "" : " (stations in it flat across the span)"}${Number.isFinite(z0) ? `, z ${r3(z0)} to ${r3(z1)} m` : ""}: ${describeParams(p)}; flat top ${r3(2 * p.top * w)} m wide, top corner ${r3((1 - p.top) * w)} m, bottom corner ${r3((1 - p.belly) * w)} m, shoulder at ${Math.round(p.shoulder * 100)} % of the height; on ${n} pieces of the plan's edge${proposed}`,
+    );
+  }
+  // where the edge section changes, a corner
+  for (let k = 0; k < dense.length; k++)
+    if (segEdge[k] !== segEdge[(k - 1 + dense.length) % dense.length])
+      keep[k] = true;
   // corners of the plan are kept
   for (let i = 0; i < dense.length; i++) {
     const a = dense[(i - 3 + dense.length) % dense.length];
@@ -431,7 +564,11 @@ export function buildPlanform(
   }[] = spec.span.map((s, k) => {
     const x = xOf(s.at);
     const name = s.name ?? (typeof s.at === "string" ? s.at : `s${k}`);
-    const tangent = s.tangent ?? "smooth";
+    // a station inside a section's span is flat across (a pod's flat top) unless stated
+    const inSection = sectionRanges.some(
+      (r) => r.s.flat !== false && x >= r.x0 - 1e-6 && x <= r.x1 + 1e-6,
+    );
+    const tangent = s.tangent ?? (inSection ? "flat" : "smooth");
     const views = Math.max(0, Math.min(1, s.views ?? 1));
     if (s.profile) {
       const r = res(s.profile, `span station ${name}: profile`, [
@@ -499,6 +636,8 @@ export function buildPlanform(
     profiles.map((p) => p.st),
     segs,
   );
+  // faceted: a designed side stands as a wall to where its corners turn
+  if (spec.facets) field.designWall = DESIGN_WALL;
   words.push(
     `span: ${profiles.length} station${profiles.length > 1 ? "s" : ""}: ${profiles
       .map(
@@ -529,10 +668,10 @@ export function buildPlanform(
         for (let k = 0; k <= n; k++) {
           const z = z0 + ((z1 - z0) * k) / n;
           if (!inPlan([x, z])) continue;
-          const { m, h } = field.raw(x, z);
-          const { e } = field.edge(x, z);
-          t = Math.max(t, m + h * e);
-          b = Math.min(b, m - h * e);
+          // closed by the edge as built (a designed side closes to its shoulder)
+          const c = field.closedRaw(x, z);
+          t = Math.max(t, c.top);
+          b = Math.min(b, c.bot);
         }
       }
       return Number.isFinite(t) ? { t, b } : null;
@@ -879,7 +1018,9 @@ export function buildPlanform(
       recess: c.recess ?? 0,
     })),
     bands,
+    { wallStep: spec.facets ? spec.facets.size : 0 },
   );
+  for (const n of L.notes) words.push(`warning: ${n}`);
   const mesh: RegionMesh = makeMesh({
     positions: L.positions,
     triangles: L.triangles,
@@ -999,6 +1140,58 @@ export function buildPlanform(
       largest: r3(w.v),
       at: r3(w.z),
     });
+  }
+  // per section: the bottom as built against the side profile and the front/rear views there
+  for (const sr of sectionRanges)
+    for (const p of profiles) {
+      if (!p.table || p.st.x < sr.x0 - 1e-6 || p.st.x > sr.x1 + 1e-6) continue;
+      let built = Infinity;
+      let side = Infinity;
+      for (let z = p.table.z0; z <= p.table.z1; z += 0.02) {
+        if (!inPlan([p.st.x, z])) continue;
+        built = Math.min(built, field.heights(p.st.x, z).bot);
+        const v = p.table.at(z);
+        if (v) side = Math.min(side, v.b);
+      }
+      const ev = [envF?.(p.st.x), envB?.(p.st.x)].filter(
+        (v): v is { t: number; b: number } => !!v,
+      );
+      const view = ev.length
+        ? ev.reduce((a, v) => a + v.b, 0) / ev.length
+        : null;
+      if (!Number.isFinite(built) || !Number.isFinite(side)) continue;
+      words.push(
+        `section ${sr.s.name} at station ${p.st.name} (x ${r3(p.st.x)} m): bottom built at ${r3(built)} m; the side profile ${p.r!.o.name} has ${r3(side)} m (missed by ${r3(Math.abs(built - side))} m)${view !== null ? `, the front/rear views ${r3(view)} m (missed by ${r3(Math.abs(built - view))} m); the station's "views" weight (${p.st.views}) decides between them` : ""}`,
+      );
+    }
+  // per section: how it meets the body inboard (where the plan goes on inside its inner line):
+  // the top and bottom slope across the span on both sides of the line, and the turn between
+  for (const sr of sectionRanges) {
+    const dx = 0.08;
+    const za = Number.isFinite(sr.z0) ? sr.z0 : -Infinity;
+    const zb = Number.isFinite(sr.z1) ? sr.z1 : Infinity;
+    const zs: number[] = [];
+    for (let z = Math.max(za, -1e3); z <= Math.min(zb, 1e3); z += 0.05)
+      if (
+        inPlan([sr.x0 - 2 * dx, z]) &&
+        inPlan([sr.x0 + 2 * dx, z]) &&
+        field.edge(sr.x0, z).d > 2 * dx
+      )
+        zs.push(z);
+    if (!zs.length) continue;
+    const z = zs[Math.floor(zs.length / 2)];
+    const H = (x: number) => field.heights(x, z);
+    const sl = (k: "top" | "bot", x1: number, x2: number) =>
+      (H(x2)[k] - H(x1)[k]) / (x2 - x1);
+    const tin = sl("top", sr.x0 - 2 * dx, sr.x0 - dx);
+    const tout = sl("top", sr.x0 + dx, sr.x0 + 2 * dx);
+    const bin = sl("bot", sr.x0 - 2 * dx, sr.x0 - dx);
+    const bout = sl("bot", sr.x0 + dx, sr.x0 + 2 * dx);
+    const turn = (a: number, b: number) =>
+      Math.round((Math.abs(Math.atan(b) - Math.atan(a)) * 180) / Math.PI);
+    words.push(
+      `section ${sr.s.name} meets the body inboard at x ${r3(sr.x0)} m (z ${r3(z)}): top slope ${r3(tin)} inside, ${r3(tout)} in the section (a turn of ${turn(tin, tout)} deg), bottom ${r3(bin)} and ${r3(bout)} (${turn(bin, bout)} deg); the tangent there is the stations' (${sr.s.flat === false ? "as stated per station" : "flat"}): a station with "tangent": "crease" at the line makes it a hard turn`,
+    );
   }
   const tris = mesh.triangles.length / 3;
   const ok = mesh.check.ok;

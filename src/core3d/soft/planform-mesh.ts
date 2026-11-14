@@ -720,6 +720,19 @@ export interface Lifted {
   /** Per 2D point: its top and bottom vertex. */
   top: number[];
   bot: number[];
+  /** Lines for the reply (a cut built plainer than stated, and why). */
+  notes: string[];
+}
+
+/** Whether segments ab and cd cross at a point inside both. */
+function crossesProper(a: V2, b: V2, c: V2, d: V2): boolean {
+  const o = (p: V2, q: V2, r: V2) =>
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = o(a, b, c);
+  const d2 = o(a, b, d);
+  const d3 = o(c, d, a);
+  const d4 = o(c, d, b);
+  return d1 * d2 < 0 && d3 * d4 < 0;
 }
 
 /** Makes every triangle's winding agree with its neighbours' and the volume positive. */
@@ -790,6 +803,10 @@ export function liftPlan(
   m: PlanMesh2,
   cuts: CutFace[],
   bands: { name: string; pts: V2[]; width: number }[],
+  opts: {
+    /** Walls and cut faces taller than this get points up their sides (a faceted build). */
+    wallStep?: number;
+  } = {},
 ): Lifted {
   const pos: number[] = [];
   const tri: number[] = [];
@@ -806,6 +823,7 @@ export function liftPlan(
     return i;
   };
   const add = (p: Vec3) => pos.push(p[0], p[1], p[2]) / 3 - 1;
+  const warn: string[] = [];
   const isBound = new Uint8Array(m.pts.length);
   // 1: beside a closing edge (sharp, round), 2: beside a blunt edge (keeps a wall)
   const closes = new Uint8Array(m.pts.length);
@@ -815,7 +833,17 @@ export function liftPlan(
     // the centre line is no edge
     if (m.pts[b.u][0] <= EPS && m.pts[b.v][0] <= EPS) continue;
     const k = b.seg.edge.kind;
-    const f = k === "blunt" ? 2 : k === "sharp" || k === "round" ? 1 : 0;
+    // a designed edge with a low flat side closes at its shoulder; a taller side is a wall, and so
+    // is every designed side of a faceted build (its corners taken from where they turn)
+    const tall =
+      k === "designed" &&
+      ((b.seg.edge.design?.side ?? 0) >= 0.1 || field.designWall > 0);
+    const f =
+      k === "blunt" || tall
+        ? 2
+        : k === "sharp" || k === "round" || k === "designed"
+          ? 1
+          : 0;
     for (const v of [b.u, b.v]) closes[v] |= f;
   }
   const top: number[] = [];
@@ -849,6 +877,47 @@ export function liftPlan(
     tri.push(a, b, c);
     reg.push(r);
   };
+  // a border point's column, top to bottom: tall walls get points up their side (so a wall or a
+  // cut face is not a row of needles)
+  const P3v = (v: number): Vec3 => [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+  const cols = new Map<number, number[]>();
+  const col = (i: number): number[] => {
+    let c = cols.get(i);
+    if (c) return c;
+    c = [top[i]];
+    const step = opts.wallStep ?? 0;
+    if (bot[i] !== top[i]) {
+      const a = P3v(top[i]);
+      const b = P3v(bot[i]);
+      const n = step > 0 ? Math.floor(Math.abs(a[1] - b[1]) / step) : 0;
+      for (let k = 1; k <= n; k++) {
+        const t = k / (n + 1);
+        c.push(add([a[0], a[1] + (b[1] - a[1]) * t, a[2]]));
+      }
+      c.push(bot[i]);
+    }
+    cols.set(i, c);
+    return c;
+  };
+  // the strip between two columns (u before v along the border), each step the triangle with
+  // the larger least angle
+  const zip = (A: number[], B: number[], r: number) => {
+    let i = 0;
+    let j = 0;
+    while (i < A.length - 1 || j < B.length - 1) {
+      const onB =
+        j < B.length - 1 ? triAngle(P3v(A[i]), P3v(B[j]), P3v(B[j + 1])) : -1;
+      const onA =
+        i < A.length - 1 ? triAngle(P3v(A[i]), P3v(B[j]), P3v(A[i + 1])) : -1;
+      if (onB >= onA) {
+        T(A[i], B[j], B[j + 1], r);
+        j++;
+      } else {
+        T(A[i], B[j], A[i + 1], r);
+        i++;
+      }
+    }
+  };
   const rTop = R("top");
   const rBot = R("bottom");
   for (const [a, b, c] of m.tris) {
@@ -874,8 +943,7 @@ export function liftPlan(
       cutEdges.set(b.seg.cut, l);
       continue;
     }
-    T(top[b.u], top[b.v], bot[b.v], rEdge);
-    T(top[b.u], bot[b.v], bot[b.u], rEdge);
+    zip(col(b.u), col(b.v), rEdge);
   }
   const hard: number[] = [];
   for (const [u, v] of m.hard) hard.push(top[u], top[v]);
@@ -933,13 +1001,21 @@ export function liftPlan(
       };
       if (!(spec.inset > 0 || spec.recess > 0)) {
         for (let i = 0; i + 1 < ch.length; i++)
-          quad(top[ch[i]], top[ch[i + 1]], bot[ch[i + 1]], bot[ch[i]]);
+          zip(col(ch[i]), col(ch[i + 1]), rc);
         continue;
       }
-      // the face's loop: top rim along, bottom rim back (each column's place in it kept)
+      // the face's loop: top rim along, down the end column, bottom rim back, up the first column
+      // (each column's place in it kept)
       const loop: number[] = [];
-      for (const i of ch) loop.push(top[i]);
-      for (let k = ch.length - 1; k >= 0; k--) loop.push(bot[ch[k]]);
+      const loopTop: number[] = [];
+      const loopBot: number[] = [];
+      for (const i of ch) loopTop.push(loop.push(top[i]) - 1);
+      const cEnd = col(ch[ch.length - 1]);
+      for (let k = 1; k + 1 < cEnd.length; k++) loop.push(cEnd[k]);
+      for (let k = ch.length - 1; k >= 0; k--)
+        loopBot[k] = loop.push(bot[ch[k]]) - 1;
+      const cStart = col(ch[0]);
+      for (let k = cStart.length - 2; k >= 1; k--) loop.push(cStart[k]);
       const L: number[] = [];
       const at: number[] = [];
       for (const v of loop) {
@@ -952,8 +1028,8 @@ export function liftPlan(
       }
       if (L.length < 3) continue;
       const nc = ch.length;
-      const posTop = ch.map((_, k) => at[k]);
-      const posBot = ch.map((_, k) => at[2 * nc - 1 - k]);
+      const posTop = ch.map((_, k) => at[loopTop[k]]);
+      const posBot = ch.map((_, k) => at[loopBot[k]]);
       const p3 = (v: number): Vec3 => [
         pos[v * 3],
         pos[v * 3 + 1],
@@ -985,27 +1061,101 @@ export function liftPlan(
       // the rim: the face's outline offset inward by `inset` (mitred at its corners, the mitre
       // held to three times the inset; toward the middle where the face is too thin for it)
       const sgn = area2(uv) >= 0 ? 1 : -1;
-      const inV = uv.map((q, k) => {
-        const a = uv[(k - 1 + uv.length) % uv.length];
-        const b = uv[(k + 1) % uv.length];
-        const e0: V2 = [q[0] - a[0], q[1] - a[1]];
-        const e1: V2 = [b[0] - q[0], b[1] - q[1]];
-        const l0 = Math.hypot(e0[0], e0[1]) || 1;
-        const l1 = Math.hypot(e1[0], e1[1]) || 1;
-        const n0: V2 = [(-e0[1] / l0) * sgn, (e0[0] / l0) * sgn];
-        const n1: V2 = [(-e1[1] / l1) * sgn, (e1[0] / l1) * sgn];
-        let bx = n0[0] + n1[0];
-        let by = n0[1] + n1[1];
-        const bl = Math.hypot(bx, by);
-        if (bl < 1e-6) ((bx = n0[0]), (by = n0[1]));
-        else ((bx /= bl), (by /= bl));
-        const cosh = Math.max(1 / 3, bx * n0[0] + by * n0[1]);
-        let d = spec.inset / cosh;
-        // never past the middle of the face
-        const toC = Math.hypot(q[0] - c[0], q[1] - c[1]);
-        d = Math.min(d, toC * 0.6);
-        return [q[0] + bx * d, q[1] + by * d] as V2;
-      });
+      // each edge's inward normal and length; a point's direction is the mean of the normals of
+      // the outline within the inset on both sides (at a corner of two long edges the mitre; where
+      // the outline turns in steps smaller than the inset, as down a box's square shoulder, smooth,
+      // so the rim does not fold)
+      const nE = uv.length;
+      const en: V2[] = [];
+      const el: number[] = [];
+      for (let k = 0; k < nE; k++) {
+        const a = uv[k];
+        const b = uv[(k + 1) % nE];
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1e-9;
+        el.push(l);
+        en.push([(-(b[1] - a[1]) / l) * sgn, ((b[0] - a[0]) / l) * sgn]);
+      }
+      const insetAt = (reach: number) =>
+        uv.map((q, k) => {
+          let bx = 0;
+          let by = 0;
+          const parts: [number, number][] = [];
+          for (const dir of [-1, 1]) {
+            let left = reach;
+            let e = dir < 0 ? (k - 1 + nE) % nE : k;
+            for (let s = 0; s < nE && left > 1e-12; s++) {
+              const w = Math.min(left, el[e]);
+              parts.push([e, w]);
+              left -= w;
+              e = (e + dir + nE) % nE;
+            }
+          }
+          for (const [e, w] of parts)
+            ((bx += en[e][0] * w), (by += en[e][1] * w));
+          const bl = Math.hypot(bx, by);
+          const e0 = en[(k - 1 + nE) % nE];
+          if (bl < 1e-6) ((bx = e0[0]), (by = e0[1]));
+          else ((bx /= bl), (by /= bl));
+          let cs = 0;
+          let ws = 0;
+          for (const [e, w] of parts)
+            ((cs += (bx * en[e][0] + by * en[e][1]) * w), (ws += w));
+          const cosh = Math.max(1 / 3, ws > 0 ? cs / ws : 1);
+          let d = spec.inset / cosh;
+          // never past the middle of the face
+          const toC = Math.hypot(q[0] - c[0], q[1] - c[1]);
+          d = Math.min(d, toC * 0.6);
+          return [q[0] + bx * d, q[1] + by * d] as V2;
+        });
+      // the rim folds when the outline bends tighter than the inset (a square shoulder seen from
+      // the front): the spokes and the inner outline must not cross; wider windows, then a
+      // smoothing of the inner outline, then the plain cut
+      const folds = (iv: V2[]): boolean => {
+        const S: [V2, V2, number, number][] = [];
+        for (let k = 0; k < nE; k++) {
+          S.push([uv[k], iv[k], k, -1]);
+          S.push([iv[k], iv[(k + 1) % nE], k, (k + 1) % nE]);
+        }
+        const shares = (a: (typeof S)[number], b: (typeof S)[number]) =>
+          a[2] === b[2] ||
+          a[2] === b[3] ||
+          (a[3] >= 0 && (a[3] === b[2] || a[3] === b[3]));
+        for (let i = 0; i < S.length; i++)
+          for (let j = i + 1; j < S.length; j++) {
+            if (shares(S[i], S[j])) continue;
+            if (crossesProper(S[i][0], S[i][1], S[j][0], S[j][1])) return true;
+          }
+        return area2(iv) * area2(uv) <= 0;
+      };
+      let inV: V2[] | null = null;
+      for (const f of [1, 2, 4]) {
+        const iv = insetAt(Math.max(spec.inset * f, 1e-6));
+        if (!folds(iv)) {
+          inV = iv;
+          break;
+        }
+      }
+      if (!inV) {
+        let iv = insetAt(Math.max(spec.inset * 4, 1e-6));
+        for (let pass = 0; pass < 8 && folds(iv); pass++)
+          iv = iv.map((q, k) => {
+            const a = iv[(k - 1 + nE) % nE];
+            const b = iv[(k + 1) % nE];
+            return [
+              (a[0] + 2 * q[0] + b[0]) / 4,
+              (a[1] + 2 * q[1] + b[1]) / 4,
+            ] as V2;
+          });
+        if (!folds(iv)) inV = iv;
+      }
+      if (!inV) {
+        warn.push(
+          `cut ${spec.name}: its rim folds where the outline bends tighter than the inset ${spec.inset} m; built as a plain cut`,
+        );
+        for (let i = 0; i + 1 < ch.length; i++)
+          quad(top[ch[i]], top[ch[i + 1]], bot[ch[i + 1]], bot[ch[i]]);
+        continue;
+      }
       const at3 = (q: V2, depth: number): Vec3 => [
         A[0] + q[0] * tx - nx * depth,
         q[1],
@@ -1089,5 +1239,6 @@ export function liftPlan(
     hard,
     top,
     bot,
+    notes: warn,
   };
 }

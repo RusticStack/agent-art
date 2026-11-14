@@ -15,12 +15,29 @@ export type V2 = [number, number];
 
 /** Edge section: how the thickness closes at the plan's edge. */
 export interface EdgeSection {
-  /** sharp: a wedge; round: an elliptic nose; blunt: a wall of `wall` of the thickness, rounded above it; cut: full thickness, a flat face. */
-  kind?: "sharp" | "round" | "blunt" | "cut";
+  /** sharp: a wedge; round: an elliptic nose; blunt: a wall of `wall` of the thickness, rounded above it; cut: full thickness, a flat face; designed: a box corner (see `design`). */
+  kind?: "sharp" | "round" | "blunt" | "cut" | "designed";
   /** The distance in from the edge over which it closes, metres (default 0.25). */
   r?: number;
   /** blunt: the share of the local thickness kept as a wall at the edge (default 0.4). */
   wall?: number;
+  /** designed: the section across the edge (a pod's side): shoulder, corners, side. */
+  design?: DesignEdge | null;
+}
+
+/**
+ * A designed edge: the top closes over `r` (the corner above the shoulder, superellipse `n`),
+ * the bottom over `r_bottom` (`n_bottom`), meeting at the shoulder (0 bottom, 1 top) in a flat
+ * side `side` high (shares of the local height).
+ */
+export interface DesignEdge {
+  shoulder: number;
+  n: number;
+  n_bottom: number;
+  side: number;
+  /** Corner widths in from the edge, metres (the edge's `r` is the larger). */
+  r_top: number;
+  r_bottom: number;
 }
 
 /** A span station's lengthwise profile, ready to evaluate: middle and half thickness at z. */
@@ -92,16 +109,48 @@ const DEFAULT_EDGE: Required<EdgeSection> = {
   kind: "round",
   r: 0.25,
   wall: 0.4,
+  design: null,
 };
 
 export function edgeOf(
   e: EdgeSection | undefined,
   base = DEFAULT_EDGE,
 ): Required<EdgeSection> {
+  const kind = e?.kind ?? base.kind;
   return {
-    kind: e?.kind ?? base.kind,
+    kind,
     r: Math.max(1e-3, e?.r ?? base.r),
     wall: Math.min(1, Math.max(0, e?.wall ?? base.wall)),
+    design: kind === "designed" ? (e?.design ?? base.design ?? null) : null,
+  };
+}
+
+/** Superellipse quadrant: 0 at t 0, 1 at t 1, vertical start (n 2 a circle, larger squarer). */
+function quadrant(t: number, n: number): number {
+  const u = Math.min(1, Math.max(0, t));
+  return Math.pow(Math.max(0, 1 - Math.pow(1 - u, n)), 1 / n);
+}
+
+/**
+ * Top and bottom at distance d in from a designed edge, from the unclosed top and bottom. `wall`
+ * (a fraction of each corner's width): the corner is taken no nearer the edge than that, so the
+ * side stands as a wall up to where the corner turns (a faceted build: the near-vertical start of
+ * a square corner is the side, not a strip of thin panels).
+ */
+export function closeDesigned(
+  top: number,
+  bot: number,
+  d: number,
+  g: DesignEdge,
+  wall = 0,
+): { top: number; bot: number } {
+  const H = Math.max(0, top - bot);
+  const side = Math.min(g.side, 2 * Math.min(g.shoulder, 1 - g.shoulder));
+  const hi = bot + H * (g.shoulder + side / 2);
+  const lo = bot + H * (g.shoulder - side / 2);
+  return {
+    top: hi + (top - hi) * quadrant(Math.max(d / g.r_top, wall), g.n),
+    bot: lo - (lo - bot) * quadrant(Math.max(d / g.r_bottom, wall), g.n_bottom),
   };
 }
 
@@ -138,7 +187,7 @@ function edgeFactor(d: number, e: Required<EdgeSection>): number {
   if (t >= 1) return 1;
   if (e.kind === "sharp") return t * (2 - t);
   const ell = Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
-  if (e.kind === "round") return ell;
+  if (e.kind === "round" || e.kind === "designed") return ell;
   return e.wall + (1 - e.wall) * ell;
 }
 
@@ -208,6 +257,8 @@ export class PlanField {
   ccw: boolean | null = true;
   /** Least half thickness inside the plan, metres. */
   hMin = 0.004;
+  /** Designed edges: the corner taken no nearer than this fraction of its width (see closeDesigned). */
+  designWall = 0;
   private xs: number[];
   private tang: StationProfile["tangent"][];
 
@@ -316,13 +367,8 @@ export class PlanField {
   heights(x: number, z: number): { top: number; bot: number; d: number } {
     const [hx, hz] = this.held(x, z);
     const { m, h } = this.mapped(hx, hz);
-    const { d, e } = this.edge(x, z);
-    let ht = h * e;
-    const least = this.hMin * Math.min(1, d / 0.05);
-    if (ht < least) ht = least;
-    let top = m + ht;
-    let bot = m - ht;
     const p: V2 = [x, z];
+    let { top, bot, d, e } = this.close(p, m, h);
     for (const r of this.ridges) {
       const { d: dc } = lineDist(p, r.pts);
       if (dc >= r.width) continue;
@@ -347,6 +393,50 @@ export class PlanField {
     }
     if (top < bot) top = bot;
     return { top, bot, d };
+  }
+
+  /** Top and bottom of the stations alone (no views, no features) after the edge closes them. */
+  closedRaw(x: number, z: number): { top: number; bot: number } {
+    const { m, h } = this.raw(x, z);
+    return this.close([x, z], m, h);
+  }
+
+  /**
+   * Symmetric edges close the half thickness; designed edges (a box side) close top and bottom to
+   * their shoulder, each by its own corner; the most closed wins. `e`: the symmetric factor.
+   */
+  private close(
+    p: V2,
+    m: number,
+    h: number,
+  ): { top: number; bot: number; d: number; e: number } {
+    let e = 1;
+    let d = Infinity;
+    let top = Infinity;
+    let bot = -Infinity;
+    for (const s of this.border) {
+      const ds = segDist(p, s.a, s.b);
+      d = Math.min(d, ds);
+      if (ds >= s.edge.r) continue;
+      if (s.edge.kind === "designed" && s.edge.design) {
+        const c = closeDesigned(
+          m + h,
+          m - h,
+          ds,
+          s.edge.design,
+          this.designWall,
+        );
+        top = Math.min(top, c.top);
+        bot = Math.max(bot, c.bot);
+      } else e = Math.min(e, edgeFactor(ds, s.edge));
+    }
+    let ht = h * e;
+    const least = this.hMin * Math.min(1, d / 0.05);
+    if (ht < least) ht = least;
+    top = Math.min(top, m + ht);
+    bot = Math.max(bot, m - ht);
+    if (Number.isFinite(top) && top < bot) top = bot = (top + bot) / 2;
+    return { top, bot, d, e };
   }
 
   /** The surface height on a spine's line at z (for a spine stated by its height above it). */

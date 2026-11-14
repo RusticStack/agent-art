@@ -183,7 +183,9 @@ export function panelMesh(
     a.cut === b.cut &&
     a.edge.kind === b.edge.kind &&
     a.edge.r === b.edge.r &&
-    a.edge.wall === b.edge.wall;
+    a.edge.wall === b.edge.wall &&
+    JSON.stringify(a.edge.design ?? null) ===
+      JSON.stringify(b.edge.design ?? null);
   // 1. the loops: close corners merged, then resampled at the panel size
   const cleanLoop = (loop: BorderPoint[]): BorderPoint[] => {
     let l = loop.slice();

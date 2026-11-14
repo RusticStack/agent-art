@@ -126,10 +126,37 @@ function table(
       : { m: (f(z) + g(z)) / 2, h: Math.max(0, (f(z) - g(z)) / 2) };
 }
 
-/** The true body's mesh. */
-export function truthBody(): RegionMesh {
+/** The box pod of the second generated craft: designed numbers across the pod. */
+export const BOX = {
+  shoulder: 0.6,
+  top: 0.6,
+  belly: 0.45,
+  n: 6,
+  n_bottom: 3,
+  side: 0.04,
+};
+
+/** The designed edge of a box pod half `w` wide. */
+export function boxEdge(w = 0.5) {
+  return edgeOf({
+    kind: "designed",
+    r: Math.max(1 - BOX.top, 1 - BOX.belly) * w,
+    design: {
+      shoulder: BOX.shoulder,
+      n: BOX.n,
+      n_bottom: BOX.n_bottom,
+      side: BOX.side,
+      r_top: (1 - BOX.top) * w,
+      r_bottom: (1 - BOX.belly) * w,
+    },
+  });
+}
+
+/** The true body's field and plan (`box`: the pods are designed boxes). */
+export function truthField(opts: { box?: boolean } = {}) {
   const half = clipHalf(PLAN_HALF);
   const ed = edgeOf(TRUE.edge);
+  const box = boxEdge();
   const cutOf = (a: V2, b: V2) =>
     TRUE.cuts.find(
       (c) =>
@@ -141,11 +168,12 @@ export function truthBody(): RegionMesh {
   const border: BorderPoint[] = half.map((p, i) => {
     const q = half[(i + 1) % half.length];
     const c = cutOf(p, q);
+    const onPod = opts.box && Math.min(p[0], q[0]) >= 2.49;
     return {
       p,
       seg: c
         ? { edge: { ...ed, kind: "cut" as const }, cut: c.name }
-        : { edge: ed },
+        : { edge: onPod ? box : ed },
     };
   });
   const segs: BorderSeg[] = [];
@@ -209,6 +237,12 @@ export function truthBody(): RegionMesh {
       width: c.width,
       surface: c.name === "belly" ? "bottom" : "top",
     });
+  return { field: f, border };
+}
+
+/** The true body's mesh. */
+export function truthBody(opts: { box?: boolean } = {}): RegionMesh {
+  const { field: f, border } = truthField(opts);
   const pm = planMesh(f, border, [], [], {
     tol: 0.002,
     least: 0.025,

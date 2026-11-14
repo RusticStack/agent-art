@@ -1,16 +1,29 @@
 // Diagnostic: where the faceted planform skin's small-angle triangles lie.
-// Run: node docs/plans/3d-replan/handover/P3.3d/diag.ts <out> [size]
+// Run: node docs/plans/3d-replan/handover/P3.3d/diag.ts <out> [size] [box|plain] [rows, e.g. 0.12,0.45,1]
 import path from "node:path";
 import { buildPlanform } from "../../../../../src/core3d/soft/planform.ts";
 import {
+  BOX,
   planformReferences,
   planformSpec,
+  truthBody,
 } from "../../../../../test/3d/soft/planformcraft.ts";
 
 const out = process.argv[2] ?? "evidence/P3.3d/diag";
 const size = Number(process.argv[3] ?? 0.25);
-const { refs } = planformReferences(path.join(out, "refs"));
-const b = buildPlanform("body", planformSpec({ size }) as never, { refs });
+const box = process.argv[4] === "box";
+const { refs } = planformReferences(
+  path.join(out, box ? "refs-box" : "refs"),
+  truthBody({ box }),
+);
+const spec = {
+  ...planformSpec({ size }),
+  ...(box ? { sections: [{ name: "pod", span: "top_pod", ...BOX }] } : {}),
+  ...(process.argv[5]
+    ? { edge_rows: process.argv[5].split(",").map(Number) }
+    : {}),
+};
+const b = buildPlanform("body", spec as never, { refs });
 console.log(b.report[0]);
 const P = b.mesh.positions;
 const T = b.mesh.triangles;
