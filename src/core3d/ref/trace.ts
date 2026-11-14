@@ -122,7 +122,7 @@ import {
   type WholeShape,
 } from "./stated.ts";
 import { suggest, twinCandidates } from "./suggest.ts";
-import { rankTwins, twinLine as twinText } from "./twins.ts";
+import { noPlausibleTwin, rankTwins, twinLine as twinText } from "./twins.ts";
 import {
   ensureLines,
   FacetFail,
@@ -2820,6 +2820,15 @@ async function runOp(
                       (c) =>
                         `corner ${c.n} [${c.at.join(", ")}]: ${c.off_px} px off the line, ${c.along_px} px along`,
                     ),
+                ...(ranked &&
+                noPlausibleTwin(ranked.ranked, Number(call.within ?? 3))
+                  ? {
+                      twin_none: noPlausibleTwin(
+                        ranked.ranked,
+                        Number(call.within ?? 3),
+                      ),
+                    }
+                  : {}),
                 ...(ranked && !ranked.part
                   ? {
                       twin_part: `the mark has no part: mark it with "part":"<name>" (or "in":"<crop>") to rank candidates of the same part first`,

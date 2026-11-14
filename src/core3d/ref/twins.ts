@@ -12,7 +12,7 @@ export type TwinRanked = {
   at: Px;
   off_px: number;
   along_px: number;
-  part: "same part" | "other part" | "part unknown";
+  part: "same part" | "other part" | "part not lifted" | "part unknown";
   residual_px: number;
   /** The pair's lifted place (the marked side), metres. */
   lifted: V3 | null;
@@ -31,8 +31,8 @@ export function liftedOfPart(st: LiftState, part: string): V3[] {
   const marks = Object.entries(st.points ?? {}).filter(
     ([n]) => parts[n] === part,
   );
-  const same = (a: Px, b: Px) =>
-    Math.abs(a[0] - b[0]) < 0.01 && Math.abs(a[1] - b[1]) < 0.01;
+  // a pair's marks as stored, or marked again a little off (within 1.5 px)
+  const same = (a: Px, b: Px) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1.5;
   const out: V3[] = [];
   for (const [name, pr] of Object.entries(L.pairs ?? {}))
     if (marks.some(([, p]) => same(p, pr.left) || same(p, pr.right))) {
@@ -161,17 +161,51 @@ export function rankTwins(
           (!x.behind && nearPart(x.at))
           ? "same part"
           : "other part"
-        : "part unknown",
+        : part
+          ? "part not lifted"
+          : "part unknown",
       residual_px: x.behind ? Infinity : r1(x.residualPx),
       lifted: x.behind ? null : (x.at.map(r3) as V3),
       ...(dup ? { duplicates: dup[0] } : {}),
     };
   });
   const rank = (t: TwinRanked) =>
-    (t.part === "same part" ? 0 : t.part === "part unknown" ? 1 : 2) +
+    (t.part === "same part" ? 0 : t.part === "other part" ? 2 : 1) +
     (t.duplicates ? 3 : 0);
   ranked.sort((a, b) => rank(a) - rank(b) || a.residual_px - b.residual_px);
   return { ranked, part, region: region?.poly ?? null };
+}
+
+/**
+ * One line when no candidate is a plausible twin, with the reason; null when one is. Plausible: not
+ * of another part, not already another pair's twin, a pair residual within `maxRes` px and a lifted
+ * place on the marked side (x > 0).
+ */
+export function noPlausibleTwin(
+  ranked: TwinRanked[],
+  within: number,
+  maxRes = 1.5,
+): string | null {
+  const ok = (t: TwinRanked) =>
+    t.part !== "other part" &&
+    !t.duplicates &&
+    t.residual_px <= maxRes &&
+    !!t.lifted &&
+    t.lifted[0] > 0;
+  if (ranked.some(ok)) return null;
+  if (!ranked.length)
+    return `no plausible twin: no corner lies within ${within} px of the twin line (the twin is hidden or its corner not found); lift it with "hidden" or on a plane, or give "within" more px`;
+  const why: string[] = [];
+  const n = (f: (t: TwinRanked) => boolean) => ranked.filter(f).length;
+  const other = n((t) => t.part === "other part");
+  const dup = n((t) => !!t.duplicates);
+  const far = n((t) => t.residual_px > maxRes);
+  const side = n((t) => !t.lifted || t.lifted[0] <= 0);
+  if (other) why.push(`${other} of another part`);
+  if (dup) why.push(`${dup} already another pair's twin`);
+  if (far) why.push(`${far} with a pair residual over ${maxRes} px`);
+  if (side) why.push(`${side} lifting to the far side or behind the camera`);
+  return `no plausible twin among ${ranked.length} candidates: ${why.join(", ")}; the twin is likely hidden (lift with "hidden" or on a plane)`;
 }
 
 /** One reply line per ranked candidate. */
