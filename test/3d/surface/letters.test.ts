@@ -201,6 +201,17 @@ test("text fitted to a box: by size in mm, and by a picture box through a guide'
   ]).decals[0];
   assert.match(wide.what, /spacing 0\.45, letters [\d.]+ wide\)/);
   assert.ok(Math.abs(wide.size_mm[0] - 40) < 0.5, `${wide.size_mm}`);
+  // descenders are part of the content: the g and j land under the line, not cut off
+  const desc = run([
+    decal("desc", {
+      face: "blk:base.left",
+      text: "jog",
+      letters: {},
+      height_mm: 4,
+      at: { point: [0, 0.025, 0.06] },
+    }),
+  ]).decals[0];
+  assert.ok(desc.size_mm[1] > 4 * 1.5, `${desc.size_mm}`);
   // past what the letters can reach the reply says how far short it stays
   const far = run([
     decal("far", {

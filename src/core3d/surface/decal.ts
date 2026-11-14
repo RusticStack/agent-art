@@ -98,7 +98,7 @@ export const MIN_CAP_TEXELS = 8;
  * The smallest cap height, in texels, at which our letter forms (`letters.ts`) read when each texel
  * takes the area it covers: every stroke reaches 0.6 ink and the counters of O, B, 8, a, e and g
  * stay under 0.4, at the worst sub-texel placement. Measured (normal and condensed): light 13,
- * regular 9, heavy 8; a stated stroke share between those is interpolated, a lighter one needs
+ * regular 8.5 (stated 9: half a texel of margin), heavy 8; a stated stroke share between those is interpolated, a lighter one needs
  * about 1.17 texels of stroke.
  */
 export function leastCapTexels(style: LetterStyle = {}): number {
@@ -1098,6 +1098,16 @@ function lettersContent(
     effect: d.effect ?? "paint",
     roughness: d.roughness,
   });
+  // the content reaches the ink: descenders under the last line, a slant past the line's ends
+  let ex = 0,
+    ey = 0;
+  for (const L of loops)
+    for (const [x, y] of L) {
+      ex = Math.max(ex, Math.abs(x));
+      ey = Math.max(ey, Math.abs(y));
+    }
+  size[0] = Math.max(size[0], 2 * ex);
+  size[1] = Math.max(size[1], 2 * ey);
   const s = d.letters ?? {};
   return {
     size,
@@ -2107,7 +2117,8 @@ export function renderDecal(
     const warnings: string[] = [];
     const capTex = content.cap ? content.cap / 1000 / texel : undefined;
     const least = content.least ?? MIN_CAP_TEXELS;
-    if (capTex !== undefined && capTex < least)
+    // (rounded: text stated at the least height is not warned for a last digit)
+    if (capTex !== undefined && capTex < least - 1e-6)
       warnings.push(
         `text ${content.cap!.toFixed(2)} mm high is ${capTex.toFixed(1)} texels: under ${least} it does not read${content.least !== undefined ? " in these letters" : ""}; give this face ${Math.ceil(least / (content.cap! / 1000) / 100) * 100} texels/m (unwrap regions: [{ face: "${frame.face}", density }]) or make the text ${(least * texel * 1000).toFixed(2)} mm high`,
       );

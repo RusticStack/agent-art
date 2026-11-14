@@ -305,6 +305,34 @@ const disc = (c: V2, h: number, n = 16): V2[] =>
     return [c[0] + h * Math.cos(a), c[1] + h * Math.sin(a)] as V2;
   });
 
+/** The level cut of a square end at `p` going out along `d`: keep a x + b y <= c. */
+function endCut(p: V2, d: V2, h: number): [number, number, number] {
+  if (Math.abs(d[1]) >= 0.5) {
+    const s = Math.sign(d[1]);
+    return [0, s, s * p[1] + h];
+  }
+  const s = Math.sign(d[0]) || 1;
+  return [s, 0, s * p[0] + h];
+}
+
+/** A convex loop cut by the half plane a x + b y <= c. */
+function clipHalf(q: V2[], [a, b, c]: [number, number, number]): V2[] {
+  const out: V2[] = [];
+  const f = (p: V2) => a * p[0] + b * p[1] - c;
+  for (let i = 0; i < q.length; i++) {
+    const p = q[i],
+      r = q[(i + 1) % q.length];
+    const fp = f(p),
+      fr = f(r);
+    if (fp <= 0) out.push(p);
+    if (fp < 0 !== fr < 0 && fp !== fr) {
+      const t = fp / (fp - fr);
+      out.push([p[0] + (r[0] - p[0]) * t, p[1] + (r[1] - p[1]) * t]);
+    }
+  }
+  return out;
+}
+
 /** A centre line stroked into convex loops: a quad per piece, a joint per corner, ends square or round. */
 function strokeLoops(
   P: V2[],
@@ -327,16 +355,31 @@ function strokeLoops(
     return out;
   }
   for (let i = 0; i + 1 < P.length; i++) {
-    const a = P[i],
+    let a = P[i],
       b = P[i + 1];
     const d = unit2(sub(b, a));
     const n: V2 = [-d[1] * h, d[0] * h];
-    out.push([
+    // a square end reaches the glyph's box: the piece goes on by half a stroke and is cut level
+    // (across a stem mostly up and down, upright across one mostly sideways)
+    const cuts: [number, number, number][] = [];
+    if (!round && !closed) {
+      if (i === 0) {
+        cuts.push(endCut(a, [-d[0], -d[1]], h));
+        a = [a[0] - d[0] * h * 1.5, a[1] - d[1] * h * 1.5];
+      }
+      if (i + 2 === P.length) {
+        cuts.push(endCut(b, d, h));
+        b = [b[0] + d[0] * h * 1.5, b[1] + d[1] * h * 1.5];
+      }
+    }
+    let q: V2[] = [
       [a[0] + n[0], a[1] + n[1]],
       [b[0] + n[0], b[1] + n[1]],
       [b[0] - n[0], b[1] - n[1]],
       [a[0] - n[0], a[1] - n[1]],
-    ]);
+    ];
+    for (const c of cuts) q = clipHalf(q, c);
+    if (q.length >= 3) out.push(q);
   }
   const joints = closed ? P.length - 1 : P.length - 2;
   for (let j = 0; j < joints; j++) {
