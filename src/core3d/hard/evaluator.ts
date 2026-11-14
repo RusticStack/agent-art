@@ -34,6 +34,8 @@ import { patternKinds } from "./patterns.ts";
 import { roundDetailKinds } from "./round-detail.ts";
 import { surfaceDetailKinds } from "./surface-detail.ts";
 import { profileKinds } from "./profile.ts";
+import { turnedKinds } from "./turned.ts";
+import { roundFeatureKinds } from "./round-features.ts";
 import { withRefs } from "./refs.ts";
 import type { RefOptions } from "./refs.ts";
 
@@ -75,6 +77,8 @@ export function buildEvaluator(
         ...exactEvaluator(cad).kinds,
         ...formKinds(cad),
         ...profileKinds(cad),
+        ...turnedKinds(cad),
+        ...roundFeatureKinds(cad),
         ...featureKinds(cad),
         ...patternKinds(cad),
         ...roundDetailKinds(cad),

@@ -46,6 +46,8 @@ import {
 } from "./features-outline.ts";
 import type { OutlineSpec } from "./features-outline.ts";
 import { facesByWay } from "./face-words.ts";
+import { roundFrame } from "./round-features.ts";
+import type { RoundFrame } from "./round-features.ts";
 
 export type { OutlineSpec };
 
@@ -112,6 +114,11 @@ export interface FeatureSpec {
   off_face?: boolean;
   /** Openings inside the outline a raised band keeps out of (a ring ref gives its opening). */
   holes?: OutlineSpec[];
+  /**
+   * An outline that misses its face by a small move (a bevel edge under it) is moved onto the
+   * face: true (up to 3 mm) or the most metres to move; the reply says how far.
+   */
+  fit?: boolean | number;
   /** Boss: a section across its top edges (a bead): round or chamfer, metres. */
   across?: { round?: number; chamfer?: number };
 }
@@ -489,6 +496,16 @@ export function applyFeature(
     ];
     if (bases.length === 1) spec = { ...spec, face: bases[0]! };
   }
+  // a place round a round face: at { angle, station | along } instead of placement relations
+  const roundAt =
+    spec.at && !Array.isArray(spec.at) && typeof spec.at === "object"
+      ? (spec.at as unknown as {
+          angle?: number;
+          station?: number;
+          along?: number;
+        })
+      : null;
+  if (roundAt) spec = { ...spec, at: undefined };
   const asked = spec.face;
   const piece = hostPiece(geo, mesh, spec);
   if (piece) spec = { ...spec, face: piece };
@@ -499,10 +516,87 @@ export function applyFeature(
       `nearest faces: ${nearestNames(spec.face, geo.faceNames()).join(", ")}; the faces by the way they face: ${facesByWay(geo)}`,
       'use one of those names, or a direction word (face: "top")',
     );
-  const host: FaceInfo = geo.face(spec.face, label);
+  let host: FaceInfo = geo.face(spec.face, label);
   const hostSet = hull.regionsOf(
     piece ? asked : spec.face.replace(/#\d+$/, ""),
   );
+  // a round face (a turned segment, a tube): the feature stands square to the radius at its
+  // place; the face's size is its length along the axis and its girth round it
+  let rsite: { o: Vec3; ax: Vec3 } | null = null;
+  let roundLine = "";
+  if (!host.planar && kind !== "step") {
+    let F: RoundFrame | null = null;
+    try {
+      F = roundFrame(
+        cad,
+        body,
+        (piece ? asked : spec.face).replace(/#\d+$/, ""),
+        label,
+      );
+    } catch {
+      F = null;
+    }
+    if (F && F.cover >= 0.5) {
+      const pt = (spec.at ?? []).find(
+        (r) =>
+          r.rel === "offset_from" &&
+          Array.isArray((r as { point?: unknown }).point),
+      ) as { point: Vec3 } | undefined;
+      let angle = 0;
+      let s = 0;
+      let how = "the face's middle, angle 0";
+      if (roundAt) {
+        angle = roundAt.angle ?? 0;
+        if (typeof roundAt.station === "number") {
+          if (!F.turned)
+            fail(
+              "section.plane",
+              `${label}: station counts along a turned body's axis; "${asked}" is not a turned body's face.`,
+              "",
+              "give at: { angle, along } (along: metres from the face's middle)",
+            );
+          s = F.fromStation(roundAt.station);
+          how = `angle ${angle}, station ${roundAt.station} m`;
+        } else {
+          s = roundAt.along ?? 0;
+          how = `angle ${angle}, ${s} m from the face's middle`;
+        }
+      } else if (pt) {
+        ({ angle, s } = F.placeOf(pt.point));
+        how = "the stated point";
+      }
+      const L = F.R.along[1] - F.R.along[0];
+      if (s < F.R.along[0] - 1e-6 || s > F.R.along[1] + 1e-6)
+        fail(
+          "section.plane",
+          `${label}: its place lies ${fmtMm(s < F.R.along[0] ? F.R.along[0] - s : s - F.R.along[1])} past the end of round face "${asked}" (${fmtMm(L)} long).`,
+          `face from ${fmtM(F.R.along[0] + F.mid)} to ${fmtM(F.R.along[1] + F.mid)} m along the axis${F.turned ? " (stations)" : " about its middle"}`,
+          F.turned
+            ? `give station between ${fmtM(F.R.along[0] + F.mid)} and ${fmtM(F.R.along[1] + F.mid)} m`
+            : `give along between ${fmtM(F.R.along[0])} and ${fmtM(F.R.along[1])} m`,
+        );
+      const q = F.at(angle, s);
+      const girth = 2 * Math.PI * F.R.radius;
+      host = {
+        ...host,
+        normal: q.n,
+        frame: { origin: q.point, across: F.R.axis, up: q.t, normal: q.n },
+        across: [F.R.along[0] - s, F.R.along[1] - s],
+        up: [-girth / 2, girth / 2],
+        width: L,
+        height: girth,
+      };
+      rsite = { o: q.point, ax: F.R.axis };
+      roundLine = `on round face "${asked}" (radius ${fmtMm(F.R.radius)}, ${fmtMm(L)} long, ${fmtMm(girth)} round) at angle ${Math.round(angle * 10) / 10} (0 points ${describeDirection(F.up)}), placed by ${how}`;
+    }
+  }
+  if (roundAt && !rsite)
+    fail(
+      "section.plane",
+      `${label}: at { angle, ... } places a feature round a round face; "${asked}" is not round.`,
+      "",
+      "name a round face (a turned segment's <id>:seg<k>.round), or give at as placement relations",
+    );
   const BIG = hull.diag * 2 + 1;
   const slope = spec.slope ?? 0;
   const follow = !host.planar && spec.floor === "follow";
@@ -609,19 +703,24 @@ export function applyFeature(
           r.rel !== "seated_in",
       )
       .map((r) => viewCarried(r, hull, hostSet, host, BIG));
-    const placed = place(geo, {
-      name: id,
-      size: [Math.max(b.size[0], 1e-5), Math.max(b.size[1], 1e-5), 1e-4],
-      relations: [
-        { rel: "proud_of", face: spec.face },
-        ...(rels.length
-          ? rels
-          : [{ rel: "centred_on", face: spec.face } as Relation]),
-      ],
-      symmetry: "none",
-    }).parts[0]!;
-    o0 = placed.centre;
-    ax = placed.axes[0];
+    if (rsite) {
+      o0 = rsite.o;
+      ax = rsite.ax;
+    } else {
+      const placed = place(geo, {
+        name: id,
+        size: [Math.max(b.size[0], 1e-5), Math.max(b.size[1], 1e-5), 1e-4],
+        relations: [
+          { rel: "proud_of", face: spec.face },
+          ...(rels.length
+            ? rels
+            : [{ rel: "centred_on", face: spec.face } as Relation]),
+        ],
+        symmetry: "none",
+      }).parts[0]!;
+      o0 = placed.centre;
+      ax = placed.axes[0];
+    }
   }
 
   // ----- onto the face: point and normal there -----
@@ -919,6 +1018,42 @@ export function applyFeature(
     // an outline may be let run past the face's border (off_face: true): a cut cuts through
     // the edge there, a boss is clipped to the face there
     const offFace = spec.off_face === true && OFF_FACE_KINDS.includes(kind);
+    // fit: an outline that misses its face (a bevel edge just under it) is moved onto the face
+    // by the shortest move up to the stated metres (true: 3 mm); the reply says how far
+    const fitMax =
+      spec.fit === true ? 0.003 : typeof spec.fit === "number" ? spec.fit : 0;
+    if (fitMax > 0 && !stepped && !offFace && hs.some((h) => !h)) {
+      const fitsAt = (d: V2, len: number) =>
+        sample(1).every((q) =>
+          hitAt(world(s, [q[0] + d[0] * len, q[1] + d[1] * len]), s.n, only),
+        );
+      let best: { d: V2; len: number } | null = null;
+      for (let a = 0; a < 16; a++) {
+        const d: V2 = [
+          Math.cos((a * Math.PI) / 8),
+          Math.sin((a * Math.PI) / 8),
+        ];
+        for (let k = 1; k <= 30; k++) {
+          const len = (fitMax * k) / 30;
+          if (best && len >= best.len) break;
+          if (fitsAt(d, len)) {
+            best = { d, len };
+            break;
+          }
+        }
+      }
+      if (best) {
+        const mv = add(
+          scale(s.x, best.d[0] * best.len),
+          scale(s.y, best.d[1] * best.len),
+        );
+        s.o = add(s.o, mv);
+        hs = heights(1);
+        offNotes.push(
+          `moved ${fmtMm(best.len)} toward ${describeDirection(mv)} onto its face (fit)${s.twin ? " (twin)" : ""}`,
+        );
+      }
+    }
     if (!stepped && !offFace && hs.some((h) => !h)) {
       let lo = 0;
       let hi = 1;
@@ -1530,7 +1665,7 @@ export function applyFeature(
     ready.length > 1
       ? `; mirrored (${id}:*${first.sfx} and ${id}:*${ready[1]!.sfx})`
       : "";
-  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
+  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}${roundLine ? `; ${roundLine}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
   replies.set(body, text);
   return { text, names: [...names].sort() };
 }

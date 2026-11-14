@@ -26,6 +26,8 @@ import type {
 } from "../kernel/exact/section.ts";
 import { directionWord } from "../place/frame.ts";
 import { addRefLine, planeAxes } from "./refs.ts";
+import { alongTool, isAcrossAlong } from "./across-along.ts";
+import type { AcrossAlong } from "./across-along.ts";
 
 export interface ProfileSpec {
   outline: LoopSpec;
@@ -38,6 +40,7 @@ export interface ProfileSpec {
     | { round: number }
     | { taper: [number, number] }
     | { shape: ShapeRow[] }
+    | AcrossAlong
     | { section: LoopSpec };
   /**
    * Width by stations along the outline's u; a station's `across` is the across chamfer or round
@@ -952,12 +955,13 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
     const badOf = (_: typeof items) => refused;
     const bad = badOf(items);
     if (bad.length)
-      tightAt = `; the library refuses it at ${bad
-        .slice(0, 3)
-        .map((e) => placeOf(e))
-        .join(
-          "; ",
-        )}${bad.length > 3 ? ` and ${bad.length - 3} more edge(s)` : ""}`;
+      // every refused edge at once, each with the size its faces allow, so one build suffices
+      tightAt = `; the library refuses it at ${bad.length} edge(s): ${bad
+        .map(
+          (e) =>
+            `${placeOf(e)} (its faces allow ${fmt(floor5(0.9 * (allow.get(e.edge) ?? 0)))} m)`,
+        )
+        .join("; ")}`;
     if (!bad.length || bad.length > items.length / 2) return false;
     const badSet = new Set(bad.map((e) => e.edge));
     const sizes: [number, boolean][] = [];
@@ -1136,6 +1140,26 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
                   ? `${id}:${capStart}`
                   : null,
           { merge: true },
+        );
+      } else if (isAcrossAlong(across)) {
+        // stations placed by a picture point: their place along the body
+        const st = across.stations?.map((s) => ({
+          ...s,
+          at: Array.isArray(s.at) ? dot(s.at as unknown as Vec3, ax.u) : s.at,
+        }));
+        const t = alongTool(
+          cad,
+          id,
+          st ? { ...across, stations: st } : across,
+          spec.outline,
+          ax,
+          c0,
+          { plus: capEnd, minus: capStart },
+        );
+        p.intersect(t.tool);
+        addRefLine(
+          p,
+          `across shape along the body: ${t.pieces} piece(s)${across.follow ? ` following the local ${across.follow === "both" ? "top and bottom" : "top"}` : ""}${st ? `, ${st.length} station(s) ${(across.blend ?? "step") === "step" ? "stepped" : "blended"} at ${st.map((s) => fmt(s.at)).join(", ")} m` : ""}; shaped faces ${t.words.join(", ")}; widest ${fmt(t.wmax)} m`,
         );
       } else if ("shape" in across) {
         const sh = shapeLoop(id, across.shape, c0, b.min[1], b.max[1]);
