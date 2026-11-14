@@ -371,8 +371,29 @@ test("contradictions name the two relations; missing freedom names what to add",
       ],
     },
     "place.contradiction",
-    /"inset_from body:cap\.end\|body:side\.3 by 0\.002 m" and "centred_on body:side\.3" disagree by 0\.023 m/,
+    /"inset_from body:cap\.end\|body:side\.3 by 0\.002 m" and "centred_on body:side\.3" disagree: "inset_from body:cap\.end\|body:side\.3 by 0\.002 m" puts it 23\.\d\d mm toward [+-][XYZ]/,
   );
+  // two points 9 mm apart along X (and 0.03 mm along Z): the message says the 9 mm along X
+  {
+    const c = [0.005, 0.05, -0.06];
+    await refuse(
+      {
+        name: "x",
+        size: [0.01, 0.01, 0.004],
+        relations: [
+          { rel: "proud_of", face: TOP },
+          { rel: "offset_from", point: [c[0] + 0.009, c[1], c[2]], by: [0, 0] },
+          {
+            rel: "offset_from",
+            point: [c[0], c[1], c[2] + 0.00003],
+            by: [0, 0],
+          },
+        ],
+      },
+      "place.contradiction",
+      /puts it 9\.00 mm toward [+-]X \(\w+\) and 0\.03 mm toward [+-]Z/,
+    );
+  }
   await refuse(
     {
       name: "x",
