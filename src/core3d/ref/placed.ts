@@ -10,6 +10,8 @@ import { segsFromPx } from "./refset.ts";
 import type { RefOutline, RefPicture, References } from "./refset.ts";
 import { toLoop } from "./simplify.ts";
 import type { TracedLoop } from "./simplify.ts";
+import type { Basis } from "./campairs.ts";
+import { placedPerspective } from "./perspective-place.ts";
 
 type V2 = [number, number];
 
@@ -43,6 +45,9 @@ export type PlacedOutline = {
   origin_px: V2;
   origin_from: "stated" | "picture centre";
   metres_per_px: number;
+  /** A perspective picture: its camera, and the plane offset the outline was carried onto (metres). */
+  camera?: Basis;
+  offset?: number;
 };
 
 /** A reference set given as the set itself or as an asset document holding one. */
@@ -110,11 +115,15 @@ export function placedOutline(
       `Outline "${name}" names picture "${o.picture}", which is not in the set.`,
       "add the picture again with its view",
     );
+  if (pic.view === "perspective" && pic.perspective)
+    return placedPerspective(o, pic);
   const plane = PLANE_OF[pic.view];
   if (!plane)
     throw new RefLookupError(
       `Outline "${name}" is on picture "${pic.name}" with view "${pic.view}"; only the six plain views have a plane.`,
-      "trace it on a front, back, left, right, top or bottom picture",
+      pic.view === "perspective"
+        ? `solve the picture's camera first: { op: "perspective", stands_for: "left", origin: [x, y], length: {...}, along: [...] }`
+        : "trace it on a front, back, left, right, top or bottom picture",
     );
   if (!pic.scale)
     throw new RefLookupError(

@@ -20,6 +20,7 @@ import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Geometry, describeDirection, fmtP, partMesh } from "../place/index.ts";
 import { placedOutline } from "../ref/placed.ts";
+import { project as projectPersp } from "../ref/perspective.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
 /** Evaluator options for traced outlines. */
@@ -740,6 +741,11 @@ export function withRefs<K extends Record<string, AnyKind>>(
 
 /** A world point in a placed outline's picture: pixels (the inverse of the outline's placing). */
 export function pictureOf(po: PlacedOutline, p: Vec3): V2 {
+  if (po.camera) {
+    // a perspective picture: through its camera
+    const q = projectPersp(po.camera, p as [number, number, number]);
+    if (q) return q;
+  }
   const ax = planeAxes(po.plane as PlaneName);
   const u = dot(p, ax.u);
   const v = dot(p, ax.v);

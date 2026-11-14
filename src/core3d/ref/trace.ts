@@ -55,6 +55,7 @@ import {
 import { drawMarks, marksView, writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
 import { secondViewOp } from "./second-view.ts";
+import { PERSPECTIVE_HELP, perspectiveOp } from "./persp-op.ts";
 import type { ViewStore } from "./second-view.ts";
 import {
   compareCreases,
@@ -353,6 +354,8 @@ Other ops:
 Pending outlines: a new shape or start never drops one that is not accepted yet; it waits as pending.
  {"op":"accept","outline":"<pending name>"}     accept a pending one; {"op":"discard","outline":"<name>"} drops it
 Views: front, back, left, right, top, bottom, "az:el" in degrees (for example "30:15"), or "perspective".
+A side picture that is not a true flat view (in perspective, tilted): open it with "view":"perspective", then
+${PERSPECTIVE_HELP}
 
 Rules: the picture decides, not the numbers. Accept only when the line in the overlay sits on the edge you meant
 along its whole length.`;
@@ -3171,6 +3174,29 @@ async function runOp(
           throw new Fail(
             e.message,
             '{"op":"second_view","pairs":[{"name":"a","model":[0,0.02,0.1],"picture":[512,300]}, ...],"fov":[20,50]}',
+          );
+        throw e;
+      }
+    }
+    case "perspective": {
+      const s = st;
+      try {
+        const reply = await perspectiveOp(call, {
+          picture: s.picture,
+          pictureName: s.pictureName,
+          view: s.view,
+          width: s.width,
+          height: s.height,
+          loadDoc: () => loadDoc(s),
+          saveDoc: (d) => saveDoc(s, d),
+          out: (kind) => outPath(stateFile, s, kind),
+        });
+        return { st, reply };
+      } catch (e) {
+        if (e instanceof Error && e.name === "PerspRefusal")
+          throw new Fail(
+            e.message,
+            '{"op":"perspective","stands_for":"left","origin":[x,y],"length":{"from":[x,y],"to":[x,y],"metres":0.45},"along":[{"axis":"z","lines":[[[x,y],[x,y]]]},{"axis":"y","lines":[[[x,y],[x,y]]]}]}',
           );
         throw e;
       }
