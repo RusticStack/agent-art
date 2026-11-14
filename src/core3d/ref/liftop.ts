@@ -74,7 +74,15 @@ export type LiftStore = {
   /** Facet bodies accepted from the picture's lines (op facets): lifted corner names, edges, view. */
   facets?: Record<
     string,
-    { corners: string[]; edges: string[][]; view: { eye: V3; at: V3 } }
+    {
+      corners: string[];
+      edges: string[][];
+      /** Faces stated outright (from a mirrored copy's graph). */
+      faces?: string[][];
+      view: { eye: V3; at: V3 };
+      /** The corners as the facet graph lifted them (kept apart from the lift statements). */
+      at?: Record<string, V3>;
+    }
   >;
 };
 
@@ -1417,10 +1425,16 @@ export function writeLifted(st: LiftState, file: string): void {
   const facets: Record<string, unknown> = {};
   for (const [k, f] of Object.entries(L.facets ?? {})) {
     const corners: Record<string, V3> = {};
-    for (const n of f.corners) if (pts[n]) corners[n] = pts[n];
+    for (const n of f.corners) {
+      const p = f.at?.[n] ? m3(f.at[n]) : pts[n];
+      if (p) corners[n] = p;
+    }
     facets[k] = {
       corners,
       edges: f.edges.filter((e) => e.every((n) => corners[n])),
+      ...(f.faces
+        ? { faces: f.faces.filter((e) => e.every((n) => corners[n])) }
+        : {}),
       view: { eye: m3(f.view.eye), at: m3(f.view.at) },
     };
   }

@@ -330,57 +330,79 @@ export async function drawOverlay(
 }
 
 /** Numbered mark candidates: corners (rings) and straight edges (lines with their number), and a twin line. */
+/** Per-edge and per-corner styles of a facet graph picture (edge index from 0; corner number from 1). */
+export type GraphStyle = {
+  edge?: (k: number) => { colour: string; tag: string; dash?: string };
+  corner?: (n: number) => { colour: string; tag?: string };
+  /** Face numbers at their middles. */
+  faces?: { name: string; at: Pt }[];
+  /** Extra corners drawn as rings (a twin graph's), with their names. */
+  extra?: { name: string; at: Pt; colour: string }[];
+  /** Extra edges (a twin graph's). */
+  extraEdges?: { a: Pt; b: Pt; colour: string; tag: string }[];
+};
+
 /**
- * A proposed facet graph over its crop: edges yellow (dangling ones magenta, with the line number),
- * other picture lines in the region grey, corners numbered and coloured by their lift rule (green a
- * pair, cyan on a face's plane, red needs a rule).
+ * A proposed facet graph over its crop: edges yellow (dangling ones magenta, with the line number)
+ * or coloured by `style`, other picture lines in the region grey, corners numbered (red unless
+ * styled).
  */
 export async function drawFacetGraph(
   picture: string,
   rect: Rect,
   zoom: number,
   g: {
-    corners: { n: number; at: Pt; rule?: { kind: string } }[];
+    corners: { n: number; at: Pt }[];
     edges: { a: number; b: number; line: number | null }[];
     dangling: number[];
   },
   others: { n: number; a: Pt; b: Pt }[],
   out: string,
+  style: GraphStyle = {},
 ): Promise<{ width: number; height: number }> {
   const v = { rect, zoom };
   let s = open(v) + grid(v);
   for (const l of others) s += path(v, [l.a, l.b], false, "#9a9a9a", 1, "3 3");
   const at = (n: number) => g.corners[n - 1].at;
-  for (const e of g.edges) {
-    const dang = g.dangling.includes(e.a) || g.dangling.includes(e.b);
-    const col = dang ? "#ff2bd6" : "#ffd84a";
-    s += path(v, [at(e.a), at(e.b)], false, "#000", 3.5, "");
-    s += path(v, [at(e.a), at(e.b)], false, col, 1.6, "");
-    if (e.line !== null) {
-      const m: Pt = [
-        (at(e.a)[0] + at(e.b)[0]) / 2,
-        (at(e.a)[1] + at(e.b)[1]) / 2,
-      ];
-      s += label(
-        Number(X(v, m[0])) + 2,
-        Number(Y(v, m[1])) + 10,
-        `L${e.line}`,
-        "#bbbbbb",
-        9,
-      );
+  const edgeAt = (a: Pt, b: Pt, col: string, tag: string, dash = "") => {
+    s += path(v, [a, b], false, "#000", 3.5, dash);
+    s += path(v, [a, b], false, col, 1.6, dash);
+    if (tag) {
+      const m: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      s += label(Number(X(v, m[0])) + 2, Number(Y(v, m[1])) + 10, tag, col, 10);
     }
-  }
-  for (const c of g.corners) {
-    const x = Number(X(v, c.at[0]));
-    const y = Number(Y(v, c.at[1]));
-    const col =
-      c.rule?.kind === "pair"
-        ? "#3dff6e"
-        : c.rule?.kind === "plane"
-          ? "#36e0ff"
-          : "#ff4040";
+  };
+  for (const e of style.extraEdges ?? []) edgeAt(e.a, e.b, e.colour, e.tag);
+  g.edges.forEach((e, k) => {
+    const dang = g.dangling.includes(e.a) || g.dangling.includes(e.b);
+    const st = style.edge?.(k);
+    const col = st?.colour ?? (dang ? "#ff2bd6" : "#ffd84a");
+    edgeAt(
+      at(e.a),
+      at(e.b),
+      col,
+      st?.tag ?? (e.line !== null ? `L${e.line}` : ""),
+      st?.dash ?? "",
+    );
+  });
+  for (const f of style.faces ?? [])
+    s += label(
+      Number(X(v, f.at[0])) - 8,
+      Number(Y(v, f.at[1])) + 4,
+      f.name,
+      "#ffffff",
+      12,
+    );
+  const ring = (p: Pt, col: string, text: string) => {
+    const x = Number(X(v, p[0]));
+    const y = Number(Y(v, p[1]));
     s += `<circle cx="${x}" cy="${y}" r="5" fill="none" stroke="#000" stroke-width="3"/><circle cx="${x}" cy="${y}" r="5" fill="none" stroke="${col}" stroke-width="1.8"/>`;
-    s += label(x + 6, y - 5, `c${c.n}`, col, 12);
+    s += label(x + 6, y - 5, text, col, 12);
+  };
+  for (const c of style.extra ?? []) ring(c.at, c.colour, c.name);
+  for (const c of g.corners) {
+    const st = style.corner?.(c.n);
+    ring(c.at, st?.colour ?? "#ff4040", st?.tag ?? `c${c.n}`);
   }
   return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
 }
