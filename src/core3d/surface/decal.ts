@@ -1266,10 +1266,17 @@ export function renderDecal(
       face: d.face,
       centre: lo.map((v, q) => (v + hi[q]) / 2) as V3,
       normal: n,
-      size_mm: [
-        +((hi[0] - lo[0]) * 1000).toFixed(1),
-        +((hi[1] - lo[1]) * 1000).toFixed(1),
-      ],
+      // measured in the face's plane (right and up), not along world axes
+      size_mm: [right, up].map((ax) => {
+        let a0 = Infinity,
+          a1 = -Infinity;
+        for (let k = 0; k < segs.length; k += 3) {
+          const s = segs[k] * ax[0] + segs[k + 1] * ax[1] + segs[k + 2] * ax[2];
+          a0 = Math.min(a0, s);
+          a1 = Math.max(a1, s);
+        }
+        return +((a1 - a0 + 2 * width) * 1000).toFixed(1);
+      }) as [number, number],
       density: Math.round(layout.density),
       wrapped: [],
       texels: count,
@@ -1903,10 +1910,17 @@ function pictureContent(
 /** The reply line of the decals: each placement's size in mm and texels, where it landed, what was clipped, warnings first. */
 export function decalLines(reports: DecalReport[]): string[] {
   if (!reports.length) return [];
-  const warn = reports.flatMap((r) => [
-    ...r.warnings.map((w) => `${r.id}: ${w}`),
-    ...(r.clipped ? [`${r.id}: CLIPPED ${r.clipped}`] : []),
-  ]);
+  // the copies of one statement (a row, numbers, a list of faces) say a shared warning once
+  const counts = new Map<string, number>();
+  for (const r of reports)
+    for (const w of [
+      ...r.warnings.map((w) => `${r.id}: ${w}`),
+      ...(r.clipped ? [`${r.id}: CLIPPED ${r.clipped}`] : []),
+    ])
+      counts.set(w, (counts.get(w) ?? 0) + 1);
+  const warn = [...counts].map(([w, n]) =>
+    n > 1 ? `${w} (on ${n} copies)` : w,
+  );
   const lines = reports.map(
     (r) =>
       `${r.id} on ${r.face}: ${r.what}, ${r.size_mm[0]} x ${r.size_mm[1]} mm${r.cap_mm !== undefined ? `, cap ${r.cap_mm} mm = ${r.cap_texels} texels` : ""} at ${r.density} texels/m, ${r.texels} texels${r.wrapped.length ? `, wrapped onto ${r.wrapped.length} more face${r.wrapped.length === 1 ? "" : "s"} (${r.wrapped.slice(0, 3).join(", ")}${r.wrapped.length > 3 ? ", ..." : ""})` : ""}${r.clipped ? ", clipped" : ", nothing clipped"}`,
@@ -1930,7 +1944,10 @@ export function decalClose(r: DecalReport, pad = 0.003) {
       {
         name: `${r.id} from the side`,
         az: +(az + 35).toFixed(2),
-        el: +Math.min(80, el + 25).toFixed(2),
+        // a face looking up or down is seen from low down, so what hangs over its edges shows
+        el: +(
+          Math.abs(el) > 45 ? el - Math.sign(el) * 50 : Math.min(80, el + 25)
+        ).toFixed(2),
       },
     ],
   };
