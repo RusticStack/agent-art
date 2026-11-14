@@ -54,6 +54,7 @@ import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { facesByWay } from "./face-words.ts";
 import { checking, notePrint } from "./check-mode.ts";
+import { facesLine } from "./face-names.ts";
 import { applyFlatsPattern, isFlatsLayout } from "./flats.ts";
 
 export type { Layout };
@@ -1356,6 +1357,7 @@ export function applyPattern(
   const text = [
     `pattern ${id} on ${main.name}, faces ${describeDirection(main.info.normal)}: ${items.map(describe).join("; ")}${spec.preset ? ` (preset ${spec.preset})` : ""}; group ${id}${mirrorAll ? `; mirrored (${id}.*:*.left and .right)` : ""}; ${ops.join(" and ")} for ${sites.length} copies, ${(buildMs / 1000).toFixed(2)} s; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`,
     ...(copyText.length ? [`copied to ${copyText.join("; ")}`] : []),
+    ...(names.size ? [facesLine(names, id)] : []),
     ...layoutNotes,
     ...(dropped.length
       ? [

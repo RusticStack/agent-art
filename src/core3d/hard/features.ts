@@ -48,6 +48,7 @@ import type { OutlineSpec } from "./features-outline.ts";
 import { facesByWay } from "./face-words.ts";
 import { roundFrame } from "./round-features.ts";
 import { checking, notePrint } from "./check-mode.ts";
+import { facesLine } from "./face-names.ts";
 import { turnedAxis } from "./turned.ts";
 import type { RoundFrame } from "./round-features.ts";
 
@@ -1841,7 +1842,7 @@ export function applyFeature(
     ready.length > 1
       ? `; mirrored (${id}:*${first.sfx} and ${id}:*${ready[1]!.sfx})`
       : "";
-  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}${roundLine ? `; ${roundLine}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
+  const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}${roundLine ? `; ${roundLine}` : ""}${names.size ? `; ${facesLine(names, id)}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
   replies.set(body, text);
   return { text, names: [...names].sort() };
 }

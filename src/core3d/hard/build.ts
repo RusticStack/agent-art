@@ -44,6 +44,7 @@ import {
 import type { StoredMeta } from "./build-store.ts";
 import { dropPrint, hasPrint, printGap, withChecking } from "./check-mode.ts";
 import { fmtMm } from "./features.ts";
+import { facesLine } from "./face-names.ts";
 import { buildEvaluator } from "./evaluator.ts";
 import type { HardValue, RefOptions } from "./evaluator.ts";
 import {
@@ -1379,9 +1380,13 @@ const one = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /**
  * The build's reply: the count first, then one line per refusal (cause, place, fix), what was
- * reused, and the notes. Short enough for a weak model to act on each line.
+ * reused, and the notes. Short enough for a weak model to act on each line. `faces: true` (or
+ * a list of statement ids) adds one line per statement with the names its faces go by.
  */
-export function buildReply(r: BuildReport): string[] {
+export function buildReply(
+  r: BuildReport,
+  o: { faces?: boolean | string[] } = {},
+): string[] {
   const by = (c: RefusalClass) => r.refusals.filter((x) => x.class === c);
   const counts = (
     ["refused", "skipped", "buried", "unseen", "unchecked", "caution"] as const
@@ -1407,5 +1412,14 @@ export function buildReply(r: BuildReport): string[] {
       `disk: ${r.disk.read} record(s) read and ${r.disk.loaded} part(s) loaded from ${r.disk.dir}; ${r.disk.written} file(s) written (${(r.disk.bytes / 2 ** 20).toFixed(1)} MB), ${(r.disk.ms / 1000).toFixed(1)} s`,
     );
   for (const nt of r.notes) lines.push(`note: ${nt}`);
+  if (o.faces) {
+    const want = Array.isArray(o.faces) ? new Set(o.faces) : null;
+    const owners = new Set([...r.names.values()]);
+    for (const id of owners) {
+      if (want && !want.has(id)) continue;
+      const l = facesLine(r.names.keys(), id);
+      if (l) lines.push(l);
+    }
+  }
   return lines;
 }

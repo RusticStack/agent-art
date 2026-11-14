@@ -29,6 +29,7 @@ import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
 import { resolvePicturePoints } from "./picture-points.ts";
 import { facesByWay } from "./face-words.ts";
+import { namesOf, ownerOf, unknownFaceHint } from "./face-names.ts";
 import { faceOrPiece } from "./face-piece.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
@@ -1167,7 +1168,14 @@ export function withRefs<K extends Record<string, AnyKind>>(
       // picture points ({ point: [px, py], view, on }) and spans, wherever a place is stated
       const host = body instanceof Part ? body : undefined;
       const sel = p.face ?? p.on;
-      const pA = resolvePicturePoints(
+      const resolvePts = (...xs: Parameters<typeof resolvePicturePoints>) => {
+        try {
+          return resolvePicturePoints(...xs);
+        } catch (e) {
+          throw withFaceNames(e, ctx, host);
+        }
+      };
+      const pA = resolvePts(
         name,
         a.op.id,
         p,
@@ -1256,7 +1264,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
           throw withPixels(e, seen);
         }
       } catch (e) {
-        throw withWays(cad, e, host);
+        throw withWays(cad, withFaceNames(e, ctx, host), host);
       }
       const tag = (r: EvalOutput<unknown>) => {
         joinAfter(r);
@@ -1292,6 +1300,43 @@ export function withRefs<K extends Record<string, AnyKind>>(
     };
   }
   return out as K;
+}
+
+/**
+ * A refusal for a face of a statement by a name that statement does not have (`p1:floor` where
+ * it has `p1:floor.left` and `p1:floor.right`): its names and the nearest one are said, and the
+ * fix names the nearest.
+ */
+function withFaceNames(e: unknown, ctx: Ctx, host: Part | undefined): unknown {
+  if (!(e instanceof Error)) return e;
+  const m =
+    /(?:has a face|no face is named|no such face|is no face|names face|no face) "([^"]+:[^"]+)"/.exec(
+      e.message,
+    );
+  if (!m || /its faces: /.test(e.message)) return e;
+  const asked = m[1]!;
+  const owner = ownerOf(asked) || asked.split(":")[0]!;
+  const pool = new Set<string>();
+  for (const p of [host, ctx.parts.get(owner), ...ctx.parts.values()]) {
+    if (!p) continue;
+    try {
+      for (const n of p.names()) pool.add(n);
+    } catch {
+      // a part of a library instance that stopped
+    }
+    if (namesOf(pool, owner).length) break;
+  }
+  if ([...pool].some((n) => n.replace(/#\d+$/, "") === asked)) return e;
+  const hint = unknownFaceHint(pool, asked);
+  if (!hint) return e;
+  const k = e as { code?: string; place?: string; retry?: string };
+  const cause = e.message.split(" Where:")[0]!.split(" Fix:")[0]!;
+  return new KernelError(
+    (k.code as KernelError["code"]) ?? "query.name",
+    `${cause.replace(/\.$/, "")}: ${hint.text}.`,
+    k.place ?? "",
+    `name face "${hint.nearest}"${k.retry ? `; or ${k.retry}` : ""}`,
+  );
 }
 
 /**
