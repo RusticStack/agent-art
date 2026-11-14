@@ -32,8 +32,10 @@ import { footBody, footSpec, placeBase, type FootSpec } from "./foot.ts";
 
 type V2 = [number, number];
 
-export type Family = "box" | "chamfer" | "lens" | "diamond" | "hex" | "spine";
+export type Family =
+  "box" | "chamfer" | "lens" | "diamond" | "hex" | "spine" | "hollow";
 export const FAMILIES: Family[] = [
+  "hollow",
   "box",
   "chamfer",
   "lens",
@@ -67,6 +69,16 @@ export interface SectionShape {
   shoulder?: number;
   /** spine: half width of the raised spine as a fraction of the half width (default 0.25). */
   spine?: number;
+  /** hollow: how far the flank under the edge curves in, as a fraction of the half width (default 0.2). */
+  hollow?: number;
+  /** hollow: height of the outer edge as a fraction of the height (default 0.6). */
+  edge?: number;
+  /**
+   * One statement for a section traced in the front view and one in the rear view: the front one
+   * holds at the nose end, the rear one at the tail end, blended between (sizes from plan and profile).
+   */
+  front?: string;
+  rear?: string;
 }
 
 export interface StatedSection extends SectionShape {
@@ -379,6 +391,23 @@ export function familyHalf(s: SectionShape): Half {
         ],
         names: ["top", "upper", "edge", "lower", "keel"],
       };
+    case "hollow": {
+      // deck, outer edge, a flank that curves in under it (concave), chine, floor
+      const e = Math.min(0.9, Math.max(0.3, s.edge ?? 0.6));
+      const h = Math.min(0.6, Math.max(0.02, s.hollow ?? 0.2));
+      return {
+        pts: [
+          [0, 1],
+          [0.55, 1],
+          [1, e],
+          [1 - h, e * 0.62],
+          [1 - 0.6 * h, e * 0.3],
+          [0.45, 0],
+          [0, 0],
+        ],
+        names: ["top", "deck", "edge", "hollow", "chine", "floor", "keel"],
+      };
+    }
     case "spine": {
       const sh = Math.min(0.95, Math.max(0.1, s.shoulder ?? 0.6));
       const w = Math.min(0.8, Math.max(0.03, s.spine ?? 0.25));
@@ -527,6 +556,19 @@ function atParam(h: Half, ts: number[], t: number): V2 {
       return [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])];
     }
   return h.pts[h.pts.length - 1];
+}
+
+/** A half path at n equal arc steps, named top, s1 .. s(n-1), keel. */
+export function resampleHalf(h: Half, n: number): Half {
+  const ts = arcParams(h);
+  const pts: V2[] = [];
+  for (let k = 0; k <= n; k++) pts.push(atParam(h, ts, k / n));
+  pts[0] = [0, pts[0][1]];
+  pts[n] = [0, pts[n][1]];
+  return {
+    pts,
+    names: pts.map((_, k) => (k === 0 ? "top" : k === n ? "keel" : `s${k}`)),
+  };
 }
 
 /** Two halves blended: both sampled at the union of their corners' arc fractions. */
@@ -987,6 +1029,27 @@ export function buildFromViews(
       return { at: s.at, half, label };
     })
     .sort((a, b) => a.at - b.at);
+  // front and rear traced sections in one statement: at the nose and tail stations
+  for (const [key, at] of [
+    ["rear", stationsZ[0]],
+    ["front", stationsZ[stationsZ.length - 1]],
+  ] as const) {
+    const ref = spec.section?.[key];
+    if (!ref) continue;
+    // both halves on one set of points (equal arc steps, the same names), so the blend
+    // between nose and tail joins point to point
+    stated.push({
+      at,
+      half: resampleHalf(
+        outlineHalf(
+          resolve(refs, ref, origin, op, `section ${key}`, ["front", "back"]),
+        ),
+        16,
+      ),
+      label: `ref ${ref} (${key})`,
+    });
+    stated.sort((a, b) => a.at - b.at);
+  }
   const defHalf = spec.section?.ref
     ? outlineHalf(
         resolve(
@@ -1699,6 +1762,8 @@ export function buildFromViews(
 
 function describeFamily(s: SectionShape): string {
   const f = s.family ?? "chamfer";
+  if (f === "hollow")
+    return `hollow (flank in ${s.hollow ?? 0.2}, edge ${s.edge ?? 0.6})`;
   if (f === "spine")
     return `spine (shoulder ${s.shoulder ?? 0.6}, spine ${s.spine ?? 0.25})`;
   if (f === "chamfer" && s.chamfer !== undefined) return `chamfer ${s.chamfer}`;
