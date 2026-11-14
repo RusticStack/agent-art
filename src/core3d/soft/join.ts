@@ -16,6 +16,7 @@ import { weldMap } from "../kernel/mesh/validity.ts";
 import type { SeededOptions, SeededReport } from "../kernel/mesh/seeded.ts";
 import { boxOf, dist, metres, PointGrid, pointOf } from "./geom.ts";
 import type { NamedLine, SoftBody } from "./types.ts";
+import type { CornerRule, StationRule } from "./facet-skin.ts";
 
 export interface JoinPart {
   /** The op id of the body (its regions are `<name>:...`). */
@@ -339,6 +340,11 @@ export function joinBodies(
         : "seams: none (the bodies do not touch).",
     ],
     join: report,
+    structure: {
+      kind: "join",
+      op,
+      parts: parts.map((p) => ({ ...p })),
+    },
   };
   if (!c?.ok) {
     const f = c?.faults[0];
@@ -358,13 +364,25 @@ export interface FacetBodyOptions extends Partial<SeededOptions> {
   size: SeededOptions["size"];
   /** "body" (default): only borders between bodies are kept lines; "all": every region border. */
   borders?: "body" | "all";
+  /** "structured" (default for skins and joins of them with one size) or "seeded". */
+  method?: "structured" | "seeded";
+  /** Structured: corner overrides, per section or per named round. */
+  corners?: CornerRule[];
+  /** Structured: stations per span between stated sections. */
+  stations?: StationRule[];
+  /** Structured: seeded shift of inner stations and corner counts, 0 (default) .. 1. */
+  unevenness?: number;
+  /** Structured, sculpted skins: largest extra gap to the sculpted surface, metres (default 0.1 x size). */
+  tolerance?: number;
 }
+
+export { facetBody } from "./facet-body.ts";
 
 /**
  * Seeded faceting of a soft body with its named lines kept (as hard edges). The facets keep the
  * region of the dense triangle under them.
  */
-export function facetBody(
+export function seededFacetBody(
   k: MeshKernel,
   body: SoftBody,
   opts: FacetBodyOptions,
@@ -395,8 +413,16 @@ export function facetBody(
       })),
     };
   }
-  const { borders: _b, ...seeded } = opts;
-  void _b;
+  const {
+    borders: _b,
+    method: _m,
+    corners: _c,
+    stations: _s,
+    unevenness: _u,
+    tolerance: _t,
+    ...seeded
+  } = opts;
+  void [_b, _m, _c, _s, _u, _t];
   const r = k.facet(input, { method: "seeded", ...seeded });
   const fm = r.mesh;
   // carry the dense regions onto the facets: nearest dense triangle centroid to each facet centroid
