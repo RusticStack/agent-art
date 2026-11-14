@@ -374,7 +374,13 @@ export function faceList(cad: Cad, p: Part): string[] {
  * "raked front-bottom"): the flat face whose normal points most that way (largest area among
  * near ties). Refused when two faces of different parts tie.
  */
-function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
+function faceToward(
+  cad: Cad,
+  body: Part,
+  sel: unknown,
+  where: string,
+  near?: Vec3,
+) {
   let dir: Vec3 | null = null;
   if (sel && typeof sel === "object" && Array.isArray((sel as Params).toward))
     dir = (sel as { toward: Vec3 }).toward;
@@ -421,11 +427,59 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
     );
   // outer faces first: the walls and floors of a cut only when no outer face points there;
   // then the largest face among those within a few degrees of the best direction
+  // a stated place: the face that way seen first from outside at that place (a boss's top
+  // over the side it stands on), when it is one of the candidates
+  if (near) {
+    const m = geo.mesh;
+    const back: Vec3 = [-d[0], -d[1], -d[2]];
+    // at the place, else the face most rays round it meet (a ring's centre lies in its opening)
+    const e1 = cross(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
+    const L1 = Math.hypot(...e1) || 1;
+    const u1: Vec3 = [e1[0] / L1, e1[1] / L1, e1[2] / L1];
+    const u2 = cross(d, u1);
+    const tries: Vec3[] = [near];
+    for (const r of [0.003, 0.008, 0.015, 0.025])
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4;
+        tries.push(add(add(near, u1, r * Math.cos(a)), u2, r * Math.sin(a)));
+      }
+    let pick: (typeof cands)[number] | undefined;
+    const votes = new Map<(typeof cands)[number], number>();
+    for (const [i, q] of tries.entries()) {
+      const h = firstHit(m, add(q, d, 0.5), back);
+      if (!h) continue;
+      const hn = m.regions[h.region].name;
+      const c = cands.find((x) => x.n === hn || x.n === base(hn));
+      if (!c) {
+        if (i === 0) break;
+        continue;
+      }
+      if (i === 0) {
+        pick = c;
+        break;
+      }
+      votes.set(c, (votes.get(c) ?? 0) + 1);
+    }
+    if (!pick && votes.size)
+      pick = [...votes.entries()].sort((x, y) => y[1] - x[1])[0]![0];
+    {
+      const c = pick;
+      if (c) {
+        const others = cands.filter((x) => x !== c && x.s > c.s - 0.1).length;
+        return { name: c.n, f: c.f, others, by: "place" as const };
+      }
+    }
+  }
   const outer = cands.filter((c) => !/:(wall|floor)\b/.test(c.n));
   const pool = outer.length ? outer : cands;
   const top = pool.filter((c) => c.s > pool[0].s - 0.1);
   top.sort((a, b) => b.f.area - a.f.area);
-  return { name: top[0].n, f: top[0].f, others: top.length - 1 };
+  return {
+    name: top[0].n,
+    f: top[0].f,
+    others: top.length - 1,
+    by: "area" as const,
+  };
 }
 
 /**
@@ -454,11 +508,21 @@ function featureParams(
   const where = `feature "${id}"`;
   let mesh: RegionMesh | undefined;
   if (body instanceof Part && p.face !== undefined) {
-    const t = faceToward(cad, body, p.face, where);
+    const at0 = Array.isArray(p.at)
+      ? (p.at[0] as Params | undefined)
+      : undefined;
+    const near =
+      at0 &&
+      at0.rel === "offset_from" &&
+      Array.isArray(at0.point) &&
+      at0.point.length === 3
+        ? (at0.point as Vec3)
+        : undefined;
+    const t = faceToward(cad, body, p.face, where, near);
     if (t) {
       out.face = t.name;
       notes.push(
-        `face ${JSON.stringify(p.face)} is "${t.name}" (${directionWords(t.f.normal)}, ${t.f.width.toFixed(4)} x ${t.f.height.toFixed(4)} m${t.others ? `; ${t.others} smaller face(s) point the same way` : ""})`,
+        `face ${JSON.stringify(p.face)} is "${t.name}" (${directionWords(t.f.normal)}, ${t.f.width.toFixed(4)} x ${t.f.height.toFixed(4)} m${t.by === "place" ? ", the face that way at the stated place" : ""}${t.others ? `; ${t.others} other face(s) point the same way` : ""})`,
       );
     }
   }
