@@ -856,6 +856,70 @@ const FEATURES = new Set([
   "framed",
 ]);
 
+type JoinSpec = { to: string; gap: number; by: number };
+
+/** `join: "<body>" | { to, gap?, by? } | [...]` on a body step; null when none (mirror's `join: true` is its own). */
+function joinSpecs(v: unknown, id: string): JoinSpec[] | null {
+  if (v === undefined || typeof v === "boolean") return null;
+  const one = (x: unknown): JoinSpec => {
+    if (typeof x === "string") return { to: x, gap: 0.02, by: 0.0005 };
+    if (x && typeof x === "object" && typeof (x as Params).to === "string") {
+      const o = x as Params;
+      const gap = o.gap === undefined ? 0.02 : Number(o.gap);
+      const by = o.by === undefined ? 0.0005 : Number(o.by);
+      if (gap > 0 && gap <= 0.1 && by > 0 && by <= 0.01)
+        return { to: String(o.to), gap, by };
+    }
+    throw new KernelError(
+      "join.spec",
+      `step "${id}": join is ${JSON.stringify(x)}.`,
+      "",
+      'give join: "<earlier body step>", or { to: "<step>", gap: 0.02, by: 0.0005 } (metres; gap up to 0.1)',
+    );
+  };
+  return Array.isArray(v) ? v.map(one) : [one(v)];
+}
+
+const mmT = (v: number) => `${(v * 1000).toFixed(2)} mm`;
+
+/**
+ * Extends a body to meet another: its flat sides that face a flat side of `other` across at most
+ * `gap` are carried over the gap and `by` into it (`Part.weldInto`). One reply line; refused
+ * with the distance and the reason when nothing faces.
+ */
+function joinBody(
+  cad: Cad,
+  id: string,
+  part: Part,
+  other: Part | undefined,
+  j: JoinSpec,
+): string {
+  if (!other)
+    throw new KernelError(
+      "join.to",
+      `step "${id}": join names "${j.to}", which is not built before this step.`,
+      "",
+      "name a body step that comes earlier in the document (its id)",
+    );
+  const before = cad.distance(part.shape, other.shape);
+  if (before < 1e-6)
+    return `join "${j.to}": already touches it, nothing extended`;
+  const r = part.weldInto(other, j.gap, j.by, `${id}_join`);
+  if (!r.length) {
+    const a = part.measure().bounds;
+    const b = other.measure().bounds;
+    throw new KernelError(
+      "join.faces",
+      `step "${id}": join "${j.to}": it stands ${mmT(before)} from "${j.to}", and no flat side of it faces a flat side of "${j.to}" within ${mmT(j.gap)} (sides must face each other within 10 degrees and overlap seen along their normal).`,
+      `"${id}" spans ${fmtP(a.min as Vec3)} to ${fmtP(a.max as Vec3)} m; "${j.to}" spans ${fmtP(b.min as Vec3)} to ${fmtP(b.max as Vec3)} m`,
+      before > j.gap
+        ? `give join: { to: "${j.to}", gap: ${(Math.ceil(before * 1000 + 1) / 1000).toFixed(3)} }, or move the body`
+        : "move or turn the body so a flat side faces the other, or bridge the gap with a bar",
+    );
+  }
+  return `join "${j.to}": stood ${mmT(before)} from it; extended ${r.map((x) => `${x.face} over ${mmT(Math.max(0, x.gap))}`).join(", ")}, ${mmT(j.by)} into it`;
+}
+
 /** Wraps kinds so their refs are resolved before they run (unchanged when no ref is used). */
 export function withRefs<K extends Record<string, AnyKind>>(
   cad: Cad,
@@ -895,16 +959,31 @@ export function withRefs<K extends Record<string, AnyKind>>(
         },
         notes,
       );
-      let q = p0;
+      // join: "<other body>": the body is extended over the gap to meet it, once built
+      const joins = joinSpecs(p0.join, a.op.id);
+      let q: Params = p0;
+      if (joins) {
+        const { join: _j, ...rest } = p0;
+        q = rest;
+      }
+      const joinAfter = (r: EvalOutput<unknown>) => {
+        if (joins && r.value instanceof Part)
+          for (const j of joins) {
+            const other = ctx.parts.get(j.to);
+            notes.push(joinBody(cad, a.op.id, r.value, other, j));
+          }
+        return r;
+      };
+      const p1 = q;
       const seen: PlacedOutline[] = [];
       if (FEATURES.has(name))
-        q = featureParams(ctx, cad, a.op.id, p0, body, notes, name, seen);
+        q = featureParams(ctx, cad, a.op.id, p1, body, notes, name, seen);
       else if (name === "pattern")
-        q = patternParams(ctx, cad, a.op.id, p0, body, notes);
+        q = patternParams(ctx, cad, a.op.id, p1, body, notes);
       else if (name === "stack" || name === "profile")
-        q = formParams(ctx, name, a.op.id, p0, notes);
-      else if (name === "union" && ctx.active && p0.weld === undefined)
-        q = { ...p0, weld: opts.weld ?? 0.0005 };
+        q = formParams(ctx, name, a.op.id, p1, notes);
+      else if (name === "union" && ctx.active && p1.weld === undefined)
+        q = { ...p1, weld: opts.weld ?? 0.0005 };
       if (q === p) {
         const r0 = fn(a);
         return r0 instanceof Promise ? r0.then(keep) : keep(r0);
@@ -916,6 +995,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
         throw withPixels(e, seen);
       }
       const tag = (r: EvalOutput<unknown>) => {
+        joinAfter(r);
         keep(r);
         if (r.value instanceof Part && notes.length)
           lines.set(r.value, [...notes, ...(lines.get(r.value) ?? [])]);
