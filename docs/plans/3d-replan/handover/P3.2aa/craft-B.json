@@ -1,0 +1,263 @@
+{
+ "join": true,
+ "bodies": [
+  {
+   "name": "body",
+   "kind": "planform",
+   "outlines": [
+    "top_body",
+    "front_body"
+   ],
+   "spec": {
+    "plan": "top_body",
+    "span": [
+     {
+      "at": 0,
+      "profile": "left_cb",
+      "views": 0
+     },
+     {
+      "at": 2.2,
+      "wing": {
+       "thick": 0.35,
+       "y": 0
+      }
+     },
+     {
+      "at": "top_pod",
+      "profile": "left_pod2",
+      "tangent": "flat",
+      "views": 0.3
+     }
+    ],
+    "views": {
+     "front": "front_body"
+    },
+    "edge": {
+     "kind": "round",
+     "r": 0.3
+    },
+    "edges": [
+     {
+      "from": [
+       3.386,
+       0.514
+      ],
+      "to": [
+       1.668,
+       3.893
+      ],
+      "kind": "sharp",
+      "r": 0.35
+     },
+     {
+      "from": [
+       3.274,
+       -2.499
+      ],
+      "to": [
+       1.612,
+       -4.189
+      ],
+      "kind": "sharp",
+      "r": 0.35
+     },
+     {
+      "from": [
+       5.188,
+       -1.739
+      ],
+      "to": [
+       4.907,
+       3.33
+      ],
+      "kind": "blunt",
+      "r": 0.35,
+      "wall": 0.5
+     }
+    ],
+    "cuts": [
+     {
+      "name": "pod_front",
+      "from": [
+       4.8,
+       3.6
+      ],
+      "to": [
+       3.85,
+       3.75
+      ],
+      "rake": 20
+     },
+     {
+      "name": "pod_rear",
+      "from": [
+       3.274,
+       -2.499
+      ],
+      "to": [
+       5.076,
+       -2.02
+      ]
+     }
+    ],
+    "creases": [
+     {
+      "name": "root",
+      "line": [
+       [
+        0.359,
+        9.807
+       ],
+       [
+        1.133,
+        5.864
+       ],
+       [
+        1.978,
+        2.344
+       ],
+       [
+        2.823,
+        -0.049
+       ],
+       [
+        3.668,
+        -1.176
+       ]
+      ],
+      "rise": 0.03,
+      "width": 0.3
+     }
+    ],
+    "facets": {
+     "size": 1.5,
+     "tol": 0.12,
+     "angle": 15
+    },
+    "sections": [
+     {
+      "name": "pod",
+      "span": "top_pod",
+      "shoulder": 0.62,
+      "top": 0.7,
+      "belly": 0.45,
+      "n": 1.3,
+      "n_bottom": 1.6,
+      "side": 0.3
+     }
+    ]
+   }
+  },
+  {
+   "name": "canopy",
+   "kind": "canopy",
+   "spec": {
+    "on": "body",
+    "outline": [
+     [
+      0,
+      2.4
+     ],
+     [
+      0.3,
+      1.3
+     ],
+     [
+      0.55,
+      0.2
+     ],
+     [
+      0.64,
+      -0.8
+     ],
+     [
+      0.58,
+      -1.8
+     ],
+     [
+      0.4,
+      -2.4
+     ],
+     [
+      0.2,
+      -2.6
+     ],
+     [
+      -0.2,
+      -2.6
+     ],
+     [
+      -0.4,
+      -2.4
+     ],
+     [
+      -0.58,
+      -1.8
+     ],
+     [
+      -0.64,
+      -0.8
+     ],
+     [
+      -0.55,
+      0.2
+     ],
+     [
+      -0.3,
+      1.3
+     ]
+    ],
+    "height": 0.68,
+    "n": 0.9,
+    "sink": 0.05,
+    "spacing": 0.15,
+    "facets": {
+     "across": 3
+    },
+    "crown": {
+     "peak": -0.9,
+     "front": 8,
+     "back": 25
+    },
+    "walls": 72
+   }
+  },
+  {
+   "name": "rear",
+   "kind": "from_views",
+   "sheet": true,
+   "outlines": [
+    "top_rear",
+    "left_rear"
+   ],
+   "weld": {
+    "into": "body",
+    "depth": 0.05
+   },
+   "spec": {
+    "plan": "top_rear",
+    "profile": "left_rear",
+    "centre": "plane",
+    "section": {
+     "family": "designed",
+     "keys": [
+      {
+       "at": -8,
+       "ref": "back_rear_sec"
+      }
+     ]
+    },
+    "ends": {
+     "end": "flat",
+     "start": "flat"
+    },
+    "facets": {
+     "method": "panels",
+     "size": 0.6,
+     "tolerance": 0.02
+    }
+   }
+  }
+ ]
+}

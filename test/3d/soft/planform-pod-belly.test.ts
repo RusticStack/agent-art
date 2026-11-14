@@ -28,7 +28,12 @@ for (const [label, refs, fair] of [
     const b = buildPlanform(
       "body",
       {
-        ...planformSpec({ size: 0.25, strips: false }),
+        // (hand traced on the default network; clean keeps the earlier layout: on the network its
+        // belly spreads 0.07 m across the span at z -2.2)
+        ...planformSpec({
+          size: 0.25,
+          ...(label === "clean" ? { strips: false } : {}),
+        }),
         sections: [{ name: "pod", span: "top_pod", ...BOX }],
         fair,
       } as never,

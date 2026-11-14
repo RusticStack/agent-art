@@ -78,7 +78,7 @@ test("sculpted panels: rims and steps are panel lines, no triangle under 8 degre
   const b = buildPlanform(
     "body",
     {
-      ...planformSpec({ size: 0.25, strips: false }),
+      ...planformSpec({ size: 0.25 }),
       sculpt: sculptSpec(),
     } as never,
     { refs: refs() },

@@ -126,8 +126,18 @@ export interface PlanformSpec {
   edge?: EdgeSection;
   /** Edge sections on stretches of the plan edge, between the plan points nearest `from` and `to` ([x, z] m). */
   edges?: (EdgeSection & { from: V2; to: V2 })[];
-  /** Blunt cut ends: the plan edge between `from` and `to` made straight, a flat face; `inset` a rim, `recess` its depth. */
-  cuts?: { name: string; from: V2; to: V2; inset?: number; recess?: number }[];
+  /**
+   * Blunt cut ends: the plan edge between `from` and `to` made straight, a flat face; `inset` a rim,
+   * `recess` its depth; `rake` degrees from upright, its top leaning out (negative: in).
+   */
+  cuts?: {
+    name: string;
+    from: V2;
+    to: V2;
+    inset?: number;
+    recess?: number;
+    rake?: number;
+  }[];
   /** Crease lines: hard edges of the skin; `rise` a ridge (negative: a groove) over `width`. */
   creases?: {
     name: string;
@@ -568,7 +578,7 @@ export function buildPlanform(
     // stretch() runs forward round the loop: segment k starts at st[k]
     for (let k = 0; k + 1 < st.length; k++) cutMark.set(st[k], c.name);
     words.push(
-      `cut ${c.name}: the plan edge from [${A.map(r3).join(", ")}] to [${B.map(r3).join(", ")}] m is one flat face (full thickness, sharp rim)${c.inset ? `, rim ${c.inset} m` : ""}${c.recess ? `, recessed ${c.recess} m` : ""}`,
+      `cut ${c.name}: the plan edge from [${A.map(r3).join(", ")}] to [${B.map(r3).join(", ")}] m is one flat face (full thickness, sharp rim)${c.inset ? `, rim ${c.inset} m` : ""}${c.recess ? `, recessed ${c.recess} m` : ""}${c.rake ? `, raked ${c.rake} deg (its top leaning out)` : ""}`,
     );
   }
   // edge stretches
@@ -1013,6 +1023,8 @@ export function buildPlanform(
   const conLines: V2[][] = [];
   // each layout line's name in the reply (where a thin panel lies, the lines meeting there)
   const lineName = new Map<V2[], string>();
+  // lines stated as panel lines (a canopy's foot): never bent onto a line beside them
+  const keepLines = new Set<V2[]>();
   // lines that end on the centre line (a centred spine's square ends)
   const toCentre = new Set<V2[]>();
   const bands: { name: string; pts: V2[]; width: number }[] = [];
@@ -1307,6 +1319,7 @@ export function buildPlanform(
     const pts = l.pts.map((p) => [Math.abs(p[0]), p[1]] as V2);
     conLines.push(pts);
     lineName.set(pts, l.name);
+    keepLines.add(pts);
     if (pts[0][0] < 1e-6 || pts[pts.length - 1][0] < 1e-6) toCentre.add(pts);
     words.push(
       `panel line ${l.name}: ${pts.length} points (${r3(polyLen(pts))} m), a hard panel line`,
@@ -1361,6 +1374,7 @@ export function buildPlanform(
             snap: !noSnap.has(pts),
             name: lineName.get(pts),
             toCentre: toCentre.has(pts),
+            keep: keepLines.has(pts),
             ...(noSnap.has(pts) ? { step: noSnap.get(pts), fixed: true } : {}),
           })),
           ...softLines.map((pts) => ({
@@ -1485,6 +1499,7 @@ export function buildPlanform(
       name: c.name,
       inset: c.inset ?? 0,
       recess: c.recess ?? 0,
+      rake: c.rake ?? 0,
     })),
     bands,
     { wallStep: spec.facets ? spec.facets.size : 0 },
