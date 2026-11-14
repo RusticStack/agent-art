@@ -32,6 +32,11 @@ export interface LayoutLine {
   hard: boolean;
   /** Index of the statement it came from (for the reply). */
   src: number;
+  /** false: never taken onto a nearby line (a sculpted rim or step, whose two lines are meant close). */
+  snap?: boolean;
+  /** Its own point spacing (default the panel size) and its points never taken out (a sculpted rim). */
+  step?: number;
+  fixed?: boolean;
 }
 
 export interface PanelOptions {
@@ -464,7 +469,7 @@ export function panelMesh(
     }
     return true;
   };
-  const lineRuns: { pts: V2[]; hard: boolean; src: number }[] = [];
+  const lineRuns: LayoutLine[] = [];
   for (const ln of lines0) {
     // dense samples, cut where the line leaves the clear inside
     const dense: V2[] = [];
@@ -492,7 +497,7 @@ export function panelMesh(
           );
           run.push(own ?? q);
         }
-        lineRuns.push({ pts: run, hard: ln.hard, src: ln.src });
+        lineRuns.push({ ...ln, pts: run });
       }
       cur = [];
     };
@@ -503,7 +508,7 @@ export function panelMesh(
     flush();
   }
   const resRuns = lineRuns
-    .map((r) => ({ ...r, pts: resampleKeepCorners(r.pts, size) }))
+    .map((r) => ({ ...r, pts: resampleKeepCorners(r.pts, r.step ?? size) }))
     .filter(
       (r) =>
         r.pts.length > 1 && dist(r.pts[0], r.pts[r.pts.length - 1]) > minGap,
@@ -513,6 +518,7 @@ export function panelMesh(
   const snapped: { src: number; onto: number; points: number }[] = [];
   for (let j = 0; j < resRuns.length; j++)
     for (let i = 0; i < j; i++) {
+      if (resRuns[i].snap === false || resRuns[j].snap === false) continue;
       const A = resRuns[i].pts;
       let n = 0;
       const B = resRuns[j].pts.map((q) => {
@@ -597,7 +603,7 @@ export function panelMesh(
   for (const r of resRuns) {
     const ids: number[] = [];
     for (const q of r.pts) {
-      const i = addPt(q, "line");
+      const i = addPt(q, r.fixed ? "corner" : "line");
       if (ids.length && ids[ids.length - 1] === i) continue;
       ids.push(i);
     }
@@ -778,6 +784,21 @@ export function panelMesh(
         for (const i of new Set(c.ids)) count.set(i, (count.get(i) ?? 0) + 1);
     for (const [i, n] of count)
       if (n >= 2 && pts[i].kind !== "border") pts[i].kind = "corner";
+    // and where a hard line turns (a hollow's corner): taking it out would cut across
+    for (const c of chosen) {
+      if (!c.hard) continue;
+      for (let k = 1; k + 1 < c.ids.length; k++) {
+        const a = pts[c.ids[k - 1]].p;
+        const b = pts[c.ids[k]].p;
+        const d = pts[c.ids[k + 1]].p;
+        const u0 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        const u1 = Math.atan2(d[1] - b[1], d[0] - b[0]);
+        let turn = Math.abs(u1 - u0);
+        if (turn > Math.PI) turn = 2 * Math.PI - turn;
+        if (turn > (20 * Math.PI) / 180 && pts[c.ids[k]].kind !== "border")
+          pts[c.ids[k]].kind = "corner";
+      }
+    }
   }
   // last guard: a chain segment that still crosses a loop or an earlier chain is left out
   const banned = new Set<string>();
@@ -1083,6 +1104,62 @@ export function panelMesh(
     res = r2;
   }
   optimise(res.tris, res.fixed);
+  // a thin triangle on a short edge (the end of a sculpted strip, a short cap) gets a point
+  // beside that edge, at about the edge's length: kept when the layout has fewer thin triangles
+  {
+    const thinCount = (ts: number[][]) =>
+      ts.filter((t) => angles(t[0], t[1], t[2]) < aim).length;
+    for (let round = 0; round < 3; round++) {
+      let gained = 0;
+      const cs = chainSegs();
+      const thin = res.tris.filter((t) => angles(t[0], t[1], t[2]) < aim);
+      for (const t of thin) {
+        const P = t.map((i) => pts[i].p);
+        const k = [0, 1, 2]
+          .map((j) => ({ j, l: dist(P[j], P[(j + 1) % 3]) }))
+          .sort((x, y) => x.l - y.l)[0];
+        const a = P[k.j];
+        const b = P[(k.j + 1) % 3];
+        const c = P[(k.j + 2) % 3];
+        const L = k.l;
+        if (L > size * 0.6) continue;
+        const m: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        let nx = -(b[1] - a[1]) / (L || 1);
+        let nz = (b[0] - a[0]) / (L || 1);
+        if ((c[0] - m[0]) * nx + (c[1] - m[1]) * nz < 0)
+          ((nx = -nx), (nz = -nz));
+        // out toward the far corner, half way or half a panel, at least the edge's height
+        const D0 = Math.max(L * 0.87, Math.min(size * 0.5, dist(m, c) * 0.5));
+        let q: V2 | null = null;
+        for (const D of [D0, Math.max(L * 0.87, D0 * 0.6)]) {
+          const p: V2 = [m[0] + nx * D, m[1] + nz * D];
+          if (!inPlan(p) || !clearOfEdge(p)) continue;
+          if (
+            pts.some((o, i) => !removed.has(i) && dist(o.p, p) < D * 0.6) ||
+            cs.some(([u, v]) => segDist(p, u, v) < D * 0.4)
+          )
+            continue;
+          q = p;
+          break;
+        }
+        if (!q) continue;
+        const before = thinCount(res.tris);
+        const i = addPt(q, "added");
+        const r2 = triangulate();
+        if (r2) {
+          optimise(r2.tris, r2.fixed);
+          if (thinCount(r2.tris) < before) {
+            res = r2;
+            added++;
+            gained++;
+            continue;
+          }
+        }
+        removed.add(i);
+      }
+      if (!gained) break;
+    }
+  }
   // thin triangles lose a point
   const stuck = new Set<string>();
   const tkey = (t: number[]) => [...t].sort((a, b) => a - b).join(",");
@@ -1144,9 +1221,27 @@ export function panelMesh(
         return ch.ids.filter((i) => !removed.has(i)).length <= 2;
       });
       if (short && pts[v].kind === "line") continue;
+      // its neighbours: the taking-out must leave their triangles better than the worst one
+      const near = new Set<number>();
+      for (const t of res.tris)
+        if (t.includes(v)) for (const i of t) if (i !== v) near.add(i);
       removed.add(v);
       const r2 = triangulate();
+      let better = !!r2;
       if (r2) {
+        const o = r2.tris.map((t) => t.slice()) as [number, number, number][];
+        optimise(o, r2.fixed);
+        let m = 180;
+        for (const t of o)
+          if (t.some((i) => near.has(i)))
+            m = Math.min(m, angles(t[0], t[1], t[2]));
+        // or fewer thin triangles over the whole layout
+        const thin = (ts: number[][]) =>
+          ts.filter((t) => angles(t[0], t[1], t[2]) < aim).length;
+        better = m > worst + 1e-6 || thin(o) < thin(res.tris);
+        if (better) r2.tris = o;
+      }
+      if (r2 && better) {
         res = r2;
         optimise(res.tris, res.fixed);
         done = true;

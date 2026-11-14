@@ -152,8 +152,52 @@ export function boxEdge(w = 0.5) {
   });
 }
 
-/** The true body's field and plan (`box`: the pods are designed boxes). */
-export function truthField(opts: { box?: boolean } = {}) {
+/** Sculpting of the second generated craft: a flank hollow and two character lines. */
+export const SCULPT = {
+  hollow: {
+    kind: "hollow" as const,
+    name: "flank",
+    outline: [
+      [0.4, -1.0],
+      [0.75, -1.0],
+      [0.75, -2.6],
+      [0.4, -2.6],
+    ] as V2[],
+    depth: 0.04,
+    width: 0.05,
+    rim: "hard" as const,
+  },
+  lines: [
+    {
+      kind: "character" as const,
+      name: "wing",
+      line: [
+        [1.1, -1.55],
+        [2.35, -1.85],
+      ] as V2[],
+      height: 0.025,
+      width: 0.05,
+      side: "left" as const,
+    },
+    {
+      kind: "character" as const,
+      name: "trail",
+      line: [
+        [1.2, -2.5],
+        [2.2, -2.1],
+      ] as V2[],
+      height: 0.02,
+      width: 0.05,
+      side: "left" as const,
+    },
+  ],
+};
+
+/** The sculpt list of the statement (the hollow and both character lines). */
+export const sculptSpec = () => [SCULPT.hollow, ...SCULPT.lines];
+
+/** The true body's field and plan (`box`: the pods are designed boxes; `sculpt`: SCULPT on it). */
+export function truthField(opts: { box?: boolean; sculpt?: boolean } = {}) {
   const half = clipHalf(PLAN_HALF);
   const ed = edgeOf(TRUE.edge);
   const box = boxEdge();
@@ -237,11 +281,33 @@ export function truthField(opts: { box?: boolean } = {}) {
       width: c.width,
       surface: c.name === "belly" ? "bottom" : "top",
     });
+  if (opts.sculpt) {
+    const h = SCULPT.hollow;
+    f.hollows.push({
+      name: h.name,
+      loop: h.outline,
+      depth: h.depth,
+      width: h.width,
+      hard: true,
+      surface: "top",
+    });
+    for (const l of SCULPT.lines)
+      f.steps.push({
+        name: l.name,
+        pts: l.line,
+        height: l.height,
+        side: 1,
+        width: l.width,
+        fade: 0.25,
+      });
+  }
   return { field: f, border };
 }
 
 /** The true body's mesh. */
-export function truthBody(opts: { box?: boolean } = {}): RegionMesh {
+export function truthBody(
+  opts: { box?: boolean; sculpt?: boolean } = {},
+): RegionMesh {
   const { field: f, border } = truthField(opts);
   const pm = planMesh(f, border, [], [], {
     tol: 0.002,

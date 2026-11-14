@@ -83,6 +83,66 @@ export interface StepLine extends FeatureLine {
   /** +1: the raised side is to the left of the line's direction (seen from above, +x right... see sideOf); -1 the other. */
   side: 1 | -1;
   width: number;
+  /**
+   * A character line: the raised side falls back to the skin over this distance beyond the step
+   * (and past the line's ends), so the step stays local; unset: the whole side is raised.
+   */
+  fade?: number;
+}
+
+const smooth = (t: number) => {
+  const u = Math.min(1, Math.max(0, t));
+  return u * u * (3 - 2 * u);
+};
+
+/** Distance across a polyline and how far past its ends a point lies (0 alongside it). */
+function across(p: V2, pts: V2[]): { d: number; beyond: number } {
+  let best = Infinity;
+  let out = Infinity;
+  let beyond = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const L = Math.hypot(dx, dz) || 1e-12;
+    const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (L * L);
+    const d = segDist(p, a, b);
+    if (d < best) {
+      best = d;
+      const perp = Math.abs(dx * (p[1] - a[1]) - dz * (p[0] - a[0])) / L;
+      const past = (i === 0 && t < 0) || (i === pts.length - 2 && t > 1);
+      beyond = past ? Math.sqrt(Math.max(0, d * d - perp * perp)) : 0;
+      out = past ? perp : d;
+    }
+  }
+  return { d: out, beyond };
+}
+
+/** A hollow (depth > 0) or raised panel (depth < 0) inside a closed plan loop. */
+export interface Hollow {
+  name: string;
+  loop: V2[];
+  /** Into the skin, metres (negative: stands out). */
+  depth: number;
+  /** The rim falls over this distance in from the loop. */
+  width: number;
+  /** A crease at the loop and the floor's edge (else smooth at both). */
+  hard: boolean;
+  surface: "top" | "bottom";
+}
+
+function inLoop(q: V2, p: V2[]): boolean {
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const A = p[i];
+    const B = p[j];
+    if (A[1] > q[1] !== B[1] > q[1]) {
+      const x = A[0] + ((q[1] - A[1]) * (B[0] - A[0])) / (B[1] - A[1]);
+      if (x > q[0]) c = !c;
+    }
+  }
+  return c;
 }
 
 export interface BorderSeg {
@@ -252,6 +312,7 @@ export class PlanField {
   ridges: Ridge[] = [];
   spines: SpineBand[] = [];
   steps: StepLine[] = [];
+  hollows: Hollow[] = [];
   agree: Agreement | null = null;
   /** The border runs counter-clockwise (inside on the left); null: the thicker side is inside. */
   ccw: boolean | null = true;
@@ -389,7 +450,32 @@ export class PlanField {
     for (const s of this.steps) {
       const { d: dl, side } = lineDist(p, s.pts);
       if (side !== s.side) continue;
-      top += s.height * Math.min(1, dl / s.width) * e;
+      if (s.fade === undefined) {
+        top += s.height * Math.min(1, dl / s.width) * e;
+        continue;
+      }
+      // a character line: raised next to the line, back to the skin over the fade beyond the step
+      // and past the line's ends
+      const a = across(p, s.pts);
+      const f = s.fade;
+      const k =
+        Math.min(1, a.d / s.width) *
+        (1 - smooth((a.d - s.width) / f)) *
+        (1 - smooth(a.beyond / f));
+      top += s.height * k * e;
+    }
+    for (const o of this.hollows) {
+      if (!inLoop(p, o.loop)) continue;
+      let dl = Infinity;
+      for (let i = 0; i < o.loop.length; i++)
+        dl = Math.min(
+          dl,
+          segDist(p, o.loop[i], o.loop[(i + 1) % o.loop.length]),
+        );
+      const t = Math.min(1, dl / Math.max(1e-6, o.width));
+      const k = (o.hard ? t : t * t * (3 - 2 * t)) * o.depth * e;
+      if (o.surface === "top") top -= k;
+      else bot += k;
     }
     if (top < bot) top = bot;
     return { top, bot, d };
