@@ -1529,9 +1529,24 @@ function outlineRing(
   });
   const [y0, y1] = extent(pts, 1);
   const om = (y0 + y1) / 2;
-  return (u, v) => {
-    // ray from the outline's middle toward the section point's direction (+u side)
-    const d: V2 = [u, v - om];
+  const inside = (y: number): boolean => {
+    let c = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i];
+      const b = pts[j];
+      if (
+        a[1] > y !== b[1] > y &&
+        0 < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]
+      )
+        c = !c;
+    }
+    return c;
+  };
+  return (u, v, vm) => {
+    // ray from the end section's middle (or the outline's own, when that lies outside it) toward
+    // the section point's direction (+u side): the points keep their order round the ring
+    const oy = inside(vm) ? vm : om;
+    const d: V2 = [u, v - oy];
     const L = Math.hypot(d[0], d[1]) || 1;
     const dir: V2 = [d[0] / L, d[1] / L];
     let best = 0;
@@ -1544,12 +1559,12 @@ function outlineRing(
       const den = dir[0] * -ey - dir[1] * -ex;
       if (Math.abs(den) < 1e-12) continue;
       const rx = a[0] - 0;
-      const ry = a[1] - om;
+      const ry = a[1] - oy;
       const t = (rx * -ey - ry * -ex) / den;
       const s = (dir[0] * ry - dir[1] * rx) / den;
       if (t > 0 && s >= 0 && s <= 1) best = Math.max(best, t);
     }
-    return [Math.max(0, dir[0] * best), om + dir[1] * best];
+    return [Math.max(0, dir[0] * best), oy + dir[1] * best];
   };
 }
 
@@ -1586,9 +1601,9 @@ function endSteps(
         const q = ring(u, v, vm);
         const rc = Math.hypot(u, v - vm);
         const ri = Math.hypot(q[0], q[1] - vm);
-        if (ri > 0.97 * rc && ri > 0) {
+        if (ri > 0.85 * rc && ri > 0) {
           clamped++;
-          const k = (0.97 * rc) / ri;
+          const k = (0.85 * rc) / ri;
           return [q[0] * k, vm + (q[1] - vm) * k] as V2;
         }
         return q;

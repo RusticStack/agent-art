@@ -23,6 +23,7 @@ import { buildPlate, type PlateSpec } from "./plate.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildSkin, type SkinSpec } from "./skin.ts";
 import { buildStepped } from "./steps.ts";
+import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
 
 type V2 = [number, number];
@@ -59,6 +60,8 @@ export interface CraftSpec {
   bodies: CraftBody[];
   /** true: one closed piece (the union); false or left out: the bodies side by side. */
   join?: boolean;
+  /** Join: re-mesh the seams' slivers (default true). */
+  slivers?: boolean;
   /** Outline numbers per view: true (default) every picture's silhouette; "none" to skip. */
   compare?: boolean | "none";
   tolerance?: number;
@@ -256,16 +259,35 @@ export function buildCraft(
         name: it.name,
         body: built.get(it.name) as SoftBody,
         ...(it.mirror ? { mirror: true } : {}),
-        ...(it.weld ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 } : {}),
+        ...(it.weld && !left.some((l) => l.name === it.weld?.into)
+          ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 }
+          : {}),
       }));
-    joined = joinBodies(opts.kernel, op, parts);
-    mesh = joined.mesh;
-    lines.push(
-      ...joined.report.filter((l) =>
-        /^(join|welds|contact|slivers|seam)/.test(l),
-      ),
-    );
-  } else {
+    try {
+      joined = joinBodies(opts.kernel, op, parts);
+      lines.push(
+        ...joined.report.filter((l) =>
+          /^(join|welds|contact|slivers|seam)/.test(l),
+        ),
+      );
+      if (spec.slivers !== false) {
+        const s = seamSlivers(
+          joined.mesh,
+          parts.map((p) => p.body.mesh),
+        );
+        joined.mesh = s.mesh;
+        lines.push(s.reply);
+      }
+    } catch (e) {
+      // the join failed: the bodies side by side, and the reason
+      lines.push(
+        `join failed, the bodies are side by side: ${(e as Error).message}`,
+      );
+      joined = null;
+    }
+  }
+  if (joined) mesh = joined.mesh;
+  else {
     const list: RegionMesh[] = [];
     for (const it of spec.bodies) {
       const b = built.get(it.name) as SoftBody;
@@ -297,7 +319,7 @@ export function buildCraft(
   }
   const ok = bodies.every((b) => b.ok);
   const report = [
-    `craft ${op}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mirror).length} mirrored), ${bodies.filter((b) => b.ok).length} valid${spec.join ? `; joined: ${mesh.check?.ok ? "one closed, valid piece" : `NOT valid: ${mesh.check?.message ?? ""}`}` : ""}, ${mesh.triangles.length / 3} triangles`,
+    `craft ${op}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mirror).length} mirrored), ${bodies.filter((b) => b.ok).length} valid${spec.join && joined ? `; joined: ${mesh.check?.ok ? "one closed, valid piece" : `NOT valid: ${mesh.check?.message ?? ""}`}` : ""}, ${mesh.triangles.length / 3} triangles`,
     ...gaps.map(
       (g) =>
         `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m (${g.worst_side}) at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`,
