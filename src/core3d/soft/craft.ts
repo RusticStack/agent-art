@@ -40,6 +40,7 @@ import { fairRefs, fairUsedLine } from "../ref/fairop.ts";
 import { joinBodies, mirrorPair, type JoinPart } from "./join.ts";
 import { buildPlate, type PlateSpec } from "./plate.ts";
 import { buildPlanform, type PlanformSpec } from "./planform.ts";
+import { buildCanopy, topOf, type CanopySpec } from "./canopy.ts";
 import { continueInto, runIn, type RunInOptions } from "./runin.ts";
 import { buildSkin, type SkinSpec } from "./skin.ts";
 import { buildStepped } from "./steps.ts";
@@ -128,7 +129,14 @@ export function droopFrom(
 
 export interface CraftBody {
   name: string;
-  kind: "from_views" | "plate" | "bridge" | "skin" | "steps" | "planform";
+  kind:
+    | "from_views"
+    | "plate"
+    | "bridge"
+    | "skin"
+    | "steps"
+    | "planform"
+    | "canopy";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -521,9 +529,27 @@ export function buildCraft(
       case "steps":
         b = buildStepped(it.name, s as never, buildSkin);
         break;
+      case "canopy": {
+        // a bubble seated on an earlier body's top (soft/canopy.ts)
+        const cs = s as unknown as CanopySpec;
+        if (!cs.on)
+          throw fail(
+            `canopy ${it.name} needs "on": the body it sits on`,
+            it.name,
+            '{ "on": "body", "outline": [[-0.3, 3.4], [0.3, 3.4], [0.3, 1.6], [-0.3, 1.6]], "height": 0.25 }',
+          );
+        const under = need(cs.on, it.name) as SoftBody & {
+          planform?: { heights: (x: number, z: number) => { top: number } };
+        };
+        const base = under.planform
+          ? (x: number, z: number) => under.planform!.heights(x, z).top
+          : (x: number, z: number) => topOf(under.mesh, x, z);
+        b = buildCanopy(it.name, cs, base);
+        break;
+      }
       default:
         throw fail(
-          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, plate, bridge, skin, steps`,
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps`,
           it.name,
           '{ "kind": "from_views" }',
         );

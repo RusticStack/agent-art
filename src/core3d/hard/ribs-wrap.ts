@@ -28,6 +28,7 @@ import {
 } from "../place/index.ts";
 import { FeatureError } from "./features.ts";
 import { FOOT, renameOp } from "./patterns-wrap.ts";
+import { checking } from "./check-mode.ts";
 
 export interface WrapRibSpec {
   on?: string;
@@ -568,7 +569,9 @@ export function applyWrappedRibs(
     );
   const tool = Part.compound(tools);
   try {
-    if (cut) p.cut(tool);
+    // check mode: placed and checked, not cut
+    if (checking()) tool.dispose();
+    else if (cut) p.cut(tool);
     else p.join(tool);
   } catch (e) {
     tool.dispose();

@@ -53,6 +53,8 @@ import { applyWrappedRibs } from "./ribs-wrap.ts";
 import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { facesByWay } from "./face-words.ts";
+import { checking } from "./check-mode.ts";
+import { applyFlatsPattern, isFlatsLayout } from "./flats.ts";
 
 export type { Layout };
 
@@ -1259,7 +1261,8 @@ export function applyPattern(
   const cuts: Part[] = [];
   const joins: Part[] = [];
   const afters: Part[] = [];
-  for (const s of sites) {
+  // check mode: every copy placed and checked, nothing cut
+  for (const s of checking() ? [] : sites) {
     const t = siteTools(cad, s);
     cuts.push(...t.cut);
     joins.push(...t.join);
@@ -1427,7 +1430,7 @@ function suggest(
       }
   }
   return tips.length
-    ? `give ${tips.join(", or ")}; or say clip: true to drop the copies that do not fit`
+    ? `give ${[...new Set(tips)].join(", or ")}; or say clip: true to drop the copies that do not fit`
     : "move or shrink the pattern, or say clip: true to drop the copies that do not fit";
 }
 
@@ -1559,9 +1562,17 @@ export function patternKinds(
     };
   return {
     pattern: one("pattern", (p, id, s) =>
-      (s as PatternSpec).preset === "ribs" && (s as PatternSpec).wrap
-        ? wrappedRibsResult(cad, p, id, s)
-        : applyPattern(cad, p, id, s),
+      isFlatsLayout((s as PatternSpec).layout)
+        ? {
+            text: applyFlatsPattern(cad, p, id, s),
+            names: [],
+            copies: [],
+            dropped: [],
+            ms: 0,
+          }
+        : (s as PatternSpec).preset === "ribs" && (s as PatternSpec).wrap
+          ? wrappedRibsResult(cad, p, id, s)
+          : applyPattern(cad, p, id, s),
     ),
     band: one("band", (p, id, s) => applyBand(cad, p, id, s)),
     wrapped_plate: one("wrapped_plate", (p, id, s) =>
