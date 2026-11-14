@@ -35,13 +35,13 @@ type V2 = [number, number];
 export type Family =
   "box" | "chamfer" | "lens" | "diamond" | "hex" | "spine" | "hollow";
 export const FAMILIES: Family[] = [
-  "hollow",
   "box",
   "chamfer",
   "lens",
   "diamond",
   "hex",
   "spine",
+  "hollow",
 ];
 
 /** An accepted outline by name, or by name and picture. */
