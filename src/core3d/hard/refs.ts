@@ -920,6 +920,141 @@ const FEATURES = new Set([
   "framed",
 ]);
 
+/** The pieces of a face a cut split (`<name>#k`): centre and place words (front, rear, upper, lower, left, right). */
+export function facePieces(
+  cad: Cad,
+  p: Part,
+  base: string,
+): { name: string; centre: Vec3; words: string[] }[] {
+  const geo = new Geometry(partMesh(cad, p));
+  const names = geo
+    .faceNames()
+    .filter((n) => n.replace(/#\d+$/, "") === base && n !== base);
+  const out = names.map((n) => {
+    const f = geo.face(n, "pieces");
+    const c = add(
+      add(f.frame.origin, f.frame.across, (f.across[0] + f.across[1]) / 2),
+      f.frame.up,
+      (f.up[0] + f.up[1]) / 2,
+    );
+    return { name: n, centre: c, words: [] as string[] };
+  });
+  if (out.length < 2) return out;
+  const AX: [number, string, string][] = [
+    [2, "front", "rear"],
+    [1, "upper", "lower"],
+    [0, "left", "right"],
+  ];
+  const spread = AX.map(([k]) => {
+    const v = out.map((o) => o.centre[k]);
+    return Math.max(...v) - Math.min(...v);
+  });
+  const big = Math.max(...spread);
+  AX.forEach(([k, hi, lo], i) => {
+    if (spread[i]! < Math.max(0.002, 0.2 * big)) return;
+    const mean = out.reduce((s, o) => s + o.centre[k], 0) / out.length;
+    for (const o of out) o.words.push(o.centre[k] >= mean ? hi : lo);
+  });
+  return out;
+}
+
+const piecesText = (ps: { name: string; centre: Vec3; words: string[] }[]) =>
+  ps
+    .map(
+      (x) =>
+        `${x.name.replace(/^.*#/, "#")} ${x.words.join(" ") || "(same place)"} at ${fmtP(x.centre)} m`,
+    )
+    .join(", ");
+
+/**
+ * A face piece by place: `{ face: "<name>", part: "front" | "rear" | "upper" | "lower" |
+ * "left" | "right" (or two words), near?: [x, y, z] }`; plain names pass. A plain name that is in
+ * pieces gets a reply line with each piece's place.
+ */
+function pieceSelect(
+  cad: Cad,
+  ctx: Ctx,
+  host: Part | undefined,
+  v: unknown,
+  where: string,
+  notes: string[],
+): unknown {
+  if (typeof v === "string") {
+    if (!v.includes(":") || /#\d+$/.test(v)) return v;
+    const p = ctx.withFace(v, host);
+    if (!p) return v;
+    let ps: ReturnType<typeof facePieces> = [];
+    try {
+      ps = facePieces(cad, p, v);
+    } catch {
+      return v;
+    }
+    if (ps.length > 1)
+      notes.push(
+        `face "${v}" is in ${ps.length} pieces: ${piecesText(ps)}; name one by place: { face: "${v}", part: "${ps[0]!.words[0] ?? "front"}" }`,
+      );
+    return v;
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+  const o = v as Params;
+  if (
+    typeof o.face !== "string" ||
+    (o.part === undefined && o.near === undefined)
+  )
+    return v;
+  const base = o.face.replace(/#\d+$/, "");
+  const p = ctx.withFace(base, host);
+  if (!p)
+    throw new KernelError(
+      "ref.face",
+      `${where}: no part built so far has a face "${base}".`,
+      "",
+      "name a face listed in an earlier step's reply",
+    );
+  const ps = facePieces(cad, p, base);
+  if (ps.length < 2) {
+    notes.push(
+      `face "${base}" is in one piece; part ${JSON.stringify(o.part ?? o.near)} not needed`,
+    );
+    return base;
+  }
+  let best = ps[0]!;
+  if (Array.isArray(o.near)) {
+    const q = o.near as Vec3;
+    best = ps
+      .slice()
+      .sort(
+        (a, b) =>
+          Math.hypot(...sub(a.centre, q)) - Math.hypot(...sub(b.centre, q)),
+      )[0]!;
+  } else {
+    const words = String(o.part).split(/[ _-]+/);
+    const known = ["front", "rear", "upper", "lower", "left", "right"];
+    if (!words.every((w) => known.includes(w)))
+      throw new KernelError(
+        "ref.face",
+        `${where}: part "${String(o.part)}" is not a place word.`,
+        `pieces: ${piecesText(ps)}`,
+        `give part: one or two of ${known.join(", ")}, or near: [x, y, z]`,
+      );
+    const AXK: Record<string, [number, number]> = {
+      front: [2, 1],
+      rear: [2, -1],
+      upper: [1, 1],
+      lower: [1, -1],
+      left: [0, 1],
+      right: [0, -1],
+    };
+    const score = (x: (typeof ps)[number]) =>
+      words.reduce((s, w) => s + AXK[w]![1] * x.centre[AXK[w]![0]], 0);
+    best = ps.slice().sort((a, b) => score(b) - score(a))[0]!;
+  }
+  notes.push(
+    `face ${JSON.stringify(v)} is "${best.name}" (of ${ps.length} pieces: ${piecesText(ps)})`,
+  );
+  return best.name;
+}
+
 type JoinSpec = { to: string; gap: number; by: number };
 
 /** `join: "<body>" | { to, gap?, by? } | [...]` on a body step; null when none (mirror's `join: true` is its own). */
@@ -1004,7 +1139,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
       // picture points ({ point: [px, py], view, on }) and spans, wherever a place is stated
       const host = body instanceof Part ? body : undefined;
       const sel = p.face ?? p.on;
-      const p0 = resolvePicturePoints(
+      const pA = resolvePicturePoints(
         name,
         a.op.id,
         p,
@@ -1023,6 +1158,22 @@ export function withRefs<K extends Record<string, AnyKind>>(
         },
         notes,
       );
+      // a face piece named by place ({ face, part | near }); pieces of a plain name are listed
+      let p0 = pA;
+      if (name !== "union")
+        for (const key of ["face", "on"]) {
+          const v = p0[key];
+          if (v === undefined) continue;
+          const nv = Array.isArray(v)
+            ? v.map((x) =>
+                pieceSelect(cad, ctx, host, x, `step "${a.op.id}"`, notes),
+              )
+            : pieceSelect(cad, ctx, host, v, `step "${a.op.id}"`, notes);
+          const same = Array.isArray(v)
+            ? (nv as unknown[]).every((x, i) => x === v[i])
+            : nv === v;
+          if (!same) p0 = { ...p0, [key]: nv };
+        }
       // join: "<other body>": the body is extended over the gap to meet it, once built
       const joins = joinSpecs(p0.join, a.op.id);
       let q: Params = p0;
@@ -1048,7 +1199,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
         q = formParams(ctx, name, a.op.id, p1, notes);
       else if (name === "union" && ctx.active && p1.weld === undefined)
         q = { ...p1, weld: opts.weld ?? 0.0005 };
-      if (q === p) {
+      if (q === p && !notes.length) {
         const r0 = fn(a);
         return r0 instanceof Promise ? r0.then(keep) : keep(r0);
       }
@@ -1060,6 +1211,29 @@ export function withRefs<K extends Record<string, AnyKind>>(
       }
       const tag = (r: EvalOutput<unknown>) => {
         joinAfter(r);
+        // a cut that split its face: each piece's place, so the next step can name one
+        if (
+          FEATURES.has(name) &&
+          typeof q.face === "string" &&
+          r.value instanceof Part &&
+          host
+        ) {
+          const base = q.face.replace(/#\d+$/, "");
+          const count = (pt: Part) => {
+            try {
+              return pt.names().filter((n) => n.startsWith(`${base}#`)).length;
+            } catch {
+              return 0;
+            }
+          };
+          if (count(r.value) > count(host)) {
+            const ps = facePieces(cad, r.value, base);
+            if (ps.length > 1)
+              notes.push(
+                `split face "${base}" into ${ps.length} pieces: ${piecesText(ps)}; name one by place: { face: "${base}", part: "${ps[0]!.words[0] ?? "front"}" }`,
+              );
+          }
+        }
         keep(r);
         if (r.value instanceof Part && notes.length)
           lines.set(r.value, [...notes, ...(lines.get(r.value) ?? [])]);
