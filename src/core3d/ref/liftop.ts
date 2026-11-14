@@ -5,6 +5,8 @@
 import { writeFileSync } from "node:fs";
 import type { Basis } from "./campairs.ts";
 import type { V3 } from "./camera.ts";
+import { DEFAULT_FOV, type Kind } from "./camsolve.ts";
+import { sceneClosed, type SceneGroup, type SceneLine } from "./scene.ts";
 import {
   liftLineOnPlane,
   liftLinePair,
@@ -63,12 +65,19 @@ export type CropRec = {
   margin: [number, number];
 };
 
+/** Scene line groups stated on the picture (op "scene"), used by the camera op. */
+export type SceneStore = {
+  groups: SceneGroup[];
+  right_angle: [string, string][];
+};
+
 export type LiftState = {
   width: number;
   height: number;
   points?: Record<string, Px>;
   lifted?: LiftStore;
   crops?: Record<string, CropRec>;
+  scene?: SceneStore;
 };
 
 /** A traced line of the picture by name: accepted outline points (px), dense. */
@@ -111,6 +120,194 @@ function markOf(
   );
 }
 
+/** Crop picture pixels (margin included) to picture pixels; refused outside the crop. */
+function fromCrop(crop: CropRec, at: Px, what: string, name: string): Px {
+  const p: Px = [
+    r1(crop.rect[0] + (at[0] - crop.margin[0]) / crop.zoom),
+    r1(crop.rect[1] + (at[1] - crop.margin[1]) / crop.zoom),
+  ];
+  if (
+    p[0] < crop.rect[0] - 1 ||
+    p[1] < crop.rect[1] - 1 ||
+    p[0] > crop.rect[0] + crop.rect[2] + 1 ||
+    p[1] > crop.rect[1] + crop.rect[3] + 1
+  )
+    throw new LiftFail(
+      `${what} lies outside crop "${name}"`,
+      `give the position in the crop picture's own pixels (0..${Math.round(crop.rect[2] * crop.zoom + crop.margin[0])} x 0..${Math.round(crop.rect[3] * crop.zoom + crop.margin[1])})`,
+    );
+  return p;
+}
+
+function inPicture(st: LiftState, at: Px, what: string): void {
+  if (at[0] < 0 || at[1] < 0 || at[0] > st.width || at[1] > st.height)
+    throw new LiftFail(
+      `${what} [${at.join(", ")}] is outside the picture (${st.width} x ${st.height} px)`,
+      'read points off a crop\'s grid labels (picture pixels), or give "in":"<crop name>" with crop pixels',
+    );
+}
+
+function cropOf(st: LiftState, v: unknown): CropRec | null {
+  if (v === undefined) return null;
+  const c = st.crops?.[String(v)];
+  if (!c)
+    throw new LiftFail(
+      `no crop named "${String(v)}" on this picture`,
+      `{"op":"crop","name":"${String(v)}","rect":[x,y,w,h]} first${st.crops ? `; crops: ${Object.keys(st.crops).join(", ")}` : ""}`,
+    );
+  return c;
+}
+
+const SCENE_SHAPE =
+  '{"op":"scene","parallel":[{"name":"tiles_a","is":"ground.a","lines":[[[x,y],[x,y]],[[x,y],[x,y]]]},{"name":"tiles_b","is":"ground.b","lines":[...]}],"right_angle":[["ground.a","ground.b"]]}';
+
+/**
+ * Scene groups from a call: `parallel: [{name, is, lines: [[p, q], ...], in?}]`; p and q are
+ * [x,y] (picture px, or crop px with `in`) or marked point names. Groups are added to (and
+ * replace same names in) the stored ones.
+ */
+function sceneOfCall(st: LiftState, call: Record<string, unknown>): SceneStore {
+  const prev = st.scene ?? { groups: [], right_angle: [] };
+  const raw = call.parallel;
+  if (raw !== undefined && !Array.isArray(raw))
+    throw new LiftFail("parallel must be a list of line groups", SCENE_SHAPE);
+  const groups = prev.groups.slice();
+  for (const [gi, g0] of ((raw ?? []) as unknown[]).entries()) {
+    const g = g0 as {
+      name?: unknown;
+      is?: unknown;
+      lines?: unknown;
+      in?: unknown;
+    };
+    const is =
+      typeof g.is === "string"
+        ? g.is
+        : typeof g.name === "string"
+          ? g.name
+          : "";
+    const name = typeof g.name === "string" ? g.name : is;
+    if (!name)
+      throw new LiftFail(
+        `parallel[${gi}] needs "is" ("ground.a", "ground.b", "up", "x", "y", "z" or a free name) or "name"`,
+        SCENE_SHAPE,
+      );
+    if (!Array.isArray(g.lines) || g.lines.length < 2)
+      throw new LiftFail(
+        `parallel[${gi}] ("${name}") needs 2 or more lines, each two points [[x,y],[x,y]]`,
+        SCENE_SHAPE,
+      );
+    const crop = cropOf(st, g.in ?? call.in);
+    const pt = (v: unknown, what: string): Px => {
+      const a = markOf(st, v, what).at;
+      const p =
+        crop && Array.isArray(v)
+          ? fromCrop(crop, a, what, String(g.in ?? call.in))
+          : a;
+      inPicture(st, p, what);
+      return p;
+    };
+    const lines: SceneLine[] = (g.lines as unknown[]).map((l, i) => {
+      const what = `parallel[${gi}].lines[${i}]`;
+      if (!Array.isArray(l) || l.length !== 2)
+        throw new LiftFail(
+          `${what} must be two points [[x,y],[x,y]]`,
+          SCENE_SHAPE,
+        );
+      const p = pt(l[0], `${what}[0]`);
+      const q = pt(l[1], `${what}[1]`);
+      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 10)
+        throw new LiftFail(
+          `${what} is under 10 px long`,
+          "mark two points far apart on the same straight edge",
+        );
+      return { name: `${name}.${i + 1}`, p, q };
+    });
+    const k = groups.findIndex((x) => x.name === name);
+    const rec: SceneGroup = { name, is, lines };
+    if (k >= 0) groups[k] = rec;
+    else groups.push(rec);
+  }
+  for (const [k, v] of Object.entries(
+    (call.remove_parallel ?? {}) as Record<string, unknown>,
+  ))
+    if (v) {
+      const i = groups.findIndex((x) => x.name === k);
+      if (i >= 0) groups.splice(i, 1);
+    }
+  let right = prev.right_angle;
+  if (call.right_angle !== undefined) {
+    if (
+      !Array.isArray(call.right_angle) ||
+      !call.right_angle.every(
+        (p) =>
+          Array.isArray(p) &&
+          p.length === 2 &&
+          p.every((x) => typeof x === "string"),
+      )
+    )
+      throw new LiftFail(
+        "right_angle is a list of group pairs",
+        '"right_angle":[["ground.a","ground.b"]]',
+      );
+    right = call.right_angle as [string, string][];
+  }
+  for (const [a, b] of right)
+    for (const n of [a, b])
+      if (!groups.some((g) => g.name === n || g.is === n))
+        throw new LiftFail(
+          `right_angle names "${n}", no such group`,
+          `groups: ${groups.map((g) => `${g.name} (${g.is})`).join(", ") || "none"}`,
+        );
+  return { groups, right_angle: right };
+}
+
+const fmtPx = (p: Px | null) =>
+  p ? `[${Math.round(p[0])}, ${Math.round(p[1])}]` : "at infinity";
+
+/**
+ * {"op":"scene","parallel":[{name, is, lines}],"right_angle":[[a, b]]}: vanishing points, horizon,
+ * focal length and field of view from the scene lines alone; stored for the camera op.
+ */
+export function sceneOp(st: LiftState, call: Record<string, unknown>): Reply {
+  const sc = sceneOfCall(st, call);
+  if (!sc.groups.length)
+    throw new LiftFail("no scene line groups yet", SCENE_SHAPE);
+  st.scene = sc;
+  const R = sceneClosed(sc.groups, sc.right_angle, st.width, st.height);
+  const groups = R.groups.map(
+    (g) =>
+      `${g.name} (${g.is}): ${g.lines.length} lines meet at ${fmtPx(g.vp.at)}, spread ${r1(g.vp.spreadPx)} px${g.vp.off.length ? `; not meeting it: ${g.vp.off.map((n) => `${n} ${r1(g.vp.perLine.find((x) => x.name === n)!.px)} px`).join(", ")}` : ""}`,
+  );
+  const focal = R.focal.map((f) =>
+    f.F !== null
+      ? `${f.pair.join(" x ")}: focal ${Math.round(f.F)} px, fov ${r1(f.fov!)} deg`
+      : `${f.pair.join(" x ")}: ${f.why}`,
+  );
+  return {
+    ok: true,
+    ...(R.fov !== null
+      ? {
+          fov_deg: r1(R.fov),
+          ...(R.fovSpread !== null
+            ? { fov_agreement_deg: r1(R.fovSpread) }
+            : {}),
+          focal_px: Math.round(R.F!),
+        }
+      : {}),
+    groups,
+    right_angles: focal,
+    ...(R.horizon
+      ? {
+          horizon: `tilt ${r1(R.horizon.tiltDeg)} deg (+ = right end lower), at y ${Math.round(R.horizon.yAtCentre)} px over the picture centre`,
+          camera: `looks ${R.lookDownDeg! >= 0 ? "down" : "up"} ${r1(Math.abs(R.lookDownDeg!))} deg, roll ${r1(R.rollDeg!)} deg against the floor (up from ${R.upFrom})`,
+        }
+      : {}),
+    ...(R.upCheckDeg !== null ? { up_check_deg: r1(R.upCheckDeg) } : {}),
+    ...(R.notes.length ? { notes: R.notes } : {}),
+    next: '{"op":"camera","mirror":[...],"centre":[...],"stands_on":"ground","length":{...}} uses these groups (give "scene":false to leave them out)',
+  };
+}
+
 /** {"op":"points","points":{"name":[x,y],...}}: name marks on the picture (replaces same names). */
 export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
   const raw = call.points;
@@ -136,28 +333,9 @@ export function pointsOp(st: LiftState, call: Record<string, unknown>): Reply {
       continue;
     }
     let at = markOf(st, v, `points.${k}`).at;
-    if (crop && Array.isArray(v)) {
-      // crop picture pixels (margin included) to picture pixels
-      at = [
-        r1(crop.rect[0] + (at[0] - crop.margin[0]) / crop.zoom),
-        r1(crop.rect[1] + (at[1] - crop.margin[1]) / crop.zoom),
-      ];
-      if (
-        at[0] < crop.rect[0] - 1 ||
-        at[1] < crop.rect[1] - 1 ||
-        at[0] > crop.rect[0] + crop.rect[2] + 1 ||
-        at[1] > crop.rect[1] + crop.rect[3] + 1
-      )
-        throw new LiftFail(
-          `points.${k} lies outside crop "${String(call.in)}"`,
-          `give the position in the crop picture's own pixels (0..${Math.round(crop.rect[2] * crop.zoom + crop.margin[0])} x 0..${Math.round(crop.rect[3] * crop.zoom + crop.margin[1])})`,
-        );
-    }
-    if (at[0] < 0 || at[1] < 0 || at[0] > st.width || at[1] > st.height)
-      throw new LiftFail(
-        `points.${k} [${at.join(", ")}] is outside the picture (${st.width} x ${st.height} px)`,
-        'read points off a crop\'s grid labels (picture pixels), or give "in":"<crop name>" with crop pixels',
-      );
+    if (crop && Array.isArray(v))
+      at = fromCrop(crop, at, `points.${k}`, String(call.in));
+    inPicture(st, at, `points.${k}`);
     st.points[k] = at;
     added.push(k);
   }
@@ -651,6 +829,58 @@ export function symmetryCamera(
       );
     return a;
   });
+  // scene lines: stated here, or the picture's stored groups (op "scene") unless "scene":false
+  let scene: SceneStore | null = null;
+  if (call.parallel !== undefined || call.right_angle !== undefined) {
+    scene = sceneOfCall(st, call);
+    st.scene = scene;
+  } else if (call.scene !== false && st.scene) scene = st.scene;
+  const names = (v: unknown, what: string): string[] => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || !v.every((x) => typeof x === "string"))
+      throw new LiftFail(
+        `${what} must be a list of point names (pairs or centre points)`,
+        `"${what}":["pod_low_front","nose_low"]`,
+      );
+    return v as string[];
+  };
+  const onGround = names(call.on_ground, "on_ground");
+  if (call.stands_on !== undefined && call.stands_on !== "ground")
+    throw new LiftFail(
+      'stands_on takes "ground"',
+      '"stands_on":"ground" (the subject\'s y axis is the floor normal)',
+    );
+  const twinTests = (call.twins_test ?? []) as unknown[];
+  if (
+    !Array.isArray(twinTests) ||
+    !twinTests.every(
+      (p) =>
+        Array.isArray(p) &&
+        p.length === 2 &&
+        p.every((x) => typeof x === "string"),
+    )
+  )
+    throw new LiftFail(
+      "twins_test is a list of pair-name pairs",
+      '"twins_test":[["pod_edge_in","pod_edge_out"]]',
+    );
+  const weights = call.weights as Partial<Record<Kind, number>> | undefined;
+  if (weights !== undefined) {
+    const ok = [
+      "pairs",
+      "centre",
+      "scene",
+      "along",
+      "on_ground",
+      "right_angle",
+    ];
+    for (const [k, v] of Object.entries(weights as Record<string, unknown>))
+      if (!ok.includes(k) || !(Number(v) >= 0))
+        throw new LiftFail(
+          `weights.${k}: kinds are ${ok.join(", ")}, each a number >= 0`,
+          '"weights":{"along":0.5}',
+        );
+  }
   let S: SymSolve;
   try {
     S = solveSymmetry({
@@ -663,6 +893,11 @@ export function symmetryCamera(
       fov: call.fov as [number, number] | undefined,
       shift: typeof call.shift === "boolean" ? call.shift : undefined,
       origin: typeof call.origin === "string" ? call.origin : undefined,
+      ...(scene ? { scene: scene.groups, rightAngles: scene.right_angle } : {}),
+      onGround,
+      standsOn: call.stands_on === "ground",
+      weights,
+      twinTests: twinTests as [string, string][],
     });
   } catch (e) {
     throw new LiftFail((e as Error).message, shape);
@@ -684,11 +919,7 @@ export function symmetryCamera(
   const look = lookOfBasis(S.basis, st.width, st.height, ctr);
   const reply: Reply = {
     ok: true,
-    ...(S.fovFixed
-      ? {}
-      : {
-          note: `The field of view is not fixed by these marks (fov ${r1(S.fov)} deg is one of many). State edges along the subject's axes ("along" with axis "z" or "y"), or fit with a model ("mesh").`,
-        }),
+    ...(S.fovNote ? { note: S.fovNote } : {}),
     camera: look,
     angles_deg: {
       az: r1(S.az),
@@ -696,10 +927,42 @@ export function symmetryCamera(
       roll: r1(S.roll),
       fov: r1(S.fov),
     },
-    fov_range_deg: S.fovFixed ? S.fovRange.map(r1) : "not fixed",
+    fov_range_deg: S.fovFixed
+      ? S.fovRange.map(r1)
+      : `not fixed (${S.fovRange.map(r1).join(" to ")} fit)`,
+    ...(call.fov === undefined
+      ? { fov_bounds_deg: `${DEFAULT_FOV[0]} to ${DEFAULT_FOV[1]} (default)` }
+      : {}),
     distance_m: r3(S.distance),
     shift_px: S.shift.map(r1),
     residual_px: { rms: Math.round(S.rmsPx * 100) / 100 },
+    evidence: S.kinds.map(
+      (k) =>
+        `${k.kind}: ${k.count}, rms ${k.rms} ${k.unit}${k.worst && k.count > 1 ? `, worst ${k.worst.name} ${k.worst.value} ${k.unit}` : ""} (weight ${k.weight})`,
+    ),
+    freedoms: S.freedoms.map(
+      (f) => `${f.name}: ${f.fixed ? `fixed by ${f.by}` : "NOT fixed"}`,
+    ),
+    ...(S.outliers.length
+      ? {
+          disagree: `${S.outliers.join("; ")}: far off where the rest agree; check these or solve again without them`,
+        }
+      : {}),
+    ...(S.second ? { second: S.second } : {}),
+    ...(S.twins.length ? { twins_test: S.twins } : {}),
+    ...(S.floor
+      ? {
+          floor: `normal [${S.floor.up.map(r3).join(", ")}] in the subject's frame, ${r1(S.floor.tiltDeg)} deg from its y axis${S.floor.height !== null ? `; floor at ${r3(S.floor.height)} m along it` : ""}`,
+        }
+      : {}),
+    ...(S.scene.length
+      ? {
+          scene: S.scene.map(
+            (g) =>
+              `${g.name}: meets at ${fmtPx(g.at)}, spread ${g.spreadPx} px${g.off.length ? `; not meeting it: ${g.off.join(", ")}` : ""}`,
+          ),
+        }
+      : {}),
     points: S.points.map(
       (p) => `${p.name}: [${m3(p.at).join(", ")}] m, ${r1(p.residualPx)} px`,
     ),
@@ -708,7 +971,13 @@ export function symmetryCamera(
           inconsistent: `${S.inconsistent.join(", ")}: far off where the others agree. Check that left and right are twins (left = the subject's own left), or solve again without them.`,
         }
       : {}),
-    along_off_m: S.alongM.map((a) => `${a.what}: ${r3(a.m)} m off parallel`),
+    ...(S.alongM.length
+      ? {
+          along_off_m: S.alongM.map(
+            (a) => `${a.what}: ${r3(a.m)} m off parallel`,
+          ),
+        }
+      : {}),
     assumed: S.assumed,
     time_ms: S.ms,
   };

@@ -407,3 +407,111 @@ test("twin test: both assignments of a flagged pair are tried and the one that a
   assert.match(S.twins[0], /swapped fits better/);
   assert.deepEqual(S.inconsistent, []);
 });
+
+// ---- trace ops: scene, camera with the floor, the marks picture
+
+test("trace ops: scene lines, then the camera from pairs standing on the floor, with the marks picture", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { encodePng } = await import("../../../src/core3d/backends/picture.ts");
+  const { run } = await import("../../../src/core3d/ref/trace.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-scene-"));
+  const pic = path.join(dir, "pic.png");
+  fs.writeFileSync(
+    pic,
+    await encodePng({
+      width: W,
+      height: H,
+      channels: 3,
+      data: new Uint8Array(W * H * 3).fill(90),
+    }),
+  );
+  const state = path.join(dir, "s.json");
+  const M = marks(8, 1, 1);
+  const groups = floorScene(1, 1);
+  const r1 = (p: Px) => p.map((v) => Math.round(v * 10) / 10);
+  try {
+    let r = await run(state, { op: "open", picture: pic, view: "perspective" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const pts: Record<string, Px> = {};
+    for (const p of M.pairs) {
+      pts[`${p.name}_l`] = p.left;
+      pts[`${p.name}_r`] = p.right;
+    }
+    for (const c of M.centre) pts[c.name] = c.at;
+    r = await run(state, { op: "points", points: pts });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    r = await run(state, {
+      op: "scene",
+      parallel: groups.map((g) => ({
+        name: g.name,
+        is: g.is,
+        lines: g.lines.map((l) => [r1(l.p), r1(l.q)]),
+      })),
+      right_angle: [["ground.a", "ground.b"]],
+      show: true,
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(Math.abs(Number(r.fov_deg) - 40) < 2, JSON.stringify(r));
+    assert.match(String(r.horizon), /tilt/);
+    assert.ok(fs.existsSync(String(r.marks_picture)));
+    // a group with one line is refused with the shape of the call
+    const bad = await run(state, {
+      op: "scene",
+      parallel: [
+        {
+          name: "w",
+          is: "up",
+          lines: [
+            [
+              [1, 1],
+              [1, 90],
+            ],
+          ],
+        },
+      ],
+    });
+    assert.equal(bad.ok, false);
+    assert.match(String(bad.next), /"op":"scene"/);
+    r = await run(state, {
+      op: "camera",
+      mirror: M.pairs.map((p) => ({
+        name: p.name,
+        left: `${p.name}_l`,
+        right: `${p.name}_r`,
+      })),
+      centre: M.centre.map((c) => c.name),
+      stands_on: "ground",
+      length: { from: "hull_top_rear", to: "hull_top_front", m: 5 },
+      show: true,
+      only: "hull",
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.note, undefined, String(r.note));
+    assert.ok(
+      Math.abs((r.angles_deg as { fov: number }).fov - 40) < 2,
+      JSON.stringify(r.angles_deg),
+    );
+    const fr = (r.freedoms as string[]).join("; ");
+    assert.match(fr, /field of view: fixed by scene/);
+    assert.match(fr, /turn about x: fixed by scene/);
+    assert.match(String(r.floor), /0 deg from its y axis/);
+    assert.ok(
+      (r.evidence as string[]).some((e) => /^scene: 3\d, rms/.test(e)),
+      JSON.stringify(r.evidence),
+    );
+    assert.ok(fs.existsSync(String(r.marks_picture)));
+    // the marks pictures for the handover (no private content) when asked for
+    const ev = process.env.AGENT_ART_EVIDENCE;
+    if (ev) {
+      fs.mkdirSync(ev, { recursive: true });
+      fs.copyFileSync(
+        String(r.marks_picture),
+        path.join(ev, "scene-camera-marks.png"),
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -42,9 +42,11 @@ import {
   LiftFail,
   liftOp,
   pointsOp,
+  sceneOp,
   symmetryCamera,
   writeLifted,
   type CropRec,
+  type SceneStore,
   type LiftStore,
   type OutlineOf,
 } from "./liftop.ts";
@@ -180,11 +182,23 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
  {"op":"points","points":{"nose":[x,y],"pod_l":[x,y],"pod_r":[x,y]}}   name marks (null removes one)
  {"op":"camera","mirror":[{"left":"pod_l","right":"pod_r"},...],"centre":["nose"],
   "along":[{"from":"spine_rear","to":"spine_front","axis":"z"}],"length":{"from":"nose","to":"tail","m":21.5}}
-      the camera from mirrored pairs alone (no mesh): 6 or more pairs spread out, centre points on the
+      the camera from mirrored pairs (no mesh): 6 or more pairs spread out, centre points on the
       mirror plane, and the scale as one stated length. Pairs fix only the mirror plane's direction:
-      the field of view needs edges stated parallel to the subject's z (or y) axis ("along"); the reply
-      says when it is not fixed, and gives "fov_range_deg". "shift":true frees the picture centre (needs
-      edges along both y and z). Reply: camera, points in metres with residual px, inconsistent pairs.
+      the field of view and the turn about x need scene lines ("scene" op), "stands_on":"ground",
+      "on_ground":[points touching the floor] or edges along an axis ("along"). The fov stays inside
+      "fov":[lo,hi] (default 5 to 90); when nothing fixes it the reply says so and answers at the
+      middle. Every kind is a px residual with a weight ("weights":{"along":0.5}) under a robust loss:
+      "disagree" names marks or statements far off the rest. "twins_test":[["a","b"]] tries the right
+      marks of pairs a and b both ways (an edge along x). "shift":true frees the picture centre.
+      Reply: camera, evidence per kind (count, rms, worst), freedoms and what fixes them, floor, points.
+ {"op":"scene","parallel":[{"name":"tiles_a","is":"ground.a","lines":[[[x,y],[x,y]],...]},
+  {"name":"tiles_b","is":"ground.b","lines":[...]},{"name":"walls","is":"up","lines":[...]}],
+  "right_angle":[["ground.a","ground.b"]],"show":true}
+      groups of picture lines parallel in space (floor tiles both ways, room verticals; "is" also
+      "x","y","z" for the subject's axes, or a free name), each line two points ([x,y], a mark name, or
+      crop px with "in"). Reply: each group's vanishing point and spread (lines that miss it named), the
+      focal length and fov per right-angle pair and their agreement, the horizon, the camera's tilt.
+      Stored for the camera op ("scene":false leaves them out).
  {"op":"lift","pairs":[{"left":"a_l","right":"a_r"}],"on_plane":[{"point":"nose","plane":"symmetry"},
   {"line":"wing_edge","plane":"wing"}],"planes":{"wing":{"through":["a","b","c"]}},
   "lines":[{"name":"chine","left":"chine_l","right":"chine_r"}]}
@@ -199,9 +213,10 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       named as assumed in the reply and drawn as a purple diamond.
       "chains":{"pod_top":["a","b","c"]}: a lifted line through lifted points in order (first name
       repeated at the end: closed), for skins ("through", plate outlines).
- "show":true on points, camera and lift: the marks picture (marks numbered, twin lines toward the
-      vanishing point, red when one misses it, lifted lines drawn back, axes and a ground grid); "crop":
-      "<crop name>" or [x,y,w,h] for a close one. "show3d":true on lift: the lifted points and lines as a
+ "show":true on points, camera, scene and lift: the marks picture (marks numbered, twin lines toward
+      the vanishing point, red when one misses it, scene groups toward theirs and the horizon, lifted
+      lines drawn back, axes and a ground grid); "crop": "<crop name>" or [x,y,w,h] for a close one;
+      "only":"pod_" shows only marks and pairs whose names start so. "show3d":true on lift: the lifted points and lines as a
       mesh file for node src/core3d/look/cli.ts (8 views) before any body is built.
  {"op":"crop","name":"pod","rect":[x,y,w,h]} then {"op":"points","in":"pod","points":{"a":[x,y]}}: marks
       read in the crop picture's own pixels.
@@ -300,6 +315,8 @@ type State = {
   lifted?: LiftStore;
   /** Named crops (op crop with "name"), for marks given in crop pixels and close marks pictures. */
   crops?: Record<string, CropRec>;
+  /** Scene line groups (op scene), for the camera op and the marks picture. */
+  scene?: SceneStore;
 };
 
 type Reply = Record<string, unknown>;
@@ -2129,7 +2146,9 @@ async function showMarks(
   }
   const out = outPath(stateFile, st, "marks");
   const B = pictureBasis(st);
-  const d = await drawMarks(st.picture, st, B, view, out);
+  const d = await drawMarks(st.picture, st, B, view, out, {
+    only: typeof call.only === "string" ? call.only : undefined,
+  });
   reply.marks_picture = out;
   const bad = d.checks.filter((c) => c.bad);
   if (d.checks.length)
@@ -2531,6 +2550,11 @@ async function runOp(
         st,
         reply: await showMarks(stateFile, st, call, pointsOp(st, call)),
       };
+    case "scene":
+      return {
+        st,
+        reply: await showMarks(stateFile, st, call, sceneOp(st, call)),
+      };
     case "lift": {
       const B = pictureBasis(st);
       if (!B)
@@ -2916,7 +2940,7 @@ async function runOp(
     default:
       throw new Fail(
         `unknown op "${op}"`,
-        'one of shape, adjust, cutout, part, camera, points, lift, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
+        'one of shape, adjust, cutout, part, camera, points, scene, lift, start, choose, accept, discard, move, add, remove, show, crop, open, scale, mask, list; {"op":"help"} lists them',
       );
   }
 }

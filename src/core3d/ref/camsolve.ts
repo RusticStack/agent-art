@@ -985,9 +985,20 @@ function core(o: SymOptions): { out: SymSolve; cost: number } {
     }
     const cmin = Math.min(best.c, ...prof.map((p) => p.r.c));
     const fovT = (t: number) => fovOfF(Math.exp(logFOf(m, t)), H);
-    const inside = prof.map((p) => p.r.c <= cmin + 4);
-    const rise = Math.max(...prof.map((p) => p.r.c)) - cmin;
-    const coversAll = inside[0] && inside[N - 1];
+    const front = (r: Run) => {
+      const u = unpack(r.v, m, r.ctx);
+      return u.pts.every(
+        (p) =>
+          dot(sub(p, u.B.P), u.B.f) > 0 &&
+          dot(sub(mirrorX(p), u.B.P), u.B.f) > 0,
+      );
+    };
+    const valid = prof.map((p) => front(p.r));
+    const inside = prof.map((p, i) => valid[i] && p.r.c <= cmin + 4);
+    const vi = valid.map((x, i) => (x ? i : -1)).filter((i) => i >= 0);
+    const rise = vi.length ? Math.max(...vi.map((i) => prof[i].r.c)) - cmin : 0;
+    const coversAll =
+      vi.length > 0 && inside[vi[0]] && inside[vi[vi.length - 1]];
     const ins = inside.map((x, i) => (x ? i : -1)).filter((i) => i >= 0);
     const tB = best.v[6];
     if (coversAll || rise < 4) {
@@ -1005,8 +1016,10 @@ function core(o: SymOptions): { out: SymSolve; cost: number } {
       );
       // samples sorted by t: index 0 is the widest; an end sample inside reaches the bound
       const lo =
-        !ins.length || inside[N - 1] ? fmin : fovT(prof[ins[ins.length - 1]].t);
-      const hi = !ins.length || inside[0] ? fmax : fovT(prof[ins[0]].t);
+        !ins.length || ins[ins.length - 1] === vi[vi.length - 1]
+          ? fmin
+          : fovT(prof[ins[ins.length - 1]].t);
+      const hi = !ins.length || ins[0] === vi[0] ? fmax : fovT(prof[ins[0]].t);
       fovRange = [
         Math.max(fmin, Math.min(lo, hi)),
         Math.min(fmax, Math.max(lo, hi)),
@@ -1019,6 +1032,7 @@ function core(o: SymOptions): { out: SymSolve; cost: number } {
       const uB = logFOf(m, tB);
       const step = Math.log(1.15);
       const ends: number[] = [];
+      const steps: { r: Run; fov: number }[] = [];
       for (const sgn of [1, -1]) {
         const u = Math.min(
           m.logHi - 1e-6,
@@ -1031,6 +1045,7 @@ function core(o: SymOptions): { out: SymSolve; cost: number } {
           freeOf(false),
           150,
         );
+        steps.push({ r, fov: fovOfF(Math.exp(u), H) });
         const du = u - uB;
         const a = Math.max(1e-9, r.c - best.c) / Math.max(1e-12, du * du);
         const x = Math.sqrt(4 / a);
@@ -1047,11 +1062,11 @@ function core(o: SymOptions): { out: SymSolve; cost: number } {
         Math.max(fmin, Math.min(fA, fB, fb, ...insideFovs)),
         Math.min(fmax, Math.max(fA, fB, fb, ...insideFovs)),
       ];
-      const far = prof.reduce((x, y) => (y.r.c > x.r.c ? y : x));
+      const far = steps.reduce((x, y) => (y.r.c > x.r.c ? y : x));
       freedoms.push({
         name: "field of view",
         fixed: true,
-        by: `${byRise(kindsAt(best), kindsAt(far.r))} at ${Math.round(fovT(far.t) * 10) / 10} deg`,
+        by: `${byRise(kindsAt(best), kindsAt(far.r))} at ${Math.round(far.fov * 10) / 10} deg`,
       });
       const fBest = fovT(tB);
       if (fBest <= fmin * 1.02 || fBest >= fmax * 0.98)
