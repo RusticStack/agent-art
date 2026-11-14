@@ -33,6 +33,8 @@ import type { PlaneName } from "../kernel/exact/section.ts";
 import type { Assignment } from "./materials.ts";
 import type { SurfaceResult } from "./statements.ts";
 import { surfaceOf } from "./statements.ts";
+import { coloursRoute } from "./colours.ts";
+import type { ColoursOptions, ColoursResult } from "./colours.ts";
 
 type V3 = [number, number, number];
 
@@ -43,21 +45,21 @@ const unit = (a: ArrayLike<number>): V3 => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
-const toLinear = (v: number) => {
+export const toLinear = (v: number) => {
   const c = v / 255;
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
-const toSrgb = (l: number) =>
+export const toSrgb = (l: number) =>
   255 *
   (l <= 0.0031308
     ? Math.max(0, l) * 12.92
     : 1.055 * Math.min(1, l) ** (1 / 2.4) - 0.055);
-const lumLin = (c: ArrayLike<number>) =>
+export const lumLin = (c: ArrayLike<number>) =>
   0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 /** sRGB luminance 0..255 of a linear colour (the sheet's value check reads values this way). */
-const value8 = (lin: ArrayLike<number>) =>
+export const value8 = (lin: ArrayLike<number>) =>
   0.2126 * toSrgb(lin[0]) + 0.7152 * toSrgb(lin[1]) + 0.0722 * toSrgb(lin[2]);
-const hexOf = (srgb: ArrayLike<number>) =>
+export const hexOf = (srgb: ArrayLike<number>) =>
   `#${[0, 1, 2]
     .map((c) =>
       Math.round(Math.max(0, Math.min(255, srgb[c])))
@@ -65,7 +67,7 @@ const hexOf = (srgb: ArrayLike<number>) =>
         .padStart(2, "0"),
     )
     .join("")}`;
-const parseHex = (h: string): V3 => {
+export const parseHex = (h: string): V3 => {
   const v = h.replace("#", "");
   const s = v.length === 3 ? [...v].map((c) => c + c).join("") : v;
   if (!/^[0-9a-fA-F]{6}$/.test(s))
@@ -204,7 +206,7 @@ export function cameraLights(
 }
 
 /** Per light part, what reaches a white diffuse surface (linear, light strength 1). */
-interface Parts {
+export interface Parts {
   key: number;
   top: number;
   /** Per channel. */
@@ -214,7 +216,7 @@ interface Parts {
   env: number;
 }
 
-function partsAt(
+export function partsAt(
   n: ArrayLike<number>,
   L: StudioLight,
   cl: { fill: V3; rim: V3 },
@@ -242,7 +244,7 @@ function partsAt(
 /** The paint's own reflection of the environment (4 %), taken from the diffuse share. */
 const F0 = 0.04;
 /** The light a diffuse albedo multiplies (linear, per channel). */
-const lightOf = (p: Parts, L: StudioLight, c: number) =>
+export const lightOf = (p: Parts, L: StudioLight, c: number) =>
   L.key * p.key +
   L.top * p.top +
   L.ambient * p.ambient[c] +
@@ -250,10 +252,15 @@ const lightOf = (p: Parts, L: StudioLight, c: number) =>
   L.rim * p.rim +
   (1 - F0) * L.environment * p.env;
 /** The environment's reflection on paint, the same on every colour. */
-const specOf = (p: Parts, L: StudioLight) => F0 * L.environment * p.env;
+export const specOf = (p: Parts, L: StudioLight) => F0 * L.environment * p.env;
 
 /** What the studio shows (linear) for a material on a surface with these light parts. */
-function shade(p: Parts, L: StudioLight, base: V3, metallic: number): V3 {
+export function shade(
+  p: Parts,
+  L: StudioLight,
+  base: V3,
+  metallic: number,
+): V3 {
   return [0, 1, 2].map((c) => {
     const lin = toLinear(base[c]);
     const f0 = F0 * (1 - metallic) + lin * metallic;
@@ -317,7 +324,7 @@ export function studioShade(
 export type DirGroup = "up" | "toward" | "away" | "under";
 export const DIR_GROUPS: DirGroup[] = ["up", "toward", "away", "under"];
 
-interface Sample {
+export interface Sample {
   /** Material group. */
   m: number;
   face: number;
@@ -800,15 +807,21 @@ function samplePicture(
 /** Which parts of the light the solve may change. */
 export type LightPart = "dir" | "key" | "top" | "ambient" | "fill";
 
-export interface ValuesOptions extends SampleOptions {
+export interface ValuesOptions extends SampleOptions, ColoursOptions {
   /** The look picture: a file or RGBA. */
   picture: GuidePicture;
   /** Its camera (a fitted perspective basis, or a plain view with its scale). */
   camera: PictureCamera;
   /** The look now (default the stored `doc.surface.look`, else the flat studio). */
   look?: Partial<LookStatement>;
-  /** Parts of the light to solve (default dir, top, ambient, fill; the key strength sets the scale). */
-  solve?: LightPart[];
+  /**
+   * Parts of the light to solve (default dir, top, ambient, fill; the key strength sets the scale),
+   * or "colours": the light stays as stated (or with a stated key direction, `look.dir`) and each
+   * material gets the base colour that makes our studio show the picture's values (colours.ts).
+   */
+  solve?: LightPart[] | "colours";
+  /** When the light fit explains under `least`, take the colours route instead (default true). */
+  fallback?: boolean;
   /** A material whose true colour is known: it sets the light's strength (then the key is solved too). */
   anchor?: { material: string; colour: string };
   /** The baked occlusion's strength on the indirect light, as the sheet's texture.occlusion (default 0.6). */
@@ -860,6 +873,10 @@ export interface MaterialValues {
 }
 
 export interface ValuesResult {
+  /** "light": the light and colours solved together; "colours": the light kept, colours only. */
+  route: "light" | "colours";
+  /** The colours route's numbers (tint, contrast, steps), when it ran. */
+  colours?: ColoursResult;
   /** The solved look (the statement written with apply). */
   look: LookStatement & { underside: string };
   /** Key elevation over the mat, degrees, and the shadow length per unit of height it gives. */
@@ -1086,7 +1103,7 @@ export function valuesFromLook(
   const aoI = opts.occlusion ?? 0.6;
   const aoOf = (s: Sample) => 1 + (s.ao - 1) * aoI;
   const free = new Set<LightPart>(
-    opts.solve ?? ["dir", "top", "ambient", "fill"],
+    Array.isArray(opts.solve) ? opts.solve : ["dir", "top", "ambient", "fill"],
   );
   let anchor: { g: number; lin: V3 } | null = null;
   if (opts.anchor) {
@@ -1131,6 +1148,77 @@ export function valuesFromLook(
   };
   const partsFor = (ss: Sample[], L: StudioLight) =>
     ss.map((s) => partsAt(s.n, L, cl, ax, s.vis, aoOf(s)));
+  const least = opts.least ?? 0.5;
+  // ---- the colours route: the light as stated, one base colour per material
+  const byColours = (why: string): ValuesResult & { refused?: string } => {
+    const tc = performance.now();
+    for (const s of samples) s.w = 1;
+    vis(samples, Lnow.dir);
+    const C = coloursRoute({
+      samples,
+      groups,
+      L: Lnow,
+      parts: partsFor(samples, Lnow),
+      faceNames: r.bake.faceNames,
+      used: sp.used,
+      rejected: sp.rejected,
+      step: opts.step ?? 14,
+      opts,
+    });
+    const write = !!opts.apply && !C.refused;
+    const status = write
+      ? "; WRITTEN as statements (the assignments' base colours, metallic 0; surface.look at this contrast)"
+      : C.refused
+        ? `; NOT written: ${C.refused}`
+        : "; apply: true writes them";
+    const head = `values from the look picture by COLOURS ONLY (${why}): the light kept as stated, key toward [${(C.look.dir ?? []).join(", ")}], contrast ${C.contrast}; each material's base colour set so our studio shows the picture's median value per direction group${status}`;
+    const all = {
+      ...sp.stages,
+      ...stages,
+      colours: Math.round(performance.now() - tc),
+    };
+    const text = [
+      head,
+      `left out: ${sp.left.marking} texels under markings, ${sp.left.hidden} hidden; of those seen ${sp.left.border} at face borders, ${sp.left.outside} outside the subject mask or near its border, ${sp.left.edge} near the picture's own strong edges, ${sp.left.highlight} clipped highlights, ${sp.left.outlier} cast shadows, highlights and markings in the picture`,
+      ...C.lines,
+      `our render explains ${Math.round(C.explained * 100)} % of the picture's value change over ${samples.length} samples; time ${Object.entries(
+        all,
+      )
+        .map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`)
+        .join(", ")}`,
+    ].join("\n");
+    let out: AssetDoc | undefined;
+    if (write) out = applyValues(doc, C.materials, C.look).doc;
+    const [, elR] = azElOf(Lnow.up, Lnow.dir);
+    const unexplained = C.materials
+      .filter((m) => m.off.length)
+      .map(
+        (m) =>
+          `${m.name}: ${m.off.length} face${m.off.length === 1 ? "" : "s"} off the fit by more than ${opts.step ?? 14} (${m.off
+            .slice(0, 3)
+            .map(([f, a, b]) => `${f} picture ${a}, fit ${b}`)
+            .join(
+              "; ",
+            )}): probably two materials, or a gradient, or light our studio does not give`,
+      );
+    return {
+      route: "colours",
+      colours: C,
+      look: C.look,
+      elevation: (elR * 180) / PI,
+      dirSpread: 0,
+      shadowLength: 1 / Math.max(1e-3, Math.tan(elR)),
+      materials: C.materials,
+      unexplained,
+      explained: C.explained,
+      samples: samples.length,
+      text,
+      doc: out,
+      ms: performance.now() - t0,
+      refused: C.refused,
+    };
+  };
+  if (opts.solve === "colours") return byColours('asked: solve "colours"');
   // ---- the direction: a coarse search without cast shadows on a few thousand samples, then
   // the best three refined with the key's cast shadows on all of them
   const up = Lnow.up;
@@ -1438,14 +1526,13 @@ export function valuesFromLook(
     );
   // a light that explains little of the picture is not written: the camera probably does not
   // match it (its samples fall on another surface), or the picture is not lit like our studio
-  const least = opts.least ?? 0.5;
   const write = !!opts.apply && explained >= least;
   const status = write
     ? "; WRITTEN as statements (surface.look and the assignments)"
     : opts.apply
       ? `; NOT written: the fit explains ${Math.round(explained * 100)} %, under ${Math.round(least * 100)} % (check the picture's camera: its samples may fall on another surface, or the picture is not lit like the studio)`
       : "; apply: true writes them";
-  const text = valuesText(
+  let text = valuesText(
     materials,
     look,
     elevation,
@@ -1458,9 +1545,17 @@ export function valuesFromLook(
     spread,
     { down, stages: { ...sp.stages, ...stages }, edgesDropped },
   );
+  if (explained < least && opts.fallback !== false) {
+    const c = byColours(
+      `the light fit explains ${Math.round(explained * 100)} %, under ${Math.round(least * 100)} %, so the picture is not lit like the studio`,
+    );
+    if (!c.refused) return c;
+    text += `\ncolours route tried as the fallback and refused: ${c.refused}`;
+  }
   let out: AssetDoc | undefined;
   if (write) out = applyValues(doc, materials, look).doc;
   return {
+    route: "light",
     look,
     elevation,
     dirSpread: +spread.toFixed(1),

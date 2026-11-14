@@ -36,13 +36,16 @@ import type { AssetDoc, Operation } from "../doc/types.ts";
 import { refOwner } from "../doc/validate.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
+import { nearestNames } from "../place/index.ts";
 import {
   BUILD_STORE_VERSION,
   BuildStore,
   buildStoreDir,
 } from "./build-store.ts";
 import type { StoredMeta } from "./build-store.ts";
-import { withChecking } from "./check-mode.ts";
+import { dropPrint, hasPrint, printGap, withChecking } from "./check-mode.ts";
+import { fmtMm } from "./features.ts";
+import { facesLine } from "./face-names.ts";
 import { buildEvaluator } from "./evaluator.ts";
 import type { HardValue, RefOptions } from "./evaluator.ts";
 import {
@@ -58,7 +61,7 @@ import { turnedAxis } from "./turned.ts";
 
 /** What check mode cannot foresee: said in its reply. */
 export const CHECK_LIMITS =
-  "check mode places and sizes every statement on the bodies as built, without cutting or joining: it cannot foresee refusals that depend on an earlier feature's cut (a face it makes, a face it splits, an overlap with it), unions, finishes, or the library refusing a cut";
+  "check mode places and sizes every statement on the bodies as built, without cutting or joining, with the same tests as the build: a refusal within 1 mm of an earlier change on its body that it did not cut, or a statement that overlaps one, is a caution (cannot tell without a build); it cannot foresee unions, finishes, or the library refusing a cut";
 
 /** The class of an entry in the refusal list. */
 export type RefusalClass =
@@ -71,7 +74,15 @@ export type RefusalClass =
   /** Its faces are all gone from the last part: cut away or covered by a later statement. */
   | "unseen"
   /** Check mode could not check it (it stands on what an unchecked cut would make). */
-  | "unchecked";
+  | "unchecked"
+  /**
+   * Check mode: its checks failed, but an earlier change it stands near was not cut, so only a
+   * build can tell (never counted as a refusal).
+   */
+  | "caution";
+
+/** Check mode: an uncut change within this many metres of a refused statement makes it a caution. */
+export const NEAR = 0.001;
 
 export interface Refusal {
   /** The statement's id. */
@@ -146,6 +157,8 @@ export interface BuildReport {
   ms: number;
   /** The id of the last statement with a result (the model). */
   last: string | null;
+  /** A partial build (`only`, `upto`): the statements left out, in document order. */
+  left?: string[];
   /** The disk cache, when on: statements read, parts loaded, files written and their bytes. */
   disk?: {
     dir: string;
@@ -244,6 +257,71 @@ function namesFaceOf(params: unknown, id: string): boolean {
   return s.includes(`"${id}:`) || new RegExp(`"${id}\\.\\d+[.:]`).test(s);
 }
 
+/** A partial build: these statements and what they depend on, or the document up to one. */
+export interface PartialOptions {
+  /** Build these statements and every statement they depend on (inputs, faces they name). */
+  only?: string[];
+  /** Build the document up to and including this statement. */
+  upto?: string;
+}
+
+/**
+ * The document cut to a partial build: the statements `only` names with what they depend on
+ * (their inputs, and the statements whose faces their params name, down to the forms), or every
+ * statement up to `upto`. Refuses a name that is not a statement, with the nearest.
+ */
+export function partialDoc(
+  doc: AssetDoc,
+  o: PartialOptions,
+): { doc: AssetDoc; left: string[]; note: string } {
+  if (!o.only?.length && o.upto === undefined)
+    return { doc, left: [], note: "" };
+  const ids = doc.ops.map((x) => x.id);
+  const byId = new Map(doc.ops.map((x) => [x.id, x]));
+  for (const n of [
+    ...(o.only ?? []),
+    ...(o.upto !== undefined ? [o.upto] : []),
+  ])
+    if (!byId.has(n))
+      throw new KernelError(
+        "query.name",
+        `partial build: no statement "${n}".`,
+        `nearest: ${nearestNames(n, ids, 3).join(", ")}`,
+        `name statements of the document (only: ["${nearestNames(n, ids, 1)[0]}"])`,
+      );
+  const keep = new Set<string>();
+  if (o.upto !== undefined) {
+    for (const x of doc.ops) {
+      keep.add(x.id);
+      if (x.id === o.upto) break;
+    }
+  } else {
+    const walk = (id: string) => {
+      if (keep.has(id)) return;
+      const op = byId.get(id);
+      if (!op) return;
+      keep.add(id);
+      for (const r of op.inputs) walk(refOwner(r));
+      // a face of an earlier statement named in the params (a feature on a feature's floor)
+      for (const x of doc.ops) {
+        if (x.id === id) break;
+        if (namesFaceOf(op.params, x.id)) walk(x.id);
+      }
+    };
+    for (const n of o.only!) walk(n);
+  }
+  const left = ids.filter((x) => !keep.has(x));
+  const what =
+    o.upto !== undefined
+      ? `up to "${o.upto}"`
+      : `${o.only!.map((x) => `"${x}"`).join(", ")} and what ${o.only!.length > 1 ? "they depend" : "it depends"} on`;
+  return {
+    doc: { ...doc, ops: doc.ops.filter((x) => keep.has(x.id)) },
+    left,
+    note: `partial build: ${keep.size} of ${ids.length} statement(s), ${what}; left out ${left.length}${left.length ? ` (${left.slice(0, 8).join(", ")}${left.length > 8 ? ", ..." : ""})` : ""}`,
+  };
+}
+
 const isFinish = (op: Operation) => op.kind === "finish";
 const uniqueNames = (v: HardValue | undefined) =>
   v instanceof Part ? [...new Set(v.names())] : [];
@@ -296,12 +374,18 @@ export class HardBuilder {
 
   async build(
     doc: AssetDoc,
-    o: { check?: boolean; stopAtFirst?: boolean } = {},
+    o: PartialOptions & { check?: boolean; stopAtFirst?: boolean } = {},
   ): Promise<BuildReport> {
     const check = !!o.check;
-    return check
-      ? withChecking(() => this.run(doc, true, !!o.stopAtFirst))
-      : this.run(doc, false, !!o.stopAtFirst);
+    const part = partialDoc(doc, o);
+    const r = await (check
+      ? withChecking(() => this.run(part.doc, true, !!o.stopAtFirst))
+      : this.run(part.doc, false, !!o.stopAtFirst));
+    if (part.left.length) {
+      r.left = part.left;
+      r.notes.unshift(part.note);
+    }
+    return r;
   }
 
   private async run(
@@ -337,17 +421,33 @@ export class HardBuilder {
     const refused = new Set<string>();
     /** Statements check mode left uncut (their faces do not exist). */
     const uncut = new Set<string>();
+    /** An unchecked statement stands on a face of this one: its footprint stands in. */
+    const standIn = new Map<string, string>();
     let stopped: { id: string; why: string } | null = null;
     const opById = new Map(doc.ops.map((o) => [o.id, o]));
-    /** Uncut changes up the chain of first inputs before `op` (check mode). */
-    const uncutBefore = (op: Operation): number => {
-      let k = 0;
+    /**
+     * Uncut changes up the chain of first inputs before `op` that come within NEAR of it, or
+     * whose footprint is not known (check mode). A statement refused before it was placed (no
+     * footprint: its own sizes, its count on the face) is refused alike in the build.
+     */
+    const nearUncut = (
+      op: Operation,
+      limit: number,
+      knownToo = true,
+    ): string[] => {
+      const out: string[] = [];
+      if (!hasPrint(op.id)) return out;
       let c = opById.get(refOwner(op.inputs[0] ?? ""));
       while (c) {
-        if (uncut.has(c.id)) k++;
+        if (uncut.has(c.id)) {
+          let w = c.id;
+          while (!hasPrint(w) && standIn.has(w)) w = standIn.get(w)!;
+          const g = printGap(op.id, w);
+          if (g === null || (knownToo && g < limit)) out.push(c.id);
+        }
         c = opById.get(refOwner(c.inputs[0] ?? ""));
       }
-      return k;
+      return out.reverse();
     };
     // who takes each statement's result (lean frees it after the last; the disk keeps the
     // parts a union takes)
@@ -540,6 +640,7 @@ export class HardBuilder {
             waits: waitsOn,
           });
           uncut.add(op.id);
+          standIn.set(op.id, waitsOn);
           continue;
         }
         const v = await ensure(refOwner(op.inputs[0] ?? ""));
@@ -606,6 +707,7 @@ export class HardBuilder {
       else {
         for (const r of op.inputs) if (!parts.has(r)) await ensure(refOwner(r));
         if (usedDisk) await this.makeAxes(op, opById, results, parts);
+        if (check) dropPrint(op.id);
         entry0 = await this.runOne(op, results, parts, check);
         entry0.key = key;
         this.cache.set(key, entry0);
@@ -621,23 +723,53 @@ export class HardBuilder {
       entry = entry0;
       entry.used = n;
       meta.set(op.id, entry);
-      // check mode: a refusal on a body that earlier uncut changes would have changed (a cut
-      // that splits or moves the face it stands on) may not stand in the full build
-      const before = check ? uncutBefore(op) : 0;
-      refusals.push(
-        ...(before
-          ? entry.refusals.map((x) =>
-              x.class === "refused"
-                ? {
-                    ...x,
-                    cause: `${x.cause} (check mode: ${before} earlier change(s) on this body were not cut; the full build may place it otherwise)`,
-                  }
-                : x,
-            )
-          : entry.refusals),
+      // check mode: a refusal near an earlier uncut change on its body (a cut that would split,
+      // move or cover the face it stands on) cannot be told without the cut: a caution, not a
+      // refusal. Far from every uncut change it stands as the full build gives it.
+      const failed = entry.refusals.some(
+        (x) => x.class === "refused" && x.id === op.id,
       );
+      // a refusal: any uncut change within NEAR; a pass: one it overlaps (a gap leaves the
+      // build's overlap test nothing to find)
+      // (a pass that allows overlaps: only an uncut change whose footprint is not known)
+      const allows =
+        (op.params as { allow_overlap?: unknown }).allow_overlap === true;
+      const near = check
+        ? nearUncut(op, failed ? NEAR : 1e-6, failed || !allows)
+        : [];
+      const nearText = `it ${failed ? `stands within ${fmtMm(NEAR)} of` : "may overlap"} ${near
+        .slice(0, 3)
+        .map((u) => `"${u}"`)
+        .join(
+          ", ",
+        )}${near.length > 3 ? ` and ${near.length - 3} more` : ""}, not cut in check mode`;
+      const mine: Refusal[] = entry.refusals.map((x) =>
+        near.length && x.class === "refused" && x.id === op.id
+          ? {
+              ...x,
+              class: "caution" as const,
+              cause: `cannot tell without a build: ${nearText}; as the body stands uncut: ${x.cause}`,
+              fix: `build it (only: ["${op.id}"]) to know; if the build refuses it: ${x.fix}`,
+            }
+          : x,
+      );
+      // passed its checks, but next to an uncut change (an overlap with it, a face it splits):
+      // also only a build can tell
+      if (near.length && !mine.some((r) => r.id === op.id))
+        mine.push({
+          id: op.id,
+          kind: op.kind,
+          class: "caution",
+          code: "check.near",
+          cause: `cannot tell without a build: ${nearText}; it passed its checks on the body as it stands uncut`,
+          place: "",
+          fix: `build it (only: ["${op.id}"]) to know`,
+        });
+      refusals.push(...mine);
       notes.push(...entry.notes);
-      if (entry.refusals.some((r) => r.id === op.id && r.class === "refused")) {
+      if (mine.some((r) => r.id === op.id && r.class === "caution"))
+        uncut.add(op.id);
+      else if (mine.some((r) => r.id === op.id && r.class === "refused")) {
         refused.add(op.id);
         if (entry.refusals.some((r) => r.code === "library.lost"))
           stopped = {
@@ -716,7 +848,7 @@ export class HardBuilder {
     } else this.evict(n);
     if (check) notes.push(CHECK_LIMITS);
     const report: BuildReport = {
-      ok: !refusals.length,
+      ok: !refusals.some((x) => x.class !== "caution"),
       check,
       statements: doc.ops.length,
       built,
@@ -1258,13 +1390,31 @@ export class HardBuilder {
         if (!made) continue;
         const kept = [...have].some((o) => o === id || o.startsWith(`${id}.`));
         if (kept) continue;
+        // the statement that took its faces away: one whose inputs still had them and it has not
+        const ownsFace = (sid: string) =>
+          (meta.get(sid)?.partNames ?? []).some(
+            (x) => x.startsWith(`${id}:`) || x.startsWith(`${id}.`),
+          );
+        const taker = doc.ops.find(
+          (o) =>
+            seen.has(o.id) &&
+            o.id !== id &&
+            !ownsFace(o.id) &&
+            meta.has(o.id) &&
+            o.inputs.some((r) => ownsFace(refOwner(r))),
+        );
+        const host = (op.params as { face?: unknown }).face;
+        const onWhat =
+          typeof host === "string"
+            ? `face "${host}"`
+            : `"${refOwner(op.inputs[0]!)}"`;
         refusals.push({
           id,
           kind: op.kind,
           class: "unseen",
           code: "feature.unseen",
-          cause: `none of "${id}"'s faces is left on "${sink.id}": a later statement cut it away or covered it`,
-          place: `"${id}" on "${refOwner(op.inputs[0]!)}"`,
+          cause: `none of "${id}"'s faces is left on "${sink.id}": ${taker ? `"${taker.id}" (${taker.kind}) ${COMBINE.has(taker.kind) ? "covered it with another part" : "cut it away or covered it"}` : "a later statement cut it away or covered it"}`,
+          place: `"${id}" on ${onWhat}${taker ? `, gone at "${taker.id}"` : ""}`,
           fix: `move it where it stays seen, or leave it out`,
         });
       }
@@ -1322,17 +1472,26 @@ const one = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /**
  * The build's reply: the count first, then one line per refusal (cause, place, fix), what was
- * reused, and the notes. Short enough for a weak model to act on each line.
+ * reused, and the notes. Short enough for a weak model to act on each line. `faces: true` (or
+ * a list of statement ids) adds one line per statement with the names its faces go by.
  */
-export function buildReply(r: BuildReport): string[] {
+export function buildReply(
+  r: BuildReport,
+  o: { faces?: boolean | string[] } = {},
+): string[] {
   const by = (c: RefusalClass) => r.refusals.filter((x) => x.class === c);
   const counts = (
-    ["refused", "skipped", "buried", "unseen", "unchecked"] as const
+    ["refused", "skipped", "buried", "unseen", "unchecked", "caution"] as const
   )
     .map((c) => [c, by(c).length] as const)
     .filter(([, k]) => k)
     .map(([c, k]) => `${k} ${c}`);
-  const head = `${r.check ? "check" : "build"}: ${r.statements} statement(s), ${r.built} ${r.check ? "checked" : "built"}${counts.length ? `; ${counts.join(", ")}` : "; nothing refused"}; ${r.ran.length} ran, ${r.reused.length} reused from the cache, ${(r.ms / 1000).toFixed(1)} s${r.last ? `; the model is "${r.last}"` : ""}.`;
+  // a statement found in the cache whose part was not kept (on disk only its record) runs
+  // again when a later one needs it: counted once, as ran
+  const ranIds = new Set(r.ran.map((x) => x.id));
+  const again = r.reused.filter((id) => ranIds.has(id)).length;
+  const kept = r.reused.length - again;
+  const head = `${r.check ? "check" : "build"}: ${r.statements} statement(s), ${r.built} ${r.check ? "checked" : "built"}${counts.length ? `; ${counts.join(", ")}` : "; nothing refused"}; ${r.ran.length} ran${again ? ` (${again} found in the cache ran again: their parts were not kept)` : ""}, ${kept} reused from the cache, ${(r.ms / 1000).toFixed(1)} s${r.last ? `; the model is "${r.last}"` : ""}.`;
   const lines = [head];
   r.refusals.forEach((x, i) =>
     lines.push(
@@ -1341,14 +1500,24 @@ export function buildReply(r: BuildReport): string[] {
       ),
     ),
   );
-  if (r.reused.length)
+  const reusedOnly = r.reused.filter((id) => !ranIds.has(id));
+  if (reusedOnly.length)
     lines.push(
-      `reused: ${r.reused.length} statement(s) unchanged since the last build (${r.reused.slice(0, 6).join(", ")}${r.reused.length > 6 ? ", ..." : ""})`,
+      `reused: ${reusedOnly.length} statement(s) unchanged since the last build (${reusedOnly.slice(0, 6).join(", ")}${reusedOnly.length > 6 ? ", ..." : ""})`,
     );
   if (r.disk)
     lines.push(
       `disk: ${r.disk.read} record(s) read and ${r.disk.loaded} part(s) loaded from ${r.disk.dir}; ${r.disk.written} file(s) written (${(r.disk.bytes / 2 ** 20).toFixed(1)} MB), ${(r.disk.ms / 1000).toFixed(1)} s`,
     );
   for (const nt of r.notes) lines.push(`note: ${nt}`);
+  if (o.faces) {
+    const want = Array.isArray(o.faces) ? new Set(o.faces) : null;
+    const owners = new Set([...r.names.values()]);
+    for (const id of owners) {
+      if (want && !want.has(id)) continue;
+      const l = facesLine(r.names.keys(), id);
+      if (l) lines.push(l);
+    }
+  }
   return lines;
 }
