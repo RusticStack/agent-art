@@ -329,6 +329,48 @@ export async function drawOverlay(
   return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
 }
 
+/**
+ * The line store's lines over a crop, each with its number at its middle: `strong` in yellow,
+ * `weak` (not chosen, or under the length) in cyan and thinner, `ignored` grey.
+ */
+export async function drawStoreLines(
+  picture: string,
+  rect: Rect,
+  zoom: number,
+  strong: { n: number; a: Pt; b: Pt }[],
+  weak: { n: number; a: Pt; b: Pt }[],
+  ignored: { n: number; a: Pt; b: Pt }[],
+  out: string,
+): Promise<{ width: number; height: number }> {
+  const v = { rect, zoom };
+  let s = open(v) + grid(v);
+  const draw = (
+    ls: { n: number; a: Pt; b: Pt }[],
+    col: string,
+    w: number,
+    dash: string,
+  ) => {
+    for (const l of ls) {
+      s += path(v, [l.a, l.b], false, "#000", w + 2, dash);
+      s += path(v, [l.a, l.b], false, col, w, dash);
+    }
+    for (const l of ls) {
+      const m: Pt = [(l.a[0] + l.b[0]) / 2, (l.a[1] + l.b[1]) / 2];
+      s += label(
+        Number(X(v, m[0])) + 2,
+        Number(Y(v, m[1])) - 2,
+        String(l.n),
+        col,
+        11,
+      );
+    }
+  };
+  draw(ignored, "#9a9a9a", 1, "3 3");
+  draw(weak, "#36e0ff", 1.2, "");
+  draw(strong, "#ffd84a", 1.8, "");
+  return renderCrop(picture, rect, zoom, MARGIN, s + "</svg>", out);
+}
+
 /** Numbered mark candidates: corners (rings) and straight edges (lines with their number), and a twin line. */
 /** Per-edge and per-corner styles of a facet graph picture (edge index from 0; corner number from 1). */
 export type GraphStyle = {

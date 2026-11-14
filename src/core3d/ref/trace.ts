@@ -128,6 +128,7 @@ import {
   FacetFail,
   facetsOp,
   linesOp,
+  partSheet,
   type Deps as FacetDeps,
   type GraphRec,
 } from "./facetop.ts";
@@ -256,6 +257,8 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
  {"op":"lines"}: the picture's straight lines found once ("rect", "sensitivity", "min_length" 15 px)
       and numbered longest first; the numbers stay until "refresh":true. "ignore":{"<n>":"reflection"}
       keeps a line that is not a border (reflection, paint, dirt) out of every count; "count":[n] undoes it.
+      "draw":true with "rect", or "part":"pod": a picture of the stored lines with their numbers (the
+      part's or the strongest in yellow, weaker cyan, ignored grey), "zoom":k.
  {"op":"facets","part":"pod","rect":[x,y,w,h]}: a facet body proposed from the lines in the region:
       ends within "join_px" (8) run on to the line they stop short of, ends together are one corner,
       an end on a line's middle splits it. Each corner gets a lift rule: a pair with a corner on its
@@ -263,6 +266,10 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       Repair by number: "drop_lines":[L], "drop_corners":["c4"], "join":[["c3","c8"]],
       "add":[["c2","c9"]], "twin":{"c5":<store corner n> or [x,y]}; "accept":true marks <part>_c<n>,
       lifts them and writes the body's corners, edges and view under "facets" in the lifted file.
+      Every number in a call is the last picture's; numbers stay where the corner still exists and
+      "changed" lists what an edit changed. "only":"corners"|"edges"|"faces" and "zoom":k for the
+      picture. "close":{"mirror_about":{"plane":{"x_of":"c7"},"belly":{"y":m,"chamfer":m}}} builds
+      the body at once (refusals by c, e, f numbers; "split_nonflat":true) and draws it alone.
  {"op":"compare","mesh":"<model>","outline":"<closed outline or mask>","lines":["<traced line>"],
   "parts":[{"picture":"<mask or outline>","model":"<region>"}]}: the model through the picture's
       camera. Its creases (facets meeting at over "crease_deg", default 12) and outline edges against
@@ -274,7 +281,8 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       counts against the last compare of the same part. Reply: creases on a line (count, share of
       length), picture lines inside the silhouette with no crease (longest first, ends as corner
       numbers for marks), creases with no line, the outline's worst gaps, each part's gap. Sheet:
-      green on a line, orange no line, magenta line with no crease.
+      green on a line, orange no line, magenta line with no crease. "outline":true draws the model's
+      outline (cyan) and counts the picture lines inside it, outside it and across it.
  {"op":"suggest",...,"kind":"facets"} (or "sensitivity":1 to 4): edges are the picture's straight
       borders, faint ones too, longest first ("min_length" px leaves short marks out); corners are
       where they meet and their free ends.
@@ -285,7 +293,8 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       the vanishing point, red when one misses it, scene groups toward theirs and the horizon, lifted
       lines drawn back, axes and a ground grid); "crop": "<crop name>" or [x,y,w,h] for a close one;
       "only":"pod_" shows only marks and pairs whose names start so. "show3d":true on lift: the lifted points and lines as a
-      mesh file and its picture in 8 views ("model_picture"), before any body is built.
+      mesh file and its picture in 8 views ("model_picture"), before any body is built; with
+      "part":"pod" that part alone, one copy, framed to it, its corners numbered ("model_marks").
  {"op":"crop","name":"pod","rect":[x,y,w,h]} then {"op":"points","in":"pod","points":{"a":[x,y]}}: marks
       read in the crop picture's own pixels.
 
@@ -2209,7 +2218,26 @@ async function showMarks(
   call: Record<string, unknown>,
   reply: Reply,
 ): Promise<Reply> {
-  if (call.show3d === true && st.lifted) {
+  if (call.show3d === true && st.lifted && typeof call.part === "string") {
+    // one part alone, one copy, framed to it, corners numbered on the sheet
+    const pre = `${call.part}_`;
+    const pts = Object.entries(st.lifted.points)
+      .filter(([n]) => n.startsWith(pre))
+      .map(([name, p]) => ({ name, at: p.at }));
+    const fac = st.lifted.facets?.[call.part];
+    for (const [name, at] of Object.entries(fac?.at ?? {}))
+      if (!pts.some((p) => p.name === name)) pts.push({ name, at });
+    const at = new Map(pts.map((p) => [p.name, p.at]));
+    const rods = (fac?.edges ?? [])
+      .filter(([a, b]) => at.has(a) && at.has(b))
+      .map(([a, b]) => [at.get(a)!, at.get(b)!] as [V3, V3]);
+    reply.model_picture = await partSheet(
+      outPath(stateFile, st, "part3d"),
+      pts,
+      rods,
+    );
+    reply.model_marks = `marks on the sheet: ${pts.map((p, i) => `${i + 1}=${p.name}`).join(" ")}`;
+  } else if (call.show3d === true && st.lifted) {
     const file = stateFile.replace(/\.json$/i, "") + "-lifted-mesh.json";
     reply.model = file;
     reply.model_note = writeLiftedMesh(st.lifted, file);
@@ -2480,7 +2508,8 @@ async function compareOp(
   }
   // the subject's outline: an accepted closed outline or a mask
   let outline: Pt[] | undefined;
-  if (call.outline !== undefined) {
+  // "outline":true draws the model's outline and counts the picture lines inside and outside it
+  if (call.outline !== undefined && call.outline !== true) {
     const want = String(call.outline);
     const o = st.outlines.find(
       (x) => x.accepted && x.name === want && x.closed && x.segments,
@@ -2505,6 +2534,7 @@ async function compareOp(
     angle_deg: num("angle_deg"),
     min_length: minLen,
     outline: outline as [number, number][] | undefined,
+    model_outline: call.outline === true || call.model_outline === true,
     ...(within ? { within } : {}),
   });
   const reply: Reply = { ok: true, creases: c.reply };

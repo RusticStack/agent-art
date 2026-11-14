@@ -120,7 +120,7 @@ test("a face off its plane: corners moved along their view rays within the toler
   assert.ok(Math.abs(vol(b) - polyVolume(P)) < 0.01 * polyVolume(P));
 });
 
-test("a face too far off its plane is split, along the stated diagonal when one is given", () => {
+test("a face too far off its plane is refused with its best diagonal, split when asked or along a stated diagonal", () => {
   const P = pod();
   const c = { ...P.corners };
   c.f1 = [c.f1[0], c.f1[1] + 0.25, c.f1[2]];
@@ -131,10 +131,17 @@ test("a face too far off its plane is split, along the stated diagonal when one 
     tolerance: 0.01,
     close: "hull_of_open_border" as const,
   };
-  const b = buildFacets("pod", base);
+  assert.throws(
+    () => buildFacets("pod", base),
+    (e: Error & { retry?: string }) =>
+      /is not flat: \S+ is [0-9.]+ mm off its plane/.test(e.message) &&
+      /add a crease \S+-\S+/.test(e.retry ?? "") &&
+      /split_nonflat/.test(e.retry ?? ""),
+  );
+  const b = buildFacets("pod", { ...base, split_nonflat: true });
   const split = b.report.filter((x) => /split along/.test(x));
   assert.ok(split.length >= 1, b.report.join("\n"));
-  assert.match(split[0], /shortest diagonal/);
+  assert.match(split[0], /best diagonal/);
   const s = buildFacets("pod", {
     ...base,
     diagonals: [
