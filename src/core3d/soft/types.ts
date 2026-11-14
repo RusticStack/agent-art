@@ -3,6 +3,8 @@
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import type { SkinSpec } from "./skin.ts";
 import type { PlateSpec } from "./plate.ts";
+import type { BandsSpec } from "./band.ts";
+import type { RecessesSpec } from "./recess.ts";
 
 /** A named line on the body, as points in metres (kept as hard edges in the mesh too). */
 export interface NamedLine {
@@ -38,6 +40,13 @@ export type SoftStructure =
       op: string;
       parts: SoftBody[];
       steps: { at: number; name: string }[];
+    }
+  /** Bands or recesses laid on a body (band.ts, recess.ts): faceting facets the body, then lays them again. */
+  | {
+      kind: "detail";
+      op: string;
+      base: SoftBody;
+      detail: { band?: BandsSpec; recess?: RecessesSpec };
     }
   | {
       kind: "join";

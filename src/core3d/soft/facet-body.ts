@@ -26,6 +26,7 @@ import { blendLines } from "./facet-blend.ts";
 import { mendSeams } from "./seams.ts";
 import { removeSlivers } from "./slivers.ts";
 import { prefixRegions, stitchPieces } from "./steps.ts";
+import { facetDetail } from "./detail.ts";
 import type { SoftBody } from "./types.ts";
 
 export type FacetedBody = SoftBody & {
@@ -325,6 +326,7 @@ export function facetBody(
       "the structured method takes one size in metres",
     );
   if (st.kind === "skin") return structuredSkin(k, body, opts);
+  if (st.kind === "detail") return facetDetail(k, body, opts, facetBody);
   if (st.kind === "stepped") {
     // each piece faceted by its own structure, then stitched again at the steps
     const parts: SoftBody[] = [];
