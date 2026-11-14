@@ -28,6 +28,13 @@ import {
 } from "./geom.ts";
 import type { V2 } from "./geom.ts";
 import { closeLoops, openLoops, type CloseRule } from "./facets-close.ts";
+import {
+  mirrorAbout,
+  mirrorRule,
+  resolvePlane,
+  snapOnto,
+  type ResolvedPlane,
+} from "./facets-mirror.ts";
 import type { Landmark, NamedLine, SoftBody } from "./types.ts";
 
 export type { CloseRule } from "./facets-close.ts";
@@ -63,6 +70,12 @@ export interface FacetsSpec {
   close?: CloseRule | Record<string, CloseRule>;
   /** Region names: a face whose corners all lie in a group takes the group's name. */
   groups?: Record<string, string[]>;
+  /** Names of the stated `faces`, in order (a graph's face numbers: replies and regions use them). */
+  face_names?: string[];
+  /** Names of the stated `edges`, in order (a graph's edge numbers, for replies). */
+  edge_names?: string[];
+  /** A face that is not flat within the tolerance is split along its best diagonal (default: refused with that offer). */
+  split_nonflat?: boolean;
 }
 
 /** A polygon face of the body under construction: corner indices, region role, how it was made. */
@@ -287,13 +300,20 @@ function splitLoop(
     if (i >= 0 && j >= 0 && ok(i, j))
       return { ...cut(i, j), diag: [x, y], stated: true };
   }
+  // the best diagonal: the halves flattest, then the shortest
   let best: [number, number] | null = null;
   let bl = Infinity;
+  const size = Math.max(...v.map((x) => dist(P[x], P[v[0]])), 1e-9);
   for (let i = 0; i < n; i++)
     for (let j = i + 2; j < n; j++)
       if (ok(i, j)) {
-        const l = dist(P[v[i]], P[v[j]]);
-        if (l < bl) {
+        const h = cut(i, j);
+        const off = Math.max(
+          offPlane(h.a.map((x) => P[x])),
+          offPlane(h.b.map((x) => P[x])),
+        );
+        const l = off * 1000 + dist(P[v[i]], P[v[j]]) / size;
+        if (l < bl - 1e-9) {
           bl = l;
           best = [i, j];
         }
@@ -416,9 +436,25 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
   const box = P0.reduce((m, p) => Math.max(m, ...P0.map((q) => dist(p, q))), 0);
   const tol = spec.tolerance ?? Math.max(0.005, 0.02 * box);
   const report: string[] = [];
+  // ---- mirror_about: the plane, and corners near it snapped onto it (shared with the mirror) ----
+  const mir = mirrorRule(spec.close);
+  let mPlane: ResolvedPlane | null = null;
+  const fixed = new Set((spec.fixed ?? []).map((n) => of(n, "fixed")));
+  if (mir) {
+    mPlane = resolvePlane(mir.plane, names, P0, op, "mirror_about.plane");
+    const s = snapOnto(
+      P0,
+      names,
+      mPlane,
+      mir.snap ?? Math.max(0.01, 0.03 * box),
+    );
+    for (const i of s.on) fixed.add(i);
+    if (s.text.length)
+      report.push(`snapped onto the mirror plane: ${s.text.join(", ")}.`);
+  }
   // ---- centre plane: corners near it snapped onto it along their rays ----
   const snapTol =
-    spec.symmetry === false
+    mir || spec.symmetry === false
       ? -1
       : typeof spec.symmetry === "object" && spec.symmetry.snap !== undefined
         ? spec.symmetry.snap
@@ -430,7 +466,6 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
               0.1 * Math.max(...P0.map((p) => Math.abs(p[0]))),
             ),
           );
-  const fixed = new Set((spec.fixed ?? []).map((n) => of(n, "fixed")));
   const onPlane = new Set<number>();
   const snapped: string[] = [];
   P0.forEach((p, i) => {
@@ -445,7 +480,7 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
     onPlane.add(i);
     fixed.add(i);
   });
-  const across = spec.symmetry !== false && onPlane.size > 0;
+  const across = !mir && spec.symmetry !== false && onPlane.size > 0;
   if (across && P0.some((p) => p[0] < -1e-9) && P0.some((p) => p[0] > 1e-9))
     throw fail(
       "symmetry",
@@ -473,6 +508,8 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
   const faces: Face[] = g.faces.map((v) => ({ v, role: "", kind: "visible" }));
   const keyOf = (v: number[]) => [...v].sort((a, b) => a - b).join(",");
   const have = new Set(faces.map((f) => keyOf(f.v)));
+  // a stated face's name (a graph's face number) names the seen face with the same corners too
+  const named = new Map<string, string>();
   for (const [k, loop] of (spec.faces ?? []).entries()) {
     const v = loop.map((n) => of(n, `faces[${k}]`));
     if (v.length < 3)
@@ -482,6 +519,7 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
         op,
         '["a","b","c"]',
       );
+    if (spec.face_names?.[k]) named.set(keyOf(v), spec.face_names[k]);
     for (let i = 0; i < v.length; i++)
       stated.add(ekey(v[i], v[(i + 1) % v.length]));
     if (have.has(keyOf(v))) continue;
@@ -504,18 +542,31 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
   for (const f of faces)
     if (f.kind === "visible")
       f.v.forEach((a, i) => dir.add(`${a}>${f.v[(i + 1) % f.v.length]}`));
-  for (const f of faces)
-    if (f.kind === "stated") {
-      const clash = f.v.some((a, i) =>
-        dir.has(`${a}>${f.v[(i + 1) % f.v.length]}`),
-      );
-      const agree = f.v.some((a, i) =>
+  // the tool makes the winding consistent: a stated face next to a decided one runs each shared
+  // edge the other way; one with no decided neighbour yet waits, and only when none can be decided
+  // so does the next one face the viewer
+  const todo = faces.filter((f) => f.kind === "stated");
+  const touches = (f: Face) =>
+    f.v.some(
+      (a, i) =>
+        dir.has(`${a}>${f.v[(i + 1) % f.v.length]}`) ||
         dir.has(`${f.v[(i + 1) % f.v.length]}>${a}`),
-      );
-      const { n, c } = newell(f.v.map((i) => P0[i]));
-      if (clash || (!agree && dot(n, V.toViewer(c)) < 0)) f.v.reverse();
-      f.v.forEach((a, i) => dir.add(`${a}>${f.v[(i + 1) % f.v.length]}`));
-    }
+    );
+  while (todo.length) {
+    let k = todo.findIndex(touches);
+    const byView = k < 0;
+    if (byView) k = 0;
+    const f = todo.splice(k, 1)[0];
+    const clash = f.v.filter((a, i) =>
+      dir.has(`${a}>${f.v[(i + 1) % f.v.length]}`),
+    ).length;
+    const agree = f.v.filter((a, i) =>
+      dir.has(`${f.v[(i + 1) % f.v.length]}>${a}`),
+    ).length;
+    const { n, c } = newell(f.v.map((i) => P0[i]));
+    if (byView ? dot(n, V.toViewer(c)) < 0 : clash > agree) f.v.reverse();
+    f.v.forEach((a, i) => dir.add(`${a}>${f.v[(i + 1) % f.v.length]}`));
+  }
   // ---- planar faces: corners along their rays, else a split ----
   const diags = (spec.diagonals ?? []).map(
     (d, k) =>
@@ -562,12 +613,36 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
         `${op}, corner ${names[f.v[0]]}`,
         "state the face's corners again (a loop that crosses itself in the view), or a larger tolerance",
       );
+    if (!s.stated && !spec.split_nonflat) {
+      const pts = f.v.map((k) => P0[k]);
+      const { n: nn, c: cc } = newell(pts);
+      const u = norm(nn);
+      const w = f.v.reduce((m, k) =>
+        Math.abs(dot(sub(P0[k], cc), u)) > Math.abs(dot(sub(P0[m], cc), u))
+          ? k
+          : m,
+      );
+      const fname = named.get(keyOf(f.v));
+      const [da, db] = [names[s.diag[0]], names[s.diag[1]]];
+      throw fail(
+        "planar",
+        `${fname ? `face ${fname}` : `the face ${loopText({ names }, f.v)}`} is not flat: ${names[w]} is ${metres(Math.abs(dot(sub(P0[w], cc), u)))} off its plane (moving corners along their view rays by up to ${metres(tol)} is not enough)`,
+        `${op}, corner ${names[w]}`,
+        `add a crease ${da}-${db} (its best diagonal: "diagonals":[["${da}","${db}"]], or "split_nonflat":true splits every such face), or free ${names[w]} (a larger "tolerance", or lift it again)`,
+      );
+    }
     stated.add(ekey(s.diag[0], s.diag[1]));
     const other = f.v.filter((x) => !s.diag.includes(x));
     report.push(
-      `face ${loopText({ names }, f.v)}: ${metres(wv)} off a plane (moves over ${metres(tol)} needed); split along ${names[s.diag[0]]}-${names[s.diag[1]]}${s.stated ? " (stated)" : ` (the shortest diagonal${f.v.length === 4 ? `; "diagonals":[["${names[other[0]]}","${names[other[1]]}"]] states the other` : ""})`}.`,
+      `face ${loopText({ names }, f.v)}: ${metres(wv)} off a plane (moves over ${metres(tol)} needed); split along ${names[s.diag[0]]}-${names[s.diag[1]]}${s.stated ? " (stated)" : ` (the best diagonal${f.v.length === 4 ? `; "diagonals":[["${names[other[0]]}","${names[other[1]]}"]] states the other` : ""})`}.`,
     );
-    faces.splice(wi, 1, { ...f, v: s.a }, { ...f, v: s.b });
+    const fn = f.role || named.get(keyOf(f.v));
+    faces.splice(
+      wi,
+      1,
+      { ...f, v: s.a, role: fn ? `${fn}a` : "" },
+      { ...f, v: s.b, role: fn ? `${fn}b` : "" },
+    );
   }
   const moved = moves
     .map((m, i) => ({ m, n: names[i] }))
@@ -591,7 +666,11 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
   }));
   faces.forEach((f, k) => {
     const gr = groups.find((x) => f.v.every((i) => x.set.has(i)));
-    f.role = gr ? gr.name : `f${k + 1}`;
+    f.role = gr
+      ? gr.name
+      : f.role ||
+        named.get(keyOf(f.v)) ||
+        (named.size ? `seen${k + 1}` : `f${k + 1}`);
   });
   const Bd: Build = {
     op,
@@ -641,9 +720,100 @@ export function buildFacets(op: string, spec: FacetsSpec): SoftBody {
       if (!onPlane.has(a) || !onPlane.has(b)) stated.add(ekey(tw(a), tw(b)));
     }
   }
+  if (mir && mPlane) {
+    const lines = mirrorAbout(Bd, mir, mPlane);
+    const fault = edgeFault(Bd, spec, names.length, true);
+    if (fault) throw fault;
+    const left = openLoops(Bd);
+    const closing = left.length ? closeLoops(Bd, left, undefined) : [];
+    return assemble(Bd, spec, [...lines, ...closing], left.length);
+  }
+  const fault0 = edgeFault(Bd, spec, names.length, true);
+  if (fault0) throw fault0;
   const loops0 = openLoops(Bd);
   const closing = closeLoops(Bd, loops0, spec.close);
   return assemble(Bd, spec, closing, loops0.length);
+}
+
+/**
+ * Faces that cannot make one solid, named by the graph's numbers with the smallest change that
+ * would pass: an edge run twice in the same direction (two faces overlap in the view), or an edge
+ * of three or more faces. `open` allows edges of one face (the border still to close).
+ */
+function edgeFault(
+  Bd: Build,
+  spec: FacetsSpec,
+  nCorners: number,
+  open = false,
+): KernelError | null {
+  const use = new Map<string, { f: number; fwd: boolean }[]>();
+  Bd.faces.forEach((f, fi) =>
+    f.v.forEach((a, i) => {
+      const b = f.v[(i + 1) % f.v.length];
+      const k = ekey(a, b);
+      const l = use.get(k) ?? [];
+      l.push({ f: fi, fwd: a < b });
+      use.set(k, l);
+    }),
+  );
+  const edgeName = new Map<string, string>();
+  const idx = new Map(Bd.names.slice(0, nCorners).map((n, i) => [n, i]));
+  (spec.edges ?? []).forEach((ch, k) => {
+    const nm = spec.edge_names?.[k];
+    if (!nm || ch.length !== 2) return;
+    const a = idx.get(ch[0]);
+    const b = idx.get(ch[1]);
+    if (a !== undefined && b !== undefined) edgeName.set(ekey(a, b), nm);
+  });
+  const en = (k: string) => {
+    const [a, b] = k.split(",").map(Number);
+    const nm = edgeName.get(k);
+    return `${Bd.names[a]}-${Bd.names[b]}${nm ? ` (${nm})` : ""}`;
+  };
+  const fn = (fi: number) => {
+    const f = Bd.faces[fi];
+    return f.kind === "close" ? `the closing face ${f.role}` : `face ${f.role}`;
+  };
+  const seen = (fi: number) =>
+    Bd.faces[fi].kind === "visible" || Bd.faces[fi].kind === "stated";
+  for (const [k, l] of use) {
+    if (l.length > 2) {
+      const own = l.filter((x) => seen(x.f));
+      return fail(
+        "closed",
+        `edge ${en(k)} is used by ${l.length} faces (${l.map((x) => Bd.faces[x.f].role).join(", ")}): a solid's edge has two`,
+        `${Bd.op}, edge ${en(k)}`,
+        own.length > 2
+          ? `drop the edge that closes the extra face, or state the faces with "faces"`
+          : `the closing faces meet the seen ones there: close with a plane farther from ${en(k)}, or state the face beside it`,
+      );
+    }
+    if (l.length === 2 && l[0].fwd === l[1].fwd) {
+      const [x, y] = l;
+      const small =
+        Bd.faces[x.f].v.length <= Bd.faces[y.f].v.length ? x.f : y.f;
+      const other = small === x.f ? y.f : x.f;
+      const keep = Bd.faces[small].v.filter(
+        (v) => !Bd.faces[other].v.includes(v),
+      );
+      return fail(
+        "closed",
+        `${fn(x.f)} uses edge ${en(k)} in the same direction as ${fn(y.f)}: the two overlap (one lies over the other in the view, or the closing faces fold back over the seen ones)`,
+        `${Bd.op}, edge ${en(k)}`,
+        seen(x.f) && seen(y.f)
+          ? `drop edge ${en(k)} if it is a stray line (the two faces become one), or split ${Bd.faces[small].role} at ${keep.length ? Bd.names[keep[0]] : Bd.names[Bd.faces[small].v[0]]} with an edge to the far corner; or state the faces with "faces"`
+          : `close with a plane farther from the seen faces, or state the hidden face beside edge ${en(k)}`,
+      );
+    }
+    if (l.length === 1 && !open)
+      return fail(
+        "closed",
+        `edge ${en(k)} of ${fn(l[0].f)} is still open after closing`,
+        `${Bd.op}, edge ${en(k)}`,
+        "state the face beside it, or a closing rule that reaches it",
+      );
+  }
+  return null;
 }
 
 function assemble(
@@ -652,6 +822,34 @@ function assemble(
   closing: string[],
   nLoops: number,
 ): SoftBody {
+  const fault = edgeFault(
+    Bd,
+    spec,
+    spec.corners ? Object.keys(spec.corners).length : 0,
+  );
+  if (fault) throw fault;
+  // corners in no face (cut away or beyond a mirror plane) are left out
+  const usedV = new Set(Bd.faces.flatMap((f) => f.v));
+  if (usedV.size < Bd.P.length) {
+    const re = new Map<number, number>();
+    const P2: Vec3[] = [];
+    const N2: string[] = [];
+    Bd.P.forEach((p, i) => {
+      if (!usedV.has(i)) return;
+      re.set(i, P2.length);
+      P2.push(p);
+      N2.push(Bd.names[i]);
+    });
+    Bd.P = P2;
+    Bd.names = N2;
+    for (const f of Bd.faces) f.v = f.v.map((i) => re.get(i)!);
+    const st2 = new Set<string>();
+    for (const k of Bd.stated) {
+      const [a, b] = k.split(",").map(Number);
+      if (re.has(a) && re.has(b)) st2.add(ekey(re.get(a)!, re.get(b)!));
+    }
+    Bd.stated = st2;
+  }
   const { op, P, faces } = Bd;
   // coplanar neighbouring closing faces with no stated edge between them share a region
   const unit = faces.map((f) => norm(newell(f.v.map((i) => P[i])).n));

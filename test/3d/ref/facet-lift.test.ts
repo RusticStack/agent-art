@@ -56,11 +56,16 @@ async function scene() {
   const state = await podScene(dir);
   await run(state, { op: "lines" });
   // the far pod: line 12 is the shadow border under it; its inner vertical edge stops short
-  const far = await run(state, {
+  // numbers in a call refer to the last picture: the join is read after the drop's picture
+  await run(state, {
     op: "facets",
     part: "podfar",
     rect: podRect(true),
     drop_lines: [12],
+  });
+  const far = await run(state, {
+    op: "facets",
+    part: "podfar",
     join: [["c10", "c12"]],
   });
   assert.equal(far.ok, true, JSON.stringify(far));

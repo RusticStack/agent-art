@@ -142,6 +142,55 @@ export function halfHull(front = 0.5): Poly {
   return orient({ corners, faces });
 }
 
+/**
+ * A side body, symmetric about its own middle plane x = `cx`: a ridge on the middle plane, a top
+ * falling to a shoulder, an outer side with a crease, a 45 degree chamfer down to a level belly at
+ * `yb`. Three stations along z, each the middle one scaled about (cx, yb): the top ramps up from
+ * the front, falls a little to the rear. Corners: `<station><k>` with station f, m, r and k = 0 the
+ * ridge, 1..4 the near half (x > cx: shoulder, crease, low outer, chamfer foot), 5..8 their mirror
+ * images. Faces: the strips between stations, the front and the rear.
+ */
+export function sideBody(
+  o: { cx?: number; yb?: number; rear?: number } = {},
+): Poly {
+  const cx = o.cx ?? 2;
+  const yb = o.yb ?? -0.5;
+  const half: [number, number][] = [
+    [0.35, 0.25],
+    [0.55, -0.05],
+    [0.6, yb + 0.15],
+    [0.45, yb],
+  ];
+  const sec: [number, number][] = [
+    [0, 0.35],
+    ...half,
+    ...half.map(([u, y]) => [-u, y] as [number, number]),
+  ];
+  // ring order round the section: ridge, near half down, far half up
+  const ring = [0, 1, 2, 3, 4, 8, 7, 6, 5];
+  const st: [string, number, number][] = [
+    ["f", 1.6, 0.55],
+    ["m", 0, 1],
+    ["r", -2, o.rear ?? 0.9],
+  ];
+  const corners: Record<string, V3> = {};
+  for (const [t, z, s] of st)
+    sec.forEach(([u, y], k) => {
+      corners[`${t}${k}`] = [cx + s * u, yb + s * (y - yb), z];
+    });
+  const faces: string[][] = [];
+  for (let i = 0; i + 1 < st.length; i++)
+    for (let k = 0; k < ring.length; k++) {
+      const a = ring[k];
+      const b = ring[(k + 1) % ring.length];
+      const [p, q] = [st[i][0], st[i + 1][0]];
+      faces.push([`${p}${a}`, `${p}${b}`, `${q}${b}`, `${q}${a}`]);
+    }
+  faces.push(ring.map((k) => `f${k}`));
+  faces.push(ring.map((k) => `r${k}`));
+  return orient({ corners, faces });
+}
+
 /** Turns every face outward (away from the centroid of all corners; the shapes here are star-shaped). */
 function orient(P: Poly): Poly {
   const pts = Object.values(P.corners);

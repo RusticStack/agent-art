@@ -35,6 +35,157 @@ export type GraphEdits = {
 
 const D = (p: Px, q: Px) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 
+/** The numbers a graph showed last: corner places by number, edges and faces by corner places. */
+export type GraphNumbers = { corners: Px[]; edges: [Px, Px][]; faces: Px[][] };
+
+export const numbersOf = (g: FacetGraph): GraphNumbers => ({
+  corners: g.corners.map((c) => c.at),
+  edges: g.edges.map((e) => [g.corners[e.a - 1].at, g.corners[e.b - 1].at]),
+  faces: g.faces.map((f) => f.map((n) => g.corners[n - 1].at)),
+});
+
+/**
+ * Keeps the numbers of the last picture where the thing still exists: a corner within `tol` px of
+ * a numbered one keeps its number (when that is still in range), an edge or face whose corners all
+ * kept their places keeps its number; the numbers left free are filled by the rest in their order.
+ */
+export function stableNumbers(
+  g: FacetGraph,
+  prev: GraphNumbers,
+  tol: number,
+): FacetGraph {
+  const nC = g.corners.length;
+  // corners: nearest pairs first
+  const pairs: [number, number, number][] = [];
+  g.corners.forEach((c, i) =>
+    prev.corners.forEach((p, j) => {
+      const d = D(c.at, p);
+      if (d <= tol && j < nC) pairs.push([d, i, j]);
+    }),
+  );
+  pairs.sort((a, b) => a[0] - b[0]);
+  const newOf = new Map<number, number>();
+  const taken = new Set<number>();
+  for (const [, i, j] of pairs)
+    if (!newOf.has(i) && !taken.has(j)) {
+      newOf.set(i, j + 1);
+      taken.add(j);
+    }
+  let free = 1;
+  g.corners.forEach((_, i) => {
+    if (newOf.has(i)) return;
+    while (taken.has(free - 1)) free++;
+    newOf.set(i, free);
+    taken.add(free - 1);
+  });
+  const num = (n: number) => newOf.get(n - 1)!;
+  const corners: GraphCorner[] = g.corners
+    .map((c, i) => ({ ...c, n: newOf.get(i)! }))
+    .sort((a, b) => a.n - b.n);
+  const near = (p: Px, q: Px) => D(p, q) <= tol;
+  const order = <T>(items: T[], key: (t: T) => Px[], old: Px[][]): T[] => {
+    const slot: (T | null)[] = new Array(items.length).fill(null);
+    const rest: T[] = [];
+    for (const it of items) {
+      const k = key(it);
+      const j = old.findIndex(
+        (o, jj) =>
+          jj < items.length &&
+          !slot[jj] &&
+          o.length === k.length &&
+          o.every((p) => k.some((q) => near(p, q))),
+      );
+      if (j >= 0) slot[j] = it;
+      else rest.push(it);
+    }
+    return slot.map((s) => s ?? rest.shift()!);
+  };
+  const at = (n: number) => corners[n - 1].at;
+  const edges = order(
+    g.edges.map((e) => ({ ...e, a: num(e.a), b: num(e.b) })),
+    (e) => [at(e.a), at(e.b)],
+    prev.edges,
+  );
+  const faces = order(
+    g.faces.map((f) => f.map(num)),
+    (f) => f.map(at),
+    prev.faces,
+  );
+  return {
+    ...g,
+    corners,
+    edges,
+    faces,
+    dangling: g.dangling.map(num).sort((a, b) => a - b),
+  };
+}
+
+/** What changed between two numbered graphs, in words (numbers as the second shows them). */
+export function graphChanges(
+  g0: FacetGraph,
+  g: FacetGraph,
+  tol: number,
+): string[] {
+  const out: string[] = [];
+  const near = (p: Px, q: Px) => D(p, q) <= tol;
+  const gone = g0.corners.filter(
+    (c) => !g.corners.some((d) => near(c.at, d.at)),
+  );
+  const added = g.corners.filter(
+    (d) => !g0.corners.some((c) => near(c.at, d.at)),
+  );
+  const moved = g.corners
+    .map((d) => ({ d, c: g0.corners.find((c) => near(c.at, d.at)) }))
+    .filter((x) => x.c && x.c.n !== x.d.n);
+  if (gone.length)
+    out.push(`corners gone: ${gone.map((c) => `c${c.n}`).join(", ")}`);
+  if (added.length)
+    out.push(
+      `new corners: ${added.map((c) => `c${c.n} [${c.at.map(Math.round).join(", ")}]`).join(", ")}`,
+    );
+  if (moved.length)
+    out.push(
+      `renumbered: ${moved.map((x) => `c${x.c!.n} -> c${x.d.n}`).join(", ")}`,
+    );
+  const ekey = (G: FacetGraph, e: GraphEdge) => [
+    G.corners[e.a - 1].at,
+    G.corners[e.b - 1].at,
+  ];
+  const same = (a: Px[], b: Px[]) =>
+    a.length === b.length && a.every((p) => b.some((q) => near(p, q)));
+  const eg = g0.edges.filter(
+    (e) => !g.edges.some((f) => same(ekey(g0, e), ekey(g, f))),
+  );
+  const ea = g.edges
+    .map((e, k) => ({ e, k }))
+    .filter(({ e }) => !g0.edges.some((f) => same(ekey(g, e), ekey(g0, f))));
+  if (eg.length)
+    out.push(
+      `edges gone: ${eg.map((e) => `c${e.a}-c${e.b}`).join(", ")} (old numbers)`,
+    );
+  if (ea.length)
+    out.push(
+      `new edges: ${ea.map(({ e, k }) => `e${k + 1} c${e.a}-c${e.b}`).join(", ")}`,
+    );
+  const fk = (G: FacetGraph, f: number[]) => f.map((n) => G.corners[n - 1].at);
+  const fg = g0.faces.filter(
+    (f) => !g.faces.some((h) => same(fk(g0, f), fk(g, h))),
+  );
+  const fa = g.faces
+    .map((f, k) => ({ f, k }))
+    .filter(({ f }) => !g0.faces.some((h) => same(fk(g, f), fk(g0, h))));
+  if (fg.length)
+    out.push(
+      `faces gone: ${fg.length} (${fg.map((f) => f.map((n) => `c${n}`).join(" ")).join("; ")}, old numbers)`,
+    );
+  if (fa.length)
+    out.push(
+      `new faces: ${fa.map(({ f, k }) => `f${k + 1} (${f.map((n) => `c${n}`).join(" ")})`).join("; ")}`,
+    );
+  if (!out.length) out.push("no corner, edge or face changed");
+  return out;
+}
+
 /** Corners and edges from straight lines. */
 export function graphOfLines(
   lines: StoredLine[],

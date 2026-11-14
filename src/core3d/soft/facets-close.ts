@@ -10,6 +10,7 @@
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import { add, cross, dist, dot, len, metres, mul, norm, sub } from "./geom.ts";
 import type { V2 } from "./geom.ts";
+import type { MirrorAbout } from "./facets-mirror.ts";
 import {
   ekey,
   fail,
@@ -25,7 +26,8 @@ export type CloseRule =
   | { belly: { y: number } | "flat" }
   | { back: { point: Vec3; normal: Vec3 } }
   | { extrude: { along: Vec3; by: number } }
-  | { mirror_own: true | { plane?: { point: Vec3; normal: Vec3 } } };
+  | { mirror_own: true | { plane?: { point: Vec3; normal: Vec3 } } }
+  | { mirror_about: MirrorAbout };
 
 export interface Loop {
   name: string;
