@@ -8,6 +8,12 @@ import type { V3 } from "./camera.ts";
 import { DEFAULT_FOV, type Kind } from "./camsolve.ts";
 import { sceneClosed, type SceneGroup, type SceneLine } from "./scene.ts";
 import {
+  liftChecks,
+  type PlaneInfo,
+  type Sense,
+  type WarnLimits,
+} from "./liftcheck.ts";
+import {
   liftLineOnPlane,
   liftLinePair,
   liftNearLine,
@@ -63,6 +69,14 @@ export type LiftStore = {
    * the marks and these rules after each lift call and each camera solve (relift).
    */
   rules?: LiftRules;
+  /** Stated limits of the lift checks ("warn"), kept for later calls. */
+  warn?: WarnLimits;
+};
+
+/** What a lift call records for its checks (not stored in the state). */
+type Sink = {
+  sens: Record<string, Sense>;
+  planes: Record<string, PlaneInfo & { plane: Plane }>;
 };
 
 /** Lift statements kept by output name, each with the step (px) of its call. */
@@ -422,6 +436,7 @@ function planeOf(
   extra: Record<string, unknown>,
   what: string,
   notes?: string[],
+  sink?: Sink,
 ): Plane {
   if (v === undefined || v === "symmetry") return SYMMETRY_PLANE;
   const L = store(st);
@@ -429,7 +444,8 @@ function planeOf(
     const named = L.planes[v];
     if (named) return named;
     const def = extra[v];
-    if (def !== undefined) return planeOf(st, def, {}, what, notes);
+    if (def !== undefined)
+      return planeOf(st, def, {}, `planes.${v}`, notes, sink);
     throw new LiftFail(
       `${what}: no plane "${v}"`,
       `"plane":"symmetry", {"point":[x,y,z],"normal":[x,y,z]}, {"through":["a","b","c"]} (lifted points), or "planes":{"${v}":{...}}`,
@@ -477,7 +493,12 @@ function planeOf(
   if (o && Array.isArray(o.through) && o.through.length >= 3) {
     let names = o.through.slice();
     let pts = names.map(lifted);
-    if (pts.length === 3) return planeThrough(pts[0], pts[1], pts[2]);
+    const keep = (p: Plane): Plane => {
+      if (sink && what.startsWith("planes."))
+        sink.planes[what.slice(7)] = { names, pts, plane: p };
+      return p;
+    };
+    if (pts.length === 3) return keep(planeThrough(pts[0], pts[1], pts[2]));
     const tol = o.tolerance ?? 0.05;
     const fit = () => {
       const f = planeFit(pts);
@@ -523,7 +544,7 @@ function planeOf(
         pts = pts.filter((_, j) => j !== best);
         if (pts.length === 3) {
           notes?.push(`${what}: ${dropped}; plane through the other 3`);
-          return planeThrough(pts[0], pts[1], pts[2]);
+          return keep(planeThrough(pts[0], pts[1], pts[2]));
         }
         r = fit();
       }
@@ -536,7 +557,7 @@ function planeOf(
         `${what}: the points are not on one plane: ${names[r.worst]} is ${r3(Math.abs(r.f.residual[r.worst]))} m off (tolerance ${tol} m), and no single point left out fixes it; per point (m): ${r.res.join(", ")}`,
         `leave ${names[r.worst]} out, mark it again, or give "tolerance":${r3(Math.abs(r.f.residual[r.worst]) * 1.2)} if that is meant`,
       );
-    return { point: r.f.point, normal: r.f.normal };
+    return keep({ point: r.f.point, normal: r.f.normal });
   }
   throw new LiftFail(
     `${what}: a plane is "symmetry", "ground", a name, {"point","normal"}, {"through":[3 or more lifted points],"tolerance":m} or {"parallel_to":"ground"|"symmetry"|"<plane>","through":"<lifted point>"}`,
@@ -577,6 +598,33 @@ function lineOf(
   );
 }
 
+/**
+ * The point with two stated coordinates (axes ks) nearest the ray through p: the line of those two
+ * coordinates, free along the third axis, at its closest approach to the ray. Null when parallel.
+ */
+function sameTwo(
+  B: Basis,
+  p: Px,
+  want: Partial<Record<0 | 1 | 2, number>>,
+  ks: (0 | 1 | 2)[],
+): V3 | null {
+  const f = ([0, 1, 2] as const).find((k) => !ks.includes(k))!;
+  const ray = rayOf(B, p);
+  const P0: V3 = [0, 0, 0];
+  P0[ks[0]] = want[ks[0]]!;
+  P0[ks[1]] = want[ks[1]]!;
+  const w0: V3 = [B.P[0] - P0[0], B.P[1] - P0[1], B.P[2] - P0[2]];
+  const bb = ray[f];
+  const aa = ray[0] ** 2 + ray[1] ** 2 + ray[2] ** 2;
+  const dd = ray[0] * w0[0] + ray[1] * w0[1] + ray[2] * w0[2];
+  const ee = w0[f];
+  const den = aa - bb * bb;
+  if (den < 1e-12) return null;
+  const cand: V3 = [P0[0], P0[1], P0[2]];
+  cand[f] = (aa * ee - bb * dd) / den;
+  return cand;
+}
+
 const median = (v: number[]) => {
   if (!v.length) return 0;
   const s = v.slice().sort((a, b) => a - b);
@@ -589,6 +637,7 @@ function liftCall(
   call: Record<string, unknown>,
   B: Basis,
   outlineOf: OutlineOf,
+  sink?: Sink,
 ): {
   out: string[];
   bad: string[];
@@ -600,7 +649,7 @@ function liftCall(
   const notes: string[] = [];
   for (const [k, v] of Object.entries(extra))
     if (typeof v === "object" && v && !("through" in v))
-      L.planes[k] = planeOf(st, v, {}, `planes.${k}`, notes);
+      L.planes[k] = planeOf(st, v, {}, `planes.${k}`, notes, sink);
   const out: string[] = [];
   const bad: string[] = [];
   const res: number[] = [];
@@ -627,6 +676,15 @@ function liftCall(
       from: `pair ${a.name} / ${b.name}`,
     };
     res.push(x.residualPx);
+    if (sink)
+      sink.sens[name] = {
+        marks: [a.at, b.at],
+        again: (m) => {
+          const y = liftPair(B, m[0], m[1]);
+          return y.behind ? null : y.at;
+        },
+        kind: "pair",
+      };
     out.push(
       `${name}: [${m3(x.at).join(", ")}] m, residual ${r1(x.residualPx)} px`,
     );
@@ -638,7 +696,7 @@ function liftCall(
   // the planes named "through" lifted points, now that pairs are lifted
   for (const [k, v] of Object.entries(extra))
     if (typeof v === "object" && v && "through" in v)
-      L.planes[k] = planeOf(st, v, {}, `planes.${k}`, notes);
+      L.planes[k] = planeOf(st, v, {}, `planes.${k}`, notes, sink);
   for (const [i, raw] of ((call.on_plane ?? []) as unknown[]).entries()) {
     const q = raw as {
       point?: unknown;
@@ -646,7 +704,14 @@ function liftCall(
       plane?: unknown;
       name?: string;
     };
-    const plane = planeOf(st, q.plane, extra, `on_plane[${i}].plane`, notes);
+    const plane = planeOf(
+      st,
+      q.plane,
+      extra,
+      `on_plane[${i}].plane`,
+      notes,
+      sink,
+    );
     if (q.point !== undefined) {
       const a = markOf(st, q.point, `on_plane[${i}].point`);
       const X = liftOnPlane(B, a.at, plane);
@@ -658,6 +723,14 @@ function liftCall(
         continue;
       }
       const rule = `on plane ${typeof q.plane === "string" ? q.plane : q.plane === undefined ? "symmetry" : "stated"}`;
+      if (sink)
+        sink.sens[name] = {
+          marks: [a.at],
+          again: (m) => liftOnPlane(B, m[0], plane),
+          kind: plane === SYMMETRY_PLANE ? "symmetry" : "plane",
+          plane,
+          ...(typeof q.plane === "string" ? { planeName: q.plane } : {}),
+        };
       L.points[name] = {
         at: X,
         residual_px: 0,
@@ -696,10 +769,25 @@ function liftCall(
     let X: V3 | null = null;
     let rule: string;
     let missM = 0;
+    let sense: Sense | null = null;
     if (q.plane !== undefined) {
-      const plane = planeOf(st, q.plane, extra, `hidden[${i}].plane`, notes);
+      const plane = planeOf(
+        st,
+        q.plane,
+        extra,
+        `hidden[${i}].plane`,
+        notes,
+        sink,
+      );
       X = liftOnPlane(B, a.at, plane);
       rule = `on plane ${typeof q.plane === "string" ? q.plane : "stated"}`;
+      sense = {
+        marks: [a.at],
+        again: (m) => liftOnPlane(B, m[0], plane),
+        kind: plane === SYMMETRY_PLANE ? "symmetry" : "plane",
+        plane,
+        ...(typeof q.plane === "string" ? { planeName: q.plane } : {}),
+      };
     } else if (q.on_line !== undefined) {
       let line: V3[] | null = null;
       if (typeof q.on_line === "string")
@@ -724,6 +812,12 @@ function liftCall(
           `"on_line":"chine" or "on_line":["pod_front","pod_rear"]; lines: ${Object.keys(L.lines).join(", ") || "none"}`,
         );
       const r = liftNearLine(B, a.at, line);
+      const ln = line;
+      sense = {
+        marks: [a.at],
+        again: (m) => liftNearLine(B, m[0], ln)?.at ?? null,
+        kind: "line",
+      };
       X = r?.at ?? null;
       missM = r?.missM ?? 0;
       rule = `on line ${typeof q.on_line === "string" ? q.on_line : (q.on_line as string[]).join("-")}`;
@@ -762,25 +856,14 @@ function liftCall(
       if (ks.length === 2) {
         // two coordinates exactly (a station and a height), the third from the ray: the point of
         // the line of those two coordinates nearest the ray, refused when the ray misses it
-        const f = ([0, 1, 2] as const).find((k) => !ks.includes(k))!;
-        const ray = rayOf(B, a.at);
-        // the line: fixed coordinates, free along axis f; nearest approach to the ray
-        const P0: V3 = [0, 0, 0];
-        P0[ks[0]] = want[ks[0]]!;
-        P0[ks[1]] = want[ks[1]]!;
-        const e: V3 = [0, 0, 0];
-        e[f] = 1;
-        const w0: V3 = [B.P[0] - P0[0], B.P[1] - P0[1], B.P[2] - P0[2]];
-        const bb = ray[f];
-        const aa = ray[0] ** 2 + ray[1] ** 2 + ray[2] ** 2;
-        const dd = ray[0] * w0[0] + ray[1] * w0[1] + ray[2] * w0[2];
-        const ee = w0[f];
-        const den = aa - bb * bb;
-        if (den < 1e-12) X = null;
+        const cand = sameTwo(B, a.at, want, ks);
+        sense = {
+          marks: [a.at],
+          again: (m) => sameTwo(B, m[0], want, ks),
+          kind: "same",
+        };
+        if (!cand) X = null;
         else {
-          const tLine = (aa * ee - bb * dd) / den;
-          const cand: V3 = [P0[0], P0[1], P0[2]];
-          cand[f] = tLine;
           const q = projectB(B, cand);
           const tol =
             Number(q && (raw as { tolerance_px?: number }).tolerance_px) || 3;
@@ -797,6 +880,11 @@ function liftCall(
         }
       } else {
         const r = liftSame(B, a.at, want);
+        sense = {
+          marks: [a.at],
+          again: (m) => liftSame(B, m[0], want)?.at ?? null,
+          kind: "same",
+        };
         X = r?.at ?? null;
         missM = r?.missM ?? 0;
       }
@@ -815,6 +903,7 @@ function liftCall(
       from: `point ${a.name}, twin hidden`,
       assumed: rule,
     };
+    if (sink && sense) sink.sens[name] = sense;
     assumedOut.push(
       `${name}: ${rule}${missM > 1e-3 ? `, misses by ${r3(missM)} m` : ""}`,
     );
@@ -990,9 +1079,12 @@ function evaluate(
   assumedOut: string[];
   notes: string[];
   relifted: number;
+  warnings: string[];
+  limits: string;
 } {
   const L = store(st);
   const rules = (L.rules ??= emptyRules());
+  const sink: Sink = { sens: {}, planes: {} };
   for (const k of Object.keys(L.points))
     if (!byCamera(L.points[k])) delete L.points[k];
   L.lines = {};
@@ -1020,6 +1112,7 @@ function evaluate(
           callOf(r.kind, r.name, rules[r.kind][r.name]),
           B,
           outlineOf,
+          sink,
         );
         failed.delete(key);
         if (fresh.has(key)) {
@@ -1062,7 +1155,28 @@ function evaluate(
     if (fresh.has(`pairs:${n}`) && r > Math.max(3 * med, 4))
       acc.bad.push(`${n}: residual ${r} px, far over the others: not twins?`);
   }
-  return acc;
+  // every lifted point checked: metres per pixel of mark, far outside the pair points, grazing planes
+  const checks = liftChecks(B, L.points, sink.sens, sink.planes, L.warn);
+  return { ...acc, warnings: checks.lines, limits: checks.limits };
+}
+
+/** The lift call's "warn" limits, checked. */
+function warnOf(v: unknown): WarnLimits | undefined {
+  if (v === undefined) return undefined;
+  const o = v as Record<string, unknown>;
+  const ok = ["m_per_px", "grow", "grazing_deg", "alone"];
+  if (!o || typeof o !== "object" || Array.isArray(o))
+    throw new LiftFail(
+      "warn is an object of limits",
+      '"warn":{"m_per_px":0.2,"grow":0.25,"grazing_deg":10}',
+    );
+  for (const [k, x] of Object.entries(o))
+    if (!ok.includes(k) || !(Number(x) > 0))
+      throw new LiftFail(
+        `warn.${k}: limits are ${ok.join(", ")}, each a number > 0`,
+        '"warn":{"m_per_px":0.2,"grow":0.25,"grazing_deg":10}',
+      );
+  return o as WarnLimits;
 }
 
 /**
@@ -1122,6 +1236,8 @@ export function liftOp(
   const before = JSON.stringify(L);
   try {
     const dropped = dropNames(L, call.drop);
+    const warn = warnOf(call.warn);
+    if (warn) L.warn = { ...L.warn, ...warn };
     const add = rulesOfCall(call);
     const rules = (L.rules ??= emptyRules());
     const fresh = new Set<string>();
@@ -1142,6 +1258,18 @@ export function liftOp(
           }
         : {}),
       ...(r.bad.length ? { inconsistent: r.bad } : {}),
+      ...(r.warnings.length
+        ? {
+            warnings:
+              r.warnings.length > 12
+                ? [
+                    ...r.warnings.slice(0, 12),
+                    `and ${r.warnings.length - 12} more`,
+                  ]
+                : r.warnings,
+            warn_limits: r.limits,
+          }
+        : {}),
       ...(r.assumedOut.length ? { assumed: r.assumedOut } : {}),
       ...(r.notes.length ? { planes: r.notes } : {}),
       file,
@@ -1169,6 +1297,7 @@ export function relift(
   return [
     `${r.relifted} kept lift statements made again through the new camera`,
     ...r.bad,
+    ...r.warnings.slice(0, 12).map((w) => `warning: ${w}`),
   ];
 }
 

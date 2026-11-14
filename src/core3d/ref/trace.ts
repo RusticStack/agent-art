@@ -223,6 +223,10 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       ray misses that line by more than "tolerance_px" (default 3).
       Statements are kept: every lift is made again from its marks and statements after each lift
       and each camera solve, so results do not depend on the order of calls.
+      "warnings" in the reply: points that move more than a limit when their mark moves 1 px (a
+      ray grazing its plane), points alone far outside the pair points' box, planes fitted through
+      points close together or met by the view at a grazing angle; worst first, with the fix.
+      "warn":{"m_per_px":0.2,"grow":0.25,"alone":0.1,"grazing_deg":10} changes the limits (kept).
  {"op":"suggest","rect":[x,y,w,h]} (or "crop":"<name>"): corner candidates (where straight edges meet)
       and the straight edges between them, numbered on a picture. Then mark by number:
       {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed marks move
