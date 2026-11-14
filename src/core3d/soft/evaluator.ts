@@ -15,6 +15,7 @@ import { KernelError } from "../kernel/exact/errors.ts";
 import { buildBlend } from "./blend.ts";
 import type { BlendSpec } from "./blend.ts";
 import { facetBody, joinBodies } from "./join.ts";
+import { buildFacets, type FacetsSpec } from "./facets.ts";
 import type { FacetBodyOptions } from "./join.ts";
 import { sculptAll } from "./sculpt.ts";
 import type { SculptOp } from "./sculpt.ts";
@@ -97,6 +98,7 @@ export function softKinds(k: MeshKernel): Record<string, Kind> {
         ),
       );
     },
+    facets: (a) => out(buildFacets(a.op.id, a.params as unknown as FacetsSpec)),
     facet: (a) =>
       out(
         facetBody(k, inputBody(a, 0), a.params as unknown as FacetBodyOptions),

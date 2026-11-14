@@ -313,14 +313,14 @@ export function facetBody(
       "the structured method takes one size in metres",
     );
   if (st.kind === "skin") return structuredSkin(k, body, opts);
-  if (st.kind === "plate") {
+  if (st.kind === "plate" || st.kind === "facets") {
     // a plate's faces are flat polygons already: kept as built
     const mesh = { ...body.mesh, tone: facetTone(body.mesh, opts.light) };
     return {
       ...body,
       mesh,
       report: [
-        `${st.op}: plate kept as built (its faces are flat), ${mesh.triangles.length / 3} triangles.`,
+        `${st.op}: ${st.kind === "plate" ? "plate" : "facet body"} kept as built (its faces are flat), ${mesh.triangles.length / 3} triangles.`,
       ],
       methods: [{ body: st.op, method: "structured" }],
     };

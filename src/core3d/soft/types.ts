@@ -3,6 +3,7 @@
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import type { SkinSpec } from "./skin.ts";
 import type { PlateSpec } from "./plate.ts";
+import type { FacetsSpec } from "./facets.ts";
 
 /** A named line on the body, as points in metres (kept as hard edges in the mesh too). */
 export interface NamedLine {
@@ -32,6 +33,8 @@ export type SoftStructure =
   | { kind: "skin"; op: string; spec: SkinSpec; dense: Float64Array }
   /** A plate: its faces are flat polygons already, faceting keeps them. */
   | { kind: "plate"; op: string; spec: PlateSpec }
+  /** A facet body: its faces are the stated facets, faceting keeps them. */
+  | { kind: "facets"; op: string; spec: FacetsSpec }
   | {
       kind: "join";
       op: string;
