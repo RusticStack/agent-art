@@ -530,4 +530,40 @@ const s = await studio.sheet(mesh, {
 } as never);
 fs.writeFileSync(path.join(out, "views.png"), s.png);
 log(path.join(out, "views.png"));
+// per view: the picture, the model at the picture's scale, the model over the picture (look service)
+const shifts: Record<string, number> = JSON.parse(process.env.SHIFTS ?? "{}");
+for (const pic of Object.keys(views)) {
+  const v = views[pic];
+  const o: [number, number] = [v.origin[0], v.origin[1] + (shifts[pic] ?? 0)];
+  const r = await studio.sheet(mesh, {
+    views: [],
+    edges: "feature",
+    reference: {
+      file: v.file,
+      view: v.view,
+      mpp: mppOf(pic),
+      origin: o,
+      gap: false,
+    },
+  } as never);
+  fs.writeFileSync(path.join(out, `private-beside-${pic}.png`), r.png);
+}
+// a perspective view from about the direction of the perspective picture
+const p = await studio.sheet(mesh, {
+  views: [
+    {
+      name: "persp",
+      camera: {
+        fov: 30,
+        az: Number(process.env.PAZ ?? 40),
+        el: 32,
+        distance: 34,
+      },
+    },
+  ],
+  tile: 1200,
+  edges: "feature",
+  light: { key: "upper_front_left", ratio: 4 },
+} as never);
+fs.writeFileSync(path.join(out, "persp.png"), p.png);
 await studio.close();
