@@ -166,7 +166,9 @@
      }
     ],
     "facets": {
-     "size": 0.3
+     "size": 0.5,
+     "tol": 0.04,
+     "angle": 15
     },
     "sections": [
      {
@@ -205,26 +207,26 @@
       "height": 0.06,
       "width": 0.1,
       "side": "left",
-      "fade": 0.6
+      "fade": 0.3
      },
      {
       "kind": "hollow",
       "name": "flank",
       "outline": [
        [
-        1.12,
-        4
+        1.2,
+        3.6
        ],
        [
         1.45,
-        3
+        2.8
        ],
        [
         1.45,
         -0.8
        ],
        [
-        1.15,
+        1.2,
         -0.8
        ]
       ],
@@ -364,7 +366,10 @@
       }
      ]
     },
-    "on": "body",
+    "on": {
+     "body": "body",
+     "into": 0.1
+    },
     "facets": {
      "method": "seeded",
      "size": 0.3
