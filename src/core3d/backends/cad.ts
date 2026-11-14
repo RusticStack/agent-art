@@ -141,6 +141,12 @@ export interface Cad {
   /** Shortest distance from a point to a shape, metres. */
   distanceToPoint(shape: ShapeRef, p: Vec3): number;
   isValid(shape: ShapeRef): boolean;
+  /**
+   * Drops the triangles and edge polygons a mesh left on the shape's faces and edges. They
+   * stay on sub-shapes that other shapes share, and the validity check reads them: clean
+   * before checking so that meshing one part never changes another part's validity.
+   */
+  clean(shape: ShapeRef): void;
   volume(shape: ShapeRef): number;
   mesh(shape: ShapeRef, tolerance: number, angularTolerance: number): CadMesh;
   /** A wire through primitive edges, in order. */
@@ -613,6 +619,9 @@ function makeCad(OC: any, R: any): Cad {
       const ok = a.IsValid();
       a.delete();
       return ok;
+    },
+    clean(shape) {
+      OC.BRepTools.Clean(raw(shape), false);
     },
     volume(shape) {
       const props = new OC.GProp_GProps();

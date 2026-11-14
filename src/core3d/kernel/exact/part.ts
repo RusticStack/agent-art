@@ -385,7 +385,7 @@ export class Part {
               a.id,
               "use a smaller draft",
             );
-            if (cad.isValid(b.solid)) {
+            if (validOf(cad, b.solid)) {
               built = b;
               used = tp;
               break;
@@ -665,7 +665,7 @@ export class Part {
     // the library can answer with a closed solid that is not hollow (outer faces lost, volume
     // unchanged): a real shell removes volume and keeps every face that is not opened
     const hollow = (r: { shape: ShapeRef }) =>
-      this.cad.isValid(r.shape) &&
+      validOf(this.cad, r.shape) &&
       this.cad.solidCount(r.shape) >= 1 &&
       this.cad.volume(r.shape) < v0 * 0.999 &&
       this.cad.faces(r.shape).length >= nFaces - open.length;
@@ -943,7 +943,7 @@ export class Part {
       faces: this.recs.length,
       edges: this.edgeTable().items.length,
       solids,
-      closed: solids >= 1 && this.cad.isValid(this.shape),
+      closed: solids >= 1 && validOf(this.cad, this.shape),
     };
   }
 
@@ -1240,9 +1240,14 @@ export class Part {
 
   /** Triangles of the part, one library face per `faceOfTriangle` entry in `names()` order. */
   mesh(tolerance: number, angularTolerance: number) {
-    return this.scope.run(() =>
+    // the library keeps a finer mesh it finds on a face, and leaves its own on faces and edges
+    // other parts share: cleaned before and after, so the triangles depend on this call only
+    this.cad.clean(this.shape);
+    const m = this.scope.run(() =>
       this.cad.mesh(this.shape, tolerance, angularTolerance),
     );
+    this.cad.clean(this.shape);
+    return m;
   }
 
   /**
@@ -1292,7 +1297,7 @@ export class Part {
           kind === "chamfer"
             ? lib.chamfer(this.shape, edges, sizes)
             : lib.fillet(this.shape, edges, sizes);
-        if (!this.cad.isValid(r.shape) || this.cad.solidCount(r.shape) !== 1)
+        if (!validOf(this.cad, r.shape) || this.cad.solidCount(r.shape) !== 1)
           return;
         const generated = set.map((s, k) => ({
           edge: edges[k],
@@ -1522,7 +1527,7 @@ export class Part {
       pieces: 1,
     }));
     const part = new Part(cad, id, scope, solid, recs);
-    if (!cad.isValid(solid) || cad.solidCount(solid) < 1)
+    if (!validOf(cad, solid) || cad.solidCount(solid) < 1)
       throw new KernelError(
         "library",
         `${kind} "${id}" made an invalid solid.`,
@@ -1579,7 +1584,7 @@ export class Part {
           where,
           "move the parts into contact, or keep them as separate parts",
         );
-      if (!this.cad.isValid(res.shape))
+      if (!validOf(this.cad, res.shape))
         throw new KernelError(
           "boolean.failed",
           `${kind} "${tool.id}" made an invalid solid.`,
@@ -1666,7 +1671,7 @@ export class Part {
         : this.cad.fillet(this.shape, edges, v);
     const works = (v: number): boolean => {
       try {
-        return this.cad.isValid(run(sizesAt(v)).shape);
+        return validOf(this.cad, run(sizesAt(v)).shape);
       } catch (e) {
         if (e instanceof CadError) return false;
         throw e;
@@ -1677,7 +1682,7 @@ export class Part {
       this.scope.run(() => {
         try {
           const r = run(perEdge ? own : size);
-          if (this.cad.isValid(r.shape)) {
+          if (validOf(this.cad, r.shape)) {
             const generated = idx.map((i, k) => ({
               edge: edges[k],
               name: {
@@ -2063,6 +2068,16 @@ export class Part {
 // ---------- helpers ----------
 
 const opOf = (faceName: string): string => faceName.split(":")[0];
+
+/**
+ * The library's validity check on the geometry only: mesh data that a read of this or another
+ * part left on shared faces and edges is dropped first (the check reads it, and it can fail
+ * where the geometry is sound).
+ */
+function validOf(cad: Cad, shape: ShapeRef): boolean {
+  cad.clean(shape);
+  return cad.isValid(shape);
+}
 
 /** Row-major 3x4 matrix of a Motion: turn X, then Y, then Z about `about`, then move. */
 function motionMatrix(mo: Motion): number[] {
