@@ -157,16 +157,14 @@ const BODIES: [string, string, number, unknown, object?][] = [
     "grip_shell",
     0.032,
     { round: 0.0045 },
-    !process.env.GRIP_SWELL
-      ? {}
-      : {
-          swell: [
-            { at: U(775), width: 0.029 },
-            { at: U(835), width: 0.033 },
-            { at: U(905), width: 0.032 },
-            { at: U(962), width: 0.026 },
-          ],
-        },
+    !process.env.GRIP_SWELL ? {} : {
+      swell: [
+        { at: U(775), width: 0.029 },
+        { at: U(835), width: 0.033 },
+        { at: U(905), width: 0.032 },
+        { at: U(962), width: 0.026 },
+      ],
+    },
   ],
   ["grip_foot", "grip_foot", 0.03, { chamfer: 0.002 }],
   ["notch_block", "notch_block", 0.03, { chamfer: 0.0005 }],
@@ -183,12 +181,7 @@ if (PASS < 2) {
 }
 for (const [id, ref, width, across, extra] of BODIES)
   add(id, "profile", "form", [], {
-    outline: {
-      ref,
-      ...(id === "frame" && process.env.CLEAN
-        ? { clean: Number(process.env.CLEAN) }
-        : {}),
-    },
+    outline: { ref, ...(id === "frame" && process.env.CLEAN ? { clean: Number(process.env.CLEAN) } : {}) },
     width,
     across,
     ...(extra ?? {}),
@@ -203,11 +196,7 @@ add("fuse_box", "profile", "form", [], {
 /** A rectangle in the left plane from picture corners (x0, y0) to (x1, y1). */
 const rectLeft = (x0: number, y0: number, x1: number, y1: number) => ({
   start: [U(x0), Y(y0)],
-  segments: [
-    { to: [U(x1), Y(y0)] },
-    { to: [U(x1), Y(y1)] },
-    { to: [U(x0), Y(y1)] },
-  ],
+  segments: [{ to: [U(x1), Y(y0)] }, { to: [U(x1), Y(y1)] }, { to: [U(x0), Y(y1)] }],
   close: true,
 });
 // P2.7c: the lower band goes on behind the trigger housing to the fuse box (seam at its front)
@@ -621,7 +610,8 @@ if (PASS >= 4) {
     });
   }
   // round button on the housing, ring bosses on the front plate, pins on the shroud
-  if (has("hs_button")) {
+  if (has("hs_button"))
+  {
     // P2.7c: the button sits in a rounded square recess
     feat("hs_btn_rec", "pocket", "housing", {
       outline: { ref: "hs_button" },
@@ -1021,41 +1011,21 @@ const cad = new Proxy(cad0 as any, {
     const v = t[k];
     if (typeof v !== "function") return v;
     return (...args: unknown[]) => {
-      calls++;
-      if (calls % 2000000 === 0)
-        console.log(
-          `DBG ${calls} calls, memory ${(t.memoryBytes() / 1e6).toFixed(0)} MB, ${Math.round(performance.now())} ms`,
-        );
+      calls++; if (calls % 2000000 === 0) console.log(`DBG ${calls} calls, memory ${(t.memoryBytes() / 1e6).toFixed(0)} MB, ${Math.round(performance.now())} ms`);
       lastCalls.push(String(k));
       if (lastCalls.length > 12) lastCalls.shift();
       try {
         const res = v.apply(t, args);
-        if (
-          process.env.DUMP &&
-          (k === "fuse" || k === "cut") &&
-          dumps < 6 &&
-          !t.isValid(res.shape)
-        ) {
+        if (process.env.DUMP && (k === "fuse" || k === "cut") && dumps < 6 && !t.isValid(res.shape)) {
           const n = dumps++;
           dumpShape(args[0], path.join(out, `bad${n}-a.bin`));
           dumpShape(args[1], path.join(out, `bad${n}-b.bin`));
-          console.log(
-            `DBG dumped invalid ${String(k)} #${n} after ${calls} calls`,
-          );
+          console.log(`DBG dumped invalid ${String(k)} #${n} after ${calls} calls`);
         }
         return res;
       } catch (e) {
-        if (!(
-          e &&
-          (e as any).constructor &&
-          (e as any).constructor.name === "CadError"
-        ))
-          console.log(
-            `DBG raw throw in cad.${String(k)} after ${calls} calls; last: ${lastCalls.join(",")}; ${e instanceof WebAssembly.Exception ? "wasm exception" : String((e as any)?.message ?? e)}\n${(e as any)?.stack ?? ""}`.slice(
-              0,
-              3000,
-            ),
-          );
+        if (!(e && (e as any).constructor && (e as any).constructor.name === "CadError"))
+          console.log(`DBG raw throw in cad.${String(k)} after ${calls} calls; last: ${lastCalls.join(",")}; ${e instanceof WebAssembly.Exception ? "wasm exception" : String((e as any)?.message ?? e)}\n${(e as any)?.stack ?? ""}`.slice(0, 3000));
         throw e;
       }
     };
@@ -1085,19 +1055,15 @@ const r = await rb.rebuild(doc);
 console.log(
   `pass ${PASS}: statements ${steps.length}, ran ${r.ran.length}, ${Math.round(performance.now() - t)} ms, ok ${r.ok}`,
 );
-console.log(`DBG end memory ${(cad0.memoryBytes() / 1e6).toFixed(0)} MB`);
-if (r.error) console.log(`error at ${r.error.id}: ${r.error.message}`);
+console.log(`DBG end memory ${(cad0.memoryBytes() / 1e6).toFixed(0)} MB`); if (r.error) console.log(`error at ${r.error.id}: ${r.error.message}`);
 if (process.env.TOL) {
   const { tolOfOC } = await import("./tol.ts");
   for (const s of steps) {
     const v = r.results.get(s.id);
-    if (v instanceof Part)
-      console.log(`TOL ${s.id} (${s.kind}): ${tolOfOC(OCX, v.shape)}`);
+    if (v instanceof Part) console.log(`TOL ${s.id} (${s.kind}): ${tolOfOC(OCX, v.shape)}`);
   }
 }
-console.log(
-  `DBG process peak rss ${(process.resourceUsage().maxRSS / 2 ** 20).toFixed(2)} GB, build instance ${(cad0.memoryBytes() / 2 ** 30).toFixed(2)} GB`,
-);
+console.log(`DBG process peak rss ${(process.resourceUsage().maxRSS / 2 ** 20).toFixed(2)} GB, build instance ${(cad0.memoryBytes() / 2 ** 30).toFixed(2)} GB`);
 const verbose = process.env.VERBOSE === "1";
 for (const s of process.env.QUIET ? [] : steps) {
   const v = r.results.get(s.id);
@@ -1125,16 +1091,8 @@ if (rep) {
   for (const l of finishDetails(rep)) console.log(`  ${l}`);
   for (const l of fineLines(rep)) console.log(`  ${l}`);
   const groups = new Map<string, number>();
-  for (const c of rep.refused) {
-    const k = c.why
-      .replace(/"[^"]*"/g, '".."')
-      .replace(/\([^)]*\)/g, "")
-      .replace(/[-\d.]+ m/g, "N m")
-      .slice(0, 90);
-    groups.set(k, (groups.get(k) ?? 0) + 1);
-  }
-  for (const [k, n] of [...groups].sort((a, b) => b[1] - a[1]).slice(0, 12))
-    console.log(`  REFUSED ${n}: ${k}`);
+  for (const c of rep.refused) { const k = c.why.replace(/"[^"]*"/g, "\"..\"").replace(/\([^)]*\)/g, "").replace(/[-\d.]+ m/g, "N m").slice(0, 90); groups.set(k, (groups.get(k) ?? 0) + 1); }
+  for (const [k, n] of [...groups].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(`  REFUSED ${n}: ${k}`);
 }
 // free every other step's library objects first: meshing the finished part ran the
 // library out of memory with all 87 results held
