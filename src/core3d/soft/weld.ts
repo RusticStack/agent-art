@@ -105,10 +105,20 @@ export function closestBetween(
   side(a, b, false);
   side(b, a, true);
   if (best.gap > 1e-4 && inside) {
-    // overlapping bodies whose sampled vertices miss the other's surface: one inside the other
-    const pa = pointOf(a.positions, 0);
-    const pb = pointOf(b.positions, 0);
-    if (inside(b, pa) || inside(a, pb)) best = { ...best, gap: 0 };
+    // overlapping bodies whose sampled vertices miss the other's surface: a vertex of one inside
+    // the other (the smaller mesh's vertices are tried, so a plate's tip inside a pod counts)
+    const [x, y] = a.positions.length <= b.positions.length ? [a, b] : [b, a];
+    const by = boxOf(y.positions);
+    const n = x.positions.length / 3;
+    const step = Math.max(1, Math.floor(n / samples));
+    for (let v = 0; v < n; v += step) {
+      const p = pointOf(x.positions, v);
+      if ([0, 1, 2].some((k) => p[k] < by.min[k] || p[k] > by.max[k])) continue;
+      if (inside(y, p)) {
+        best = { ...best, gap: 0 };
+        break;
+      }
+    }
   }
   return best;
 }

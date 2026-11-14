@@ -366,6 +366,27 @@ test("crown and flank: a spine band and side facets stated as heights, each a na
     "hull:chine.flank1_r",
   ])
     assert.ok(names.includes(n), names.join(", "));
+  // a traced centre line on top is kept as traced, and the reply says the crown was left out
+  const s = buildSkin("hull", {
+    through: ["spine", "chine"],
+    lines: {
+      spine: [
+        [0, 0.3, -2],
+        [0, 0.3, 2],
+      ] as V3[],
+      chine: [
+        [0.6, 0.3, -2],
+        [0.6, 0.3, 2],
+      ] as V3[],
+    },
+    under: 0.5,
+    crown: 0.15,
+    sections: [],
+  } as unknown as SkinSpec);
+  assert.ok(
+    s.report.some((l) => /crown left out where spine already lies/.test(l)),
+    s.report.join("\n"),
+  );
   assert.throws(
     () =>
       buildSkin("pod", {

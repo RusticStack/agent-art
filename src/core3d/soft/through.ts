@@ -70,7 +70,8 @@ function addShape(
   flank: { at: number; out: number }[],
   mirror: boolean,
   op: string,
-): void {
+): string | null {
+  let skipped: string | null = null;
   const top = Math.max(...cs.map((q) => q.at[1]));
   const bottom = Math.min(...cs.map((q) => q.at[1]));
   const flanks: Corner[] = [];
@@ -107,10 +108,11 @@ function addShape(
         op,
         "leave crown out for a body off the centre plane (mirror: false)",
       );
-    const onTop = cs.some(
+    const onTop = cs.find(
       (q) => Math.abs(q.at[0]) < 1e-3 && q.at[1] >= top - 1e-6,
     );
-    if (!onTop)
+    if (onTop) skipped = onTop.name;
+    else
       cs.push({
         name: "crown",
         at: [0, top + crown],
@@ -118,6 +120,7 @@ function addShape(
       });
   }
   cs.push(...flanks);
+  return skipped;
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -261,6 +264,7 @@ export function resolveThrough(
       `lines: { "${keelName}": [[0,y,z], ...] }`,
     );
   const report: string[] = [];
+  const crownSkipped = new Set<string>();
   let S: number[];
   if (spec.stations) S = spec.stations.slice().sort((a, b) => a - b);
   else {
@@ -412,7 +416,8 @@ export function resolveThrough(
     }
     // more shape between the lines: a crown on the centre and flank corners on both sides
     if (spec.crown !== undefined || spec.flank?.length) {
-      addShape(cs, spec.crown, spec.flank ?? [], mirror, op);
+      const on = addShape(cs, spec.crown, spec.flank ?? [], mirror, op);
+      if (on) crownSkipped.add(on);
     }
     // order round the section's centre; keep corners apart (a body cannot close to a line here)
     const c0: V2 = [
@@ -500,6 +505,10 @@ export function resolveThrough(
       "the lines meet in one point at both of only two stations",
       op,
       "give a station between, stations: [z0, z1, z2]",
+    );
+  if (crownSkipped.size)
+    report.push(
+      `crown left out where ${[...crownSkipped].join(", ")} already lies on the centre at the top (a traced line is kept as traced; leave ${[...crownSkipped].join(", ")} out of through to have a crown).`,
     );
   const s0 = keep[0].sec.at as number;
   const sL = keep[keep.length - 1].sec.at as number;

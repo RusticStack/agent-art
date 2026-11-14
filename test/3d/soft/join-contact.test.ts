@@ -83,6 +83,33 @@ test("plate on hull, pod on plate end, canopy on hull, each only just touching: 
   }
 });
 
+test("a plate whose tip lies inside a finely meshed pod is found touching it (gap 0), not apart", async () => {
+  const { closestBetween } = await import("../../../src/core3d/soft/weld.ts");
+  const { insideMesh } = await import("../../../src/core3d/soft/join.ts");
+  const wing = buildSkin("wing", {
+    plate: {
+      outline: [
+        [0.3, 0, -1.5],
+        [1.45, 0, -1.3],
+        [1.45, 0, 0.1],
+        [0.3, 0, 0.3],
+      ],
+      thickness: 0.1,
+    },
+    sections: [],
+  } as unknown as SkinSpec);
+  const pod = buildSkin("pod", {
+    sections: [
+      { at: 0, w: 0.6, h: 0.5 },
+      { at: 3, w: 0.6, h: 0.5 },
+    ],
+    spine: { start: [1.6, 0, -2], dir: [0, 0, 1], length: 3 },
+    detail: 0.02,
+  } as unknown as SkinSpec);
+  const c = closestBetween(wing.mesh, pod.mesh, insideMesh);
+  assert.equal(c.gap, 0, JSON.stringify(c));
+});
+
 test("a stated weld facets: the weld piece is part of its body (regions pod:left.weld, pod:right.weld)", () => {
   const pod = buildSkin("pod", {
     sections: [
