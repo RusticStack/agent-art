@@ -97,6 +97,8 @@ export interface SkinSpec {
   points?: Record<string, Vec3>;
   /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the length). */
   snap?: number;
+  /** corners_from: points whose z differ by less than this are one station, metres (default: found from the gaps). */
+  group?: number;
   /** With `through`: the top bulges by this height (one more corner line on the centre, "crown"). */
   crown?: number;
   /** With `through`: more corner lines a fraction of the way down and a distance out ("flank1_l", ...). */
@@ -335,6 +337,7 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
       corners_from: spec.corners_from,
       points: spec.points,
       snap: spec.snap,
+      group: spec.group,
       crown: spec.crown,
       flank: spec.flank,
       stations: spec.stations,

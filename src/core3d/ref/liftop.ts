@@ -1201,8 +1201,11 @@ function warnOf(v: unknown): WarnLimits | undefined {
  * Removes lifted points, lines and planes and their statements by name, or by prefix when no name
  * matches exactly. Returns what was removed.
  */
-function dropNames(L: LiftStore, v: unknown): string[] {
-  if (v === undefined) return [];
+function dropNames(
+  L: LiftStore,
+  v: unknown,
+): { gone: string[]; missed: string[] } {
+  if (v === undefined) return { gone: [], missed: [] };
   const list = typeof v === "string" ? [v] : v;
   if (!Array.isArray(list) || !list.every((x) => typeof x === "string"))
     throw new LiftFail(
@@ -1211,6 +1214,8 @@ function dropNames(L: LiftStore, v: unknown): string[] {
     );
   const rules = (L.rules ??= emptyRules());
   const gone: string[] = [];
+  const missed: string[] = [];
+  let all0: string[] = [];
   for (const raw of list as string[]) {
     const pre = raw.endsWith("*") ? raw.slice(0, -1) : raw;
     const all = new Set([
@@ -1221,11 +1226,11 @@ function dropNames(L: LiftStore, v: unknown): string[] {
     ]);
     const exact = !raw.endsWith("*") && all.has(raw);
     const hit = [...all].filter((n) => (exact ? n === raw : n.startsWith(pre)));
-    if (!hit.length)
-      throw new LiftFail(
-        `drop: no lifted name is or starts with "${pre}"`,
-        `lifted: ${[...all].slice(0, 40).join(", ")}`,
-      );
+    all0 = [...all];
+    if (!hit.length) {
+      missed.push(raw);
+      continue;
+    }
     for (const n of hit) {
       delete L.points[n];
       delete L.lines[n];
@@ -1235,7 +1240,13 @@ function dropNames(L: LiftStore, v: unknown): string[] {
       gone.push(n);
     }
   }
-  return [...new Set(gone)];
+  // nothing at all matched: refused, so a mistyped list is seen
+  if (!gone.length && missed.length)
+    throw new LiftFail(
+      `drop: no lifted name is or starts with ${missed.map((m) => `"${m}"`).join(", ")}`,
+      `lifted: ${all0.slice(0, 40).join(", ")}`,
+    );
+  return { gone: [...new Set(gone)], missed };
 }
 
 /**
@@ -1253,7 +1264,7 @@ export function liftOp(
   const L = store(st);
   const before = JSON.stringify(L);
   try {
-    const dropped = dropNames(L, call.drop);
+    const { gone: dropped, missed } = dropNames(L, call.drop);
     const warn = warnOf(call.warn);
     if (warn) L.warn = { ...L.warn, ...warn };
     const add = rulesOfCall(call);
@@ -1270,6 +1281,11 @@ export function liftOp(
       ok: true,
       lifted: r.out,
       ...(dropped.length ? { dropped } : {}),
+      ...(missed.length
+        ? {
+            not_dropped: `${missed.join(", ")}: no lifted name is or starts with ${missed.length > 1 ? "these" : "this"}; the rest were dropped`,
+          }
+        : {}),
       ...(r.relifted
         ? {
             relifted: `${r.relifted} kept statements made again through the current camera`,

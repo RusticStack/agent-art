@@ -256,12 +256,13 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       borders, faint ones too, longest first ("min_length" px leaves short marks out); corners are
       where they meet and their free ends.
  {"op":"lift","drop":["pod_front","wing_"]} or {"op":"drop","names":[...]}: remove lifted points,
-      lines, planes and their statements by name, or by prefix when no name matches.
+      lines, planes and their statements by name, or by prefix when no name matches; names that
+      match nothing are listed in "not_dropped" (refused only when none matches).
  "show":true on points, camera, scene and lift: the marks picture (marks numbered, twin lines toward
       the vanishing point, red when one misses it, scene groups toward theirs and the horizon, lifted
       lines drawn back, axes and a ground grid); "crop": "<crop name>" or [x,y,w,h] for a close one;
       "only":"pod_" shows only marks and pairs whose names start so. "show3d":true on lift: the lifted points and lines as a
-      mesh file for node src/core3d/look/cli.ts (8 views) before any body is built.
+      mesh file and its picture in 8 views ("model_picture"), before any body is built.
  {"op":"crop","name":"pod","rect":[x,y,w,h]} then {"op":"points","in":"pod","points":{"a":[x,y]}}: marks
       read in the crop picture's own pixels.
 
@@ -2174,7 +2175,17 @@ async function showMarks(
     const file = stateFile.replace(/\.json$/i, "") + "-lifted-mesh.json";
     reply.model = file;
     reply.model_note = writeLiftedMesh(st.lifted, file);
-    reply.look = `node src/core3d/look/cli.ts ${file} <out.png>: the 8 standard views. Points not on one plate, a pod below its plate, a line that bends away: repair the marks or state a plane before building.`;
+    // the marker picture: the lifted points and lines in the 8 standard views
+    const png = file.replace(/\.json$/i, ".png");
+    try {
+      const s = await lookSheet(readMeshFile(file), { tile: 700 });
+      writeFileSync(png, s.png);
+      reply.model_picture = png;
+      reply.look = `Open ${png}: the lifted points and lines in 8 views. Points not on one plate, a pod below its plate, a line that bends away: repair the marks or state a plane before building.`;
+    } catch (e) {
+      reply.model_picture = `not drawn: ${errText(e)}`;
+      reply.look = `node src/core3d/look/cli.ts ${file} <out.png>: the 8 standard views.`;
+    }
   }
   if (call.show !== true) return reply;
   let view;
