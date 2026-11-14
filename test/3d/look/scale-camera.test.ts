@@ -289,7 +289,7 @@ test("close-up: a 3 mm notch on a 0.7 m bar is a few pixels in the whole view an
   assert.match(sheetLine(near, "c.png"), /close-up of \[/);
 });
 
-test("close-up by region name, and a clear error for an unknown region", async () => {
+test("close-up by region name, and an unknown region skipped with the known ones named", async () => {
   const bar = notchedBar();
   const T = bar.indices.length / 3;
   const region = new Uint32Array(T);
@@ -310,8 +310,13 @@ test("close-up by region name, and a clear error for an unknown region", async (
   });
   const mpp = s.tiles[0].mpp as number;
   assert.ok(0.003 / mpp > 40, `notch ${0.003 / mpp} px`);
-  await assert.rejects(
-    studio.sheet(m, { close: { region: "grip" } }),
-    /no region "grip"\. Regions: bar:body, notch:walls/,
-  );
+  const g = await studio.sheet(m, {
+    views: ["front"],
+    close: { region: "grip" },
+  });
+  assert.ok(g.tiles.length >= 1, "the sheet is still made");
+  assert.equal(g.close, null, "no close-up when no name matches");
+  assert.deepEqual(g.skipped, [
+    "close grip: no region of that name (regions: bar:body, notch:walls)",
+  ]);
 });
