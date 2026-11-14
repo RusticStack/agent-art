@@ -34,7 +34,12 @@ import {
   type PoolGraph,
   type StatedSeed,
 } from "./facetlift.ts";
-import { findLineStore, linesIn, type LineStore } from "./linestore.ts";
+import {
+  findLineStore,
+  linesIn,
+  type LineStore,
+  type StoredLine,
+} from "./linestore.ts";
 import { writeLifted, type LiftState, type OutlineOf } from "./liftop.ts";
 import { writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
@@ -66,6 +71,12 @@ export type GraphRec = {
   twin_part?: string;
   box?: Box;
   label_deg?: number;
+  /** Line choice in a busy region: shortest line kept, px. */
+  min_length?: number;
+  /** Line choice: at most this many of the strongest lines (40). */
+  max_lines?: number;
+  /** Line choice: weaker lines added by number. */
+  add_lines?: number[];
 };
 
 export type FacetState = LiftState & {
@@ -149,15 +160,90 @@ export async function linesOp(
   };
 }
 
-function graphOf(S: LineStore, rec: GraphRec): FacetGraph {
-  const pool = rec.lines
-    ? S.lines.filter((l) => rec.lines!.includes(l.n))
-    : linesIn(S, rec.rect, rec.join_px);
-  const lines = pool.filter(
-    (l) =>
-      !rec.drop_lines.includes(l.n) && S.ignored[String(l.n)] === undefined,
+export type LineChoice = {
+  /** Lines in the region (not dropped, not ignored). */
+  inRegion: number;
+  kept: number;
+  /** Weaker lines that may be added by number, strongest first. */
+  additions: StoredLine[];
+  /** Lines that are probably not borders (paint, lettering, dirt, reflections). */
+  notBorders: StoredLine[];
+};
+
+/**
+ * The lines a part's graph is built from. Stated `lines` as they are; else the region's lines, at
+ * least `min_length` px. When the region holds more than `max_lines` lines (busy), only the
+ * strongest are kept (length times contrast, the borders of large even faces first) plus the
+ * stated `add_lines`; the next weaker ones are offered as numbered additions. Lines that are short,
+ * end on no other line and are faint at both ends are listed as probably not borders.
+ */
+function chooseLines(
+  S: LineStore,
+  rec: GraphRec,
+): { lines: StoredLine[]; choice: LineChoice | null } {
+  const ok = (l: StoredLine) =>
+    !rec.drop_lines.includes(l.n) && S.ignored[String(l.n)] === undefined;
+  if (rec.lines)
+    return {
+      lines: S.lines.filter((l) => rec.lines!.includes(l.n) && ok(l)),
+      choice: null,
+    };
+  const all = linesIn(S, rec.rect, rec.join_px).filter(ok);
+  const minLen = rec.min_length ?? 0;
+  const pool = all.filter(
+    (l) => l.length >= minLen || rec.add_lines?.includes(l.n),
   );
-  return graphOfLines(lines, rec.join_px, rec.edits);
+  const maxLines = rec.max_lines ?? 40;
+  if (pool.length <= maxLines && !rec.min_length)
+    return { lines: pool, choice: null };
+  const diag = Math.hypot(rec.rect[2], rec.rect[3]) || 1;
+  const score = (l: StoredLine) => l.length * l.contrast;
+  const ranked = pool.slice().sort((a, b) => score(b) - score(a));
+  const keep = ranked.slice(0, Math.min(maxLines, ranked.length));
+  for (const n of rec.add_lines ?? []) {
+    const l = pool.find((x) => x.n === n);
+    if (l && !keep.includes(l)) keep.push(l);
+  }
+  const rest = ranked.filter((l) => !keep.includes(l));
+  // a line's end on another line of the region (within join px of its body)
+  const onOther = (p: Px, self: StoredLine) =>
+    all.some((m) => {
+      if (m === self) return false;
+      const dx = m.b[0] - m.a[0];
+      const dy = m.b[1] - m.a[1];
+      const L2 = dx * dx + dy * dy || 1;
+      const t = Math.max(
+        0,
+        Math.min(1, ((p[0] - m.a[0]) * dx + (p[1] - m.a[1]) * dy) / L2),
+      );
+      return (
+        Math.hypot(p[0] - m.a[0] - t * dx, p[1] - m.a[1] - t * dy) <=
+        rec.join_px
+      );
+    });
+  const contrasts = all.map((l) => l.contrast).sort((a, b) => a - b);
+  const medC = contrasts[contrasts.length >> 1] ?? 0;
+  const notBorders = all.filter(
+    (l) =>
+      !keep.includes(l) &&
+      l.length < 0.06 * diag &&
+      !onOther(l.a, l) &&
+      !onOther(l.b, l) &&
+      l.contrast < medC,
+  );
+  return {
+    lines: keep,
+    choice: {
+      inRegion: all.length,
+      kept: keep.length,
+      additions: rest.filter((l) => !notBorders.includes(l)).slice(0, 15),
+      notBorders,
+    },
+  };
+}
+
+function graphOf(S: LineStore, rec: GraphRec): FacetGraph {
+  return graphOfLines(chooseLines(S, rec).lines, rec.join_px, rec.edits);
 }
 
 const edgeIndexAt = (g: FacetGraph, p: Px, q: Px) =>
@@ -296,6 +382,10 @@ export async function facetsOp(
     rec.lines = (call.lines as unknown[]).map(Number);
   if (call.join_px !== undefined) rec.join_px = Number(call.join_px);
   if (call.label_deg !== undefined) rec.label_deg = Number(call.label_deg);
+  if (call.min_length !== undefined) rec.min_length = Number(call.min_length);
+  if (call.max_lines !== undefined) rec.max_lines = Number(call.max_lines);
+  for (const n of (call.add_lines ?? []) as unknown[])
+    (rec.add_lines ??= []).push(Number(n));
   for (const n of (call.drop_lines ?? []) as unknown[])
     rec.drop_lines.push(Number(n));
   if (typeof call.twin_part === "string") {
@@ -438,6 +528,7 @@ export async function facetsOp(
   const L = liftAll(st, part, rec, S, B, call);
   const { pool, lift, merged, side, box, twin } = L;
   const g = L.graphs[0].g;
+  const choice = chooseLines(S, rec).choice;
   const labels = L.graphs[0].labels;
   // ---- the picture ----
   const out = d.out("facets");
@@ -474,6 +565,23 @@ export async function facetsOp(
     picture: out,
     ...(twinPicture ? { twin_picture: twinPicture } : {}),
     graph: `part ${part}: ${g.corners.length} corners, ${g.edges.length} edges (${count("z")} along z, ${count("x")} along x, ${count("y")} along y, ${count("free")} free) from ${new Set(g.edges.map((e) => e.line)).size} picture lines, ${g.faces.length} faces as seen${twin && twin !== part ? `; with ${twin}: ${pool.corners.length} corners in all` : twin === part ? "; across the centre plane" : ""}`,
+    ...(choice
+      ? {
+          line_choice: `kept the ${choice.kept} strongest of ${choice.inRegion} lines in the region (length times contrast${rec.min_length ? `, at least ${rec.min_length} px` : ""}); add more with "add_lines":[n] or "max_lines":k`,
+          ...(choice.additions.length
+            ? {
+                weaker_lines: choice.additions
+                  .map((l) => `${l.n} (${Math.round(l.length)} px)`)
+                  .join(", "),
+              }
+            : {}),
+          ...(choice.notBorders.length
+            ? {
+                probably_not_borders: `${choice.notBorders.map((l) => l.n).join(", ")}: short, end on no other line, faint (paint, lettering, dirt or a reflection); "ignore" them in op lines`,
+              }
+            : {}),
+        }
+      : {}),
     ...(g.dangling.length
       ? {
           dangling: `${g.dangling
@@ -699,7 +807,7 @@ async function drawPart(
   );
   const zoom = Math.max(
     1,
-    Math.min(6, Math.floor(900 / Math.max(box.w, box.h))),
+    Math.min(6, Math.round(1100 / Math.max(box.w, box.h))),
   );
   const used = new Set(g.edges.map((e) => e.line));
   const others = linesIn(S, rec.rect[2] > 0 ? rec.rect : null, 0, true).filter(

@@ -167,6 +167,26 @@ test("a wrong stated label shows as bad checks round it, named as the likely wro
   );
 });
 
+test("a busy region keeps its strongest lines and offers the weaker ones by number", async () => {
+  const state = await scene();
+  const r = await run(state, {
+    op: "facets",
+    part: "pod",
+    rect: podRect(false),
+    max_lines: 6,
+  });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match(String(r.line_choice), /kept the 6 strongest of \d+ lines/);
+  const weaker = String(r.weaker_lines);
+  const n = Number(/(\d+)/.exec(weaker)?.[1]);
+  assert.ok(Number.isFinite(n), weaker);
+  // a weaker line added by number joins the graph
+  const a = await run(state, { op: "facets", part: "pod", add_lines: [n] });
+  assert.match(String(a.line_choice), /kept the 7 strongest/);
+  const all = await run(state, { op: "facets", part: "pod", max_lines: 99 });
+  assert.equal(all.line_choice, undefined);
+});
+
 test("the far copy mirrored and merged: top seen in both agrees, inner side added, the body closes", async () => {
   const state = await scene();
   await run(state, {
