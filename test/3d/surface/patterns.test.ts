@@ -24,7 +24,13 @@ test("patterns: stripes half covered at equal width and gap, along a stated edge
   const { f, b } = await run({
     on: { body: "blk" },
     colour: "#f0c020",
-    pattern: { type: "stripes", width_mm: 4, gap_mm: 4, angle: 45 },
+    pattern: {
+      type: "stripes",
+      width_mm: 4,
+      gap_mm: 4,
+      angle: 45,
+      along: { direction: [1, 1, 1] },
+    },
   });
   let on = 0,
     all = 0;

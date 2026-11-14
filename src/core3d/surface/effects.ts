@@ -568,6 +568,12 @@ export function patternField(
       uy = f.dir[1] - ny * dn,
       uz = f.dir[2] - nz * dn;
     let L = Math.hypot(ux, uy, uz);
+    if (L < 0.35 && p.type !== "weave" && p.type !== "knurl") {
+      // a face looking along the direction (a rod's end for ribs round it): the pattern does not run there
+      if (height) height[i] = 1;
+      value[i] = height ? 1 : 0;
+      continue;
+    }
     if (L < 1e-6) {
       // the face looks along the direction: any axis in the face
       ux = Math.abs(nx) < 0.9 ? 0 : 1;
