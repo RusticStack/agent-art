@@ -143,7 +143,7 @@ test("groove rings, teeth and a knurl go round a round face", async () => {
       params: { on: "grip:round", pitch: 0.0015, depth: 0.0003 },
     },
   ]);
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const rings = r.results.get("rings") as Part;
   const gear = r.results.get("gear") as Part;
   const kn = r.results.get("kn") as Part;

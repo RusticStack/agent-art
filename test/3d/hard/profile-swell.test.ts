@@ -175,7 +175,7 @@ test("a feature on side_left of a swelled body is cut across its pieces; # names
       },
     },
   ]);
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const p = r.results.get("panel") as Part;
   assert.ok(p.measure().closed);
   assert.ok(p.names().some((n) => n.startsWith("panel:floor")));
@@ -200,7 +200,7 @@ test("a feature on side_left of a swelled body is cut across its pieces; # names
       params: { face: piece, outline: { circle: 0.004 }, height: 0.001 },
     },
   ]);
-  assert.equal(r2.error, undefined, r2.error?.message);
+  assert.equal(r2.error, undefined, r2.error?.message ?? "");
 });
 
 test("direction words reach a curved face that bends little (a raked front traced as an arc)", async () => {
@@ -231,7 +231,7 @@ test("direction words reach a curved face that bends little (a raked front trace
       },
     },
   ]);
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const line = refLines(r.results.get("rib") as Part).join("\n");
   assert.match(line, /face "front" is "fg:\d"/);
 });

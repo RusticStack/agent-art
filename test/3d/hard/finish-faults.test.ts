@@ -131,7 +131,7 @@ function doc(finish = true): AssetDoc {
 
 test("a finish on a joined body with rods through it ends closed, every refusal placed", async () => {
   const r = await new Rebuilder<HardValue>(buildEvaluator(cad)).rebuild(doc());
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const rep = finishReport(r.results.get("fin") as Part)!;
   assert.ok(rep.closed);
   assert.ok(
@@ -214,7 +214,7 @@ test("a stopped library instance is said with its step, and the document is rebu
   );
   // the whole document: the first instance stops at the finish, the rebuild on a new instance ends
   const out = await rebuildHard(lib, doc(), {}, async () => cad);
-  assert.equal(out.report.error, undefined, out.report.error?.message);
+  assert.equal(out.report.error, undefined, out.report.error?.message ?? "");
   assert.match(
     out.restarted ?? "",
     /stopped during chamfer "fin".*A new library instance was started/,

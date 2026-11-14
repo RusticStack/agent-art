@@ -660,7 +660,6 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             `across ${kind === "chamfer" ? "chamfer" : "round"} ${fmt(size)} m does not fit a width of ${fmt(w)} m.`,
             `give a size above 0 and below ${fmt(w / 2)} m`,
           );
-        const faces = [`${id}:${capEnd}`, `${id}:${capStart}`];
         let ok = false;
         for (const first of sw ? [true, false] : [true]) {
           if (ok) break;

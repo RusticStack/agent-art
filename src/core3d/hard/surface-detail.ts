@@ -172,7 +172,7 @@ export function applyTexture(
 }
 
 export function applyPaddedRim(
-  cad: Cad,
+  _cad: Cad,
   body: Part,
   id: string,
   s: { opening: string; round?: number },

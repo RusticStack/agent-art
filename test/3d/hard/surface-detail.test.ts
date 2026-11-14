@@ -20,7 +20,7 @@ test("every detail kind on one generated body; the union is one closed solid", a
   const r = await new Rebuilder<HardValue>(buildEvaluator(cad)).rebuild(
     detailDoc(),
   );
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const get = (id: string) => r.results.get(id) as Part;
   assert.ok(
     get("pad")
