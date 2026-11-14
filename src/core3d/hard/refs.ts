@@ -476,9 +476,9 @@ function featureParams(
     }
     if (
       (outline as { ring?: unknown }).ring === true &&
-      kind === "texture_cut"
+      (kind === "texture_cut" || kind === "boss")
     ) {
-      // the opening itself, for kinds that keep out of it (a texture on the band)
+      // the opening itself, for kinds that keep out of it (a texture on the band, a raised band)
       const inner = ctx.loop(
         { ...(outline as RefSpec), offset: 0, ring: false },
         where,

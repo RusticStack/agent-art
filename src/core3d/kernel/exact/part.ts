@@ -999,6 +999,71 @@ export class Part {
     return out;
   }
 
+  /**
+   * A solid swept from the named face (a base name takes all its pieces) along `dir`, from
+   * `from` to `to` metres (from may be negative: the slab starts under the face). Its faces
+   * are named `<id>:clip`. A raised feature kept to a face is the feature's tool in common
+   * with this slab: it ends where the face ends, and stays out of the face's openings.
+   */
+  faceSlab(
+    faceName: string,
+    dir: Vec3,
+    from: number,
+    to: number,
+    id: string,
+  ): Part {
+    const cad = this.cad;
+    const base = (r: FaceRec) => (r.name ? nameText(r.name) : "(unnamed)");
+    const named = (r: FaceRec) =>
+      base(r) === faceName ||
+      (r.pieces > 1 && `${base(r)}#${r.piece}` === faceName);
+    const hits = this.recs.filter(named);
+    if (!hits.length)
+      throw new KernelError(
+        "query.name",
+        `No face is named "${faceName}" on "${this.id}".`,
+        "",
+        "give a face name of this part",
+      );
+    const scope = cad.scope();
+    const shape = scope.run(() => {
+      let acc: ShapeRef | null = null;
+      for (const r of hits) {
+        const L = to - from;
+        const S0 = cad.extrudeFace(r.face, [
+          dir[0] * L,
+          dir[1] * L,
+          dir[2] * L,
+        ]).solid;
+        const S = cad.transform(S0, [
+          1,
+          0,
+          0,
+          dir[0] * from,
+          0,
+          1,
+          0,
+          dir[1] * from,
+          0,
+          0,
+          1,
+          dir[2] * from,
+        ]).shape;
+        acc = acc ? cad.fuse(acc, S).shape : S;
+      }
+      return acc!;
+    });
+    const recs: FaceRec[] = scope.run(() =>
+      cad.faces(shape).map((face) => ({
+        face,
+        name: { op: id, role: "clip", via: "geometry" as const },
+        piece: 0,
+        pieces: 1,
+      })),
+    );
+    return new Part(cad, id, scope, shape, recs);
+  }
+
   /** Join another part; both keep their names. */
   join(other: Part): this {
     return this.combine("join", other);
