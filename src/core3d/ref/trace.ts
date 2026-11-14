@@ -2637,6 +2637,7 @@ async function runOp(
         let d = loadDoc(st);
         d = setCamera(d, st.pictureName, {
           ...look,
+          aspect: Math.round((st.width / st.height) * 1e6) / 1e6,
           fitted_to: "mirrored pairs",
         } as unknown as JsonObject).doc;
         saveDoc(st, d);

@@ -94,7 +94,8 @@ export function regionTriangles(m: Mesh, names: string[]): number[] {
   for (const n of names) {
     let hit = false;
     m.regionNames.forEach((r, i) => {
-      if (r === n || r.startsWith(`${n}:`)) {
+      // a name, a body's op prefix, or a prefix up to a dot ("pod:left" for "pod:left.span1.top")
+      if (r === n || r.startsWith(`${n}:`) || r.startsWith(`${n}.`)) {
         want.add(i);
         hit = true;
       }
