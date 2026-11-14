@@ -904,7 +904,8 @@ export function symmetryCamera(
   }
   const L = store(st);
   L.pairs ??= {};
-  for (const p of pairs) L.pairs[p.name] = { left: p.left, right: p.right };
+  for (const p of S.pairsUsed)
+    L.pairs[p.name] = { left: p.left, right: p.right };
   for (const p of S.points)
     L.points[p.name] = {
       at: p.at,

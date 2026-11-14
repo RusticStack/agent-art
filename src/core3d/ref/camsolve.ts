@@ -177,6 +177,8 @@ export type SymSolve = {
   }[];
   /** Twin tests: one line per tested pair. */
   twins: string[];
+  /** The pairs as solved (right marks exchanged where a twin test chose that). */
+  pairsUsed: SymPairObs[];
   /** What was assumed, one line each. */
   assumed: string[];
   ms: number;
@@ -723,6 +725,7 @@ export function solveSymmetry(o: SymOptions): SymSolve {
   }
   const S = core({ ...o, pairs }).out;
   S.twins = twins;
+  S.pairsUsed = pairs;
   S.ms = Math.round(performance.now() - t0);
   return S;
 }
@@ -1381,6 +1384,7 @@ function core(o: SymOptions): { out: SymSolve; cost: number } {
       floor,
       scene: sceneOut,
       twins: [],
+      pairsUsed: o.pairs,
       assumed: closed ? [...assumed, ...closed.notes] : assumed,
       ms: 0,
     },
