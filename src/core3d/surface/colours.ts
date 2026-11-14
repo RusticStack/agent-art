@@ -535,7 +535,8 @@ export function coloursRoute(I: ColoursInput): ColoursResult {
           [0, -st],
         ]) {
           const a2 = az + da / Math.max(0.2, Math.cos(el)),
-            e2v = Math.min(1.5, el + de);
+            // the key stays at least 8 degrees over the mat (a light below it casts no shadow there)
+            e2v = Math.max(Math.min(el0, 0.14), Math.min(1.5, el + de));
           const d = dirOf(a2, e2v);
           if (dot3(d, d0) < Math.cos(lim)) continue;
           const P2 = partsDir(d);
