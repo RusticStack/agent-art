@@ -566,6 +566,24 @@ export function applyFeature(
   const hitAt = (p: Vec3, n: Vec3, only: Set<number> | null) =>
     hull.ray(add(p, scale(n, BIG)), scale(n, -1), only)[0];
   const h0 = hitAt(o0, host.normal, hostSet);
+  if (!h0) {
+    // the centre falls into fine detail cut into the face before (texture cells): say so
+    const under = hitAt(o0, host.normal, null);
+    const op = under
+      ? mesh.regions[under.region]!.name.split(":")[0]!.replace(
+          /\.[ar]?\d+$/,
+          "",
+        )
+      : "";
+    const fineKind = op ? body.fine.get(op) : undefined;
+    if (fineKind)
+      fail(
+        "section.plane",
+        `${label}: its centre ${fmtP(o0)} m falls on the ${fineKind} cut by "${op}" into "${spec.face}" before it.`,
+        `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
+        `cut it before the ${fineKind}: moveOp(doc, "${id}", { before: "${op}" }) and swap the two steps' inputs; or move its centre off the ${fineKind} with at: [...]`,
+      );
+  }
   if (!h0)
     fail(
       "section.plane",

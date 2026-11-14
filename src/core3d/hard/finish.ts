@@ -56,9 +56,18 @@ export interface FinishSpec {
   rules?: FinishRule[];
   /** Clamp for every rule. */
   clamp?: boolean;
-  /** List every refused edge in the reply (default: grouped by reason when there are many). */
-  detail?: boolean;
+  /**
+   * true: list every refused edge in the reply (default: grouped by reason when there are many).
+   * "include": also finish the edges of fine detail, which are left out by default (texture
+   * cells, knurl, teeth, rings, pattern copies under FINE_PATTERN, edges under FINE_SHORT x size).
+   */
+  detail?: boolean | "include";
 }
+
+/** Pattern copies smaller than this (metres, across their edges) are fine detail. */
+export const FINE_PATTERN = 0.004;
+/** Edges shorter than this multiple of their finish size are fine detail. */
+export const FINE_SHORT = 0.5;
 
 export const DEFAULT_RULE: FinishRule = { chamfer: 0.0005, edges: "outer" };
 
@@ -226,6 +235,11 @@ export interface FinishReport {
   closed: boolean;
   /** Every refused edge listed in the reply, not grouped. */
   detail?: boolean;
+  /** Edges of fine detail left as cut, by group ("texture grip_panel": 300). */
+  fine?: { group: string; count: number }[];
+  /** Peak library memory during the step (bytes) and the step's time (ms). */
+  peak?: number;
+  ms?: number;
 }
 
 const reports = new WeakMap<Part, FinishReport>();
@@ -262,11 +276,15 @@ export function finishDetails(
   detail = r.detail ?? false,
 ): string[] {
   const cov = r.done.filter((c) => c.covered).length;
-  const covLine = cov
-    ? [
-        `covered (${cov}): gone under the corner patches of their neighbours' finish; counted done`,
-      ]
-    : [];
+  const covLine = [
+    ...(cov
+      ? [
+          `covered (${cov}): gone under the corner patches of their neighbours' finish; counted done`,
+        ]
+      : []),
+  ];
+  // the fine-detail line last (the memory and time line is fineLines' second line)
+  covLine.push(...fineLines(r).filter((l) => l.includes("fine detail")));
   if (!detail && r.refused.length > max)
     return [...groupedDetails(r, max), ...covLine];
   if (detail) max = Infinity;
@@ -295,6 +313,30 @@ export function finishDetails(
     "refused",
   );
   return [...out, ...covLine];
+}
+
+/** The fine-detail line and the memory and time line, when the report has them. */
+export function fineLines(r: FinishReport): string[] {
+  const out: string[] = [];
+  if (r.fine?.length) {
+    const n = r.fine.reduce((s, g) => s + g.count, 0);
+    const list = r.fine
+      .slice(0, 6)
+      .map((g) =>
+        g.group === "short"
+          ? `shorter than ${FINE_SHORT} x their size ${g.count}`
+          : `${g.group} ${g.count}`,
+      )
+      .join(", ");
+    out.push(
+      `${n} edges of fine detail left as cut: ${list}${r.fine.length > 6 ? ", ..." : ""}; detail: "include" finishes them too`,
+    );
+  }
+  if (r.peak !== undefined && r.ms !== undefined)
+    out.push(
+      `finish took ${(r.ms / 1000).toFixed(1)} s; library memory peak ${(r.peak / 2 ** 30).toFixed(2)} GB`,
+    );
+  return out;
 }
 
 function groupedDetails(r: FinishReport, max: number): string[] {
@@ -407,7 +449,71 @@ function check(spec: unknown): FinishSpec {
         `{ chamfer: 0.0005, edges: "outer" } or { fillet: 0.002, edges: "up" }`,
       );
   });
+  if (
+    s.detail !== undefined &&
+    s.detail !== true &&
+    s.detail !== false &&
+    s.detail !== "include"
+  )
+    throw new FinishStepError(
+      "finish.rule",
+      `detail ${JSON.stringify(s.detail)} is not a detail choice.`,
+      "",
+      'give detail: true (list every refused edge) or detail: "include" (also finish fine detail)',
+    );
   return { rules, clamp: s.clamp, detail: s.detail };
+}
+
+/** The fine-detail group of an edge (by its faces' operations), or null. */
+function fineGroups(
+  p: Part,
+  all: EdgeItem[],
+): (e: EdgeItem, size: number) => string | null {
+  const opOf = (face: string) => face.split(":")[0];
+  // pattern copies: ops "<base>.<k>" with at least two copies; extent from their edges
+  const box = new Map<string, { min: Vec3; max: Vec3 }>();
+  for (const e of all)
+    for (const f of e.faces) {
+      const op = opOf(f);
+      if (!/\.\d+$/.test(op)) continue;
+      const b = box.get(op) ?? {
+        min: [...e.mid] as Vec3,
+        max: [...e.mid] as Vec3,
+      };
+      for (const q of [e.mid])
+        for (let k = 0; k < 3; k++) {
+          b.min[k] = Math.min(b.min[k], q[k]);
+          b.max[k] = Math.max(b.max[k], q[k]);
+        }
+      box.set(op, b);
+    }
+  const copies = new Map<string, number>();
+  for (const op of box.keys()) {
+    const base = op.replace(/\.\d+$/, "");
+    copies.set(base, (copies.get(base) ?? 0) + 1);
+  }
+  const groupOfOp = new Map<string, string | null>();
+  const ofOp = (op: string): string | null => {
+    if (groupOfOp.has(op)) return groupOfOp.get(op)!;
+    let g: string | null = null;
+    const base = op.replace(/\.[ar]?\d+$/, "");
+    const kind = p.fine.get(op) ?? p.fine.get(base);
+    if (kind) g = `${kind} ${p.fine.has(op) ? op : base}`;
+    else if (/\.\d+$/.test(op) && (copies.get(base) ?? 0) >= 2) {
+      const b = box.get(op)!;
+      const ext = Math.max(...[0, 1, 2].map((k) => b.max[k] - b.min[k]));
+      if (ext < FINE_PATTERN) g = `pattern ${base}`;
+    }
+    groupOfOp.set(op, g);
+    return g;
+  };
+  return (e, size) => {
+    for (const f of e.faces) {
+      const g = ofOp(opOf(f));
+      if (g) return g;
+    }
+    return e.length < FINE_SHORT * size ? "short" : null;
+  };
 }
 
 interface Want {
@@ -473,14 +579,22 @@ export function runFinish(
   specIn: unknown,
 ): Part {
   CHECK = "local";
+  const t0 = performance.now();
+  // the library's memory only grows: its size after the step is the peak so far
+  const stamp = (q: Part): Part => {
+    const r = finishReport(q)!;
+    r.ms = performance.now() - t0;
+    r.peak = cad.memoryBytes();
+    return q;
+  };
   const p = finishOnce(cad, step, input, specIn);
-  if (finishReport(p)!.closed) return p;
+  if (finishReport(p)!.closed) return stamp(p);
   // a result whose changed faces passed but the whole part fails: the step again, each
   // library result checked whole
   p.dispose();
   CHECK = "whole";
   try {
-    return finishOnce(cad, step, input, specIn);
+    return stamp(finishOnce(cad, step, input, specIn));
   } finally {
     CHECK = "local";
   }
@@ -508,12 +622,25 @@ function finishOnce(
       for (const n of got) claim.set(n, i);
     });
     const byName = new Map(res.all.map((e) => [e.name, e]));
-    const wants: Want[] = [...claim].map(([edge, i]) => {
+    const all: Want[] = [...claim].map(([edge, i]) => {
       const r = rules[i];
       const kind = r.chamfer !== undefined ? "chamfer" : "fillet";
       const v = (r.chamfer ?? r.fillet) as number;
       return { edge, kind, asked: v, size: v, rule: i };
     });
+    // fine detail (texture cells, knurl, teeth, rings, small pattern copies, edges shorter than
+    // their size) is left as cut unless asked: hundreds of tiny edges cost minutes and memory
+    // and the library refuses most of them
+    const fineCount = new Map<string, number>();
+    let wants = all;
+    if (spec.detail !== "include") {
+      const groupOf = fineGroups(p, res.all);
+      wants = all.filter((w) => {
+        const g = groupOf(byName.get(w.edge)!, w.size);
+        if (g) fineCount.set(g, (fineCount.get(g) ?? 0) + 1);
+        return !g;
+      });
+    }
     const report: FinishReport = {
       step,
       asked: wants.length,
@@ -522,7 +649,14 @@ function finishOnce(
       refused: [],
       newFaces: 0,
       closed: true,
-      ...(spec.detail ? { detail: true } : {}),
+      ...(spec.detail === true ? { detail: true } : {}),
+      ...(fineCount.size
+        ? {
+            fine: [...fineCount]
+              .map(([group, count]) => ({ group, count }))
+              .sort((a, b) => b.count - a.count),
+          }
+        : {}),
     };
     // 2. sizes checked per edge against what its two faces allow (co-selected edges share a face)
     const tooLarge: { w: Want; allows: number }[] = [];

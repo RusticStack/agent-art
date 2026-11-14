@@ -217,6 +217,13 @@ const addv = (a: Vec3, b: Vec3, k = 1): Vec3 => [
   a[1] + b[1] * k,
   a[2] + b[2] * k,
 ];
+/** Surfaces the library meshes coarser than asked (see `Part.mesh`). */
+const FREE_FORM = new Set([
+  "BEZIER_SURFACE",
+  "BSPLINE_SURFACE",
+  "OFFSET_SURFACE",
+  "OTHER_SURFACE",
+]);
 const normv = (a: Vec3): Vec3 => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
@@ -263,6 +270,12 @@ export class Part {
   readonly id: string;
   shape: ShapeRef;
   readonly log: OpRecord[] = [];
+  /**
+   * Operations that made fine detail (texture cells, knurl, teeth, rings): op id (faces
+   * `<op>:...` and copies `<op>.<k>:...`) to its kind. Kept through copies, cuts, joins and
+   * moves, so a finish can leave their edges out.
+   */
+  readonly fine = new Map<string, string>();
   readonly scope: Scope;
   private recs: FaceRec[];
   private faceCache: FaceItem[] | null = null;
@@ -642,6 +655,87 @@ export class Part {
     });
   }
 
+  /**
+   * A prism from one closed loop of exact curves drawn in `frame` (x, y), from `lift` along the
+   * frame normal over `depth`. Each piece is a line (two poles) or a B-spline (poles, knots,
+   * multiplicities, degree), so a smooth outline makes one smooth side face per piece. Side
+   * faces are `side.<name>`, the two ends `cap.start` and `cap.end`.
+   */
+  static curvePrism(
+    cad: Cad,
+    a: {
+      id: string;
+      frame: Frame;
+      loop: CurvePiece[];
+      lift: number;
+      depth: number;
+    },
+  ): Part {
+    const t = performance.now();
+    const scope = cad.scope();
+    return scope.run(() => {
+      const edges = a.loop.map((c) =>
+        c.knots
+          ? {
+              kind: "spline" as const,
+              poles: c.poles.map((p) => to3(a.frame, p, a.lift)),
+              knots: c.knots,
+              mults: c.mults ?? [],
+              degree: c.degree ?? 3,
+            }
+          : {
+              kind: "line" as const,
+              a: to3(a.frame, c.poles[0], a.lift),
+              b: to3(a.frame, c.poles[c.poles.length - 1], a.lift),
+            },
+      );
+      const wire = wrap(
+        () => cad.wire(edges),
+        "extrude",
+        a.id,
+        "close the loop: each piece must start where the last one ended",
+      );
+      const face = cad.planarFace(wire, []);
+      const n = a.frame.normal;
+      const built = wrap(
+        () =>
+          cad.extrudeFace(face, [
+            n[0] * a.depth,
+            n[1] * a.depth,
+            n[2] * a.depth,
+          ]),
+        "extrude",
+        a.id,
+        "check the loop",
+      );
+      // the pieces as polylines named after the piece, for naming the sides
+      const prims: Prim[] = a.loop.flatMap((c) => {
+        const pts = c.knots
+          ? splinePoints(c, 16)
+          : [c.poles[0], c.poles[c.poles.length - 1]];
+        return pts.slice(1).map((b, i) => ({
+          kind: "line" as const,
+          a: pts[i],
+          b,
+          name: c.name,
+        }));
+      });
+      const names = nameSides(
+        cad,
+        built,
+        [
+          {
+            edges: cad.edges(face),
+            frame: { ...a.frame, origin: addv(a.frame.origin, n, a.lift) },
+            loops: [prims],
+          },
+        ],
+        a.id,
+      );
+      return Part.finishNew(cad, a.id, scope, built.solid, names, "extrude", t);
+    });
+  }
+
   // ---------- operations ----------
 
   /** Hollow the part with a wall of `thickness` metres; faces matching `open` are removed. */
@@ -1005,6 +1099,7 @@ export class Part {
       }));
       return new Part(this.cad, this.id, scope, shape, recs);
     });
+    for (const [k, v] of this.fine) c.fine.set(k, v);
     // `measures`: a short-lived copy (a trial) starts from this part's face and edge measures
     // instead of measuring every face again; it must be disposed before this part
     if (opts.measures) {
@@ -1274,9 +1369,18 @@ export class Part {
     // the library keeps a finer mesh it finds on a face, and leaves its own on faces and edges
     // other parts share: cleaned before and after, so the triangles depend on this call only
     this.cad.clean(this.shape);
-    const m = this.scope.run(() =>
-      this.cad.mesh(this.shape, tolerance, angularTolerance),
-    );
+    const m = this.scope.run(() => {
+      // free-form faces (rounds along a swelled or curved edge, lofts) come out of the library
+      // with facets about twice the asked angle, which the sheets draw as torn dashed edges:
+      // a part with such a face is meshed at half the angle (the library re-meshes every face
+      // in one call, so a finer mesh made face by face first is not kept)
+      const free = this.faceItems().some((f) => FREE_FORM.has(f.surface));
+      return this.cad.mesh(
+        this.shape,
+        tolerance,
+        free ? angularTolerance / 2 : angularTolerance,
+      );
+    });
     this.cad.clean(this.shape);
     return m;
   }
@@ -1460,6 +1564,7 @@ export class Part {
         [],
       );
     });
+    for (const [k, v] of other.fine) this.fine.set(k, v);
     this.record("join", other.id, t);
   }
 
@@ -1540,6 +1645,7 @@ export class Part {
         }));
         const part = new Part(this.cad, this.id, scope, res.shape, recs);
         part.log.push(...this.log);
+        for (const [k, v] of this.fine) part.fine.set(k, v);
         part.record(kind, id, t);
         return part;
       });
@@ -1691,6 +1797,7 @@ export class Part {
         );
       }
     });
+    for (const [k, v] of tool.fine) this.fine.set(k, v);
     this.record(kind, tool.id, t);
     return this;
   }
@@ -2266,6 +2373,50 @@ function resolveOn(spec: SectionSpec, on?: Part): ResolvedSection {
     return resolveSection(spec, on.frameOn(spec.on));
   }
   return resolveSection(spec);
+}
+
+/**
+ * One piece of a `curvePrism` loop: a line (two poles, no knots) or a non-rational B-spline
+ * (poles, knots strictly rising, multiplicities, degree; ends clamped: end multiplicity degree + 1).
+ */
+export interface CurvePiece {
+  name: string;
+  poles: V2[];
+  knots?: number[];
+  mults?: number[];
+  degree?: number;
+}
+
+/** Points along a clamped B-spline piece, `per` per knot span (de Boor). */
+export function splinePoints(c: CurvePiece, per: number): V2[] {
+  const p = c.degree ?? 3;
+  const flat: number[] = [];
+  (c.knots ?? []).forEach((k, i) => {
+    for (let j = 0; j < (c.mults ?? [])[i]; j++) flat.push(k);
+  });
+  const at = (u: number): V2 => {
+    let s = p;
+    while (s + 1 < flat.length - p - 1 && flat[s + 1] <= u) s++;
+    const d = c.poles.slice(s - p, s + 1).map((q) => [q[0], q[1]] as V2);
+    for (let r = 1; r <= p; r++)
+      for (let j = p; j >= r; j--) {
+        const i = s - p + j;
+        const den = flat[i + p - r + 1] - flat[i];
+        const al = den > 0 ? (u - flat[i]) / den : 0;
+        d[j] = [
+          (1 - al) * d[j - 1][0] + al * d[j][0],
+          (1 - al) * d[j - 1][1] + al * d[j][1],
+        ];
+      }
+    return d[p];
+  };
+  const ks = c.knots ?? [];
+  const out: V2[] = [];
+  for (let i = 0; i + 1 < ks.length; i++)
+    for (let k = 0; k < per; k++)
+      out.push(at(ks[i] + ((ks[i + 1] - ks[i]) * k) / per));
+  out.push(c.poles[c.poles.length - 1]);
+  return out;
 }
 
 function wrap<T>(

@@ -64,6 +64,59 @@ export interface SwellStation {
  * past the stations' values), "linear" straight between stations, "step" the station's value
  * up to the next station. Constant before the first and after the last station.
  */
+/** Fritsch-Carlson slopes at the stations; zero at the ends so the value runs on flat past them. */
+function smoothSlopes(st: { at: number; v: number }[]): number[] {
+  const n = st.length;
+  const d = st.slice(1).map((s, k) => (s.v - st[k].v) / (s.at - st[k].at));
+  return st.map((_, k) => {
+    if (k === 0 || k === n - 1) return 0;
+    const d0 = d[k - 1];
+    const d1 = d[k];
+    if (d0 * d1 <= 0) return 0;
+    const h0 = st[k].at - st[k - 1].at;
+    const h1 = st[k + 1].at - st[k].at;
+    const w1 = 2 * h1 + h0;
+    const w2 = h1 + 2 * h0;
+    return (w1 + w2) / (w1 / d0 + w2 / d1);
+  });
+}
+
+/**
+ * The smooth blend of `blendAt` from `lo` to `hi` as one exact cubic B-spline (u, value): flat
+ * before the first and after the last station, one Hermite span between stations, joined with
+ * matching tangents (knots of multiplicity 3 at the stations).
+ */
+export function smoothCurve(
+  st: { at: number; v: number }[],
+  lo: number,
+  hi: number,
+): { poles: V2[]; knots: number[]; mults: number[] } {
+  const m = smoothSlopes(st);
+  const pts: { at: number; v: number; m: number }[] = st.map((s, k) => ({
+    ...s,
+    m: m[k],
+  }));
+  if (lo < st[0].at - 1e-9) pts.unshift({ at: lo, v: st[0].v, m: 0 });
+  if (hi > st[st.length - 1].at + 1e-9)
+    pts.push({ at: hi, v: st[st.length - 1].v, m: 0 });
+  const poles: V2[] = [[pts[0].at, pts[0].v]];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const h = (b.at - a.at) / 3;
+    poles.push(
+      [a.at + h, a.v + a.m * h],
+      [b.at - h, b.v - b.m * h],
+      [b.at, b.v],
+    );
+  }
+  return {
+    poles,
+    knots: pts.map((p) => p.at),
+    mults: pts.map((_, i) => (i === 0 || i === pts.length - 1 ? 4 : 3)),
+  };
+}
+
 export function blendAt(
   st: { at: number; v: number }[],
   u: number,
@@ -80,19 +133,7 @@ export function blendAt(
   const h = b.at - a.at;
   const t = (u - a.at) / h;
   if (blend === "linear") return a.v + (b.v - a.v) * t;
-  // Fritsch-Carlson slopes; zero at the ends so the width runs on flat past them
-  const d = st.slice(1).map((s, k) => (s.v - st[k].v) / (s.at - st[k].at));
-  const m = st.map((_, k) => {
-    if (k === 0 || k === n - 1) return 0;
-    const d0 = d[k - 1];
-    const d1 = d[k];
-    if (d0 * d1 <= 0) return 0;
-    const h0 = st[k].at - st[k - 1].at;
-    const h1 = st[k + 1].at - st[k].at;
-    const w1 = 2 * h1 + h0;
-    const w2 = h1 + 2 * h0;
-    return (w1 + w2) / (w1 / d0 + w2 / d1);
-  });
+  const m = smoothSlopes(st);
   const t2 = t * t;
   const t3 = t2 * t;
   return (
@@ -402,7 +443,8 @@ function swellOf(id: string, spec: ProfileSpec, asked: number): Swell | null {
   const any = st.some((x) => x.across !== undefined);
   return {
     blend,
-    widths: st.map((x) => ({ at: x.at, v: x.width })),
+    // the body is never wider than its width: a station past it is held to it
+    widths: st.map((x) => ({ at: x.at, v: Math.min(x.width, spec.width) })),
     sizes: any ? st.map((x) => ({ at: x.at, v: x.across ?? asked })) : null,
   };
 }
@@ -428,32 +470,31 @@ function swellTool(
   const name = (role: string): string =>
     role === "nhi" ? capEnd : role === "nlo" ? capStart : `swell.${role}`;
   if (sw.blend === "smooth") {
-    // sections square to u at the stations, three more in every span, and the two ends
-    const us: number[] = [lo];
-    const st = sw.widths;
-    st.forEach((s, i) => {
-      us.push(s.at);
-      if (i + 1 < st.length)
-        for (let k = 1; k <= 3; k++)
-          us.push(s.at + ((st[i + 1].at - s.at) * k) / 4);
+    // each side is one exact curve of u (the smooth blend as a cubic B-spline) run straight
+    // along v: one smooth face per side that meshes and finishes like a plane
+    const half = (s: number) =>
+      sw.widths.map((x) => ({ at: x.at, v: c0 + (s * x.v) / 2 }));
+    const top = smoothCurve(half(1), lo, hi);
+    const bot = smoothCurve(half(-1), lo, hi);
+    const flip = (c: typeof bot) => ({
+      poles: [...c.poles].reverse(),
+      knots: c.knots.map((k) => lo + hi - k).reverse(),
+      mults: [...c.mults].reverse(),
     });
-    us.push(hi);
-    const sections = us
-      .filter((u, i) => i === 0 || u - us[i - 1] > 1e-6)
-      .map((u) => {
-        const h = blendAt(st, u, "smooth") / 2;
-        return {
-          start: [c0 - h, -reach] as V2,
-          segments: [
-            { to: [c0 + h, -reach] as V2, name: "vlo" },
-            { to: [c0 + h, reach] as V2, name: "nhi" },
-            { to: [c0 - h, reach] as V2, name: "vhi" },
-            { to: [c0 - h, -reach] as V2, name: "nlo" },
-          ],
-          frame: { origin: mul(ax.u, u), normal: ax.u, xDir: ax.n },
-        };
-      });
-    const t = Part.loft(cad, { id, sections: sections as never, ruled: false });
+    const tp = top.poles;
+    const bp = bot.poles;
+    const t = Part.curvePrism(cad, {
+      id,
+      frame: { origin: [0, 0, 0], xDir: ax.u, normal: cross(ax.u, ax.n) },
+      loop: [
+        { name: "nhi", ...top, degree: 3 },
+        { name: "end1", poles: [tp[tp.length - 1], bp[bp.length - 1]] },
+        { name: "nlo", ...flip(bot), degree: 3 },
+        { name: "end0", poles: [bp[0], tp[0]] },
+      ],
+      lift: -reach,
+      depth: 2 * reach,
+    });
     t.rename(
       (f) =>
         f.op === id
@@ -584,7 +625,12 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
         plane,
         at: c0,
       },
-      distance: [w / 2, w / 2],
+      // a smooth swell cut first gives the sides alone: the body is made a little wider, so
+      // no flat side lies on the swell where a station is the full width (that split the side)
+      distance:
+        sw?.blend === "smooth" && swellFirst
+          ? [w / 2 + 0.001, w / 2 + 0.001]
+          : [w / 2, w / 2],
     });
     q.rename(
       (f) =>
