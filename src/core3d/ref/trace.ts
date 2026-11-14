@@ -84,6 +84,12 @@ import {
   shapeSegments,
   type ShapeFit,
 } from "./shapes.ts";
+import {
+  addTurns,
+  keepNumbers,
+  outlineTurns,
+  pointsByNumber,
+} from "./cornerids.ts";
 import { simplifySegments } from "./simplify.ts";
 import {
   maskFromPng,
@@ -251,6 +257,9 @@ Lifting to 3D by mirror symmetry (+x is the subject's own left; marks are pictur
       and the straight edges between them, numbered on a picture. Then mark by number:
       {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed marks move
       to the nearest corner with "snap":true (4 px) or "snap":<px>, and the reply says how far.
+      "outline":"<name>" adds that outline's turns (a mask border's) as corners. A corner found
+      again in a later crop (any zoom) keeps its number. A shape by numbers, typed points where
+      none is proposed: {"op":"shape","name":"pod","corners":[12,15,[410,220],16]}.
       "twin_of":"<mark>": the line through that mark toward the x vanishing point (pink) and the
       corners within "within" px of it (default 3): the twin is one of them, chosen by number.
       Marks carry a part ("part":"pod" on points, or the "in" crop's name); twin candidates of the
@@ -1067,6 +1076,24 @@ function outwardOf(S: Stated, a: Pt, b: Pt): Pt {
 
 /** A stated outline from the call: corner points with arcs and rounds, or a whole shape. */
 function statedFromCall(call: Record<string, unknown>, st: State): Stated {
+  // a shape by proposed corner numbers (op suggest), mixed with typed points
+  if (call.points === undefined && Array.isArray(call.corners))
+    call = { ...call, points: call.corners, corners: undefined };
+  if (
+    Array.isArray(call.points) &&
+    call.points.some((v) => typeof v === "number")
+  )
+    try {
+      call = {
+        ...call,
+        points: pointsByNumber(call.points, st.suggested).points,
+      };
+    } catch (e) {
+      throw new Fail(
+        String((e as Error).message),
+        '{"op":"suggest","rect":[x,y,w,h]} then "corners":[12,15,[x,y],16]',
+      );
+    }
   const pref = prefOf(call.side, "nearest");
   const step = stepOf(call.step, "any");
   if (call.shape !== undefined) {
@@ -2837,7 +2864,26 @@ async function runOp(
           ? { min_length: Number(call.min_length) }
           : {}),
       });
-      st.suggested = found;
+      // turns of a traced or mask outline as corners too; numbers kept from the last proposals
+      if (typeof call.outline === "string") {
+        const o = st.outlines.find(
+          (x) => x.name === call.outline && x.segments,
+        );
+        if (!o)
+          throw new Fail(
+            `suggest: no outline "${call.outline}" with sides`,
+            "accept the outline first, or leave outline out",
+          );
+        addTurns(
+          found,
+          outlineTurns(
+            o.segments!.map((s) => (s as { from: Pt }).from),
+            { rect: [rect.x, rect.y, rect.w, rect.h] },
+          ),
+        );
+      }
+      const kn = keepNumbers(st.suggested, found);
+      st.suggested = kn.store;
       let twin: ReturnType<typeof twinCandidates> | null = null;
       let ranked: ReturnType<typeof rankTwins> | null = null;
       let from: [number, number] | null = null;
@@ -2918,6 +2964,7 @@ async function runOp(
               }
             : {}),
           corner_list: found.corners.map((c) => `${c.n} [${c.at.join(", ")}]`),
+          numbers: `${kn.kept} corners found again keep their numbers, ${kn.added} new; state a shape by them: {"op":"shape","name":"<n>","corners":[12,15,[x,y],16]}`,
           next: twin
             ? `Open it. The twin is one of the pink corners, most likely the first "same part" one with a small residual: {"op":"points","points":{"<name>_r":{"corner":N}}}.`
             : 'Open it. Mark by number: {"op":"points","points":{"nose":{"corner":12},"chine_a":{"edge":7,"end":"a"}}}; typed points move to the nearest corner with "snap":true (radius 4 px) or "snap":<px>.',
