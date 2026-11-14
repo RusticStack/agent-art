@@ -15,7 +15,7 @@ import type {
   RebuildReport,
 } from "../doc/rebuild.ts";
 import { HardBuilder, buildReply } from "./build.ts";
-import type { BuildOptions, BuildReport } from "./build.ts";
+import type { BuildOptions, BuildReport, PartialOptions } from "./build.ts";
 import type { AssetDoc } from "../doc/types.ts";
 import { libraryLost } from "../kernel/exact/errors.ts";
 
@@ -122,7 +122,7 @@ export function buildEvaluator(
 }
 
 /** How a document's hard-surface rebuild runs (`rebuildHard`). */
-export interface RebuildHardOptions {
+export interface RebuildHardOptions extends PartialOptions {
   /** Stop at the first refusal (the old behaviour); default: every refusal listed. */
   stopAtFirst?: boolean;
   /** Check mode: placement and size checks of every statement, no cut or join. */
@@ -173,7 +173,12 @@ export async function rebuildHard(
   builder: HardBuilder;
   restarted: string | null;
 }> {
-  const how = { check: o.check, stopAtFirst: o.stopAtFirst };
+  const how = {
+    check: o.check,
+    stopAtFirst: o.stopAtFirst,
+    ...(o.only ? { only: o.only } : {}),
+    ...(o.upto !== undefined ? { upto: o.upto } : {}),
+  };
   let builder = o.builder ?? new HardBuilder(cad, opts);
   let build = await builder.build(doc, how);
   const lost = build.refusals.find(

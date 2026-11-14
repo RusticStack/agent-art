@@ -36,6 +36,7 @@ import type { AssetDoc, Operation } from "../doc/types.ts";
 import { refOwner } from "../doc/validate.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
+import { nearestNames } from "../place/index.ts";
 import {
   BUILD_STORE_VERSION,
   BuildStore,
@@ -156,6 +157,8 @@ export interface BuildReport {
   ms: number;
   /** The id of the last statement with a result (the model). */
   last: string | null;
+  /** A partial build (`only`, `upto`): the statements left out, in document order. */
+  left?: string[];
   /** The disk cache, when on: statements read, parts loaded, files written and their bytes. */
   disk?: {
     dir: string;
@@ -254,6 +257,71 @@ function namesFaceOf(params: unknown, id: string): boolean {
   return s.includes(`"${id}:`) || new RegExp(`"${id}\\.\\d+[.:]`).test(s);
 }
 
+/** A partial build: these statements and what they depend on, or the document up to one. */
+export interface PartialOptions {
+  /** Build these statements and every statement they depend on (inputs, faces they name). */
+  only?: string[];
+  /** Build the document up to and including this statement. */
+  upto?: string;
+}
+
+/**
+ * The document cut to a partial build: the statements `only` names with what they depend on
+ * (their inputs, and the statements whose faces their params name, down to the forms), or every
+ * statement up to `upto`. Refuses a name that is not a statement, with the nearest.
+ */
+export function partialDoc(
+  doc: AssetDoc,
+  o: PartialOptions,
+): { doc: AssetDoc; left: string[]; note: string } {
+  if (!o.only?.length && o.upto === undefined)
+    return { doc, left: [], note: "" };
+  const ids = doc.ops.map((x) => x.id);
+  const byId = new Map(doc.ops.map((x) => [x.id, x]));
+  for (const n of [
+    ...(o.only ?? []),
+    ...(o.upto !== undefined ? [o.upto] : []),
+  ])
+    if (!byId.has(n))
+      throw new KernelError(
+        "query.name",
+        `partial build: no statement "${n}".`,
+        `nearest: ${nearestNames(n, ids, 3).join(", ")}`,
+        `name statements of the document (only: ["${nearestNames(n, ids, 1)[0]}"])`,
+      );
+  const keep = new Set<string>();
+  if (o.upto !== undefined) {
+    for (const x of doc.ops) {
+      keep.add(x.id);
+      if (x.id === o.upto) break;
+    }
+  } else {
+    const walk = (id: string) => {
+      if (keep.has(id)) return;
+      const op = byId.get(id);
+      if (!op) return;
+      keep.add(id);
+      for (const r of op.inputs) walk(refOwner(r));
+      // a face of an earlier statement named in the params (a feature on a feature's floor)
+      for (const x of doc.ops) {
+        if (x.id === id) break;
+        if (namesFaceOf(op.params, x.id)) walk(x.id);
+      }
+    };
+    for (const n of o.only!) walk(n);
+  }
+  const left = ids.filter((x) => !keep.has(x));
+  const what =
+    o.upto !== undefined
+      ? `up to "${o.upto}"`
+      : `${o.only!.map((x) => `"${x}"`).join(", ")} and what ${o.only!.length > 1 ? "they depend" : "it depends"} on`;
+  return {
+    doc: { ...doc, ops: doc.ops.filter((x) => keep.has(x.id)) },
+    left,
+    note: `partial build: ${keep.size} of ${ids.length} statement(s), ${what}; left out ${left.length}${left.length ? ` (${left.slice(0, 8).join(", ")}${left.length > 8 ? ", ..." : ""})` : ""}`,
+  };
+}
+
 const isFinish = (op: Operation) => op.kind === "finish";
 const uniqueNames = (v: HardValue | undefined) =>
   v instanceof Part ? [...new Set(v.names())] : [];
@@ -306,12 +374,18 @@ export class HardBuilder {
 
   async build(
     doc: AssetDoc,
-    o: { check?: boolean; stopAtFirst?: boolean } = {},
+    o: PartialOptions & { check?: boolean; stopAtFirst?: boolean } = {},
   ): Promise<BuildReport> {
     const check = !!o.check;
-    return check
-      ? withChecking(() => this.run(doc, true, !!o.stopAtFirst))
-      : this.run(doc, false, !!o.stopAtFirst);
+    const part = partialDoc(doc, o);
+    const r = await (check
+      ? withChecking(() => this.run(part.doc, true, !!o.stopAtFirst))
+      : this.run(part.doc, false, !!o.stopAtFirst));
+    if (part.left.length) {
+      r.left = part.left;
+      r.notes.unshift(part.note);
+    }
+    return r;
   }
 
   private async run(
