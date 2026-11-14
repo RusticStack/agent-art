@@ -24,6 +24,7 @@ import { joinBodies, seededFacetBody } from "./join.ts";
 import type { FacetBodyOptions, JoinPart } from "./join.ts";
 import { blendLines } from "./facet-blend.ts";
 import { mendSeams } from "./seams.ts";
+import { removeSlivers } from "./slivers.ts";
 import type { SoftBody } from "./types.ts";
 
 export type FacetedBody = SoftBody & {
@@ -344,7 +345,11 @@ export function facetBody(
   report.push(...contact);
   const j = joinBodies(k, st.op, parts);
   const mended = mendSeams(j.mesh, opts.minAngle ?? 12);
-  const mesh = mended.mesh;
+  const cleared =
+    (opts.slivers ?? 5) > 0
+      ? removeSlivers(mended.mesh, { minDeg: opts.slivers ?? 5 })
+      : null;
+  const mesh = cleared ? cleared.mesh : mended.mesh;
   mesh.tone = facetTone(mesh, opts.light);
   let smallest = 180;
   for (let t = 0; t < mesh.triangles.length / 3; t++) {
@@ -359,6 +364,7 @@ export function facetBody(
     report: [
       `${st.op}: bodies faceted first, then joined (seams kept): ${mesh.triangles.length / 3} triangles, smallest angle ${smallest.toFixed(1)} deg, ${mesh.check?.ok ? "closed and valid" : "NOT valid"}.`,
       `seam slivers mended: ${mended.collapses} corners merged along seams and facets, ${mended.flips} edges flipped in flat facets; ${mended.left} triangles left under ${opts.minAngle ?? 12} deg.`,
+      ...(cleared ? [cleared.reply] : []),
       ...report,
       ...j.report.slice(2),
     ],

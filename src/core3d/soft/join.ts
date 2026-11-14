@@ -499,6 +499,8 @@ export interface FacetBodyOptions extends Partial<SeededOptions> {
   unevenness?: number;
   /** Structured, sculpted skins: largest extra gap to the sculpted surface, metres (default 0.1 x size). */
   tolerance?: number;
+  /** Structured: triangles with a corner under this many degrees are removed (default 5; 0: kept). */
+  slivers?: number;
 }
 
 export { facetBody } from "./facet-body.ts";
