@@ -16,6 +16,12 @@ export interface SeatOptions {
   overlap?: number;
   /** The seated body's own direction toward the other (default [0, -1, 0], down). */
   dir?: Vec3;
+  /**
+   * A seated foot's corners standing off the host by up to this much also go to its skin as built
+   * (default the larger of 4 x `near` and 0.05 m: a panel skin's facets below its smooth skin, a
+   * hollow under the foot).
+   */
+  reach?: number;
 }
 
 export interface SeatResult {
@@ -72,6 +78,8 @@ export function seatInto(
   const nT = T.length / 3;
   // the foot: faces that look toward the base
   const foot: boolean[] = new Array(nT).fill(false);
+  // (a face looking within about 45 degrees of the direction: the foot's sole, not its flanks)
+  const flatT = new Uint8Array(nT);
   for (let t = 0; t < nT; t++) {
     const a = T[t * 3] * 3;
     const b = T[t * 3 + 1] * 3;
@@ -85,7 +93,9 @@ export function seatInto(
     ];
     const nl = Math.hypot(n[0], n[1], n[2]);
     if (nl < 1e-14) continue;
-    foot[t] = (n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]) / nl > 0.2;
+    const c0 = (n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]) / nl;
+    foot[t] = c0 > 0.2;
+    flatT[t] = c0 > 0.7 ? 1 : 0;
   }
   const W: [number, number, number][] = [
     [1, 0, 0],
@@ -177,10 +187,82 @@ export function seatInto(
     }
   }
   const saved = Float64Array.from(P);
-  const total = new Float64Array(P.length / 3);
-  // rounds: every foot corner moves by the most any place on its triangles needs, then measured again
+  const nV = P.length / 3;
+  const total = new Float64Array(nV);
+  // the foot's corners and their links along the foot's edges; its pieces (linked corners)
+  const link: number[][] = Array.from({ length: nV }, () => []);
+  const isFoot = new Uint8Array(nV);
+  const sole = new Uint8Array(nV);
+  for (let t = 0; t < nT; t++) {
+    if (!foot[t]) continue;
+    for (let k = 0; k < 3; k++) {
+      const a = T[t * 3 + k];
+      const b = T[t * 3 + ((k + 1) % 3)];
+      isFoot[a] = 1;
+      if (flatT[t]) sole[a] = 1;
+      link[a].push(b);
+      link[b].push(a);
+    }
+  }
+  const piece = new Int32Array(nV).fill(-1);
+  let pieces = 0;
+  for (let v = 0; v < nV; v++) {
+    if (!isFoot[v] || piece[v] >= 0) continue;
+    const st = [v];
+    piece[v] = pieces;
+    while (st.length) {
+      const u = st.pop()!;
+      for (const w of link[u])
+        if (piece[w] < 0) ((piece[w] = pieces), st.push(w));
+    }
+    pieces++;
+  }
+  const touched = new Uint8Array(pieces);
+  for (const i of contact) touched[piece[T[samples[i].tri * 3]]] = 1;
+  // 1. every corner of a seated piece of the foot within reach of the host (standing off it by up
+  // to `reach`: a panel skin's facets lie below its smooth skin by up to its tolerance, a hollow
+  // under the foot) goes to the host's skin as built, `overlap` inside it: the foot follows the
+  // host's panels corner by corner, no corner left standing where its neighbours went in. Within
+  // reach but further off than `near`, only the foot's sole goes (not a round foot's flanks).
+  const reach = opts.reach ?? Math.max(4 * near, 0.05);
+  const move = new Float64Array(nV);
+  const known = new Uint8Array(nV);
+  const noHost = new Uint8Array(nV);
+  for (let v = 0; v < nV; v++) {
+    if (!isFoot[v] || !touched[piece[v]]) continue;
+    const h = grid.height([P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]);
+    if (h === null) {
+      noHost[v] = 1;
+      continue;
+    }
+    if (h > reach || (h > near && !sole[v])) continue;
+    // (the sole deeper in than `overlap`, where a facet stands over the smooth skin, comes up to
+    // it, so the sole lies at one depth under the panels; a flank only ever goes in)
+    if (h < -overlap && (!sole[v] || h < -reach)) continue;
+    known[v] = 1;
+    move[v] = sole[v] ? h + overlap + 1e-4 : Math.max(0, h + overlap + 1e-4);
+  }
+  // corners with no host under them (past its edge) move as their neighbours do (an average over
+  // the foot's edges), so the foot keeps its shape there
+  for (let it = 0; it < 40; it++)
+    for (let v = 0; v < nV; v++) {
+      if (!noHost[v]) continue;
+      let s = 0;
+      let n = 0;
+      for (const w of link[v])
+        if (known[w] || move[w] !== 0) ((s += move[w]), n++);
+      if (n) move[v] = s / n;
+    }
+  for (let v = 0; v < nV; v++) {
+    if (!move[v]) continue;
+    total[v] += move[v];
+    for (let k = 0; k < 3; k++) P[v * 3 + k] += dir[k] * move[v];
+  }
+  // 2. what still stands out (a fold of the host between two corners of a long foot edge) is taken
+  // in by moving the whole moved piece by the same amount: no corner pushed further than its
+  // neighbour, so the foot stays the host's shape
   for (let round = 0; round < 6; round++) {
-    const push = new Float64Array(P.length / 3);
+    const push = new Float64Array(pieces);
     let any = false;
     for (const i of contact) {
       const h = grid.height(pointOf(samples[i]));
@@ -188,17 +270,15 @@ export function seatInto(
       const need = h + overlap;
       if (need <= 1e-4) continue;
       any = true;
-      const t = samples[i].tri;
-      for (let k = 0; k < 3; k++) {
-        const v = T[t * 3 + k];
-        push[v] = Math.max(push[v], need + 1e-4);
-      }
+      const pc = piece[T[samples[i].tri * 3]];
+      push[pc] = Math.max(push[pc], need + 1e-4);
     }
     if (!any) break;
-    for (let v = 0; v < push.length; v++) {
-      if (!push[v]) continue;
-      total[v] += push[v];
-      for (let k = 0; k < 3; k++) P[v * 3 + k] += dir[k] * push[v];
+    for (let v = 0; v < nV; v++) {
+      const p = piece[v] >= 0 ? push[piece[v]] : 0;
+      if (!p || !(total[v] !== 0 || known[v])) continue;
+      total[v] += p;
+      for (let k = 0; k < 3; k++) P[v * 3 + k] += dir[k] * p;
     }
   }
   let after = Infinity;
@@ -215,8 +295,8 @@ export function seatInto(
   let moved = 0;
   let corners = 0;
   for (const m of total) {
-    if (m > 0) corners++;
-    moved = Math.max(moved, m);
+    if (m !== 0) corners++;
+    moved = Math.max(moved, Math.abs(m));
   }
   const check = checkMesh(seated);
   const ok = check.ok;
