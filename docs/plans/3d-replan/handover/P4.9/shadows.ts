@@ -10,7 +10,7 @@ for (const el of [45, 15]) {
   const r = (el * Math.PI) / 180;
   const s = await studio.sheet(tm, {
     mode: "textured",
-    views: ["top", { az: 35, el: 35 } as never],
+    views: ["top", { az: 35, el: 35 }],
     tile: 700,
     edges: false,
     look: { preset: "hard_key", dir: [Math.cos(r), Math.sin(r), 0.0] },

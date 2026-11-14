@@ -83,6 +83,60 @@ export function lookSteps(
 }
 
 /**
+ * The key's highlight as the page draws it (three.js MeshStandardMaterial, GGX): for paint (F0
+ * 0.04) of a roughness, alpha = roughness^2, D = alpha^2 / (pi ((n.h)^2 (alpha^2 - 1) + 1)^2),
+ * the height-correlated Smith visibility, Schlick's Fresnel on v.h; radiance = key x exposure x
+ * (n.l) x F V D, added to the diffuse. The bright streak lies on faces whose normal is near the
+ * half vector of key and camera: bevels and edges between them. Returns the value (sRGB luminance
+ * 0..255) of a colour facing `n`, seen from `v` (toward the camera), model axes.
+ */
+export function keyHighlight(
+  colour: string,
+  roughness: number,
+  dir: V3,
+  n: V3,
+  v: V3,
+  look: Partial<LookStatement> = {},
+): number {
+  const L = studioLight({ ...look, dir });
+  const nn = unit(n),
+    vv = unit(v),
+    l = L.dir;
+  const h = unit([l[0] + vv[0], l[1] + vv[1], l[2] + vv[2]]);
+  const d3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const nl = Math.max(0, d3(nn, l)),
+    nv = Math.max(1e-4, d3(nn, vv)),
+    nh = Math.max(0, d3(nn, h)),
+    vh = Math.max(0, d3(vv, h));
+  const r = Math.max(0.0525, roughness);
+  const a2 = r ** 4;
+  const D = a2 / (Math.PI * (nh * nh * (a2 - 1) + 1) ** 2);
+  const gv = nl * Math.sqrt(a2 + (1 - a2) * nv * nv);
+  const gl = nv * Math.sqrt(a2 + (1 - a2) * nl * nl);
+  const V = 0.5 / Math.max(1e-6, gv + gl);
+  const F = 0.04 + 0.96 * (1 - vh) ** 5;
+  const spec = (L.exposure ?? 1) * L.key * nl * F * V * D;
+  const ax = cameraAxes({
+    basis: {
+      P: [0, 0, 1],
+      r: [1, 0, 0],
+      u: [0, 1, 0],
+      f: [0, 0, -1],
+      F: 1,
+      cx: 0,
+      cy: 0,
+    },
+  });
+  const lin = shade(
+    partsAt(nn, L, cameraLights(ax), ax, 1, 1),
+    L,
+    parseHex(colour),
+    0,
+  );
+  return value8(lin.map((c) => c + spec));
+}
+
+/**
  * What limits the flat studio's step: the largest toward-to-side ratio over the contrasts it
  * reaches at the same overall level, each with the grey that shows `toward` on the face toward
  * the key (the colours route sets the base colour that way).
