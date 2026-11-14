@@ -97,6 +97,10 @@ export interface SkinSpec {
   points?: Record<string, Vec3>;
   /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the length). */
   snap?: number;
+  /** With `through`: the top bulges by this height (one more corner line on the centre, "crown"). */
+  crown?: number;
+  /** With `through`: more corner lines a fraction of the way down and a distance out ("flank1_l", ...). */
+  flank?: { at: number; out: number }[];
   /** A plate through a closed lifted outline (sections and spine are made from it). */
   plate?: PlateSpec;
 }
@@ -331,6 +335,8 @@ export function buildSkin(op: string, spec: SkinSpec): SoftBody {
       corners_from: spec.corners_from,
       points: spec.points,
       snap: spec.snap,
+      crown: spec.crown,
+      flank: spec.flank,
       stations: spec.stations,
       under: spec.under,
       mirror: spec.mirror,

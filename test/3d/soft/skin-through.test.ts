@@ -334,3 +334,52 @@ test("corners_from snaps a point to the nearest line station within the snap dis
     b.report.join("\n"),
   );
 });
+
+test("crown and flank: a spine band and side facets stated as heights, each a named chine", () => {
+  const b = buildSkin("hull", {
+    through: ["chine"],
+    lines: {
+      chine: [
+        [0.6, 0.3, -2],
+        [0.6, 0.3, 2],
+      ] as V3[],
+    },
+    under: 0.5,
+    crown: 0.15,
+    flank: [{ at: 0.5, out: 0.1 }],
+    sections: [],
+  } as unknown as SkinSpec);
+  assert.equal(b.mesh.check?.ok, true);
+  const P = b.mesh.positions;
+  let top = -Infinity;
+  let wide = 0;
+  for (let i = 0; i < P.length; i += 3) {
+    top = Math.max(top, P[i + 1]);
+    wide = Math.max(wide, P[i]);
+  }
+  assert.ok(Math.abs(top - 0.45) < 1e-6, String(top));
+  assert.ok(Math.abs(wide - 0.7) < 1e-6, String(wide));
+  const names = b.lines.map((l) => l.name);
+  for (const n of [
+    "hull:chine.crown",
+    "hull:chine.flank1_l",
+    "hull:chine.flank1_r",
+  ])
+    assert.ok(names.includes(n), names.join(", "));
+  assert.throws(
+    () =>
+      buildSkin("pod", {
+        through: ["chine"],
+        lines: {
+          chine: [
+            [1.6, 0.3, -2],
+            [1.6, 0.3, 2],
+          ] as V3[],
+        },
+        mirror: false,
+        crown: 0.1,
+        sections: [],
+      } as unknown as SkinSpec),
+    /a crown lies on the centre plane/,
+  );
+});

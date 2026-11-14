@@ -33,6 +33,91 @@ export interface ThroughSpec {
   points?: Record<string, Vec3>;
   /** corners_from: a point within this distance of a line station takes that station, metres (default 10 % of the body's length). */
   snap?: number;
+  /** The top bulges by this height over its highest corners: one more corner line on the centre, named "crown". */
+  crown?: number;
+  /** More corner lines on each side: a fraction of the way down the section (0 top, 1 bottom) and a distance out, metres; named "flank1_l", "flank1_r", ... */
+  flank?: { at: number; out: number }[];
+}
+
+/** The section's outer x on its left (+x) side at height y, from the corners in angle order. */
+function outerAt(cs: Corner[], y: number): number | null {
+  const c: V2 = [
+    cs.reduce((a, q) => a + q.at[0], 0) / cs.length,
+    cs.reduce((a, q) => a + q.at[1], 0) / cs.length,
+  ];
+  const ring = cs
+    .slice()
+    .sort(
+      (a, b) =>
+        Math.atan2(a.at[1] - c[1], a.at[0] - c[0]) -
+        Math.atan2(b.at[1] - c[1], b.at[0] - c[0]),
+    );
+  let best: number | null = null;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i].at;
+    const b = ring[(i + 1) % ring.length].at;
+    if ((a[1] - y) * (b[1] - y) > 0 || a[1] === b[1]) continue;
+    const x = a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]);
+    if (best === null || x > best) best = x;
+  }
+  return best;
+}
+
+/** Crown and flank corners added to a station's corners (see ThroughSpec). */
+function addShape(
+  cs: Corner[],
+  crown: number | undefined,
+  flank: { at: number; out: number }[],
+  mirror: boolean,
+  op: string,
+): void {
+  const top = Math.max(...cs.map((q) => q.at[1]));
+  const bottom = Math.min(...cs.map((q) => q.at[1]));
+  const flanks: Corner[] = [];
+  flank.forEach((f, i) => {
+    if (!(f.at > 0 && f.at < 1) || !Number.isFinite(f.out))
+      throw fail(
+        `flank ${i + 1}: "at" is a fraction of the way down between 0 and 1 (not either end), "out" metres`,
+        op,
+        "flank: [{ at: 0.4, out: 0.1 }]",
+      );
+    const y = top - f.at * (top - bottom);
+    const x = outerAt(cs, y);
+    if (x === null) return;
+    const at: V2 = [Math.max(0, x) + f.out, y];
+    const nm = `flank${i + 1}`;
+    flanks.push({
+      name: mirror ? `${nm}_l` : nm,
+      at,
+      assumed: `flank ${f.at} down, ${f.out} m out`,
+    });
+    if (mirror)
+      flanks.push({
+        name: `${nm}_r`,
+        at: [-at[0], y],
+        assumed: `flank ${f.at} down, ${f.out} m out (mirrored)`,
+      });
+  });
+  if (crown !== undefined) {
+    if (!(crown > 0))
+      throw fail("crown is a height above 0 m", op, "crown: 0.15");
+    if (!mirror)
+      throw fail(
+        "a crown lies on the centre plane: only for a body mirrored about it",
+        op,
+        "leave crown out for a body off the centre plane (mirror: false)",
+      );
+    const onTop = cs.some(
+      (q) => Math.abs(q.at[0]) < 1e-3 && q.at[1] >= top - 1e-6,
+    );
+    if (!onTop)
+      cs.push({
+        name: "crown",
+        at: [0, top + crown],
+        assumed: `crown ${crown} m`,
+      });
+  }
+  cs.push(...flanks);
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -278,7 +363,7 @@ export function resolveThrough(
         all.push([0, kp[1]]);
       }
       if (
-        all.length &&
+        all.length >= 2 &&
         all.every(
           (q) => Math.hypot(q[0] - all[0][0], q[1] - all[0][1]) <= meetTol,
         )
@@ -324,6 +409,10 @@ export function resolveThrough(
         assumed += " (its end)";
       }
       cs.push({ name: keelName!, at: [0, p[1]], assumed });
+    }
+    // more shape between the lines: a crown on the centre and flank corners on both sides
+    if (spec.crown !== undefined || spec.flank?.length) {
+      addShape(cs, spec.crown, spec.flank ?? [], mirror, op);
     }
     // order round the section's centre; keep corners apart (a body cannot close to a line here)
     const c0: V2 = [
