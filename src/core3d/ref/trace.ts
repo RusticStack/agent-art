@@ -55,6 +55,9 @@ import {
 import { drawMarks, marksView, writeLiftedMesh } from "./marks.ts";
 import { readMeshFile } from "../look/mesh.ts";
 import { secondViewOp } from "./second-view.ts";
+import { PERSPECTIVE_HELP, perspectiveOp } from "./persp-op.ts";
+import { solvePerspective, type PerspRecord } from "./perspective.ts";
+import { carryDoc, levelOp, turnMap } from "./carry.ts";
 import type { ViewStore } from "./second-view.ts";
 import {
   compareCreases,
@@ -115,6 +118,7 @@ import { checkRotate, turnedPicture } from "./turn.ts";
 import { stationOp, viewOp } from "./agree.ts";
 import {
   createDoc,
+  setSection,
   validate,
   type AssetDoc,
   type JsonObject,
@@ -341,7 +345,10 @@ Fixes after choose:
 Other ops:
  {"op":"crop","rect":[x,y,w,h],"zoom":4}       gridded crop to read rough points off (after a first start or open)
  {"op":"open","picture":"<path>","view":"top","kind":"drawn","mirrored":false}   a picture without starting (kind photo, drawn or sheet)
- {"op":"open",...,"rotate":90,"flip":true}   the picture turned (90/180/270 clockwise) and mirrored as its own file;
+ {"op":"open",...,"rotate":90,"flip":true}   the picture turned (degrees clockwise, any angle; the canvas grows) and mirrored as its own file;
+      opening the same picture again with another turn carries its outlines, marks, scale and perspective camera.
+ {"op":"level","line":[[x,y],[x,y]]}   the turn that makes that line level (or upright); without "line": the longest
+      straight edge found. The reply gives the open call.
       "elevation":8 (a side view seen 8 degrees from above), "distance":30 (and in perspective), "origin":[x,y] (world origin px)
  {"op":"view","elevation":8} / "origin":[x,y] / "distance":30   facts of the open picture's view, used by compare and from_views;
       {"op":"view","suggest":true,"marks":{"<feature>":{"<picture>":[x,y],...}}} proposes its elevation from features also marked in true views
@@ -353,6 +360,8 @@ Other ops:
 Pending outlines: a new shape or start never drops one that is not accepted yet; it waits as pending.
  {"op":"accept","outline":"<pending name>"}     accept a pending one; {"op":"discard","outline":"<name>"} drops it
 Views: front, back, left, right, top, bottom, "az:el" in degrees (for example "30:15"), or "perspective".
+A side picture that is not a true flat view (in perspective, tilted): open it with "view":"perspective", then
+${PERSPECTIVE_HELP}
 
 Rules: the picture decides, not the numbers. Accept only when the line in the overlay sits on the edge you meant
 along its whole length.`;
@@ -397,6 +406,11 @@ type Outline = {
 };
 
 type State = {
+  /** The source picture file and how it was turned (to carry readings through a new turn). */
+  source?: string;
+  turn?: { rotate: number; flip: boolean };
+  /** Notes of the last open that carried readings through a turn (reply only). */
+  carried?: string[];
   /** Second views solved on this picture (op second_view), by name. */
   second_views?: Record<string, ViewStore>;
   picture: string;
@@ -939,7 +953,59 @@ async function openPicture(
     seq: st?.seq ?? 0,
   };
   if (same) ns.pictureName = (st as State).pictureName;
+  ns.source = src;
+  ns.turn = { rotate, flip };
+  // the same source opened with another turn: carry what was read on it
+  const carry =
+    st?.source === src &&
+    !same &&
+    (st.turn?.rotate !== rotate || !!st.turn?.flip !== flip);
+  if (carry) {
+    ns.pictureName = (st as State).pictureName;
+    ns.points = st.points;
+  }
   let d = loadDoc(ns);
+  if (carry) {
+    const s0 = await size(src);
+    const f = turnMap(s0.width, s0.height, st!.turn!, { rotate, flip });
+    const c = carryDoc(d, ns.pictureName, f);
+    d = c.doc;
+    if (ns.points)
+      ns.points = Object.fromEntries(
+        Object.entries(ns.points).map(([k, p]) => [k, f(p)]),
+      );
+    const notes = [
+      `carried through the turn: ${c.outlines} outline(s), ${Object.keys(ns.points ?? {}).length} mark(s), the scale and origin`,
+    ];
+    if (c.perspective) {
+      // the camera of the turned picture from the carried statements
+      const refs = refsOf(d);
+      const pic = refs.pictures.find((p) => p.name === ns.pictureName)!;
+      const rec = pic.perspective as unknown as PerspRecord;
+      try {
+        const cam = solvePerspective(rec.statements, width, height);
+        Object.assign(rec, {
+          basis: cam.basis,
+          fov: cam.fov,
+          rms_px: cam.rmsPx,
+          fov_fixed: cam.fovFixed,
+          fov_fits: cam.fovFits,
+        });
+        delete (rec as { stale?: boolean }).stale;
+        d = setSection(d, "references", refs as unknown as JsonObject).doc;
+        notes.push(`perspective camera solved again: ${cam.lines[0]}`);
+      } catch (e) {
+        notes.push(
+          `perspective camera not solved again: ${(e as Error).message}`,
+        );
+      }
+    }
+    if (st?.second_views && Object.keys(st.second_views).length)
+      notes.push(
+        "second views were dropped (their cameras were solved on the old turn): solve them again with the same model points",
+      );
+    ns.carried = notes;
+  }
   d = addPicture(d, {
     name: ns.pictureName,
     file: pic,
@@ -2788,6 +2854,8 @@ async function runOp(
   let st = st0;
   if (op === "open") {
     st = await openPicture(stateFile, st, call);
+    const carried = st.carried;
+    delete st.carried;
     return {
       st,
       reply: {
@@ -2795,6 +2863,7 @@ async function runOp(
         picture_name: st.pictureName,
         view: st.view,
         size_px: [st.width, st.height],
+        ...(carried ? { carried } : {}),
         next: `{"op":"crop","rect":[x,y,w,h],"zoom":4} around a part (w and h up to about ${Math.min(st.width, 350)} px), or {"op":"start",...} with rough points.`,
       },
     };
@@ -2879,22 +2948,41 @@ async function runOp(
           : {}),
       });
       // turns of a traced or mask outline as corners too; numbers kept from the last proposals
+      if (call.only === "outline" && typeof call.outline !== "string")
+        throw new Fail(
+          'suggest only: "outline" needs outline: the traced or mask outline whose corners to propose',
+          '{"op":"suggest","rect":[100,200,300,200],"outline":"top_all","only":"outline"}',
+        );
       if (typeof call.outline === "string") {
+        // this session's outline, or an accepted one of this picture in the document (a mask outline)
         const o = st.outlines.find(
           (x) => x.name === call.outline && x.segments,
         );
-        if (!o)
+        let from: Pt[] | null = o
+          ? o.segments!.map((s) => (s as { from: Pt }).from)
+          : null;
+        if (!from) {
+          const d = refsOf(loadDoc(st)).outlines.find(
+            (x) => x.name === call.outline && x.picture === st.pictureName,
+          );
+          if (d) from = segsFromPx(d.segments_px).map((s) => s.from as Pt);
+        }
+        if (!from)
           throw new Fail(
-            `suggest: no outline "${call.outline}" with sides`,
+            `suggest: no outline "${call.outline}" on ${st.pictureName} (in this session or the document)`,
             "accept the outline first, or leave outline out",
           );
+        // only the outline's corners: no picture edges (panel lines, highlights)
+        if (call.only === "outline") {
+          found.corners = [];
+          found.edges = [];
+        }
         addTurns(
           found,
-          outlineTurns(
-            o.segments!.map((s) => (s as { from: Pt }).from),
-            { rect: [rect.x, rect.y, rect.w, rect.h] },
-          ),
+          outlineTurns(from, { rect: [rect.x, rect.y, rect.w, rect.h] }),
         );
+        if (call.only === "outline" && call.max !== undefined)
+          found.corners = found.corners.slice(0, Number(call.max));
       }
       const kn = keepNumbers(st.suggested, found);
       st.suggested = kn.store;
@@ -3171,6 +3259,39 @@ async function runOp(
           throw new Fail(
             e.message,
             '{"op":"second_view","pairs":[{"name":"a","model":[0,0.02,0.1],"picture":[512,300]}, ...],"fov":[20,50]}',
+          );
+        throw e;
+      }
+    }
+    case "level":
+      return {
+        st,
+        reply: levelOp(
+          call,
+          await picture(st),
+          st.turn ?? { rotate: 0, flip: false },
+          st.source ?? st.picture,
+        ),
+      };
+    case "perspective": {
+      const s = st;
+      try {
+        const reply = await perspectiveOp(call, {
+          picture: s.picture,
+          pictureName: s.pictureName,
+          view: s.view,
+          width: s.width,
+          height: s.height,
+          loadDoc: () => loadDoc(s),
+          saveDoc: (d) => saveDoc(s, d),
+          out: (kind) => outPath(stateFile, s, kind),
+        });
+        return { st, reply };
+      } catch (e) {
+        if (e instanceof Error && e.name === "PerspRefusal")
+          throw new Fail(
+            e.message,
+            '{"op":"perspective","stands_for":"left","origin":[x,y],"length":{"from":[x,y],"to":[x,y],"metres":0.45},"along":[{"axis":"z","lines":[[[x,y],[x,y]]]},{"axis":"y","lines":[[[x,y],[x,y]]]}]}',
           );
         throw e;
       }
@@ -3619,12 +3740,35 @@ async function runOp(
   }
 }
 
+/** The asset document's name when the file holds one (ops or refs, and no trace state's keys). */
+export function assetDocAt(file: string): string | null {
+  if (!existsSync(file)) return null;
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    if (!j || typeof j !== "object" || "pictureName" in j || "outlines" in j)
+      return null;
+    if (Array.isArray(j.ops) || (j.refs && typeof j.refs === "object"))
+      return `"${String(j.name ?? "unnamed")}"`;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function run(
   stateFile: string,
   call: Record<string, unknown>,
 ): Promise<Reply> {
   const op = String(call.op ?? "help");
   if (op === "help") return { ok: true, help: HELP };
+  // the state file is the runner's own; an asset document given as the state would be overwritten
+  const held = assetDocAt(stateFile);
+  if (held)
+    return {
+      ok: false,
+      error: `the state path ${stateFile} holds an asset document (${held}), not a trace state: it would be overwritten`,
+      fix: `give a new state file and name the document on open: {"op":"open","doc":"${stateFile.replace(/\\/g, "/")}", ...} with the state at e.g. ${stateFile.replace(/\.json$/i, "")}.trace.json`,
+    } as Reply;
   const st0 = load(stateFile);
   try {
     const { st, reply } = await runOp(stateFile, op, call, st0);

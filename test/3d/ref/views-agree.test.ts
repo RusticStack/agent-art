@@ -57,10 +57,10 @@ test("open with rotate and flip: the turned picture is the one traced, the turn 
     op: "open",
     picture: src,
     view: "top",
-    rotate: 45,
+    rotate: "half",
   });
   assert.equal(bad.ok, false);
-  assert.match(String(bad.error), /rotate 45: give 90, 180 or 270/);
+  assert.match(String(bad.error), /rotate half: give degrees clockwise/);
 });
 
 test("view facts on the open picture; elevation suggested from marked features", async () => {

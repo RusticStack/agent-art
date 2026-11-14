@@ -16,6 +16,7 @@ import { closestOnTri } from "../kernel/mesh/seeded-util.ts";
 import type { SeededReport } from "../kernel/mesh/seeded.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { facetTone } from "../kernel/mesh/facet.ts";
+import { refineEdges } from "../kernel/mesh/refine.ts";
 import { boxOf, dist, metres, PointGrid, pointOf } from "./geom.ts";
 import { closestBetween } from "./weld.ts";
 import { facetSkinSpec, landmarksOnto } from "./facet-skin.ts";
@@ -116,6 +117,45 @@ function gapTo(m: RegionMesh, pts: Vec3[]): number {
   return worst;
 }
 
+/** The body meshed finer when its edges are too long for the seeded method at this size. */
+export function finerFor(
+  body: SoftBody,
+  size: FacetBodyOptions["size"],
+): { body: SoftBody; words?: string } {
+  const P = body.mesh.positions;
+  const T = body.mesh.triangles;
+  const s =
+    typeof size === "number"
+      ? size
+      : typeof size === "object"
+        ? Math.min(...Object.values(size as Record<string, number>))
+        : null;
+  if (!s || !(s > 0)) return { body };
+  const lens: number[] = [];
+  for (let t = 0; t < T.length; t += 3)
+    for (let q = 0; q < 3; q++) {
+      const a = T[t + q];
+      const b = T[t + ((q + 1) % 3)];
+      if (a < b)
+        lens.push(
+          Math.hypot(
+            P[a * 3] - P[b * 3],
+            P[a * 3 + 1] - P[b * 3 + 1],
+            P[a * 3 + 2] - P[b * 3 + 2],
+          ),
+        );
+    }
+  lens.sort((x, y) => x - y);
+  const med = lens[Math.floor(lens.length / 2)] ?? 0;
+  if (med <= s / 2.2) return { body };
+  const r = refineEdges(body.mesh, s / 3);
+  if (!r.mesh.check?.ok) return { body };
+  return {
+    body: { ...body, mesh: r.mesh },
+    words: `meshed finer first for the seeded method: median edge ${metres(r.report.before)} to ${metres(r.report.after)} (${r.report.triangles} triangles; the surface did not move).`,
+  };
+}
+
 function seeded(
   k: MeshKernel,
   body: SoftBody,
@@ -124,11 +164,15 @@ function seeded(
   why?: string,
 ): FacetedBody {
   const extra = body.structure ? {} : blendLines(body, opts);
-  const r = seededFacetBody(k, body, { ...opts, ...extra.options });
+  // a coarse skin (a loft of long flat bands) is meshed finer first: the seeded method needs edges
+  // shorter than half the size (the surface does not move; every new vertex lies on an old edge)
+  const fine = finerFor(body, opts.size);
+  const r = seededFacetBody(k, fine.body, { ...opts, ...extra.options });
   return {
     ...r,
     report: [
       ...(why ? [`${name}: seeded method (${why}).`] : []),
+      ...(fine.words ? [fine.words] : []),
       ...(extra.report ?? []),
       ...r.report,
     ],

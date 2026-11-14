@@ -55,6 +55,8 @@ export type RefPicture = {
   distance?: number;
   /** How the picture file was turned when it was opened: degrees clockwise, then mirrored left to right. */
   turned?: { rotate: number; flip: boolean };
+  /** A perspective picture's camera and planes (op perspective; `PerspRecord` in perspective.ts). */
+  perspective?: JsonObject;
 };
 
 export type MadeBy = "agent" | "mask" | "fit";
@@ -209,7 +211,13 @@ export function addPicture(
   const old = refs.pictures.find((x) => x.name === p.name);
   if (old?.scale) pic.scale = old.scale;
   if (old?.camera) pic.camera = old.camera;
-  for (const k of ["origin_px", "elevation", "distance", "turned"] as const)
+  for (const k of [
+    "origin_px",
+    "elevation",
+    "distance",
+    "turned",
+    "perspective",
+  ] as const)
     if (old?.[k] !== undefined) (pic as Record<string, unknown>)[k] = old[k];
   refs.pictures = refs.pictures.filter((x) => x.name !== p.name).concat(pic);
   return put(doc, refs);

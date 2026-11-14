@@ -610,6 +610,11 @@ function placeList(all: string[]): string {
 }
 
 export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
+  // a feature's outline form ({ loop: { start, segments } }) is taken as the loop itself
+  const wrapped = (spec?.outline as unknown as { loop?: unknown } | undefined)
+    ?.loop;
+  if (wrapped && typeof wrapped === "object")
+    spec = { ...spec, outline: wrapped as ProfileSpec["outline"] };
   if (!spec || !spec.outline || !Array.isArray(spec.outline.segments))
     bad(
       id,
