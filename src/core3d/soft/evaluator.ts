@@ -9,6 +9,7 @@
 //   band    params BandsSpec                                 input 0: the body
 //   recess  params RecessesSpec                              input 0: the body
 //   facet   params FacetBodyOptions                          input 0: the body
+//   from_views params FromViewsSpec (outlines of the reference set by name; the set is an evaluator option)
 // Every kind works on copies, so cached results never change.
 import type { EvalArgs, EvalOutput, Evaluator } from "../doc/rebuild.ts";
 import type { JsonObject } from "../doc/types.ts";
@@ -27,6 +28,8 @@ import type { SoftBody } from "./types.ts";
 import { addBands } from "./band.ts";
 import type { BandsSpec } from "./band.ts";
 import { cutRecesses } from "./recess.ts";
+import { buildFromViews, type FromViewsSpec } from "./fromviews.ts";
+import { referencesOf, type RefSource } from "../ref/placed.ts";
 import type { RecessesSpec } from "./recess.ts";
 
 type Kind = (a: EvalArgs<SoftBody>) => EvalOutput<SoftBody>;
@@ -67,7 +70,10 @@ function inputBody(a: EvalArgs<SoftBody>, i: number): SoftBody {
 }
 
 /** The soft kinds, for an evaluator of their own or to be spread into another map. */
-export function softKinds(k: MeshKernel): Record<string, Kind> {
+export function softKinds(
+  k: MeshKernel,
+  opts: { refs?: RefSource } = {},
+): Record<string, Kind> {
   const out = (value: SoftBody): EvalOutput<SoftBody> => ({
     value,
     names: namesOf(value),
@@ -122,10 +128,21 @@ export function softKinds(k: MeshKernel): Record<string, Kind> {
       out(
         facetBody(k, inputBody(a, 0), a.params as unknown as FacetBodyOptions),
       ),
+    from_views: (a) =>
+      out(
+        buildFromViews(a.op.id, a.params as unknown as FromViewsSpec, {
+          refs: opts.refs
+            ? referencesOf(opts.refs)
+            : { pictures: [], outlines: [] },
+        }),
+      ),
   };
 }
 
 /** An evaluator with only the soft kinds. */
-export function buildSoftEvaluator(k: MeshKernel): Evaluator<SoftBody> {
-  return { kinds: softKinds(k) };
+export function buildSoftEvaluator(
+  k: MeshKernel,
+  opts: { refs?: RefSource } = {},
+): Evaluator<SoftBody> {
+  return { kinds: softKinds(k, opts) };
 }

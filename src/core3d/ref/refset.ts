@@ -47,6 +47,14 @@ export type RefPicture = {
   scale?: { from: Pt; to: Pt; metres: number; metres_per_px: number };
   /** Camera fitted to a silhouette (op camera), in the look service's form, with its fit. */
   camera?: JsonObject;
+  /** Picture pixel of the world origin, when stated (op `view`); else views.ts finds one. */
+  origin_px?: Pt;
+  /** A plain side view seen from a little above (degrees up), when it is not a true elevation. */
+  elevation?: number;
+  /** With `elevation`: the camera's distance from the world origin, metres (perspective). */
+  distance?: number;
+  /** How the picture file was turned when it was opened: degrees clockwise, then mirrored left to right. */
+  turned?: { rotate: number; flip: boolean };
 };
 
 export type MadeBy = "agent" | "mask" | "fit";
@@ -133,6 +141,44 @@ export function addMask(doc: AssetDoc, m: RefMask): EditResult {
   return put(doc, refs);
 }
 
+/**
+ * Facts of a picture's view that the view name cannot carry: the world origin's pixel, the
+ * elevation of a side view seen from a little above (and its camera distance for perspective),
+ * how the picture was turned. `null` clears a fact.
+ */
+export function setViewFacts(
+  doc: AssetDoc,
+  picture: string,
+  f: {
+    origin_px?: Pt | null;
+    elevation?: number | null;
+    distance?: number | null;
+    turned?: { rotate: number; flip: boolean } | null;
+  },
+): EditResult {
+  const refs = refsOf(doc);
+  const pic = refs.pictures.find((p) => p.name === picture);
+  if (!pic)
+    throw new Error(
+      `no picture "${picture}" in the reference set; add it first`,
+    );
+  if (f.elevation != null && !(Math.abs(f.elevation) < 60))
+    throw new Error(
+      `elevation ${f.elevation} degrees: give the angle the camera looks down from, under 60 (for example 8)`,
+    );
+  if (f.distance != null && !(f.distance > 0))
+    throw new Error(
+      `distance ${f.distance}: the camera's distance from the world origin in metres, over 0`,
+    );
+  const p = pic as Record<string, unknown>;
+  for (const k of ["origin_px", "elevation", "distance", "turned"] as const) {
+    if (f[k] === undefined) continue;
+    if (f[k] === null) delete p[k];
+    else p[k] = f[k];
+  }
+  return put(doc, refs);
+}
+
 function put(doc: AssetDoc, refs: References): EditResult {
   return setSection(doc, "references", refs as unknown as JsonObject);
 }
@@ -163,6 +209,8 @@ export function addPicture(
   const old = refs.pictures.find((x) => x.name === p.name);
   if (old?.scale) pic.scale = old.scale;
   if (old?.camera) pic.camera = old.camera;
+  for (const k of ["origin_px", "elevation", "distance", "turned"] as const)
+    if (old?.[k] !== undefined) (pic as Record<string, unknown>)[k] = old[k];
   refs.pictures = refs.pictures.filter((x) => x.name !== p.name).concat(pic);
   return put(doc, refs);
 }
