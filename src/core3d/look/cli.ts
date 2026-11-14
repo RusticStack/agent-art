@@ -31,7 +31,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Studio, sheetLine } from "./sheet.ts";
 import type { Camera, SheetOptions } from "./sheet.ts";
-import { perspectiveReference } from "../ref/persp-sheet.ts";
+import { perspectiveReference, subjectGap } from "../ref/persp-sheet.ts";
+import type { AssetDoc } from "../doc/index.ts";
 
 const nums = (s: string, n: number, what: string): number[] => {
   const v = s.split(",").map(Number);
@@ -68,6 +69,8 @@ export function parseArgs(argv: string[]): {
   out: string;
   opts: SheetOptions;
   faultsFile?: string;
+  /** A tracing document and its perspective picture: the gap measured inside the subject. */
+  subject?: { doc: AssetDoc; name: string };
 } {
   const pos: string[] = [];
   const opts: SheetOptions = {};
@@ -183,7 +186,13 @@ export function parseArgs(argv: string[]): {
       ...(r.crop ? { crop: r.crop } : {}),
       view: { name: "picture camera", camera: r.camera },
     };
-    return { mesh: pos[0], out: pos[1], opts, faultsFile };
+    return {
+      mesh: pos[0],
+      out: pos[1],
+      opts,
+      faultsFile,
+      subject: { doc, name },
+    };
   }
   if (ref) {
     opts.reference = {
@@ -218,7 +227,7 @@ const USAGE =
 export async function main(argv: string[]): Promise<number> {
   let studio: Studio | null = null;
   try {
-    const { mesh, out, opts, faultsFile } = parseArgs(argv);
+    const { mesh, out, opts, faultsFile, subject } = parseArgs(argv);
     if (path.extname(out).toLowerCase() !== ".png")
       throw new Error(`output must end in .png, got ${out}`);
     if (faultsFile) {
@@ -231,6 +240,15 @@ export async function main(argv: string[]): Promise<number> {
     fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
     fs.writeFileSync(out, sheet.png);
     console.log(sheetLine(sheet, out));
+    // with a tracing document: the gap measured inside the subject (its traced outlines) only
+    if (subject) {
+      const g = subjectGap(subject.doc, subject.name, m);
+      console.log(
+        g
+          ? `subject gap (the ${g.outlines} traced outlines to the nearest model edge): largest ${g.gapPx.toFixed(1)} px at picture (${g.at[0]}, ${g.at[1]}), ${g.on === "model" ? "model outline away from the subject" : "subject outline away from the model"}`
+          : "subject gap: the picture has no closed traced outlines to mask the subject",
+      );
+    }
     return 0;
   } catch (e) {
     console.error(`look failed: ${(e as Error).message}\n${USAGE}`);

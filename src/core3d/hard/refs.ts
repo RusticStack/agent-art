@@ -18,9 +18,17 @@ import { Part } from "../kernel/exact/part.ts";
 import { PLANES } from "../kernel/exact/section.ts";
 import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
-import { Geometry, describeDirection, fmtP, partMesh } from "../place/index.ts";
+import {
+  Geometry,
+  describeDirection,
+  fmtP,
+  partMesh,
+  pointTriangle,
+} from "../place/index.ts";
 import { placedOutline } from "../ref/placed.ts";
 import { project as projectPersp } from "../ref/perspective.ts";
+import { resolvePicturePoints } from "./picture-points.ts";
+import { facesByWay } from "./face-words.ts";
 import type { PlacedOutline, RefSource } from "../ref/placed.ts";
 
 /** Evaluator options for traced outlines. */
@@ -90,8 +98,31 @@ export const addRefLine = (p: Part, line: string): void => {
 
 class Ctx {
   readonly opts: RefOptions;
+  /** The latest part each step built in this evaluator (latest last), for picture points and joins. */
+  readonly parts = new Map<string, Part>();
   constructor(opts: RefOptions) {
     this.opts = opts;
+  }
+  keep(id: string, v: unknown): void {
+    if (!(v instanceof Part)) return;
+    this.parts.delete(id);
+    this.parts.set(id, v);
+  }
+  /** A built part that carries this face name: the host first, then the latest step that has it. */
+  withFace(name: string, host?: Part): Part | undefined {
+    const has = (p: Part) => {
+      try {
+        const ns = p.names();
+        return (
+          ns.includes(name) || ns.some((n) => n.replace(/#\d+$/, "") === name)
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (host && has(host)) return host;
+    for (const p of [...this.parts.values()].reverse()) if (has(p)) return p;
+    return undefined;
   }
   get active(): boolean {
     return !!this.opts.refs || !!this.opts.states;
@@ -254,11 +285,23 @@ function ontoFace(
   plane: PlaneName,
   f: { normal: Vec3; frame: { origin: Vec3; across: Vec3; up: Vec3 } },
   p: V2,
+  notes?: string[],
 ): V2 {
   const ax = planeAxes(plane);
   const P = add(add([0, 0, 0], ax.u, p[0]), ax.v, p[1]);
-  const t = dot(sub(f.frame.origin, P), f.normal) / dot(ax.n, f.normal);
-  const Q = add(P, ax.n, t);
+  const nn = dot(ax.n, f.normal);
+  // a face the view sees edge on (a top face from the left): the view's line does not meet
+  // it; the point keeps its place along the face and goes onto it along the face's own normal
+  const edgeOn = Math.abs(nn) < 0.08;
+  if (edgeOn && notes)
+    notes.push(
+      `the ${plane} view sees this face edge on: its points fix the place along the face; across it they take the view's centre plane, carried onto the face along its normal`,
+    );
+  const t = edgeOn ? 0 : dot(sub(f.frame.origin, P), f.normal) / nn;
+  const Q0 = add(P, ax.n, t);
+  const Q = edgeOn
+    ? add(Q0, f.normal, dot(sub(f.frame.origin, Q0), f.normal))
+    : Q0;
   const d = sub(Q, f.frame.origin);
   return [r6(dot(d, f.frame.across)), r6(dot(d, f.frame.up))];
 }
@@ -338,7 +381,13 @@ export function faceList(cad: Cad, p: Part): string[] {
  * "raked front-bottom"): the flat face whose normal points most that way (largest area among
  * near ties). Refused when two faces of different parts tie.
  */
-function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
+function faceToward(
+  cad: Cad,
+  body: Part,
+  sel: unknown,
+  where: string,
+  near?: Vec3,
+) {
   let dir: Vec3 | null = null;
   if (sel && typeof sel === "object" && Array.isArray((sel as Params).toward))
     dir = (sel as { toward: Vec3 }).toward;
@@ -385,11 +434,59 @@ function faceToward(cad: Cad, body: Part, sel: unknown, where: string) {
     );
   // outer faces first: the walls and floors of a cut only when no outer face points there;
   // then the largest face among those within a few degrees of the best direction
+  // a stated place: the face that way seen first from outside at that place (a boss's top
+  // over the side it stands on), when it is one of the candidates
+  if (near) {
+    const m = geo.mesh;
+    const back: Vec3 = [-d[0], -d[1], -d[2]];
+    // at the place, else the face most rays round it meet (a ring's centre lies in its opening)
+    const e1 = cross(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
+    const L1 = Math.hypot(...e1) || 1;
+    const u1: Vec3 = [e1[0] / L1, e1[1] / L1, e1[2] / L1];
+    const u2 = cross(d, u1);
+    const tries: Vec3[] = [near];
+    for (const r of [0.003, 0.008, 0.015, 0.025])
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4;
+        tries.push(add(add(near, u1, r * Math.cos(a)), u2, r * Math.sin(a)));
+      }
+    let pick: (typeof cands)[number] | undefined;
+    const votes = new Map<(typeof cands)[number], number>();
+    for (const [i, q] of tries.entries()) {
+      const h = firstHit(m, add(q, d, 0.5), back);
+      if (!h) continue;
+      const hn = m.regions[h.region].name;
+      const c = cands.find((x) => x.n === hn || x.n === base(hn));
+      if (!c) {
+        if (i === 0) break;
+        continue;
+      }
+      if (i === 0) {
+        pick = c;
+        break;
+      }
+      votes.set(c, (votes.get(c) ?? 0) + 1);
+    }
+    if (!pick && votes.size)
+      pick = [...votes.entries()].sort((x, y) => y[1] - x[1])[0]![0];
+    {
+      const c = pick;
+      if (c) {
+        const others = cands.filter((x) => x !== c && x.s > c.s - 0.1).length;
+        return { name: c.n, f: c.f, others, by: "place" as const };
+      }
+    }
+  }
   const outer = cands.filter((c) => !/:(wall|floor)\b/.test(c.n));
   const pool = outer.length ? outer : cands;
   const top = pool.filter((c) => c.s > pool[0].s - 0.1);
   top.sort((a, b) => b.f.area - a.f.area);
-  return { name: top[0].n, f: top[0].f, others: top.length - 1 };
+  return {
+    name: top[0].n,
+    f: top[0].f,
+    others: top.length - 1,
+    by: "area" as const,
+  };
 }
 
 /**
@@ -418,11 +515,21 @@ function featureParams(
   const where = `feature "${id}"`;
   let mesh: RegionMesh | undefined;
   if (body instanceof Part && p.face !== undefined) {
-    const t = faceToward(cad, body, p.face, where);
+    const at0 = Array.isArray(p.at)
+      ? (p.at[0] as Params | undefined)
+      : undefined;
+    const near =
+      at0 &&
+      at0.rel === "offset_from" &&
+      Array.isArray(at0.point) &&
+      at0.point.length === 3
+        ? (at0.point as Vec3)
+        : undefined;
+    const t = faceToward(cad, body, p.face, where, near);
     if (t) {
       out.face = t.name;
       notes.push(
-        `face ${JSON.stringify(p.face)} is "${t.name}" (${directionWords(t.f.normal)}, ${t.f.width.toFixed(4)} x ${t.f.height.toFixed(4)} m${t.others ? `; ${t.others} smaller face(s) point the same way` : ""})`,
+        `face ${JSON.stringify(p.face)} is "${t.name}" (${directionWords(t.f.normal)}, ${t.f.width.toFixed(4)} x ${t.f.height.toFixed(4)} m${t.by === "place" ? ", the face that way at the stated place" : ""}${t.others ? `; ${t.others} other face(s) point the same way` : ""})`,
       );
     }
   }
@@ -532,6 +639,35 @@ function featureParams(
   return out;
 }
 
+/** The face of a part nearest a world point (the region of the nearest triangle centre). */
+function nearestFace(cad: Cad, body: Part, X: Vec3, where: string): string {
+  const m = partMesh(cad, body);
+  const P = m.positions;
+  const T = m.triangles;
+  let best = Infinity;
+  let reg = -1;
+  for (let t = 0; t < T.length / 3; t++) {
+    const c: Vec3 = [0, 0, 0];
+    for (let k = 0; k < 3; k++)
+      for (let i = 0; i < 3; i++) c[i] += P[T[t * 3 + k] * 3 + i] / 3;
+    const d = Math.hypot(...sub(c, X));
+    if (d < best) {
+      best = d;
+      reg = m.region[t];
+    }
+  }
+  if (reg < 0)
+    throw new KernelError(
+      "ref.face",
+      `${where}: the part has no faces.`,
+      "",
+      "",
+    );
+  const name = m.regions[reg].name;
+  const base = name.replace(/#\d+$/, "");
+  return body.names().includes(base) ? base : name;
+}
+
 /** Pattern params: `refs` (names, or two names and `count`) become points on the face. */
 function patternParams(
   ctx: Ctx,
@@ -586,6 +722,58 @@ function patternParams(
       'give inputs: ["<body step>"]',
     );
   const count = (p.count ?? layout.count) as number | undefined;
+  // ends given as world points (picture points resolved before): face points directly
+  const worlds = refs.map((r) =>
+    r &&
+    typeof r === "object" &&
+    Array.isArray((r as { world?: unknown }).world)
+      ? ((r as { world: Vec3 }).world as Vec3)
+      : null,
+  );
+  if (worlds.some(Boolean)) {
+    if (!worlds.every(Boolean))
+      throw new KernelError(
+        "ref.view",
+        `${where}: mix of picture points and other ends.`,
+        "",
+        "give both ends as picture points ({ point, view, on }), or both as traced outlines",
+      );
+    let ws = worlds as Vec3[];
+    if (count && count > 2 && ws.length === 2) {
+      const [a, b] = ws as [Vec3, Vec3];
+      ws = Array.from(
+        { length: count },
+        (_, k) => add(a, sub(b, a), k / (count - 1)).map(r6) as Vec3,
+      );
+    }
+    const face =
+      typeof (p.on ?? p.face) === "string"
+        ? String(p.on ?? p.face)
+        : nearestFace(cad, body, ws[0]!, where);
+    const geo = new Geometry(partMesh(cad, body));
+    const f = geo.face(face, where);
+    const points = ws.map((w): V2 => [
+      r6(dot(sub(w, f.frame.origin), f.frame.across)),
+      r6(dot(sub(w, f.frame.origin), f.frame.up)),
+    ]);
+    const { refs: _r, count: _c, ...rest } = p;
+    const { refs: _lr, count: _lc, ...lrest } = layout;
+    notes.push(
+      `${points.length} copies from picture points ${fmtP(ws[0]!)} to ${fmtP(ws[ws.length - 1]!)} m on face "${face}"`,
+    );
+    return {
+      ...rest,
+      on: face,
+      at: [
+        {
+          rel: "offset_from",
+          point: f.frame.origin.map(r6) as Vec3,
+          by: [0, 0],
+        },
+      ],
+      layout: { ...lrest, type: "points", points },
+    };
+  }
   const pos = refs.map(
     (r, k): Pick<PlacedOutline, "name" | "plane" | "view" | "centre"> => {
       const pt = (r as { point?: unknown }).point;
@@ -636,7 +824,9 @@ function patternParams(
   const geo = new Geometry(partMesh(cad, body));
   const f = geo.face(face, where);
   // points are (across, up) on the face from the pattern's centre, put at the face's origin
-  const points = centres.map((c) => ontoFace(plane, f, c));
+  const edge: string[] = [];
+  const points = centres.map((c) => ontoFace(plane, f, c, edge));
+  if (edge.length) notes.push(`face "${face}": ${edge[0]}`);
   const { refs: _r, count: _c, ...rest } = p;
   const { refs: _lr, count: _lc, ...lrest } = layout;
   notes.push(
@@ -737,6 +927,223 @@ const FEATURES = new Set([
   "framed",
 ]);
 
+/** The pieces of a face a cut split (`<name>#k`): centre and place words (front, rear, upper, lower, left, right). */
+export function facePieces(
+  cad: Cad,
+  p: Part,
+  base: string,
+): { name: string; centre: Vec3; words: string[] }[] {
+  const geo = new Geometry(partMesh(cad, p));
+  const names = geo
+    .faceNames()
+    .filter((n) => n.replace(/#\d+$/, "") === base && n !== base);
+  const out = names.map((n) => {
+    const f = geo.face(n, "pieces");
+    const c = add(
+      add(f.frame.origin, f.frame.across, (f.across[0] + f.across[1]) / 2),
+      f.frame.up,
+      (f.up[0] + f.up[1]) / 2,
+    );
+    return { name: n, centre: c, words: [] as string[] };
+  });
+  if (out.length < 2) return out;
+  const AX: [number, string, string][] = [
+    [2, "front", "rear"],
+    [1, "upper", "lower"],
+    [0, "left", "right"],
+  ];
+  const spread = AX.map(([k]) => {
+    const v = out.map((o) => o.centre[k]);
+    return Math.max(...v) - Math.min(...v);
+  });
+  const big = Math.max(...spread);
+  AX.forEach(([k, hi, lo], i) => {
+    if (spread[i]! < Math.max(0.002, 0.2 * big)) return;
+    const mean = out.reduce((s, o) => s + o.centre[k], 0) / out.length;
+    for (const o of out) o.words.push(o.centre[k] >= mean ? hi : lo);
+  });
+  return out;
+}
+
+const piecesText = (ps: { name: string; centre: Vec3; words: string[] }[]) =>
+  ps
+    .map(
+      (x) =>
+        `${x.name.replace(/^.*#/, "#")} ${x.words.join(" ") || "(same place)"} at ${fmtP(x.centre)} m`,
+    )
+    .join(", ");
+
+/**
+ * A face piece by place: `{ face: "<name>", part: "front" | "rear" | "upper" | "lower" |
+ * "left" | "right" (or two words), near?: [x, y, z] }`; plain names pass. A plain name that is in
+ * pieces gets a reply line with each piece's place.
+ */
+function pieceSelect(
+  cad: Cad,
+  ctx: Ctx,
+  host: Part | undefined,
+  v: unknown,
+  where: string,
+  notes: string[],
+): unknown {
+  if (typeof v === "string") {
+    if (!v.includes(":") || /#\d+$/.test(v)) return v;
+    const p = ctx.withFace(v, host);
+    if (!p) return v;
+    let ps: ReturnType<typeof facePieces> = [];
+    try {
+      ps = facePieces(cad, p, v);
+    } catch {
+      return v;
+    }
+    if (ps.length > 1)
+      notes.push(
+        `face "${v}" is in ${ps.length} pieces: ${piecesText(ps)}; name one by place: { face: "${v}", part: "${ps[0]!.words[0] ?? "front"}" }`,
+      );
+    return v;
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+  const o = v as Params;
+  if (
+    typeof o.face !== "string" ||
+    (o.part === undefined && o.near === undefined)
+  )
+    return v;
+  const base = o.face.replace(/#\d+$/, "");
+  const p = ctx.withFace(base, host);
+  if (!p)
+    throw new KernelError(
+      "ref.face",
+      `${where}: no part built so far has a face "${base}".`,
+      "",
+      "name a face listed in an earlier step's reply",
+    );
+  const ps = facePieces(cad, p, base);
+  if (ps.length < 2) {
+    notes.push(
+      `face "${base}" is in one piece; part ${JSON.stringify(o.part ?? o.near)} not needed`,
+    );
+    return base;
+  }
+  let best = ps[0]!;
+  if (Array.isArray(o.near)) {
+    // the piece the point lies on (nearest of its triangles), not the nearest centre: an L-shaped
+    // piece round a window has its centre off its own area
+    const q = o.near as Vec3;
+    const m = partMesh(cad, p);
+    const P = m.positions;
+    const T = m.triangles;
+    const vx = (i: number): Vec3 => [P[i * 3]!, P[i * 3 + 1]!, P[i * 3 + 2]!];
+    const dist = new Map<string, number>();
+    for (let t = 0; t < T.length / 3; t++) {
+      const n = m.regions[m.region[t]!]!.name;
+      if (!ps.some((x) => x.name === n)) continue;
+      const d = pointTriangle(
+        q,
+        vx(T[t * 3]!),
+        vx(T[t * 3 + 1]!),
+        vx(T[t * 3 + 2]!),
+      );
+      if (d < (dist.get(n) ?? Infinity)) dist.set(n, d);
+    }
+    best = ps
+      .slice()
+      .sort(
+        (a, b) =>
+          (dist.get(a.name) ?? Infinity) - (dist.get(b.name) ?? Infinity),
+      )[0]!;
+  } else {
+    const words = String(o.part).split(/[ _-]+/);
+    const known = ["front", "rear", "upper", "lower", "left", "right"];
+    if (!words.every((w) => known.includes(w)))
+      throw new KernelError(
+        "ref.face",
+        `${where}: part "${String(o.part)}" is not a place word.`,
+        `pieces: ${piecesText(ps)}`,
+        `give part: one or two of ${known.join(", ")}, or near: [x, y, z]`,
+      );
+    const AXK: Record<string, [number, number]> = {
+      front: [2, 1],
+      rear: [2, -1],
+      upper: [1, 1],
+      lower: [1, -1],
+      left: [0, 1],
+      right: [0, -1],
+    };
+    const score = (x: (typeof ps)[number]) =>
+      words.reduce((s, w) => s + AXK[w]![1] * x.centre[AXK[w]![0]], 0);
+    best = ps.slice().sort((a, b) => score(b) - score(a))[0]!;
+  }
+  notes.push(
+    `face ${JSON.stringify(v)} is "${best.name}" (of ${ps.length} pieces: ${piecesText(ps)})`,
+  );
+  return best.name;
+}
+
+type JoinSpec = { to: string; gap: number; by: number };
+
+/** `join: "<body>" | { to, gap?, by? } | [...]` on a body step; null when none (mirror's `join: true` is its own). */
+function joinSpecs(v: unknown, id: string): JoinSpec[] | null {
+  if (v === undefined || typeof v === "boolean") return null;
+  const one = (x: unknown): JoinSpec => {
+    if (typeof x === "string") return { to: x, gap: 0.02, by: 0.0005 };
+    if (x && typeof x === "object" && typeof (x as Params).to === "string") {
+      const o = x as Params;
+      const gap = o.gap === undefined ? 0.02 : Number(o.gap);
+      const by = o.by === undefined ? 0.0005 : Number(o.by);
+      if (gap > 0 && gap <= 0.1 && by > 0 && by <= 0.01)
+        return { to: String(o.to), gap, by };
+    }
+    throw new KernelError(
+      "join.spec",
+      `step "${id}": join is ${JSON.stringify(x)}.`,
+      "",
+      'give join: "<earlier body step>", or { to: "<step>", gap: 0.02, by: 0.0005 } (metres; gap up to 0.1)',
+    );
+  };
+  return Array.isArray(v) ? v.map(one) : [one(v)];
+}
+
+const mmT = (v: number) => `${(v * 1000).toFixed(2)} mm`;
+
+/**
+ * Extends a body to meet another: its flat sides that face a flat side of `other` across at most
+ * `gap` are carried over the gap and `by` into it (`Part.weldInto`). One reply line; refused
+ * with the distance and the reason when nothing faces.
+ */
+function joinBody(
+  cad: Cad,
+  id: string,
+  part: Part,
+  other: Part | undefined,
+  j: JoinSpec,
+): string {
+  if (!other)
+    throw new KernelError(
+      "join.to",
+      `step "${id}": join names "${j.to}", which is not built before this step.`,
+      "",
+      "name a body step that comes earlier in the document (its id)",
+    );
+  const before = cad.distance(part.shape, other.shape);
+  if (before < 1e-6)
+    return `join "${j.to}": already touches it, nothing extended`;
+  const r = part.weldInto(other, j.gap, j.by, `${id}_join`);
+  if (!r.length) {
+    const a = part.measure().bounds;
+    const b = other.measure().bounds;
+    throw new KernelError(
+      "join.faces",
+      `step "${id}": join "${j.to}": it stands ${mmT(before)} from "${j.to}", and no flat side of it faces a flat side of "${j.to}" within ${mmT(j.gap)} (sides must face each other within 10 degrees and overlap seen along their normal).`,
+      `"${id}" spans ${fmtP(a.min as Vec3)} to ${fmtP(a.max as Vec3)} m; "${j.to}" spans ${fmtP(b.min as Vec3)} to ${fmtP(b.max as Vec3)} m`,
+      before > j.gap
+        ? `give join: { to: "${j.to}", gap: ${(Math.ceil(before * 1000 + 1) / 1000).toFixed(3)} }, or move the body`
+        : "move or turn the body so a flat side faces the other, or bridge the gap with a bar",
+    );
+  }
+  return `join "${j.to}": stood ${mmT(before)} from it; extended ${r.map((x) => `${x.face} over ${mmT(Math.max(0, x.gap))}`).join(", ")}, ${mmT(j.by)} into it`;
+}
+
 /** Wraps kinds so their refs are resolved before they run (unchanged when no ref is used). */
 export function withRefs<K extends Record<string, AnyKind>>(
   cad: Cad,
@@ -750,24 +1157,130 @@ export function withRefs<K extends Record<string, AnyKind>>(
       const p = (a.params ?? {}) as Params;
       const notes: string[] = [];
       const body = a.inputs[0]?.value as Part | undefined;
-      let q = p;
+      const keep = (r: EvalOutput<unknown>) => {
+        ctx.keep(a.op.id, r.value);
+        return r;
+      };
+      // picture points ({ point: [px, py], view, on }) and spans, wherever a place is stated
+      const host = body instanceof Part ? body : undefined;
+      const sel = p.face ?? p.on;
+      const pA = resolvePicturePoints(
+        name,
+        a.op.id,
+        p,
+        {
+          cad,
+          src: opts.refs,
+          origin_px: opts.origin_px,
+          host,
+          get face() {
+            if (typeof sel === "string" && sel.includes(":")) return sel;
+            // a piece named by place: its face (the pieces share its plane)
+            const fs = (sel as Params | undefined)?.face;
+            if (typeof fs === "string" && fs.includes(":")) {
+              // by place word or a metres point now; a picture point as `near` is not yet carried
+              // through: the plain name (its pieces share one plane)
+              const o = sel as Params;
+              if (o.part === undefined && !Array.isArray(o.near)) return fs;
+              const r = pieceSelect(
+                cad,
+                ctx,
+                host,
+                sel,
+                `step "${a.op.id}"`,
+                [],
+              );
+              return typeof r === "string" ? r : fs;
+            }
+            if (!host || sel === undefined) return undefined;
+            return faceToward(cad, host, sel, `step "${a.op.id}"`)?.name;
+          },
+          partWithFace: (n) => ctx.withFace(n, host),
+          partOf: (s) => ctx.parts.get(s),
+        },
+        notes,
+      );
+      // a face piece named by place ({ face, part | near }); pieces of a plain name are listed
+      let p0 = pA;
+      if (name !== "union")
+        for (const key of ["face", "on"]) {
+          const v = p0[key];
+          if (v === undefined) continue;
+          const nv = Array.isArray(v)
+            ? v.map((x) =>
+                pieceSelect(cad, ctx, host, x, `step "${a.op.id}"`, notes),
+              )
+            : pieceSelect(cad, ctx, host, v, `step "${a.op.id}"`, notes);
+          const same = Array.isArray(v)
+            ? (nv as unknown[]).every((x, i) => x === v[i])
+            : nv === v;
+          if (!same) p0 = { ...p0, [key]: nv };
+        }
+      // join: "<other body>": the body is extended over the gap to meet it, once built
+      const joins = joinSpecs(p0.join, a.op.id);
+      let q: Params = p0;
+      if (joins) {
+        const { join: _j, ...rest } = p0;
+        q = rest;
+      }
+      const joinAfter = (r: EvalOutput<unknown>) => {
+        if (joins && r.value instanceof Part)
+          for (const j of joins) {
+            const other = ctx.parts.get(j.to);
+            notes.push(joinBody(cad, a.op.id, r.value, other, j));
+          }
+        return r;
+      };
+      const p1 = q;
       const seen: PlacedOutline[] = [];
-      if (FEATURES.has(name))
-        q = featureParams(ctx, cad, a.op.id, p, body, notes, name, seen);
-      else if (name === "pattern")
-        q = patternParams(ctx, cad, a.op.id, p, body, notes);
-      else if (name === "stack" || name === "profile")
-        q = formParams(ctx, name, a.op.id, p, notes);
-      else if (name === "union" && ctx.active && p.weld === undefined)
-        q = { ...p, weld: opts.weld ?? 0.0005 };
-      if (q === p) return fn(a);
       let res: ReturnType<typeof fn>;
       try {
-        res = fn({ ...a, params: q as typeof a.params });
+        if (FEATURES.has(name))
+          q = featureParams(ctx, cad, a.op.id, p1, body, notes, name, seen);
+        else if (name === "pattern")
+          q = patternParams(ctx, cad, a.op.id, p1, body, notes);
+        else if (name === "stack" || name === "profile")
+          q = formParams(ctx, name, a.op.id, p1, notes);
+        else if (name === "union" && ctx.active && p1.weld === undefined)
+          q = { ...p1, weld: opts.weld ?? 0.0005 };
+        if (q === p && !notes.length) {
+          const r0 = fn(a);
+          return r0 instanceof Promise ? r0.then(keep) : keep(r0);
+        }
+        try {
+          res = fn({ ...a, params: q as typeof a.params });
+        } catch (e) {
+          throw withPixels(e, seen);
+        }
       } catch (e) {
-        throw withPixels(e, seen);
+        throw withWays(cad, e, host);
       }
       const tag = (r: EvalOutput<unknown>) => {
+        joinAfter(r);
+        // a cut that split its face: each piece's place, so the next step can name one
+        if (
+          FEATURES.has(name) &&
+          typeof q.face === "string" &&
+          r.value instanceof Part &&
+          host
+        ) {
+          const base = q.face.replace(/#\d+$/, "");
+          const count = (pt: Part) => {
+            try {
+              return pt.names().filter((n) => n.startsWith(`${base}#`)).length;
+            } catch {
+              return 0;
+            }
+          };
+          if (count(r.value) > count(host)) {
+            const ps = facePieces(cad, r.value, base);
+            if (ps.length > 1)
+              notes.push(
+                `split face "${base}" into ${ps.length} pieces: ${piecesText(ps)}; name one by place: { face: "${base}", part: "${ps[0]!.words[0] ?? "front"}" }`,
+              );
+          }
+        }
+        keep(r);
         if (r.value instanceof Part && notes.length)
           lines.set(r.value, [...notes, ...(lines.get(r.value) ?? [])]);
         return r;
@@ -776,6 +1289,31 @@ export function withRefs<K extends Record<string, AnyKind>>(
     };
   }
   return out as K;
+}
+
+/**
+ * A refusal for a name that is no face: the largest face each way is added (a wrong name for the
+ * top of a rail is answered with the top's own name).
+ */
+function withWays(cad: Cad, e: unknown, host: Part | undefined): unknown {
+  if (
+    !(e instanceof Error) ||
+    !host ||
+    !/no face is named/.test(e.message) ||
+    /by the way they face/.test(e.message)
+  )
+    return e;
+  try {
+    const ways = facesByWay(new Geometry(partMesh(cad, host)));
+    if (ways)
+      e.message = e.message.replace(
+        /no face is named ("[^"]*")\./,
+        `no face is named $1 (the faces by the way they face: ${ways}; or name one by direction, "top").`,
+      );
+  } catch {
+    // the list is a hint only
+  }
+  return e;
 }
 
 /** A world point in a placed outline's picture: pixels (the inverse of the outline's placing). */

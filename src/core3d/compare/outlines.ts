@@ -423,3 +423,161 @@ export async function compareOutlines(
   }
   return { ...r, sheets };
 }
+
+/** One body in a perspective picture: its outline through the fitted camera against its mask. */
+export type PerspectiveGap = {
+  body: string;
+  /** Intersection over union of the body as seen (hidden pieces left out) and its mask. */
+  overlap: number;
+  /** Median distance from the mask's border to the body's seen border, px and metres at its depth. */
+  median_px: number;
+  median_m: number;
+  /** The body's centre minus the mask's centre, px (x right, y down) and metres at its depth. */
+  shift_px: [number, number];
+  shift_m: number;
+  /** The body's mean distance from the camera, metres. */
+  depth_m: number;
+};
+
+/** Distance to the nearest set pixel, per pixel (two-pass chamfer, 1 and 1.4). */
+function chamfer(set: Uint8Array, W: number, H: number): Float32Array {
+  const d = new Float32Array(W * H).fill(1e9);
+  for (let i = 0; i < d.length; i++) if (set[i]) d[i] = 0;
+  const D = Math.SQRT2;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      let v = d[i]!;
+      if (x > 0) v = Math.min(v, d[i - 1]! + 1);
+      if (y > 0) {
+        v = Math.min(v, d[i - W]! + 1);
+        if (x > 0) v = Math.min(v, d[i - W - 1]! + D);
+        if (x < W - 1) v = Math.min(v, d[i - W + 1]! + D);
+      }
+      d[i] = v;
+    }
+  for (let y = H - 1; y >= 0; y--)
+    for (let x = W - 1; x >= 0; x--) {
+      const i = y * W + x;
+      let v = d[i]!;
+      if (x < W - 1) v = Math.min(v, d[i + 1]! + 1);
+      if (y < H - 1) {
+        v = Math.min(v, d[i + W]! + 1);
+        if (x < W - 1) v = Math.min(v, d[i + W + 1]! + D);
+        if (x > 0) v = Math.min(v, d[i + W - 1]! + D);
+      }
+      d[i] = v;
+    }
+  return d;
+}
+
+/** Border pixels of a set (set pixels with an unset 4-neighbour). */
+function border(set: Uint8Array, W: number, H: number): Uint8Array {
+  const b = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (!set[i]) continue;
+      if (
+        x === 0 ||
+        y === 0 ||
+        x === W - 1 ||
+        y === H - 1 ||
+        !set[i - 1] ||
+        !set[i + 1] ||
+        !set[i - W] ||
+        !set[i + W]
+      )
+        b[i] = 1;
+    }
+  return b;
+}
+
+/**
+ * Per body: its outline as seen through a fitted perspective camera against its mask in the
+ * picture (`depthRender` gives the body per pixel). A mirrored body's two copies are one body.
+ */
+export function perspectiveGaps(
+  seenBody: Int32Array,
+  bodyNames: string[],
+  invDepth: Float64Array,
+  focalPx: number,
+  W: number,
+  H: number,
+  parts: { body: string; mask: Uint8Array }[],
+): { gaps: PerspectiveGap[]; lines: string[] } {
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const gaps: PerspectiveGap[] = [];
+  for (const p of parts) {
+    const name = p.body.replace(/\.m$/, "");
+    const ids = new Set(
+      bodyNames.map((b, i) => (b === name ? i : -1)).filter((i) => i >= 0),
+    );
+    const seen = new Uint8Array(W * H);
+    const want = new Uint8Array(W * H);
+    let inter = 0;
+    let uni = 0;
+    const cs = [0, 0, 0];
+    const cm = [0, 0, 0];
+    let depth = 0;
+    for (let i = 0; i < W * H; i++) {
+      const s = ids.has(seenBody[i]!);
+      const m = p.mask[i]! >= 128;
+      if (s) {
+        seen[i] = 1;
+        cs[0] += i % W;
+        cs[1] += Math.floor(i / W);
+        cs[2]++;
+        depth += 1 / invDepth[i]!;
+      }
+      if (m) {
+        want[i] = 1;
+        cm[0] += i % W;
+        cm[1] += Math.floor(i / W);
+        cm[2]++;
+      }
+      if (s && m) inter++;
+      if (s || m) uni++;
+    }
+    if (!cs[2] || !cm[2]) {
+      gaps.push({
+        body: name,
+        overlap: 0,
+        median_px: Infinity,
+        median_m: Infinity,
+        shift_px: [0, 0],
+        shift_m: Infinity,
+        depth_m: 0,
+      });
+      continue;
+    }
+    depth /= cs[2];
+    const mpp = depth / focalPx;
+    const dt = chamfer(border(seen, W, H), W, H);
+    const wb = border(want, W, H);
+    const ds: number[] = [];
+    for (let i = 0; i < W * H; i++) if (wb[i]) ds.push(dt[i]!);
+    ds.sort((a, b) => a - b);
+    const med = ds[Math.floor(ds.length / 2)] ?? 0;
+    const shift: [number, number] = [
+      cs[0] / cs[2] - cm[0] / cm[2],
+      cs[1] / cs[2] - cm[1] / cm[2],
+    ];
+    gaps.push({
+      body: name,
+      overlap: uni ? inter / uni : 0,
+      median_px: r1(med),
+      median_m: r3(med * mpp),
+      shift_px: [r1(shift[0]), r1(shift[1])],
+      shift_m: r3(Math.hypot(shift[0], shift[1]) * mpp),
+      depth_m: r3(depth),
+    });
+  }
+  const lines = gaps.map((g) =>
+    Number.isFinite(g.median_px)
+      ? `perspective ${g.body}: median ${g.median_px} px (${g.median_m} m at ${g.depth_m} m), overlap ${Math.round(g.overlap * 100)} %, centre off by [${g.shift_px.join(", ")}] px (${g.shift_m} m; x right, y down)`
+      : `perspective ${g.body}: not seen through the camera, or its mask is empty`,
+  );
+  return { gaps, lines };
+}

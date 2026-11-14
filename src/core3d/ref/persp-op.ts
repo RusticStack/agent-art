@@ -50,7 +50,9 @@ export const PERSPECTIVE_HELP = ` {"op":"perspective","stands_for":"left","origi
       metres between them. along: edges that run along a model axis, 2 or more per axis, two axes at least.
       twins: one corner seen on the near and the far side. "pairs":[{"name","model":[x,y,z],"picture":[x,y]}]
       refine it from built bodies (added to the earlier statements; every statement is kept). "fov": degrees,
-      or [lo,hi]. Reply: camera, rms per kind, fov and whether the picture fixes it (else what changes with it).
+      or [lo,hi]. Reply: camera, rms per kind, fov and whether the picture fixes it (else what changes with it),
+      and the statements in force: this call's and those kept from earlier calls. "clear":["fov","twins"]
+      drops kept statements. A call with no statements sketches the kept camera.
  {"op":"perspective","plane":"centre","on":{"housing":{"offset":0.042},"rail":{"offset":"solve","twins":[...]}}}
       the plane each outline lies on: "centre" or a side plane at "offset" metres towards the viewer
       (a body's near side: its half width). Every accepted outline of the picture is then carried through
@@ -66,12 +68,65 @@ function num2(v: unknown, what: string): V2 {
   return [v[0], v[1]];
 }
 
+const CLEARABLE = [
+  ...KEYS.filter((k) => k !== "stands_for" && k !== "origin"),
+  "pairs",
+];
+
+/** `clear`: statement names dropped from the kept ones before this call's are merged. */
+function clearList(call: Record<string, unknown>): string[] {
+  const c = call.clear;
+  if (c === undefined) return [];
+  const list = Array.isArray(c) ? c.map(String) : [String(c)];
+  const bad = list.filter((k) => !CLEARABLE.includes(k));
+  if (bad.length)
+    throw new PerspRefusal(
+      `clear ${JSON.stringify(bad)}: give one or more of ${CLEARABLE.join(", ")} (origin and stands_for are restated, not cleared).`,
+    );
+  return list;
+}
+
+/** One line on the statements in force: what this call stated, what was kept from earlier calls. */
+export function statementsLine(
+  st: Statements,
+  call: Record<string, unknown>,
+  cleared: string[],
+): { line: string; kept: Record<string, string> } {
+  const s = st as unknown as Record<string, unknown>;
+  const show = (k: string): string => {
+    const v = s[k];
+    if (k === "fov")
+      return Array.isArray(v)
+        ? `fov ${v[0]} to ${v[1]} deg`
+        : `fov ${String(v)} deg`;
+    if (k === "along")
+      return `along ${(v as Statements["along"] & object).map((g) => `${g.axis} ${g.lines.length}`).join(", ")}`;
+    if (k === "twins" || k === "pairs")
+      return `${k} ${(v as unknown[]).length}`;
+    if (k === "length") return `length ${(v as { metres: number }).metres} m`;
+    return k === "stands_for" ? `stands_for ${String(v)}` : k;
+  };
+  const now: string[] = [];
+  const kept: Record<string, string> = {};
+  for (const k of [...KEYS, "pairs"]) {
+    if (s[k] === undefined) continue;
+    if (call[k] !== undefined) now.push(show(k));
+    else kept[k] = show(k);
+  }
+  const keptTxt = Object.values(kept);
+  return {
+    line: `statements in force: ${now.length ? `${now.join("; ")} (this call)` : "none restated"}${keptTxt.length ? `; ${keptTxt.join("; ")} (kept from earlier calls; drop one with "clear":["${Object.keys(kept).find((k) => CLEARABLE.includes(k)) ?? "fov"}"])` : ""}${cleared.length ? `; cleared: ${cleared.join(", ")}` : ""}`,
+    kept,
+  };
+}
+
 /** Statements from a call merged over the kept ones (pairs added by name). */
 function merged(
   old: Statements | null,
   call: Record<string, unknown>,
 ): Statements {
   const st = { ...(old ?? {}) } as Record<string, unknown>;
+  for (const k of clearList(call)) delete st[k];
   for (const k of KEYS) if (call[k] !== undefined) st[k] = call[k];
   if (Array.isArray(call.pairs)) {
     const keep = ((old?.pairs ?? []) as Statements["pairs"] & object).filter(
@@ -191,14 +246,20 @@ export async function perspectiveOp(
       `picture "${ctx.pictureName}" is not in the reference set; open it again.`,
     );
   const old = (pic.perspective ?? null) as unknown as PerspRecord | null;
+  const cleared = clearList(call);
   const restate =
-    KEYS.some((k) => call[k] !== undefined) || Array.isArray(call.pairs);
+    KEYS.some((k) => call[k] !== undefined) ||
+    Array.isArray(call.pairs) ||
+    cleared.length > 0;
   let rec: PerspRecord;
   let lines: string[] = [];
+  let kept: Record<string, string> = {};
   if (restate || !old) {
     const st = merged(old?.statements ?? null, call);
     const c = solvePerspective(st, ctx.width, ctx.height);
-    lines = c.lines;
+    const sl = statementsLine(st, old ? call : { ...st }, cleared);
+    kept = sl.kept;
+    lines = [...c.lines, sl.line];
     rec = {
       stands_for: st.stands_for as Side,
       statements: st,
@@ -211,8 +272,11 @@ export async function perspectiveOp(
     };
   } else {
     rec = old;
+    const sl = statementsLine(rec.statements, {}, []);
+    kept = sl.kept;
     lines = [
       `camera kept: rms ${rec.rms_px.toFixed(1)} px, fov ${rec.fov.toFixed(1)} deg${rec.fov_fixed ? "" : " (not fixed by the picture)"}`,
+      sl.line,
     ];
   }
   if (call.plane !== undefined)
@@ -244,6 +308,7 @@ export async function perspectiveOp(
     fov_fixed: rec.fov_fixed,
     fov_fits_deg: rec.fov_fits.map((v) => Math.round(v)),
     planes: { default: rec.on.default, ...rec.on.outlines },
+    ...(Object.keys(kept).length ? { kept } : {}),
     ...(Object.keys(outlines).length ? { outlines } : {}),
   };
   if (call.show !== false) {
