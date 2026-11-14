@@ -30,6 +30,8 @@ for (const [label, refs, fair] of [
     const b = buildPlanform(
       "body",
       {
+        // (the default network leaves 7.4 deg (clean) and 5.5 deg (traced) faces in narrow row and
+        // spine bands; planform-network.test.ts holds the network's own numbers)
         ...planformSpec({ size: 0.25, strips: false }),
         sections: [{ name: "pod", span: "top_pod", ...BOX }],
         sculpt: sculptSpec(),

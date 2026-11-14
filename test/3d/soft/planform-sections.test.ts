@@ -95,6 +95,8 @@ test("section numbers proposed from the front view", () => {
 
 test("box pods with panels: no triangle under 10 degrees", () => {
   const spec = {
+    // (on the default network the pod's rows 4 cm apart leave a 7.6 deg face between two stations;
+    // it keeps the earlier layout until narrow row bands take shared short stations)
     ...planformSpec({ size: 0.25, strips: false }),
     sections: [{ name: "pod", span: "top_pod", ...BOX }],
   };

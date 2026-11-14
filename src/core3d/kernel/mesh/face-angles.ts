@@ -17,11 +17,12 @@ export interface FaceAngleStats {
 
 const DEG = 180 / Math.PI;
 
-export function faceAngles(
+/** Triangles grouped into flat faces, and each face's corner angles summed per vertex. */
+function flatFaceCorners(
   P: ArrayLike<number>,
   T: ArrayLike<number>,
-  deg = 0.5,
-): FaceAngleStats {
+  deg: number,
+): { root: (t: number) => number; sum: Map<string, number> } {
   const nT = T.length / 3;
   const N: number[][] = [];
   const corner: number[][] = [];
@@ -78,6 +79,15 @@ export function faceAngles(
       sum.set(key, (sum.get(key) ?? 0) + corner[t][k]);
     }
   }
+  return { root, sum };
+}
+
+export function faceAngles(
+  P: ArrayLike<number>,
+  T: ArrayLike<number>,
+  deg = 0.5,
+): FaceAngleStats {
+  const { sum } = flatFaceCorners(P, T, deg);
   let least = 180;
   let at: [number, number, number] = [0, 0, 0];
   const faceLeast = new Map<number, number>();
@@ -98,4 +108,49 @@ export function faceAngles(
     if (a < 15) under15++;
   }
   return { least, at, under5, under10, under15, faces: faceLeast.size };
+}
+
+/** A flat face under the limit: its least corner angle, that corner, and its triangles. */
+export interface ThinFace {
+  deg: number;
+  /** The corner's vertex and position. */
+  v: number;
+  at: [number, number, number];
+  tris: number[];
+}
+
+/** Every flat face whose least corner angle is under `limit` degrees, thinnest first. */
+export function thinFaces(
+  P: ArrayLike<number>,
+  T: ArrayLike<number>,
+  limit: number,
+  deg = 0.5,
+): ThinFace[] {
+  const { root, sum } = flatFaceCorners(P, T, deg);
+  const worst = new Map<number, { deg: number; v: number }>();
+  for (const [key, a] of sum) {
+    const [r, v] = key.split(",").map(Number);
+    const w = worst.get(r);
+    if (a < limit && (!w || a < w.deg)) worst.set(r, { deg: a, v });
+  }
+  const tris = new Map<number, number[]>();
+  for (let t = 0; t < T.length / 3; t++) {
+    const r = root(t);
+    if (!worst.has(r)) continue;
+    const l = tris.get(r);
+    if (l) l.push(t);
+    else tris.set(r, [t]);
+  }
+  return [...worst.entries()]
+    .map(([r, w]) => ({
+      deg: w.deg,
+      v: w.v,
+      at: [P[w.v * 3], P[w.v * 3 + 1], P[w.v * 3 + 2]] as [
+        number,
+        number,
+        number,
+      ],
+      tris: tris.get(r) ?? [],
+    }))
+    .sort((a, b) => a.deg - b.deg);
 }
