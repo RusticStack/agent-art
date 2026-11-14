@@ -521,9 +521,13 @@ export class Studio {
       throw new Error(
         "look: colors was asked for, but the mesh has no faceColors; leave colors off for clay",
       );
-    if (mode === "textured" && !mesh.glb)
+    if (mode === "textured" && !mesh.glb && !mesh.texture)
       throw new Error(
-        "look: the textured mode needs a mesh read from a .glb file (Studio.readMesh); use clay or colors",
+        "look: the textured mode needs a mesh read from a .glb file (Studio.readMesh) or a surface texture (surface texturedMesh); use clay or colors",
+      );
+    if (mesh.texture && mesh.texture.uv.length !== mesh.indices.length * 2)
+      throw new Error(
+        `look: texture uv needs 6 values per triangle (${mesh.indices.length * 2}), got ${mesh.texture.uv.length}`,
       );
     const edges =
       opts.edges === false
@@ -689,6 +693,12 @@ export class Studio {
     const req: WireSheetRequest & {
       normals?: string | null;
       glass?: string | null;
+      texture?: {
+        uv: string;
+        baseColor: string;
+        metallicRoughness: string | null;
+        emissive: string | null;
+      } | null;
     } = {
       ...toWire(mesh),
       normals:
@@ -710,6 +720,19 @@ export class Studio {
           ? Buffer.from(mesh.glb).toString("base64")
           : undefined,
       textured: mode === "textured",
+      texture:
+        mode === "textured" && mesh.texture && !mesh.glb
+          ? {
+              uv: b64(mesh.texture.uv, "f32"),
+              baseColor: Buffer.from(mesh.texture.baseColor).toString("base64"),
+              metallicRoughness: mesh.texture.metallicRoughness
+                ? Buffer.from(mesh.texture.metallicRoughness).toString("base64")
+                : null,
+              emissive: mesh.texture.emissive
+                ? Buffer.from(mesh.texture.emissive).toString("base64")
+                : null,
+            }
+          : null,
       views: views as WireView[],
       tile,
       band: 40,

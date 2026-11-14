@@ -144,7 +144,25 @@ function buildMesh(req) {
   else geo.computeVertexNormals(); // non-indexed: one normal per facet
   let material;
   const useColors = req.useColors && req.faceColors;
-  if (useColors) {
+  if (req.texture && req.texture.maps) {
+    // the surface layer's maps: base colour, metallic-roughness (G, B), emissive; UVs per corner
+    geo.setAttribute(
+      "uv",
+      new THREE.BufferAttribute(new Float32Array(f32(req.texture.uv)), 2),
+    );
+    const t = req.texture.maps;
+    material = new THREE.MeshStandardMaterial({
+      map: t.baseColor,
+      roughnessMap: t.metallicRoughness || null,
+      metalnessMap: t.metallicRoughness || null,
+      roughness: 1,
+      // full metal turns black in a studio without reflections: the map's metal shows as a darker, glossier tone
+      metalness: t.metallicRoughness ? 0.55 : 0,
+      emissiveMap: t.emissive || null,
+      emissive: new THREE.Color(t.emissive ? "#ffffff" : "#000000"),
+      flatShading: !smooth,
+    });
+  } else if (useColors) {
     const fc = f32(req.faceColors);
     const col = new Float32Array(tri * 9);
     const c = new THREE.Color();
@@ -297,6 +315,27 @@ function buildMesh(req) {
     regionGeo,
     faultCentres,
   };
+}
+
+// The surface maps of a texture request (PNG, base64) as textures in glTF orientation.
+async function loadMaps(tex) {
+  const out = {};
+  for (const key of ["baseColor", "metallicRoughness", "emissive"]) {
+    if (!tex[key]) continue;
+    const img = new Image();
+    img.src = `data:image/png;base64,${tex[key]}`;
+    await img.decode();
+    const t = new THREE.Texture(img);
+    t.flipY = false;
+    t.colorSpace =
+      key === "metallicRoughness" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.anisotropy = 8;
+    t.needsUpdate = true;
+    out[key] = t;
+  }
+  return out;
 }
 
 // The textured model from a glTF binary, centred like the clay mesh.
@@ -1022,6 +1061,7 @@ async function sheet(req) {
     gap = req.gap,
     cols = req.columns;
   const { scene, rig } = studioScene(req.light);
+  if (req.texture) req.texture.maps = await loadMaps(req.texture);
   const model = req.glb && req.textured ? await buildTextured(req) : buildMesh(req);
   scene.add(model.mesh);
   const views = req.views;
