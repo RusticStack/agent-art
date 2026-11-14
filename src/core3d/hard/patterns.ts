@@ -53,6 +53,7 @@ import { applyWrappedRibs } from "./ribs-wrap.ts";
 import type { WrapRibSpec } from "./ribs-wrap.ts";
 import type { Round } from "./patterns-wrap.ts";
 import { facesByWay } from "./face-words.ts";
+import { checking } from "./check-mode.ts";
 
 export type { Layout };
 
@@ -1259,7 +1260,8 @@ export function applyPattern(
   const cuts: Part[] = [];
   const joins: Part[] = [];
   const afters: Part[] = [];
-  for (const s of sites) {
+  // check mode: every copy placed and checked, nothing cut
+  for (const s of checking() ? [] : sites) {
     const t = siteTools(cad, s);
     cuts.push(...t.cut);
     joins.push(...t.join);

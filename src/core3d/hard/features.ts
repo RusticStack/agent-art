@@ -47,6 +47,7 @@ import {
 import type { OutlineSpec } from "./features-outline.ts";
 import { facesByWay } from "./face-words.ts";
 import { roundFrame } from "./round-features.ts";
+import { checking } from "./check-mode.ts";
 import type { RoundFrame } from "./round-features.ts";
 
 export type { OutlineSpec };
@@ -1375,6 +1376,12 @@ export function applyFeature(
   }
 
   // ----- build -----
+  // check mode: the place and sizes are checked, the body is left as it was
+  if (checking()) {
+    const text = `${kind} ${id} on ${spec.face}: checked (place and size), not cut (check mode).`;
+    replies.set(body, text);
+    return { text, names: [] };
+  }
   // a through cut off the plane whose far end is its own twin: one hole through both sides
   const across =
     ready.length > 1 &&
