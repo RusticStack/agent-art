@@ -85,6 +85,37 @@ test("droop from the rear outline: root height and droop read off it, no standin
   assert.ok(Math.abs(tipY / n - yAt(2.15)) < 0.06, `tip ${tipY / n}`);
 });
 
+add("back_stab_r", "pic_back", [
+  [-1, yAt(1) + 0.04, 0],
+  [-2.2, yAt(2.2) + 0.04, 0],
+  [-2.2, yAt(2.2) - 0.04, 0],
+  [-1, yAt(1) - 0.04, 0],
+]);
+
+test("droop from a rear outline traced on the other side of a mirrored surface", () => {
+  const r = buildCraft(
+    "c",
+    {
+      bodies: [
+        {
+          name: "stab",
+          kind: "plate",
+          mirror: true,
+          spec: { outline: "top_stab", droop: "back_stab_r", thickness: 0.08 },
+        },
+      ],
+      compare: "none",
+    },
+    { refs },
+  );
+  const m = /root height ([\d.-]+) m, droops ([\d.]+) deg/.exec(
+    r.report.join("\n"),
+  );
+  assert.ok(m, r.report.join("\n"));
+  assert.ok(Math.abs(+m[1] - 0.3) < 0.03, `root ${m[1]}`);
+  assert.ok(Math.abs(+m[2] - 10) < 1.5, `droop ${m[2]}`);
+});
+
 test("a top-view plate without droop: the warning names the droop call first", () => {
   const r = buildCraft(
     "c",

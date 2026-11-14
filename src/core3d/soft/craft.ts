@@ -76,11 +76,13 @@ export function droopFrom(
   const plan = findOutline(refs, s.outline as string, s.picture);
   const pf = viewFrame(refs, plan.picture, { origin_px: origin });
   const xs = outlineWorld(plan, pf, 4).map((p) => p[0]);
-  const side = Math.sign(xs.reduce((a, b) => a + b, 0)) || 1;
   const rootX = Math.min(...xs.map((x) => Math.abs(x)));
   const tipX = Math.max(...xs.map((x) => Math.abs(x)));
-  // the middle line: in bins across x, the middle of the outline's height there
-  const pts = outlineWorld(o, f, 1).filter((p) => Math.sign(p[0]) === side);
+  // the middle line: in bins across |x|, the middle of the outline's height there, on the side the
+  // outline is traced (a mirrored surface may be traced on the other side in the rear view)
+  const all = outlineWorld(o, f, 1);
+  const side = Math.sign(all.reduce((a, p) => a + p[0], 0)) || 1;
+  const pts = all.filter((p) => Math.sign(p[0]) === side);
   const bins = 12;
   const mid: [number, number][] = [];
   for (let k = 0; k < bins; k++) {
