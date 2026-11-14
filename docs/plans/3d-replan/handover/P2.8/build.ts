@@ -99,10 +99,10 @@ const BODIES: [string, string, number, unknown, object?][] = [
   ["trigger_block", "trigger_block", 0.04, { chamfer: 0.003 }],
   ["mag_well", "mag_well", 0.086, { chamfer: 0.005 }],
   ["latch", "latch", 0.07, { chamfer: 0.003 }],
-  ["push_block", "push_block", 0.062, { chamfer: 0.002 }],
+  ["button_block", "button_block", 0.062, { chamfer: 0.002 }],
   ["stock_rails", "stock_rails", 0.04, { chamfer: 0.002 }],
-  ["butt_block", "butt_block", 0.054, { chamfer: 0.003 }],
-  ["butt_pad", "butt_pad", 0.064, { round: 0.01 }],
+  ["butt_block", "butt_block", 0.062, { chamfer: 0.003 }],
+  ["butt_pad", "butt_pad", 0.082, { round: 0.01 }],
   ["handle", "handle", 0.026, { round: 0.003 }],
 ];
 const WO = JSON.parse(process.env.W ?? "{}");
