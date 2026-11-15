@@ -69,7 +69,11 @@ const materials: Record<string, any> = {
   brass: { colour: "#c0905a", roughness: 0.35, metallic: 1 },
   socket: { colour: "#26282a", roughness: 0.5, metallic: 0.6 },
   label: { colour: "#a9acae", roughness: 0.4, metallic: 0.7 },
+  // part rounds (ROUND=1, 2): the top housing as worn bare metal, the fabric of the butt pad face
+  housing_metal: { colour: "#4c5357", roughness: 0.38, metallic: 0.65 },
+  fabric: { colour: "#3a1f1a", roughness: 0.95, metallic: 0 },
 };
+const ROUND = Number(process.env.ROUND ?? 0);
 // last wins: everything plate first, then the bodies and features read otherwise
 const assign = [
   { id: "a_all", material: "plate", name: ["*"] },
@@ -158,6 +162,19 @@ const assign = [
     material: "lining",
     name: ["fg_hole:rim*", "fg_hole_r:top*", "fg_hole_r:inner*", "rim:*"],
   },
+  // round 1, read from the part crops: the foregrip foot plate is dark (bare metal only at its
+  // front edge), the grip panel rubber with the stitched red-brown band along its back and lower
+  // arm, the butt pad black with a fabric face, the top housing worn bare metal
+  ...(ROUND >= 1
+    ? [
+        { id: "r1_base", material: "plate", region: ["fg_base"] },
+        { id: "r1_panel", material: "rubber", name: ["grip_shell:panel_*"] },
+        { id: "r1_band", material: "lining", name: ["grip_shell:band_*"] },
+        { id: "r1_butt", material: "plate", body: ["butt_pad"] },
+        { id: "r1_buttf", material: "fabric", name: ["butt_pad:side_*"] },
+        { id: "r1_hous", material: "housing_metal", body: ["housing"] },
+      ]
+    : []),
   { id: "a_brass", material: "brass", region: ["brass_fg_stud"] },
   { id: "a_label", material: "label", region: ["p_fuse_label"] },
 ];
@@ -357,6 +374,65 @@ for (let g = 0; g < NG; g++) {
     doc = St.addLayers(doc, [
       { id: "detail", kind: "baked", baked: { normal: true, occlusion: 1 } },
     ] as never).doc;
+  }
+  // round 1: the stitched bands and the pad fabric as a weave in the normal map (only the
+  // layers whose faces are in this group: a layer naming no face here is lost)
+  if (ROUND >= 1) {
+    const weave = (
+      id: string,
+      names: string[],
+      colour: string,
+      c2: string,
+    ) => ({
+      id,
+      kind: "pattern",
+      on: { name: names },
+      colour,
+      roughness: 0.92,
+      pattern: {
+        type: "weave",
+        scale_mm: 0.7,
+        depth_mm: 0.15,
+        colour2: c2,
+        along: { direction: [0, 1, 0] },
+      },
+    });
+    const layers = [
+      weave(
+        "w_lining",
+        ["fg_hole:rim*", "fg_hole_r:top*", "fg_hole_r:inner*"],
+        "#3a2119",
+        "#140a07",
+      ),
+      weave("w_rim", ["rim:*"], "#3a2119", "#140a07"),
+      weave("w_band", ["grip_shell:band_*"], "#3a2119", "#140a07"),
+      weave("w_butt", ["butt_pad:side_*"], "#3a1f1a", "#1a0c09"),
+      // round 2: the stitched band and the pad face darker (round 1 read redder than the
+      // pictures); the grip panel a fine knurl for its pebbled rubber
+      ...(ROUND >= 2
+        ? [
+            weave("w_band", ["grip_shell:band_*"], "#2a1813", "#0e0705"),
+            weave("w_butt", ["butt_pad:side_*"], "#261b19", "#0c0707"),
+            {
+              id: "k_panel",
+              kind: "pattern",
+              on: { name: ["grip_shell:panel_floor*"] },
+              colour: "#1b1e1f",
+              roughness: 0.9,
+              pattern: {
+                type: "knurl",
+                scale_mm: 1.2,
+                depth_mm: 0.15,
+                colour2: "#101213",
+                along: { direction: [0, 1, 0] },
+              },
+            },
+          ]
+        : []),
+    ]
+      .filter((l, i, a) => a.findLastIndex((x) => x.id === l.id) === i)
+      .filter((l) => l.on.name.some((n) => present.has(n.split(":")[0]!)));
+    if (layers.length) doc = St.addLayers(doc, layers as never).doc;
   }
   const cache = new St.SurfaceCache({
     disk: path.join(list.store, "surface"),
