@@ -60,7 +60,10 @@ const views = JSON.parse(fs.readFileSync(viewsFile, "utf8")) as Record<
   { file: string; view: string; origin: [number, number] }
 >;
 const mpp: Record<string, number> = {};
-for (const p of refs.pictures as { name: string; scale?: { metres_per_px: number } }[])
+for (const p of refs.pictures as {
+  name: string;
+  scale?: { metres_per_px: number };
+}[])
   if (p.scale) mpp[p.name] = p.scale.metres_per_px;
 const spec = JSON.parse(fs.readFileSync(craftFile, "utf8")) as CraftSpec;
 const k = await MeshKernel.load();
@@ -220,12 +223,16 @@ if (camArg && camArg !== "-") {
     })
       .composite([
         {
-          input: await sharp(a).resize({ width: w * scale }).toBuffer(),
+          input: await sharp(a)
+            .resize({ width: w * scale })
+            .toBuffer(),
           left: 0,
           top: 0,
         },
         {
-          input: await sharp(b).resize({ width: w * scale }).toBuffer(),
+          input: await sharp(b)
+            .resize({ width: w * scale })
+            .toBuffer(),
           left: w * scale + 8,
           top: 0,
         },
