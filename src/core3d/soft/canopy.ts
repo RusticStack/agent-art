@@ -424,7 +424,12 @@ function facetedCanopy(
       `canopy ${op} at plan [${r3(steepAt[0])}, ${r3(steepAt[1])}]`,
       `lower "height", state a "crown" that falls to the ends, a smaller "n", or allow it: "walls": ${Math.ceil(steep)}`,
     );
-  const mesh = makeMesh({ positions: P, triangles: T });
+  // its triangles are named as the body's (`<op>:panes`), so a sheet, a seat or a weld finds them
+  const mesh = makeMesh({
+    positions: P,
+    triangles: T,
+    regionNames: [`${op}:panes`],
+  });
   mesh.check = checkMesh(mesh);
   // least angle of the panels (a planar quad counts as one face)
   const fa = faceAngles(mesh.positions, mesh.triangles);

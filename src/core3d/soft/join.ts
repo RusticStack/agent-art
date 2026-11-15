@@ -24,6 +24,8 @@ import {
   type Closest,
 } from "./weld.ts";
 import type { CornerRule, StationRule } from "./facet-skin.ts";
+import { bodySubmesh } from "../kernel/mesh/submesh.ts";
+import { mainMaterial, withMaterial } from "./rails-paint.ts";
 
 export interface JoinPart {
   /** The op id of the body (its regions are `<name>:...`). */
@@ -39,6 +41,11 @@ export interface JoinPart {
   weld?: number;
   /** Set by the join on a weld piece: the body it belongs to (its regions are `<body>:weld`). */
   weldOf?: string;
+  /**
+   * With `into`: weld into these triangles of that body only (the regions of a body built in its
+   * piece, `<name>:...`; rails bodies joined by shares are one piece under the first one's name).
+   */
+  intoRegions?: string;
 }
 
 const fail = (
@@ -243,14 +250,33 @@ export function joinBodies(
         `into: one of ${parts.map((q) => q.name).join(", ")}`,
       );
     const w = p.weld ?? 0.05;
-    const r = weldPiece(k, p.body.mesh, t.body.mesh, w, p.name, insideMesh);
+    const full = t.body.mesh;
+    const target = p.intoRegions ? bodySubmesh(full, p.intoRegions) : full;
+    if (!target)
+      throw fail(
+        "join.into",
+        `body ${p.name} is to be welded into "${p.intoRegions}" in ${p.into}'s piece, which has no triangles of it`,
+        `${op}, body ${p.name}`,
+        `into: one of ${parts.map((q) => q.name).join(", ")}`,
+      );
+    const r = weldPiece(k, p.body.mesh, target, w, p.name, (_m, q) =>
+      insideMesh(full, q),
+    );
     const at = (v: Vec3) => `(${v.map((x) => x.toFixed(2)).join(", ")})`;
+    const named = p.intoRegions ?? p.into;
     if (!r.piece) {
-      welds.push(`${p.name} into ${p.into}: already overlapping, no weld`);
+      welds.push(`${p.name} into ${named}: already overlapping, no weld`);
       continue;
     }
+    // the weld piece takes its body's material (the one on most of its area)
+    const mat = mainMaterial(p.body.mesh);
+    if (mat)
+      r.piece.regions = r.piece.regions.map((g) => ({
+        ...g,
+        name: withMaterial(g.name, mat),
+      }));
     welds.push(
-      `${p.name} into ${p.into}: gap ${metres(r.closest.gap)} between ${at(r.closest.onA)} and ${at(r.closest.onB)} m, welded ${metres(w)} deep (the weld piece is part of ${p.name}: region ${p.name}:weld)`,
+      `${p.name} into ${named}${p.intoRegions ? ` (its triangles in ${p.into}'s piece)` : ""}: gap ${metres(r.closest.gap)} between ${at(r.closest.onA)} and ${at(r.closest.onB)} m, welded ${metres(w)} deep (the weld piece is part of ${p.name}: region ${p.name}:weld${mat ? `, material ${mat}` : ""})`,
     );
     withWelds.push({
       name: `${p.name}_weld`,
