@@ -1,6 +1,6 @@
 // P2.33b (use run, not product code): KEEP=a,b builds only those bodies and the steps they need
-// (one part with its neighbours); H33=1 restates the hinge bracket (H33D JSON tunes it), P33=1
-// the butt pad with its bracket (P33D). Otherwise the P2.31 script as it was.
+// (one part with its neighbours); H33=1 restates the hinge bracket (H33D JSON tunes it).
+// Otherwise the P2.31 script as it was.
 // P2.31: PLAIN=<statements> builds the plain document (`plainDoc`) for the detail bake; otherwise
 // the P2.30 script as it was.
 // P2.30: FG30=T builds the P2.29 foregrip with the strip's cut grooves left out (they go into the
