@@ -120,6 +120,15 @@ test("a soft rails body loses its cell facets and keeps its crease and sharp edg
       return d >= 2 && d < 4;
     }).length;
   assert.ok(small(b) <= 2, `document small steps ${small(b)}`);
+  // its soft folds not handed over (a joined craft loses rails.soft): the panels' region borders
+  // fold 15 deg, under the border angle, and still shade smooth; the crease and edge stay
+  const lost = await studio.sheet(
+    { ...m, softEdges: undefined },
+    { ...o, shading: "document" },
+  );
+  const c = await row(lost.png, lost.tiles[0], lost.backdrop, 0, 0.55);
+  assert.equal(steps(c, 4), sb);
+  assert.match(lost.shading ?? "", /region borders folding under 20 deg \d+/);
 });
 
 test("a faceted body stays faceted: stated hard edges or faceted: true", async () => {

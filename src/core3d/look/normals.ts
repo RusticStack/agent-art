@@ -18,12 +18,18 @@ export type ShadingOptions = {
   faceted?: string[] | boolean;
   /** An edge nothing states is smooth when its fold is under this, degrees (default 35). */
   angle?: number;
-  /** A stated hard edge or region border folding less than this is drawn smooth (station rings, paint lines), degrees (default 4). */
+  /** A stated hard edge folding less than this is drawn smooth (station rings), degrees (default 4). */
   least?: number;
+  /**
+   * A region border (not a stated hard edge) is hard from this fold up, degrees (default 20): a
+   * face border of a hard-surface part stays sharp, a paint line or a soft rail between panels of a
+   * body whose soft folds were not handed over is smooth.
+   */
+  border?: number;
 };
 
 export type ShadingCounts = {
-  smooth: { soft: number; least: number; unstated: number };
+  smooth: { soft: number; least: number; border: number; unstated: number };
   hard: {
     stated: number;
     borders: number;
@@ -33,16 +39,17 @@ export type ShadingCounts = {
   };
   angle: number;
   least: number;
+  border: number;
 };
 
 /** The reply line of `documentNormals`' counts. */
 export function shadingText(c: ShadingCounts): string {
   const s = c.smooth;
   const h = c.hard;
-  const ns = s.soft + s.least + s.unstated;
+  const ns = s.soft + s.least + s.border + s.unstated;
   const nh = h.stated + h.borders + h.folds + h.faceted + h.open;
   return (
-    `shading from the document: smooth across ${ns} edges (soft folds ${s.soft}, stated hard edges and region borders folding under ${c.least} deg ${s.least}, unstated folds under ${c.angle} deg ${s.unstated}); ` +
+    `shading from the document: smooth across ${ns} edges (soft folds ${s.soft}, stated hard edges folding under ${c.least} deg ${s.least}, region borders folding under ${c.border} deg ${s.border}, unstated folds under ${c.angle} deg ${s.unstated}); ` +
     `hard across ${nh} (stated hard edges ${h.stated}, region borders ${h.borders}, unstated folds over ${c.angle} deg ${h.folds}, faceted bodies ${h.faceted}, open or shared by 3 faces ${h.open})`
   );
 }
@@ -50,8 +57,8 @@ export function shadingText(c: ShadingCounts): string {
 /**
  * Corner normals (9 numbers per triangle) from what the document states about its edges. An edge
  * is smooth (the two faces share the corner normals) when it is a soft fold; else hard when it
- * lies in a faceted body, is a stated hard edge or a region border folding `least` degrees or
- * more, or an unstated fold of `angle` degrees or more; else smooth. A smooth corner's normal is
+ * lies in a faceted body, is a stated hard edge folding `least` degrees or more, a region border
+ * folding `border` degrees or more, or an unstated fold of `angle` degrees or more; else smooth. A smooth corner's normal is
  * the angle-weighted mean of the faces round it that smooth edges join. Vertices at the same place
  * are one (to 1 micrometre), so a mesh with split corners shades the same.
  */
@@ -68,6 +75,11 @@ export function documentNormals(
 ): { normals: Float32Array; counts: ShadingCounts } {
   const angle = o.angle ?? 35;
   const least = o.least ?? 4;
+  const border = o.border ?? 20;
+  if (!(border >= 0 && border <= 180))
+    throw new Error(
+      `look: shading border ${border} must be degrees from 0 to 180 (default 20)`,
+    );
   if (!(angle > 0 && angle <= 180))
     throw new Error(
       `look: shading angle ${angle} must be degrees above 0 up to 180 (default 35)`,
@@ -159,10 +171,11 @@ export function documentNormals(
     return -1;
   };
   const counts: ShadingCounts = {
-    smooth: { soft: 0, least: 0, unstated: 0 },
+    smooth: { soft: 0, least: 0, border: 0, unstated: 0 },
     hard: { stated: 0, borders: 0, folds: 0, faceted: 0, open: 0 },
     angle,
     least,
+    border,
   };
   const deg = 180 / Math.PI;
   for (const [key, ts] of onEdge) {
@@ -188,10 +201,13 @@ export function documentNormals(
     ) {
       smooth = false;
       counts.hard.faceted++;
-    } else if (hard.has(key) || r1 !== r2) {
+    } else if (hard.has(key)) {
       smooth = fold < least;
       if (smooth) counts.smooth.least++;
-      else if (hard.has(key)) counts.hard.stated++;
+      else counts.hard.stated++;
+    } else if (r1 !== r2) {
+      smooth = fold < border;
+      if (smooth) counts.smooth.border++;
       else counts.hard.borders++;
     } else {
       smooth = fold < angle;

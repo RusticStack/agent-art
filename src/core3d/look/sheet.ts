@@ -789,7 +789,7 @@ function shadingOf(
   if (shading === undefined || shading === "flat") return { mesh, text: null };
   if (shading !== "document" && (typeof shading !== "object" || !shading))
     throw new Error(
-      `look: shading "${String(shading)}" is unknown; use "flat" (default), "document" or { soft, faceted, angle, least }`,
+      `look: shading "${String(shading)}" is unknown; use "flat" (default), "document" or { soft, faceted, angle, least, border }`,
     );
   if (mode === "textured" && mesh.glb)
     throw new Error(
