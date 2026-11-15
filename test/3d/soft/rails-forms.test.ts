@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildRails, type RailsSpec } from "../../../src/core3d/soft/rails.ts";
 import { craftHeadline } from "../../../src/core3d/soft/craft.ts";
+import { lipLoop } from "../../../src/core3d/soft/rails-ends.ts";
 import type { Vec3 } from "../../../src/core3d/kernel/mesh/types.ts";
 import { hullSpec, hullRail, SECTION } from "./railshull.ts";
 
@@ -210,6 +211,34 @@ test("a mouth as a slot under a lip: per-side inset, the lip proud on the top", 
       buildRails("pod", pod({ front: { kind: "flat", lip: { proud: 0.05 } } })),
     /has a lip but no inset/,
   );
+});
+
+test("a lip where rails run together: the points that coincide move as one", () => {
+  // the top edge holds two rails at one point (a form's rails run together at the end)
+  const loop: Vec3[] = [
+    [3, 0.2, 2],
+    [4, 0.2, 2],
+    [4, 0.2, 2],
+    [5, 0.2, 2],
+    [5, -1, 2],
+    [3, -1, 2],
+  ];
+  const l = lipLoop(loop, ["top"], 0.05, [0, 0, 1]);
+  assert.deepEqual(l[1], l[2]);
+  assert.ok(Math.abs(l[1]![2] - 2.05) < 1e-9, `top middle ${l[1]![2]}`);
+  assert.ok(Math.abs(l[4]![2] - 2) < 1e-9);
+  // the same on a pod whose top rail is stated twice, with the lip: valid
+  const spec = pod({
+    front: {
+      kind: "flat",
+      inset: { top: 0.3, bottom: 0.08, sides: 0.15 },
+      lip: { proud: 0.05 },
+      recess: 0.3,
+    },
+  });
+  spec.rails.splice(2, 0, { name: "top2", points: spec.rails[1]!.points });
+  const b = buildRails("pod", spec);
+  assert.ok(b.mesh.check?.ok, b.report[0]);
 });
 
 test("the craft's headline says first when bodies are left out and what the numbers cover", () => {

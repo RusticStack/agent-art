@@ -305,11 +305,16 @@ export function lipLoop(
   proud: number,
   out: Vec3,
 ): Vec3[] {
-  const { share, n } = edgeSides(loop, out);
+  const { m, share, n } = edgeSides(loop, out);
   const N = loop.length;
   const of = (i: number) => sides.reduce((s, k) => s + share[i][k], 0);
   return loop.map((p, i) => {
-    const f = Math.min(1, 0.5 * (of((i - 1 + N) % N) + of(i)));
+    // the nearest edges of length on both sides: points where rails run together move as one
+    let a = (i - 1 + N) % N;
+    for (let g = 0; g < N && !m[a]; g++) a = (a - 1 + N) % N;
+    let b = i;
+    for (let g = 0; g < N && !m[b]; g++) b = (b + 1) % N;
+    const f = Math.min(1, 0.5 * (of(a) + of(b)));
     return add(p, mul(n, proud * f));
   });
 }
