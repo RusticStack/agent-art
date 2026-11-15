@@ -402,7 +402,7 @@ test("union: many parts in one step, names kept by source; a part that does not 
   const a = block("a", 0, 0.05);
   const b = block("b", 0.1, 0.15);
   const c = block("c", 0.04, 0.11);
-  const p = run("union", "all", {}, [
+  const p = run("union", "all", { union: "all" }, [
     { ref: "a", value: a },
     { ref: "b", value: b },
     { ref: "c", value: c },
@@ -415,7 +415,7 @@ test("union: many parts in one step, names kept by source; a part that does not 
   const far = block("far", 0.5, 0.6);
   throwsWith(
     () =>
-      run("union", "all", {}, [
+      run("union", "all", { union: "all" }, [
         { ref: "a", value: a },
         { ref: "far", value: far },
       ]),

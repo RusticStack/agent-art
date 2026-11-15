@@ -43,7 +43,13 @@ import {
   buildStoreDir,
 } from "./build-store.ts";
 import type { StoredMeta } from "./build-store.ts";
-import { dropPrint, hasPrint, printGap, withChecking } from "./check-mode.ts";
+import {
+  dropPrint,
+  hasPrint,
+  printGap,
+  withChecking,
+  withoutChecking,
+} from "./check-mode.ts";
 import { fmtMm } from "./features.ts";
 import { facesLine } from "./face-names.ts";
 import { buildEvaluator } from "./evaluator.ts";
@@ -56,12 +62,17 @@ import {
   runFinish,
 } from "./finish.ts";
 import type { FinishReport } from "./finish.ts";
-import { addRefLine, refLines } from "./refs.ts";
+import { apartByBox } from "./forms.ts";
+import type { UnionSpec } from "./forms.ts";
+import { addRefLine, isRef, refLines } from "./refs.ts";
+import type { RefSpec } from "./refs.ts";
+import { isPicturePoint, isPictureSpan } from "./picture-points.ts";
+import { referencesOf } from "../ref/placed.ts";
 import { turnedAxis } from "./turned.ts";
 
 /** What check mode cannot foresee: said in its reply. */
 export const CHECK_LIMITS =
-  "check mode places and sizes every statement on the bodies as built, without cutting or joining, with the same tests as the build: a refusal within 1 mm of an earlier change on its body that it did not cut, or a statement that overlaps one, is a caution (cannot tell without a build); it cannot foresee unions, finishes, or the library refusing a cut";
+  "check mode places and sizes every statement on the bodies as built, without cutting or joining, with the same tests as the build; a statement that names a face of a change it did not cut, stands within 1 mm of one or overlaps one is checked on its body as the build makes it (those changes built for real, said in a note), and is a caution (cannot tell without a build) only when a union stands in that body's chain; it cannot foresee unions, finishes, or the library refusing a cut";
 
 /** The class of an entry in the refusal list. */
 export type RefusalClass =
@@ -198,6 +209,11 @@ interface Entry {
   fromDisk?: boolean;
 }
 
+/** A vertex looser than this (metres) after a statement is named at that statement. */
+export const LOOSE_LIMIT = 0.0001;
+/** A vertex looser than this (metres) that the repair cannot tighten refuses its statement. */
+export const LOOSE_REFUSE = 0.0005;
+
 /** A statement that ran this long (ms) keeps its part on disk. */
 const KEEP_SLOW_MS = 2000;
 
@@ -240,8 +256,95 @@ function parseError(e: unknown): {
 const hash = (v: unknown) =>
   createHash("sha1").update(JSON.stringify(v)).digest("hex");
 
-const opKey = (op: Operation, inputKeys: string[], check: boolean) =>
+/**
+ * What a statement reads besides its params and inputs, for its cache key: the traced outlines
+ * its refs name (from the reference set or the state they name, with their pictures), every
+ * picture when it states picture points or spans, the origin pixels, the default weld of a
+ * union when refs are in use, and the keys of earlier statements whose faces it names that are
+ * not its inputs. A changed outline under the same name changes the key.
+ */
+export function readsOf(
+  op: Operation,
+  opts: RefOptions,
+  earlier: { id: string; key: string }[],
+): unknown {
+  const named = new Map<string, RefSpec>();
+  let pictures = false;
+  const walk = (v: unknown, k?: string): void => {
+    if (Array.isArray(v)) {
+      if (k === "refs")
+        for (const x of v)
+          if (typeof x === "string") named.set(JSON.stringify([x]), { ref: x });
+      for (const x of v) walk(x);
+      return;
+    }
+    if (!v || typeof v !== "object") return;
+    if (isRef(v))
+      named.set(JSON.stringify([v.ref, v.state ?? "", v.picture ?? ""]), v);
+    if (isPicturePoint(v) || isPictureSpan(v)) pictures = true;
+    for (const [kk, x] of Object.entries(v)) walk(x, kk);
+  };
+  walk(op.params);
+  const out: unknown[] = [];
+  const srcOf = (state?: string) => (state ? opts.states?.[state] : opts.refs);
+  if (named.size || pictures) {
+    const pics = new Set<string>();
+    for (const r of named.values()) {
+      const s = srcOf(r.state);
+      if (!s) {
+        out.push(["no-source", r.ref, r.state ?? ""]);
+        continue;
+      }
+      const set = referencesOf(s);
+      const os = set.outlines.filter(
+        (o) => o.name === r.ref && (!r.picture || o.picture === r.picture),
+      );
+      out.push(["outline", r.ref, r.state ?? "", r.picture ?? "", os]);
+      for (const o of os) pics.add(`${r.state ?? ""}\u0000${o.picture}`);
+    }
+    for (const p of pics) {
+      const [state, name] = p.split("\u0000");
+      const s = srcOf(state || undefined);
+      if (s)
+        out.push([
+          "picture",
+          state,
+          referencesOf(s).pictures.filter((x) => x.name === name),
+        ]);
+    }
+    if (pictures)
+      out.push([
+        "pictures",
+        opts.refs ? referencesOf(opts.refs).pictures : null,
+        Object.fromEntries(
+          Object.entries(opts.states ?? {}).map(([k, s]) => [
+            k,
+            referencesOf(s).pictures,
+          ]),
+        ),
+      ]);
+    out.push(["origin", opts.origin_px ?? null]);
+  }
+  if (COMBINE.has(op.kind)) out.push(["weld", opts.weld ?? null, !!opts.refs]);
+  const text = JSON.stringify(op.params ?? {});
+  for (const e of earlier)
+    if (
+      text.includes(`"${e.id}`) &&
+      !op.inputs.some((r) => refOwner(r) === e.id) &&
+      namesFaceOf(op.params, e.id)
+    )
+      out.push(["faces-of", e.id, e.key]);
+  return out;
+}
+
+const opKey = (
+  op: Operation,
+  inputKeys: string[],
+  check: boolean,
+  reads: unknown = [],
+) =>
   hash([
+    reads,
     BUILD_STORE_VERSION,
     check,
     op.id,
@@ -451,6 +554,8 @@ export class HardBuilder {
     let diskMs = 0;
     let loaded = 0;
     const keys = new Map<string, string>();
+    /** Statements keyed so far, in order (a statement naming their faces reads them). */
+    const earlier: { id: string; key: string }[] = [];
     const results = new Map<string, HardValue>();
     /** The entry each statement has in this build. */
     const meta = new Map<string, Entry>();
@@ -519,6 +624,32 @@ export class HardBuilder {
         perPartOf.set(u.id, op.id);
       }
     const deferred = new Map<string, Operation>();
+    /** A union built without inputs: the statements refused first that they wait on. */
+    const unionMissing = new Map<string, string[]>();
+    /** A union's refusal of a part apart, or its note, names the refusal it may follow from. */
+    const followOn = (
+      id: string,
+      rs: Refusal[],
+      ns: string[],
+      lines: string[],
+    ) => {
+      const first = [...new Set(unionMissing.get(id) ?? [])];
+      if (!first.length) return { rs, ns };
+      const why = `the union was built without ${first.map((x) => `"${x}"`).join(", ")} (refused first): a part standing on ${first.length > 1 ? "them" : "it"} stands apart now; answer the refusal of "${first[0]}" first`;
+      const out = rs.map((x) =>
+        x.id === id && x.code === "union.touch"
+          ? {
+              ...x,
+              cause: `${x.cause} Note: ${why}`,
+              fix: `answer the refusal of "${first[0]}" first; then: ${x.fix}`,
+            }
+          : x,
+      );
+      const more = lines.some((l) => /apart, kept as their own bodies/.test(l))
+        ? [`"${id}": ${why}`]
+        : [];
+      return { rs: out, ns: [...ns, ...more] };
+    };
     /** Statements this build read from disk (a turned statement's axis must then be made). */
     let usedDisk = false;
 
@@ -617,6 +748,90 @@ export class HardBuilder {
       e.value = undefined;
     };
 
+    // ---- check mode: a body as the build makes it, for a statement that stands on cut faces ----
+    /** Real results by statement (check mode), and the parts made for them (freed after). */
+    const realVals = new Map<string, HardValue | undefined>();
+    const realMade: Part[] = [];
+    let realRuns = 0;
+    /** Check mode: the check result of `id` is not the build's (an uncut change up its chain). */
+    const staleOf = new Map<string, boolean>();
+    const stale = (id: string): boolean => {
+      if (uncut.has(id)) return true;
+      const known = staleOf.get(id);
+      if (known !== undefined) return known;
+      const o = opById.get(id);
+      const s =
+        !!o &&
+        (COMBINE.has(o.kind) ||
+          o.inputs.some((r) => !parts.has(r) && stale(refOwner(r))));
+      // only settled once the statement has run (uncut is known then)
+      if (meta.has(id)) staleOf.set(id, s);
+      return s;
+    };
+    /**
+     * Check mode: statement `id`'s result as the full build makes it: its chain run with check
+     * mode off. Undefined when a union, finish or refusal stands in the chain (not foreseen).
+     */
+    const realOf = async (id: string): Promise<HardValue | undefined> => {
+      if (realVals.has(id)) return realVals.get(id);
+      realVals.set(id, undefined);
+      const o = asRun.get(id) ?? opById.get(id);
+      if (!o || COMBINE.has(o.kind) || isFinish(o) || o.stage === "finish")
+        return undefined;
+      const tmp = new Map<string, HardValue>();
+      for (const r of o.inputs) {
+        if (parts.has(r)) continue;
+        const w = refOwner(r);
+        const v = stale(w) ? await realOf(w) : results.get(w);
+        if (v === undefined) return undefined;
+        tmp.set(w, v);
+      }
+      await this.makeAxes(o, opById, tmp, parts);
+      const e = await withoutChecking(() => this.runOne(o, tmp, parts, false));
+      realRuns++;
+      if (e.refusals.some((x) => x.class === "refused" && x.id === o.id)) {
+        // refused: the build passes its first input on
+        if (e.owned && e.value instanceof Part) e.value.dispose();
+        const v = COMBINE.has(o.kind)
+          ? undefined
+          : tmp.get(refOwner(o.inputs[0] ?? ""));
+        realVals.set(id, v);
+        return v;
+      }
+      if (e.owned && e.value instanceof Part) realMade.push(e.value);
+      realVals.set(id, e.value);
+      return e.value;
+    };
+    /**
+     * Check mode: statement `op` checked on its first input as the build makes it (refusals as
+     * the build gives them), or null when that body cannot be made here.
+     */
+    const checkOnReal = async (op: Operation): Promise<Refusal[] | null> => {
+      const w = refOwner(op.inputs[0] ?? "");
+      const base = await realOf(w);
+      if (base === undefined) return null;
+      const tmp = new Map(results);
+      tmp.set(w, base);
+      for (const r of op.inputs.slice(1))
+        if (!parts.has(r) && stale(refOwner(r))) {
+          const v = await realOf(refOwner(r));
+          if (v === undefined) return null;
+          tmp.set(refOwner(r), v);
+        }
+      dropPrint(op.id);
+      const e = await this.runOne(op, tmp, parts, true);
+      if (e.owned && e.value instanceof Part && e.value !== base)
+        e.value.dispose();
+      return e.refusals.map((x) =>
+        x.id === op.id
+          ? {
+              ...x,
+              cause: `${x.cause} (checked on the body as the build makes it)`,
+            }
+          : x,
+      );
+    };
+
     for (const op0 of doc.ops) {
       let op = op0;
       const skip = (why: string, waits: string, cls: RefusalClass) => {
@@ -655,6 +870,10 @@ export class HardBuilder {
       if (missing.length) {
         const alive = op.inputs.filter((r) => !missing.includes(r));
         if (COMBINE.has(op.kind) && alive.length) {
+          unionMissing.set(
+            op.id,
+            missing.map((r) => dead.get(refOwner(r)) ?? refOwner(r)),
+          );
           notes.push(
             `"${op.id}" built without ${missing.map((r) => `"${r}"`).join(", ")} (refused or skipped)`,
           );
@@ -677,6 +896,18 @@ export class HardBuilder {
         if (uncut.has(waitsOn) && !refused.has(waitsOn)) {
           const v = results.get(refOwner(op.inputs[0] ?? ""));
           if (v) results.set(op.id, v);
+          // checked on the body as the build makes it (its statements built for real)
+          const real = COMBINE.has(op.kind) ? null : await checkOnReal(op);
+          if (real) {
+            refusals.push(...real);
+            if (real.some((x) => x.id === op.id && x.class === "refused"))
+              refused.add(op.id);
+            else {
+              uncut.add(op.id);
+              standIn.set(op.id, waitsOn);
+            }
+            continue;
+          }
           refusals.push({
             id: op.id,
             kind: op.kind,
@@ -712,8 +943,9 @@ export class HardBuilder {
           ? `part:${r}:${JSON.stringify(doc.parts.find((p) => p.name === r))}`
           : (keys.get(refOwner(r)) ?? ""),
       );
-      const key = opKey(op, inputKeys, check);
+      const key = opKey(op, inputKeys, check, readsOf(op, this.opts, earlier));
       keys.set(op.id, key);
+      earlier.push({ id: op.id, key });
       asRun.set(op.id, op);
       for (const d of op.names) names.set(`${op.id}:${d.role}`, op.id);
       // a union that a finish takes part by part: joined there, from the finished parts
@@ -739,8 +971,11 @@ export class HardBuilder {
         if (finRefused) refused.add(op.id);
         // the union and the finish each made their result
         if (entry.hasValue) built += finRefused ? 1 : 2;
-        refusals.push(...entry.refusals);
-        notes.push(...entry.notes);
+        {
+          const f = followOn(u.id, entry.refusals, entry.notes, entry.lines);
+          refusals.push(...f.rs);
+          notes.push(...f.ns);
+        }
         meta.set(op.id, entry);
         if (entry.value !== undefined) {
           results.set(op.id, entry.value);
@@ -791,19 +1026,26 @@ export class HardBuilder {
         .join(
           ", ",
         )}${near.length > 3 ? ` and ${near.length - 3} more` : ""}, not cut in check mode`;
-      const mine: Refusal[] = entry.refusals.map((x) =>
-        near.length && x.class === "refused" && x.id === op.id
-          ? {
-              ...x,
-              class: "caution" as const,
-              cause: `cannot tell without a build: ${nearText}; as the body stands uncut: ${x.cause}`,
-              fix: `build it (only: ["${op.id}"]) to know; if the build refuses it: ${x.fix}`,
-            }
-          : x,
-      );
+      // near an uncut change: checked again on the body as the build makes it, when it can be made
+      const onReal =
+        near.length && !COMBINE.has(op.kind) ? await checkOnReal(op) : null;
+      const mine: Refusal[] =
+        onReal ??
+        entry.refusals.map((x) =>
+          near.length && x.class === "refused" && x.id === op.id
+            ? {
+                ...x,
+                class: "caution" as const,
+                cause: `cannot tell without a build: ${nearText}; as the body stands uncut: ${x.cause}`,
+                fix: `build it (only: ["${op.id}"]) to know; if the build refuses it: ${x.fix}`,
+              }
+            : x,
+        );
       // passed its checks, but next to an uncut change (an overlap with it, a face it splits):
       // also only a build can tell
-      if (near.length && !mine.some((r) => r.id === op.id))
+      if (onReal && !mine.some((r) => r.id === op.id && r.class === "refused"))
+        uncut.add(op.id);
+      if (!onReal && near.length && !mine.some((r) => r.id === op.id))
         mine.push({
           id: op.id,
           kind: op.kind,
@@ -813,8 +1055,13 @@ export class HardBuilder {
           place: "",
           fix: `build it (only: ["${op.id}"]) to know`,
         });
-      refusals.push(...mine);
-      notes.push(...entry.notes);
+      {
+        const f = COMBINE.has(op.kind)
+          ? followOn(op.id, mine, entry.notes, entry.lines)
+          : { rs: mine, ns: entry.notes };
+        refusals.push(...f.rs);
+        notes.push(...f.ns);
+      }
       if (mine.some((r) => r.id === op.id && r.class === "caution"))
         uncut.add(op.id);
       else if (mine.some((r) => r.id === op.id && r.class === "refused")) {
@@ -856,6 +1103,14 @@ export class HardBuilder {
         uncut.add(op.id);
     }
 
+    if (realRuns)
+      notes.push(
+        `check mode built ${realRuns} statement(s) for real, to check the statements that stand on faces or next to changes it does not cut as the build checks them`,
+      );
+    {
+      const kept = new Set(results.values());
+      for (const p of realMade) if (!kept.has(p)) p.dispose();
+    }
     // after the build: parts a union buried, features whose faces are gone
     if (!check) this.lostFeatures(doc, meta, refusals, refused, dead);
     let last: string | null = null;
@@ -938,6 +1193,7 @@ export class HardBuilder {
     reused: string[],
   ): Promise<Entry> {
     const t = performance.now();
+    const separate = (u.params as UnionSpec).union !== "all";
     const heads: Part[] = [];
     for (const r of u.inputs) {
       const v = await ensure(refOwner(r));
@@ -996,7 +1252,7 @@ export class HardBuilder {
     // parts the union welds are welded before their finish, so the finished parts touch
     const welded = this.weldHeads(u, heads, keys);
     const wparts = welded.parts;
-    const boxes = wparts.map((p) => p.measure().bounds);
+    const boxes = wparts.map((p) => p.box());
     const overlap = (i: number, j: number) =>
       [0, 1, 2].every(
         (k) =>
@@ -1168,7 +1424,7 @@ export class HardBuilder {
       refusals: ue.refusals,
       notes: [
         ...ue.notes,
-        `"${f.id}" ran on each of the ${heads.length} parts of "${u.id}" before joining them: ${joinedAll} edges where parts meet left as joined (the union merges or buries them)${welded.welds.length ? `; ${welded.welds.length} weld(s) made on the parts before their finish (${welded.welds.slice(0, 3).join("; ")}${welded.welds.length > 3 ? "; ..." : ""})` : ""}; give per_part: false in "${f.id}" to finish the joined part instead`,
+        `"${f.id}" ran on each of the ${heads.length} parts of "${u.id}" ${separate ? "(kept as separate bodies)" : "before joining them"}: ${joinedAll} edges where parts meet left as ${separate ? "they are" : "joined (the union merges or buries them)"}${welded.welds.length ? `; ${welded.welds.length} weld(s) made on the parts before their finish (${welded.welds.slice(0, 3).join("; ")}${welded.welds.length > 3 ? "; ..." : ""})` : ""}; give per_part: false in "${f.id}" to finish the joined part instead`,
       ],
       ms: performance.now() - t,
       used: this.count,
@@ -1195,7 +1451,7 @@ export class HardBuilder {
     const weld = Number((u.params as { weld?: unknown }).weld ?? 0) || 0;
     const parts = [...heads];
     const pk = [...ks];
-    const boxes = heads.map((p) => p.measure().bounds);
+    const boxes = heads.map((p) => p.box());
     const TOUCH = 1e-6;
     const boxGap = (i: number, j: number) =>
       Math.max(
@@ -1234,10 +1490,62 @@ export class HardBuilder {
     const join = (i: number, j: number) => {
       up[find(i)] = find(j);
     };
+    const welds: string[] = [];
+    const weldOne = (i: number, j: number): boolean => {
+      const wkey = hash([BUILD_STORE_VERSION, "weld", ks[i], ks[j], weld]);
+      let e = this.cache.get(wkey);
+      if (!e || !(e.value instanceof Part)) {
+        const c = heads[i]!.copy();
+        let r: { face: string; into: string; gap: number; by: number }[] = [];
+        try {
+          r = c.weldInto(heads[j]!, weld, weld, `${u.id}_${ids[i]}`);
+        } catch {
+          r = [];
+        }
+        if (!r.length) {
+          c.dispose();
+          return false;
+        }
+        e = {
+          key: wkey,
+          value: c,
+          hasValue: true,
+          pass: false,
+          names: [],
+          partNames: [],
+          lines: r.map(
+            (x) =>
+              `"${ids[i]}" extended ${fmtMm(x.by)} into "${ids[j]}" (gap ${fmtMm(Math.max(0, x.gap))}, face ${x.face})`,
+          ),
+          owned: true,
+          refusals: [],
+          notes: [],
+          ms: 0,
+          used: this.count,
+          kind: "weld",
+        };
+      }
+      e.used = this.count;
+      this.cache.set(wkey, e);
+      parts[i] = e.value as Part;
+      pk[i] = wkey;
+      welds.push(...e.lines);
+      return true;
+    };
+    // separate bodies (the default union): contact by box, as the union judges it; a part whose
+    // box stands apart is welded toward the nearest within the weld (no distance between solids)
+    if ((u.params as UnionSpec).union !== "all") {
+      const apart: string[] = [];
+      for (const x of apartByBox(boxes))
+        if (!(weld > 0 && x.gap <= weld && weldOne(x.i, x.nearest)))
+          apart.push(
+            `"${ids[x.i]}" stands ${fmtMm(x.gap)} from every other body (nearest "${ids[x.nearest]}")`,
+          );
+      return { parts, keys: pk, welds, apart: apart.join("; ") };
+    }
     for (let i = 0; i < ids.length; i++)
       for (let j = i + 1; j < ids.length; j++)
         if (find(i) !== find(j) && gap(i, j, TOUCH) <= TOUCH) join(i, j);
-    const welds: string[] = [];
     // each part apart from the first part's group: welded into a part of that group it nearly
     // touches (within the weld), then counted in the group
     let progress = weld > 0;
@@ -1249,45 +1557,7 @@ export class HardBuilder {
           if (find(j) !== find(0)) continue;
           const d = gap(i, j, weld);
           if (d > weld) continue;
-          const wkey = hash([BUILD_STORE_VERSION, "weld", ks[i], ks[j], weld]);
-          let e = this.cache.get(wkey);
-          if (!e || !(e.value instanceof Part)) {
-            const c = heads[i]!.copy();
-            let r: { face: string; into: string; gap: number; by: number }[] =
-              [];
-            try {
-              r = c.weldInto(heads[j]!, weld, weld, `${u.id}_${ids[i]}`);
-            } catch {
-              r = [];
-            }
-            if (!r.length) {
-              c.dispose();
-              continue;
-            }
-            e = {
-              key: wkey,
-              value: c,
-              hasValue: true,
-              pass: false,
-              names: [],
-              partNames: [],
-              lines: r.map(
-                (x) =>
-                  `"${ids[i]}" extended ${fmtMm(x.by)} into "${ids[j]}" (gap ${fmtMm(Math.max(0, x.gap))}, face ${x.face})`,
-              ),
-              owned: true,
-              refusals: [],
-              notes: [],
-              ms: 0,
-              used: this.count,
-              kind: "weld",
-            };
-          }
-          e.used = this.count;
-          this.cache.set(wkey, e);
-          parts[i] = e.value as Part;
-          pk[i] = wkey;
-          welds.push(...e.lines);
+          if (!weldOne(i, j)) continue;
           // its group comes along: the parts touching it touch the welded part
           join(i, j);
           progress = true;
@@ -1406,6 +1676,53 @@ export class HardBuilder {
   }
 
   /** Runs one statement; a refusal is caught and turned into an entry. */
+  /**
+   * A statement whose part has a vertex looser than LOOSE_LIMIT (the library bridged a gap
+   * there): named here, at the statement that made it. Repaired when the tolerances set again
+   * from the geometry bring it under the limit and the part stays valid (said in a note);
+   * otherwise refused (the body stays as it was). A vertex that was as loose in the input is the
+   * input's, not this statement's.
+   */
+  private looseCheck(
+    op: Operation,
+    p: Part,
+    results: Map<string, HardValue>,
+    notes: string[],
+  ): void {
+    const cad = this.cad;
+    const tol = p.scope.run(() => cad.tolerance(p.shape));
+    if (tol.vertex <= LOOSE_LIMIT) return;
+    const input = results.get(refOwner(op.inputs[0] ?? ""));
+    if (input instanceof Part) {
+      const t0 = input.scope.run(() => cad.tolerance(input.shape));
+      if (t0.vertex >= tol.vertex - 1e-9) return;
+    }
+    const before = tol.vertex;
+    p.scope.run(() => cad.updateTolerances(p.shape));
+    const after = p.scope.run(() => cad.tolerance(p.shape));
+    const valid = p.scope.run(() => cad.isValid(p.shape));
+    const at = `(${tol.at.map((v) => v.toFixed(4)).join(", ")}) m`;
+    if (after.vertex <= LOOSE_LIMIT && valid) {
+      notes.push(
+        `"${op.id}" (${op.kind}) left a vertex ${fmtMm(before)} loose at ${at}; repaired: the tolerances set again from the geometry (the library's UpdateTolerances), now ${fmtMm(after.vertex)}, the part valid`,
+      );
+      return;
+    }
+    if (after.vertex <= LOOSE_REFUSE && valid) {
+      notes.push(
+        `warning: "${op.id}" (${op.kind}) leaves a vertex ${fmtMm(after.vertex)} loose at ${at} (more than ${fmtMm(LOOSE_LIMIT)}; the library bridged a gap there); kept: a finish or a join near it may be refused. Fix: make the sides meet there exactly (an arc tangent to its line, no side under 0.5 mm)`,
+      );
+      return;
+    }
+    p.dispose();
+    throw new KernelError(
+      "part.loose",
+      `${op.kind} "${op.id}" leaves a vertex ${fmtMm(after.vertex)} loose at ${at} (more than ${fmtMm(LOOSE_REFUSE)}, and setting the tolerances again from the geometry does not tighten it): the library bridged a gap there, and the part would not finish or join cleanly.`,
+      `made by "${op.id}"; its input${input instanceof Part ? ` had none looser than ${fmtMm(LOOSE_LIMIT)}` : " is none"}`,
+      "make the sides meet there exactly: an arc tangent to the line it meets, or one arc in place of a line and an arc; merge sides under 0.5 mm into their neighbours",
+    );
+  }
+
   private async runOne(
     op: Operation,
     results: Map<string, HardValue>,
@@ -1468,6 +1785,8 @@ export class HardBuilder {
     }
     try {
       const out = await call(op);
+      if (out.value instanceof Part && !COMBINE.has(op.kind) && !isFinish(op))
+        this.looseCheck(op, out.value, results, notes);
       return done(out.value, out.names ?? [], true);
     } catch (e) {
       // a union that names the parts it refuses: built again without them

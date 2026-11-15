@@ -246,7 +246,7 @@ export function largeSteps(finish = true) {
       kind: "union",
       stage: "features",
       inputs: ["housing", "grip", "guard", "stock", "rail"],
-      params: {},
+      params: { union: "all" },
     },
     {
       id: "guard_hole",

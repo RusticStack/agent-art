@@ -10,6 +10,10 @@
 // a pattern wholly off X = 0 is mirrored too (roles end .left / .right); one_side wins. `copy_to` repeats the copies on other faces, positions scaled by
 // the faces' sizes (not the sizes of the copies), mirrored in u when the face is the mirror image.
 // Presets (rail, ribs, louvres, lightening) are a feature and a layout with stated defaults.
+// Turn: the feature's own `turn` adds to the turn the layout gives each copy (a row turns its
+// copies to the row's direction, an across row by its rake, a circle to face out): a copy stands
+// at layout turn + feature turn, counted on the face from its own u axis toward v. The reply
+// says both and the first copy's angle.
 // Kinds `band` and `wrapped_plate` follow a round face at constant height (patterns-wrap.ts);
 // `wrap: true` on a plate in a pattern does the same per copy.
 
@@ -1358,7 +1362,13 @@ export function applyPattern(
                 : `${ps.length} listed points`;
     const first = ps[0]?.op ?? `${id}.0`;
     const last = ps[ps.length - 1]?.op ?? first;
-    return `${ps.length} ${f.kind}${f.wrap ? " (wrapped)" : ""} ${size}, ${how}${f.slope ? `, walls ${f.slope} deg` : ""}, ${where}: ${first} to ${last}`;
+    // a copy's own turn adds to the turn the layout gives it (the row's direction, a rake)
+    const lt = ps[0]?.copy.turn ?? 0;
+    const turnText =
+      f.turn && ps.length
+        ? `; the feature's turn ${f.turn} deg adds to the layout's ${Math.round(lt * 10) / 10} deg: the first copy stands at ${Math.round((lt + f.turn) * 10) / 10} deg on the face (give turn ${Math.round(-lt * 10) / 10} to keep copies square to the face's own axes)`
+        : "";
+    return `${ps.length} ${f.kind}${f.wrap ? " (wrapped)" : ""} ${size}, ${how}${f.slope ? `, walls ${f.slope} deg` : ""}, ${where}: ${first} to ${last}${turnText}`;
   };
   const text = [
     `pattern ${id} on ${main.name}, faces ${describeDirection(main.info.normal)}: ${items.map(describe).join("; ")}${spec.preset ? ` (preset ${spec.preset})` : ""}; group ${id}${mirrorAll ? `; mirrored (${id}.*:*.left and .right)` : ""}; ${ops.join(" and ")} for ${sites.length} copies, ${(buildMs / 1000).toFixed(2)} s; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`,

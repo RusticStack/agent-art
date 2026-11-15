@@ -94,7 +94,7 @@ function doc(finish = true): AssetDoc {
       kind: "union",
       stage: "features",
       inputs: ["boss", "plate", "pin1", "pin2", "pin3"],
-      params: {},
+      params: { union: "all" },
     },
     ...(finish
       ? [

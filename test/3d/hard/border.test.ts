@@ -328,7 +328,12 @@ test("a bordered housing and a loop join a body and take the finish: one closed 
         },
       },
     },
-    { id: "all", kind: "union", inputs: ["body", "h", "guard"], params: {} },
+    {
+      id: "all",
+      kind: "union",
+      inputs: ["body", "h", "guard"],
+      params: { union: "all" },
+    },
     {
       id: "fin",
       kind: "finish",

@@ -1176,13 +1176,48 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
           );
         }
         if (!ok) {
-          const lim = p.limits(acrossEdges(p).map((e) => e.name));
+          const ae = acrossEdges(p);
+          const lim = p.limits(ae.map((e) => e.name));
           const small = Math.min(...lim.map((l) => l.allows));
           const fits = Math.floor(small * 0.9 * 1e5) / 1e5;
+          // the sides too short for the size: the outline's sides shorter than twice the size
+          // (a round needs that much side to turn in and out), else the sides whose faces allow
+          // less than the size; their names and lengths are the cause to state
+          const sideOf = (faces: string[]): string => {
+            for (const f of faces) {
+              const a = new RegExp(`^${id}:side_(\\d+)`).exec(f);
+              const b = new RegExp(`^${id}:(\\d+)(#\\d+)?$`).exec(f);
+              const k = a ? Number(a[1]) : b ? Number(b[1]) + 1 : 0;
+              if (k)
+                return `side_${k} (outline points ${k - 1} to ${k > nSides ? 0 : k})`;
+            }
+            return faces.join("|");
+          };
+          const rows = ae.map((e, k) => ({
+            side: sideOf(e.faces),
+            length: e.length,
+            allows: lim[k]!.allows,
+          }));
+          const tooShort = rows.filter((r) => r.length < 2 * size);
+          const short = (
+            tooShort.length ? tooShort : rows.filter((r) => r.allows < size)
+          ).sort((x, y) => x.length - y.length);
+          const seen = new Set<string>();
+          const shortText = short
+            .filter((r) => {
+              if (seen.has(r.side)) return false;
+              seen.add(r.side);
+              return true;
+            })
+            .slice(0, 5)
+            .map(
+              (r) =>
+                `${r.side} is ${(r.length * 1000).toFixed(2)} mm long (its faces allow ${(r.allows * 1000).toFixed(2)} mm)`,
+            );
           // advice: a size under every one tried (down to 0.0005 m), else none and why
           bad(
             id,
-            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m${tightAt}.`,
+            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m${tightAt}.${shortText.length ? ` Sides too short for it: ${shortText.join("; ")}${seen.size > 5 ? "; ..." : ""}: merge each into its neighbours (clean: 0.0005 on the ref, or restate the outline without them).` : ""}`,
             Number.isFinite(small) && fits >= 1e-4 && fits < 0.0005
               ? `give at most ${fmt(fits)} m (the shortest side allows that), or use across: "flat"`
               : Number.isFinite(small) && fits < 1e-4

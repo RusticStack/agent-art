@@ -38,6 +38,7 @@ import { profileKinds } from "./profile.ts";
 import { turnedKinds } from "./turned.ts";
 import { roundFeatureKinds } from "./round-features.ts";
 import { withRefs } from "./refs.ts";
+import { perBody } from "./bodies.ts";
 import type { RefOptions } from "./refs.ts";
 
 export type { RefOptions };
@@ -74,7 +75,7 @@ export function buildEvaluator(
   const solid = afterFinish(
     withRefs(
       cad,
-      {
+      perBody({
         ...exactEvaluator(cad).kinds,
         ...formKinds(cad),
         ...profileKinds(cad),
@@ -88,7 +89,7 @@ export function buildEvaluator(
         ...glassKinds(cad),
         // each finish step runs on a new library instance: the build's instance only grows
         ...renewedFinishKinds(cad),
-      } as unknown as Parameters<typeof withRefs>[1],
+      } as unknown as Parameters<typeof withRefs>[1]),
       opts,
     ),
   ) as unknown as Record<string, Kind>;
