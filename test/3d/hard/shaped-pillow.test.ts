@@ -12,7 +12,8 @@ import type { HardValue } from "../../../src/core3d/hard/evaluator.ts";
 import { buildProfile } from "../../../src/core3d/hard/profile.ts";
 import type { ProfileSpec } from "../../../src/core3d/hard/profile.ts";
 import { refLines } from "../../../src/core3d/hard/refs.ts";
-import { fitReach, triangulate } from "../../../src/core3d/hard/shaped.ts";
+import { triangulate } from "../../../src/core3d/hard/shaped.ts";
+import { sweep } from "../../../src/core3d/hard/wavefront.ts";
 import { Part } from "../../../src/core3d/kernel/exact/part.ts";
 
 const cad = await loadCad();
@@ -102,7 +103,11 @@ test("pillow: one closed solid, thickest in the middle, falling to the edge thic
     line,
     /pillow: thickness 0\.03 m in the middle, 0\.016 m at the outline; falls over 0\.009 m .*3 round step/,
   );
-  assert.match(line, /Reach reduced at \d+ of \d+ outline points/);
+  // the strut is narrower than twice the reach: its rings meet, the middle is the grip's
+  assert.match(
+    line,
+    /The middle g:side_left is 1 face\(s\) \(\d+ % of the outline's area\)/,
+  );
   p.dispose();
 });
 
@@ -148,26 +153,29 @@ test("pillow: reach by stations and a straight curve; bad values are refused wit
     () => make({ across: { pillow: { edge: 0.04, reach: 0.005 } } as never }),
     /pillow edge 0\.04 m is not between 0 and the width/,
   );
-  assert.throws(
-    () =>
-      make({
-        across: { pillow: { edge: 0.01, reach: 0.005 } } as never,
-        holes: [{ circle: { center: [0.1, -0.06], radius: 0.002 } }],
-      } as never),
-    /takes no holes/,
-  );
+  // a hole takes the pillow on its own edge too
+  const h = make({
+    across: { pillow: { edge: 0.01, reach: 0.003 } } as never,
+    holes: [{ circle: { center: [0.025, -0.05], radius: 0.004 } }],
+  } as never);
+  assert.ok(h.measure().closed && cad.isValid(h.shape));
+  assert.ok(h.faces({}).items.some((f) => f.base === "g:hole0"));
+  h.dispose();
 });
 
-test("fitReach keeps every inset edge's direction; triangulate covers a polygon", () => {
+test("offset rings in a bar narrower than twice the reach meet; triangulate covers a polygon", () => {
   const sq: [number, number][] = [
     [0, 0],
     [0.01, 0],
     [0.01, 0.004],
     [0, 0.004],
   ];
-  const f = fitReach(sq, [0.01, 0.01, 0.01, 0.01]);
-  for (const r of f.reach) assert.ok(r < 0.0021, `reach ${r} in a 4 mm bar`);
-  assert.equal(f.reduced.length, 4);
+  const f = sweep(
+    [{ pts: sq, w: [0.01, 0.01, 0.01, 0.01], src: [0, 1, 2, 3] }],
+    [0.5, 1],
+  );
+  assert.equal(f.top.length, 0, "no middle left in a 4 mm bar");
+  assert.ok(f.events >= 1);
   const L: [number, number][] = [
     [0, 0],
     [2, 0],

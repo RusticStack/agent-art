@@ -904,6 +904,20 @@ function formParams(
           );
         return loop;
       });
+    // a loop's inner outline, traced on the same view as the outline
+    const lp = p.loop as Params | undefined;
+    if (lp && typeof lp === "object" && isRef(lp.inner)) {
+      const { loop, plane } = ctx.loop(lp.inner, `${where} loop inner`, notes);
+      const want = (out.plane ?? p.plane ?? "left") as string;
+      if (plane !== want)
+        throw new KernelError(
+          "ref.view",
+          `${where}: loop inner "${lp.inner.ref}" is traced in the ${plane} plane, the outline in the ${want} plane.`,
+          "",
+          "use an opening traced on the same view as the outline",
+        );
+      out.loop = { ...lp, inner: loop };
+    }
     if (Array.isArray(p.swell))
       out.swell = (p.swell as Params[]).map((s) => {
         if (!isRef(s.at)) return s;

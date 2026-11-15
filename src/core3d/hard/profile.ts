@@ -32,6 +32,15 @@ import { alongTool, isAcrossAlong } from "./across-along.ts";
 import type { AcrossAlong } from "./across-along.ts";
 import { addRidges, buildPillow, isPillow } from "./shaped.ts";
 import type { PillowSpec, RidgeSpec } from "./shaped.ts";
+import { buildBordered } from "./border.ts";
+import type { BorderSpec } from "./border.ts";
+import { addDetails, isFaceRidges, loopBorder } from "./details.ts";
+import type {
+  BandSpec,
+  FaceRidgeSpec,
+  LoopShape,
+  PanelSpec,
+} from "./details.ts";
 
 export interface ProfileSpec {
   outline: LoopSpec;
@@ -58,8 +67,21 @@ export interface ProfileSpec {
   views?: { outline: LoopSpec; plane: PlaneName }[];
   /** Openings through the body: loops in the outline's plane (or traced refs). */
   holes?: (LoopSpec | CircleSpec)[];
-  /** Ridges that wrap round a stretch of the outline from one flat side to the other (`shaped.ts`). */
-  ridges?: RidgeSpec;
+  /**
+   * Ridges: lying on a flat side along a stretch of the outline (`on`, `along`: details.ts), or
+   * wrapped round a stretch of the outline from one flat side to the other (`side`, `shaped.ts`).
+   */
+  ridges?: RidgeSpec | FaceRidgeSpec;
+  /** Flat sides falling to the outline in a shaped border (`border.ts`). */
+  border?: BorderSpec;
+  /** The piece stands this far off the face behind it (with a border: the drop stays under it). */
+  proud?: number;
+  /** A loop: an inner outline with the same section on its edges as on the outer ones. */
+  loop?: LoopShape;
+  /** Panels following a stretch of the outline at an offset (`details.ts`). */
+  panel?: PanelSpec | PanelSpec[];
+  /** Bands following a stretch of the outline (`details.ts`). */
+  band?: BandSpec | BandSpec[];
 }
 
 /**
@@ -732,9 +754,37 @@ function placeList(all: string[]): string {
 }
 
 export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
+  // details on the body (ridges on a face, panels, bands): the body first, then each detail
+  if (
+    spec &&
+    ((spec.ridges !== undefined && isFaceRidges(spec.ridges)) ||
+      spec.panel !== undefined ||
+      spec.band !== undefined)
+  ) {
+    const { panel, band, ...rest } = spec;
+    const ridges = isFaceRidges(spec.ridges) ? spec.ridges : undefined;
+    if (ridges) delete (rest as ProfileSpec).ridges;
+    const body = buildProfile(cad, id, rest);
+    const sp = swellOf(id, rest, 0);
+    return addDetails(cad, id, rest, body, { ridges, panel, band }, (u) =>
+      sp ? blendAt(sp.widths, u, sp.blend) : rest.width,
+    );
+  }
   if (spec?.ridges !== undefined) {
     const { ridges, ...rest } = spec;
-    return addRidges(cad, id, rest, ridges, (s) => buildProfile(cad, id, s));
+    return addRidges(cad, id, rest, ridges as RidgeSpec, (s) =>
+      buildProfile(cad, id, s),
+    );
+  }
+  // a loop: the inner outline as a hole, the stated section as a border on every edge
+  if (spec?.loop !== undefined) {
+    const { loop, ...rest } = spec;
+    const lb = loopBorder(id, loop, rest.width);
+    spec = {
+      ...rest,
+      holes: [...(rest.holes ?? []), lb.inner],
+      ...(lb.border ? { border: lb.border } : { across: lb.across }),
+    } as ProfileSpec;
   }
   // a feature's outline form ({ loop: { start, segments } }) is taken as the loop itself
   const wrapped = (spec?.outline as unknown as { loop?: unknown } | undefined)
@@ -762,14 +812,45 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
       "use left, right, front, back, top or bottom",
     );
   const c0 = spec.centre ?? 0;
-  if (isPillow(spec.across)) {
+  if (isPillow(spec.across) || spec.border !== undefined) {
     const sp = swellOf(id, spec, 0);
-    return buildPillow(cad, id, { ...spec, plane }, spec.across.pillow, {
-      widthAt: (u) => (sp ? blendAt(sp.widths, u, sp.blend) : w),
+    const shape = {
+      widthAt: (u: number) => (sp ? blendAt(sp.widths, u, sp.blend) : w),
       changes: sp
-        ? [sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at]
+        ? ([sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at] as [
+            number,
+            number,
+          ])
         : null,
-    });
+    };
+    if (spec.border !== undefined) {
+      if (spec.across !== undefined && spec.across !== "flat")
+        bad(
+          id,
+          "border and across both shape the flat sides.",
+          "give one of them: border: { width, drop } or across",
+        );
+      if (spec.views?.length)
+        bad(
+          id,
+          "a bordered profile takes no views.",
+          "leave border out to cut the body to other views",
+        );
+      return buildBordered(
+        cad,
+        id,
+        { ...spec, plane, holes: spec.holes as never },
+        spec.border,
+        shape,
+      );
+    }
+    return buildPillow(
+      cad,
+      id,
+      { ...spec, plane, holes: spec.holes as never },
+      (spec.across as { pillow: PillowSpec }).pillow,
+      shape,
+    );
   }
   const ax = planeAxes(plane);
   const b = bounds(spec.outline);
@@ -1275,5 +1356,7 @@ export function profileKinds(cad: Cad) {
 
 export const PROFILE_HELP = [
   'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }, { pillow: { edge, reach, steps?, curve? } } (a shaped piece: full width in the middle falling to the edge thickness at the outline over reach metres, in flat steps; reach may be stations [{ at, reach }]; faces pillow_left / pillow_right, the middle side_left / side_right). ridges: { side, count, width, height, length: m | [first, last] } wraps bars round that outline side onto both flat sides, round tips (faces ridge_top, ridge_side). swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default: flat where the width holds, one smooth face where it changes), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
+  'border: { width, drop, profile?: "chamfer" | "round" | "cove", facets?, side?: "both" | "left", stretches?: [{ from, to, width } | { sides: [..], width }] }: the flat sides fall drop metres to the outline over width metres, as offset rings of the outline (one flat facet per side and ring, mitred corners, rings meeting where the body is narrow); a stretch of width 0 stays upright; faces border_left / border_right, the middle side_left / side_right. proud: m with a border: the piece stands that far off the face behind it, the drop must stay under it. holes take the border on their own edges. loop: { inner: <outline>, section: { round: m } | { chamfer: m } | { cove: m } | { pillow } }: a guard or ring handle, the inner outline a hole with the same section as the outer edges.',
+  'ridges: { on: "left" | "both", along: ["front"] | from, to, inset?, count | pitch, width, height, length: m | [first, last], lean?: deg, section?: "round" | "flat", ends?: "round" | "square", band?: { width, height } } lies bars ON the flat side along that outline stretch, each from inset metres in, turned lean degrees toward the stretch\'s end, refused when one runs past the outline (faces ridge_top, ridge_foot, band_top, band_side). panel: { offset, from, to | along, depth | raise, corner?, on? } (or a list): the outline offset in over a stretch, closed by a straight line, pressed in or raised, its floor following the face (panel_floor / panel_top, panel_wall). band: { along | from, to, offset?, width, depth | raise, on? } (or a list): a strip following the outline round its corners and fillets (band_floor / band_top, band_wall).',
   "Faces: <id>:side_<k> (traced side k), side_left / side_right (the flat sides), chamfer_<k>_<side> or round_<k>_<side>, taper.<n>, section.<n>, swell.<n>, view<i>.<n>.",
 ].join("\n");
