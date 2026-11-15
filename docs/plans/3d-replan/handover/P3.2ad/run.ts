@@ -154,17 +154,32 @@ const cam = JSON.parse(fs.readFileSync(camFile, "utf8")) as {
   picture: string;
   outline: string;
   basis: string;
+  parts?: { body: string; polygons: Pt[][] }[];
 };
 const persp = await pictureSheet(mesh, {
   picture: cam.picture,
   camera: { store: cam.basis },
   materials: r.craft.materials,
   outline: cam.outline,
-  regions: (looks.persp ?? []).map((p) =>
-    p.box
-      ? { name: p.name, box: p.box as [number, number, number, number] }
-      : { name: p.name, body: p.body!, ...(p.side ? { side: p.side } : {}) },
-  ),
+  regions: [
+    ...(looks.persp ?? []).map((p) =>
+      p.box
+        ? { name: p.name, box: p.box as [number, number, number, number] }
+        : { name: p.name, body: p.body!, ...(p.side ? { side: p.side } : {}) },
+    ),
+    // the traced parts of the camera file: measured on their own masks
+    // (the rear's trace takes the rear's separate shells too, where they exist)
+    ...(cam.parts ?? []).map((p) => ({
+      name: `${p.body} traced`,
+      body:
+        p.body === "rear"
+          ? ["rear", "cowl", "mach_core", "mach_rod"].filter((n) =>
+              bodySubmesh(mesh, n),
+            )
+          : p.body,
+      mask: p.polygons,
+    })),
+  ],
   ...ear,
   out,
   name: "persp",
