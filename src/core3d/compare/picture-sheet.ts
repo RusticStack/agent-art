@@ -69,6 +69,12 @@ export type PictureSheetSpec = {
   colours?: SheetColours;
   /** The picture's mask of the whole model: regions without their own mask are measured on it. */
   outline?: SheetMask;
+  /**
+   * Without `outline`: the outline taken from the picture itself (background from its border's
+   * colour, flood-filled from the border within `tolerance`, default 24 of 255). On by default for
+   * a flat view; state it for a perspective picture on a plain background; `false`: off.
+   */
+  background?: { tolerance?: number } | false;
   regions?: SheetRegion[];
   /** An earlier build drawn beside (three-way: picture, earlier, this) with its numbers. */
   earlier?: {
@@ -637,6 +643,69 @@ async function maskBytes(
   return out;
 }
 
+/**
+ * A picture's outline from the picture itself: the background colour is the per-channel median of
+ * its border pixels; the background is every pixel reached from the border through pixels within
+ * `tolerance` of that colour (largest channel difference, 0..255), so a dark part inside the model
+ * stays inside. Returns the mask (255 inside) and how it was found.
+ */
+export function outlineFromPicture(
+  pic: Raster,
+  tolerance = 24,
+): {
+  mask: Uint8Array;
+  background: [number, number, number];
+  borderShare: number;
+  inside: number;
+} {
+  const { width: W, height: H, channels: C, data } = pic;
+  const border: number[] = [];
+  for (let x = 0; x < W; x++) border.push(x, (H - 1) * W + x);
+  for (let y = 1; y < H - 1; y++) border.push(y * W, y * W + W - 1);
+  const bg = [0, 1, 2].map((c) => {
+    const v = border
+      .map((i) => data[i * C + Math.min(c, C - 1)]!)
+      .sort((a, b) => a - b);
+    return v[Math.floor(v.length / 2)]!;
+  }) as [number, number, number];
+  const near = (i: number) => {
+    let d = 0;
+    for (let c = 0; c < 3; c++)
+      d = Math.max(d, Math.abs(data[i * C + Math.min(c, C - 1)]! - bg[c]));
+    return d <= tolerance;
+  };
+  const back = new Uint8Array(W * H);
+  const stack: number[] = [];
+  let onBorder = 0;
+  for (const i of border)
+    if (near(i)) {
+      onBorder++;
+      if (!back[i]) ((back[i] = 1), stack.push(i));
+    }
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % W;
+    const y = (i - x) / W;
+    const nb = [
+      x > 0 ? i - 1 : -1,
+      x < W - 1 ? i + 1 : -1,
+      y > 0 ? i - W : -1,
+      y < H - 1 ? i + W : -1,
+    ];
+    for (const j of nb)
+      if (j >= 0 && !back[j] && near(j)) ((back[j] = 1), stack.push(j));
+  }
+  const mask = new Uint8Array(W * H);
+  let inside = 0;
+  for (let i = 0; i < W * H; i++) if (!back[i]) ((mask[i] = 255), inside++);
+  return {
+    mask,
+    background: bg,
+    borderShare: onBorder / border.length,
+    inside: inside / (W * H),
+  };
+}
+
 /** Border cells of a mask over the window: set cells with an unset 4-neighbour inside it. */
 function border(m: Uint8Array, w: number, h: number): Uint8Array {
   const b = new Uint8Array(w * h);
@@ -1063,8 +1132,27 @@ export async function pictureSheet(
   const name = spec.name ?? "picture";
   fs.mkdirSync(spec.out, { recursive: true });
   const files: string[] = [];
-  const outline = spec.outline ? await maskBytes(spec.outline, W, H) : null;
   const lines: string[] = [];
+  // no mask: a flat picture's outline (or any picture's, with `background` stated) from the
+  // picture itself, written beside the sheet
+  let outline = spec.outline ? await maskBytes(spec.outline, W, H) : null;
+  let outlineLine = "";
+  const auto =
+    !outline &&
+    spec.background !== false &&
+    (spec.background !== undefined || "view" in spec.camera);
+  if (auto) {
+    const tol = (spec.background || {}).tolerance ?? 24;
+    const o = outlineFromPicture(pic, tol);
+    outline = o.mask;
+    const fMask = path.join(spec.out, `${spec.name ?? "picture"}-outline.png`);
+    await encodePng({ width: W, height: H, channels: 1, data: o.mask }, fMask);
+    files.push(fMask);
+    const hex = o.background
+      .map((v) => v.toString(16).padStart(2, "0"))
+      .join("");
+    outlineLine = `outline: from the picture itself (no mask given): background #${hex}, the median of its border, flood-filled from the border through pixels within ${tol} of it; ${Math.round(o.inside * 100)} % of the picture inside; mask written to ${fMask}${o.borderShare < 0.8 ? `; warning: only ${Math.round(o.borderShare * 100)} % of the border is that colour, so the background is not one colour: give "outline" (a mask) or a larger "tolerance"` : ""}`;
+  }
 
   // the whole picture: beside (picture | [earlier] | model) and the edges over it at full size
   const sb = Math.min(1, (spec.width ?? 1000) / W);
@@ -1297,6 +1385,7 @@ export async function pictureSheet(
     lines.push(
       `picture sheet: ${results.length} region${results.length === 1 ? "" : "s"} through ${camText}${outline ? "" : "; no mask given, so no gaps (give outline or a region mask)"}; open ${fOver} (${secs} s)`,
     );
+  if (outlineLine) lines.push(outlineLine);
   if (whole)
     lines.push(
       `whole: ${gapText(whole)}${wholeEarlier ? `; ${elabel} median ${f2(wholeEarlier.median)} px, largest ${f2(wholeEarlier.largest)} px` : ""}`,
