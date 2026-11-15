@@ -73,6 +73,107 @@ function studioEnvironment(r) {
   return envTexture;
 }
 
+// Materials only (asked for by `materials` on the sheet): a generated studio to reflect, so gloss,
+// clear coat and bare metal read by their reflections. A dark floor, a bright horizon band (what a
+// bare metal bevel catches as a bright edge), a dim sky, a large soft box over the default key
+// (upper front left), a strip behind on the right and a soft box overhead. No file.
+let reflectTexture = null;
+function reflectEnvironment(r) {
+  if (reflectTexture) return reflectTexture;
+  const env = new THREE.Scene();
+  const dome = new THREE.SphereGeometry(10, 64, 48);
+  const col = [];
+  const p = dome.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i) / 10; // -1 floor .. 1 overhead
+    const band = Math.exp(-((y - 0.02) ** 2) / (2 * 0.03 ** 2)); // the horizon band
+    // the floor a lit grey mat, darker far down; the sky a little lighter overhead
+    const v =
+      (y < 0 ? 0.1 + 0.12 * (1 + y) : 0.2 + 0.2 * Math.pow(y, 0.8)) +
+      1.2 * band;
+    col.push(v, v, v * 1.03);
+  }
+  dome.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  env.add(
+    new THREE.Mesh(
+      dome,
+      new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }),
+    ),
+  );
+  const box = (w, h, at, v) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(v, v, v),
+        side: THREE.DoubleSide,
+      }),
+    );
+    m.position.set(at[0], at[1], at[2]);
+    m.lookAt(0, 0, 0);
+    env.add(m);
+  };
+  box(4.5, 3.2, [-4.5, 6, 5.5], 5.0);
+  box(1.0, 6.5, [6, 2.5, -5], 3.0);
+  box(3.5, 3.5, [0, 9.2, 0], 1.6);
+  const pm = new THREE.PMREMGenerator(r);
+  reflectTexture = pm.fromScene(env, 0.01).texture;
+  pm.dispose();
+  return reflectTexture;
+}
+
+// One mesh's material from a sheet material (sRGB colours, linear numbers): physical, so a clear
+// coat and transmission draw; it reflects the generated studio at the sheet's strength.
+function physicalOf(w, smooth, reflect) {
+  const c = (v) =>
+    new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace);
+  const glass = w.transmission > 0;
+  // glass: no diffuse of its own (that veils what is behind in sRGB); the light through it is
+  // its tint (or colour) times the transmission
+  const tint = glass
+    ? c(w.tint || w.colour).multiplyScalar(w.transmission)
+    : c(w.colour);
+  const m = new THREE.MeshPhysicalMaterial({
+    color: tint,
+    roughness: w.roughness,
+    metalness: w.metallic,
+    clearcoat: w.clearcoat,
+    clearcoatRoughness: w.clearcoatRoughness,
+    transmission: glass ? 1 : 0,
+    ior: w.ior,
+    thickness: w.thickness,
+    envMap: reflectEnvironment(renderer()),
+    // glass reflects the studio more faintly, so what is behind it still reads
+    envMapIntensity: glass ? reflect * 0.5 : reflect,
+    flatShading: !smooth,
+    side: THREE.DoubleSide,
+  });
+  if (w.emissive) {
+    m.emissive = c(w.emissive);
+    m.emissiveIntensity = w.emissiveStrength;
+  }
+  m.polygonOffset = true;
+  m.polygonOffsetFactor = 1;
+  m.polygonOffsetUnits = 1;
+  return m;
+}
+
+// The triangles of a non-indexed geometry for which keep(t) holds, every attribute kept.
+function pickTris(geo, tri, keep) {
+  const g = new THREE.BufferGeometry();
+  for (const name of Object.keys(geo.attributes)) {
+    const a = geo.attributes[name];
+    const out = [];
+    const w = a.itemSize * 3;
+    for (let t = 0; t < tri; t++)
+      if (keep(t)) for (let k = 0; k < w; k++) out.push(a.array[t * w + k]);
+    g.setAttribute(
+      name,
+      new THREE.BufferAttribute(new Float32Array(out), a.itemSize),
+    );
+  }
+  return g;
+}
+
 function b64ToBytes(b64) {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -258,7 +359,8 @@ function setupLook(scene, rig, model, L) {
   }
   model.mesh.traverse((o) => {
     if (!o.isMesh) return;
-    o.castShadow = true;
+    // a see-through material (glass) lets the light through: it casts no shadow
+    o.castShadow = !o.userData.seeThrough;
     o.receiveShadow = true;
     if (o.material) o.material.shadowSide = THREE.BackSide;
   });
@@ -877,7 +979,27 @@ function buildMesh(req) {
   material.polygonOffsetFactor = 1;
   material.polygonOffsetUnits = 1;
   const group = new THREE.Group();
-  if (req.glass) {
+  if (req.materials) {
+    // materials that read: one mesh per material; triangles without one keep the material above
+    const of = u32(req.materials.of);
+    const rest = pickTris(geo, tri, (t) => of[t] === 0);
+    if (rest.attributes.position.count) group.add(new THREE.Mesh(rest, material));
+    req.materials.list.forEach((w, i) => {
+      const g = pickTris(geo, tri, (t) => of[t] === i + 1);
+      if (!g.attributes.position.count) return;
+      if (g.attributes.color) g.deleteAttribute("color");
+      const mesh = new THREE.Mesh(
+        g,
+        physicalOf(w, smooth, req.materials.reflect),
+      );
+      // see-through after the solid parts, so what is behind shows through
+      if (w.transmission > 0) {
+        mesh.renderOrder = 2;
+        mesh.userData.seeThrough = true;
+      }
+      group.add(mesh);
+    });
+  } else if (req.glass) {
     // glass regions: tinted and see-through, drawn after the solid parts so what is behind shows
     const gl = new Set(u32(req.glass));
     const pick = (keep) => {
