@@ -68,6 +68,12 @@ import {
   type WidthAlong,
 } from "./rails-round.ts";
 import {
+  lobeMouthTris,
+  lobeSplits,
+  lobeTarget,
+  lobeValleys,
+} from "./rails-lobes.ts";
+import {
   lipBump,
   lipStations,
   LIP_ROOM,
@@ -1140,7 +1146,26 @@ function applyLip(
       ...w.spec,
       paint: [
         ...(w.spec.paint ?? []),
-        { material: lip.material, from: p, to: q },
+        ...(frontOn
+          ? [
+              {
+                material: lip.material,
+                from: p,
+                to: q,
+                z: [sh.to, sh.to + len] as [number, number],
+              },
+            ]
+          : []),
+        ...(rearOn
+          ? [
+              {
+                material: lip.material,
+                from: p,
+                to: q,
+                z: [sh.from - len, sh.from] as [number, number],
+              },
+            ]
+          : []),
       ],
     };
   }
@@ -1758,6 +1783,132 @@ export function buildRailsGroup(
   // ends: rake the end station ring, then the extra rings beyond it
   for (const w of works) {
     const S = w.zs.length - 1;
+    // lobes: rails added where the ring is too coarse for a lobe's round, then the last stations
+    // blended into the lobed ring (before any rake, which leans the result)
+    const sharedHere = new Set<string>();
+    for (const x of works)
+      for (const sh of x.shares) {
+        if (x === w)
+          [sh.ownA, sh.ownB, ...(sh.lipRails?.own ?? [])].forEach((r) =>
+            sharedHere.add(r),
+          );
+        if (works[sh.host] === w)
+          [sh.hostRail, sh.hostAnd, ...(sh.lipRails?.host ?? [])].forEach((r) =>
+            sharedHere.add(r),
+          );
+      }
+    for (const side of ["rear", "front"] as const) {
+      const e = w.ends[side];
+      if (!e.lobes?.length) continue;
+      if ((e.kind ?? "flat") !== "flat")
+        throw fail(
+          `rails ${w.op}: the ${side} end has lobes but is "${e.kind}"; lobes are made on a flat end (upright or raked)`,
+          `${w.op}: ${side} end`,
+          `"${side}": { "kind": "flat", "lobes": [...] }`,
+        );
+      e.lobes.forEach((l, k) => {
+        if (
+          !(l.radius > 0) ||
+          !Array.isArray(l.centre) ||
+          l.centre.length !== 2
+        )
+          throw fail(
+            `rails ${w.op}: ${side} lobe ${k + 1} needs "centre": [x, y] and a "radius" over 0 (metres)`,
+            `${w.op}: ${side} end, lobe ${k + 1}`,
+            '"lobes": [{ "centre": [0.4, -0.3], "radius": 0.35 }]',
+          );
+      });
+      if (e.lobes.some((l) => (l.depth ?? 0) > 0) && e.inset)
+        throw fail(
+          `rails ${w.op}: the ${side} end has both an inset (one mouth) and lobes with mouths of their own`,
+          `${w.op}: ${side} end`,
+          'state one: lobes with "depth" (a mouth per lobe), or "inset" and "recess" without the lobes\' depth',
+        );
+      const s = side === "front" ? S : 0;
+      const splits = lobeSplits(w.P[s], !w.mirror, e.lobes).filter(
+        (sp) =>
+          !(
+            sharedHere.has(w.names[sp.at]) &&
+            sharedHere.has(w.names[(sp.at + 1) % w.names.length])
+          ),
+      );
+      let added = 0;
+      for (const sp of [...splits].sort((a, b) => b.at - a.at)) {
+        const i = sp.at;
+        const j = (i + 1) % w.names.length;
+        const list = Array.from({ length: sp.parts - 1 }, (_, k) => ({
+          name: `${w.names[i]}_lobe${k + 1}`,
+          q: w.P.map((ring) => {
+            const t = (k + 1) / sp.parts;
+            const a = ring[i];
+            const b = ring[j];
+            return [
+              a[0] + t * (b[0] - a[0]),
+              a[1] + t * (b[1] - a[1]),
+              a[2] + t * (b[2] - a[2]),
+            ] as Vec3;
+          }),
+        }));
+        insertRails(w, i, true, list);
+        for (const r of w.rails)
+          if (list.some((x) => x.name === r.name)) r.fold = "soft";
+        added += list.length;
+      }
+      const blend = Math.max(1e-6, e.lobe_blend ?? 0.4);
+      const zEnd = w.zs[s];
+      const blended: number[] = [];
+      let moved = 0;
+      // each valley taken by the end ring's point that lands nearest it (at every blended station)
+      const snap = new Map<number, [number, number]>();
+      const endMap = w.P[s].map((p) => lobeTarget([p[0], p[1]], e.lobes!));
+      for (const x of lobeValleys(e.lobes)) {
+        let best = -1;
+        endMap.forEach((m, r) => {
+          if (m.w <= 0 || snap.has(r)) return;
+          const centre = w.mirror && (r === 0 || r === endMap.length - 1);
+          if (centre) return;
+          const d = Math.hypot(m.q[0] - x[0], m.q[1] - x[1]);
+          if (
+            best < 0 ||
+            d < Math.hypot(endMap[best].q[0] - x[0], endMap[best].q[1] - x[1])
+          )
+            best = r;
+        });
+        const minR = Math.min(...e.lobes.map((l) => l.radius));
+        if (
+          best >= 0 &&
+          Math.hypot(endMap[best].q[0] - x[0], endMap[best].q[1] - x[1]) <
+            0.35 * minR
+        )
+          snap.set(best, x);
+      }
+      w.P.forEach((ring, st) => {
+        const dist = Math.abs(zEnd - w.zs[st]);
+        if (dist >= blend - 1e-9) return;
+        const t = 1 - dist / blend;
+        const k = t * t * (3 - 2 * t);
+        ring.forEach((p, r) => {
+          const m = snap.has(r)
+            ? { q: snap.get(r)!, w: endMap[r].w }
+            : lobeTarget([p[0], p[1]], e.lobes!);
+          if (m.w <= 0) return;
+          const f = k * m.w;
+          const centre = w.mirror && (r === 0 || r === ring.length - 1);
+          const q: Vec3 = [
+            centre ? 0 : p[0] + f * (m.q[0] - p[0]),
+            p[1] + f * (m.q[1] - p[1]),
+            p[2],
+          ];
+          if (st === s)
+            moved = Math.max(moved, Math.hypot(q[0] - p[0], q[1] - p[1]));
+          ring[r] = q;
+        });
+        blended.push(w.zs[st]);
+      });
+      w.endWords.push(
+        `${side} wraps ${e.lobes.length} lobe${e.lobes.length === 1 ? "" : "s"} (${e.lobes.map((l) => `[${l.centre.map(r3).join(", ")}] r ${r3(l.radius)}`).join("; ")}): the end ring moved onto their outline (at most ${r3(moved)} m)${e.lobes.length > 1 ? ", a valley where two meet" : ""}; stations blended into it over ${r3(blend)} m: z ${blended.map(r3).join(", ")}${added ? `; ${added} rails added on its sides to hold the rounds` : ""}`,
+      );
+    }
     const rear: Vec3[][] = [];
     const front: Vec3[][] = [];
     const rearKinds: EndPart[] = [];
@@ -2296,6 +2447,39 @@ export function buildRailsGroup(
           `warning: the ${side} end could not be capped (its ring crosses itself)`,
         );
         continue;
+      }
+      // lobes with mouths of their own: the face with a round hole per lobe, a wall and a floor
+      const mouths = (w.ends[side].lobes ?? []).filter(
+        (l) => (l.depth ?? 0) > 0,
+      );
+      if (mouths.length) {
+        const tri = lobeMouthTris(
+          ids.map((v) => store.p(v)),
+          ids,
+          capTris,
+          mouths,
+          pl,
+          (p) => store.id(p),
+          (v) => store.p(v),
+        );
+        if (tri) {
+          const reg = (part: "cap" | "lobe") =>
+            withMaterial(
+              `${w.op}:${side}${part === "lobe" ? ".lobe" : ""}`,
+              paint({ strip: -1, zs: null, end: side, part }),
+            );
+          for (const t of tri.face)
+            own.push({ v: t, body: b, region: reg("cap"), cell: cellNo++ });
+          for (const t of tri.mouth)
+            own.push({ v: t, body: b, region: reg("lobe"), cell: cellNo++ });
+          w.words.push(
+            `${side} lobe mouths: ${mouths.length} round hole${mouths.length === 1 ? "" : "s"} in the end face, ${mouths.map((l) => `${r3(l.radius - (l.inset ?? 0.15 * l.radius))} m across the rim's radius, ${r3(l.depth!)} m deep`).join("; ")} (paint part "lobe")`,
+          );
+          continue;
+        }
+        w.words.push(
+          `warning: the ${side} lobes' mouths could not be cut into the end face (a hole touches the end ring); the face is closed instead: a smaller "inset" on the lobe moves the hole in`,
+        );
       }
       // keep the loop's turning order: the ear clip returns triangles in the order given
       for (const t of capTris)

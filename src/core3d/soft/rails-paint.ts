@@ -20,7 +20,17 @@ export interface RailsPaint {
   z?: [number, number];
   /** A part of an end: `rim`, `recess`, `cap`, `round`, `taper`, `point` or `all` of it. */
   end?: "front" | "rear";
-  part?: "rim" | "recess" | "cap" | "round" | "taper" | "point" | "lip" | "all";
+  part?:
+    | "rim"
+    | "recess"
+    | "cap"
+    | "round"
+    | "taper"
+    | "point"
+    | "lip"
+    | "lobe"
+    | "flush"
+    | "all";
 }
 
 /** The material a region name carries, or null. */

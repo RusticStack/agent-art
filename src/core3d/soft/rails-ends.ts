@@ -6,6 +6,7 @@
 // ring and its mirror), so an inset rim keeps the centre line's points on it.
 // Axes: metres, Y up, the body faces +Z, its left is +X.
 import type { Vec3 } from "../kernel/mesh/types.ts";
+import type { EndLobe } from "./rails-lobes.ts";
 import type { EndRound } from "./rails-round.ts";
 
 /** How one end of a rails body closes. A string is the kind alone. */
@@ -65,6 +66,18 @@ export interface RailsEnd {
    * the rim and the recess wall rounded over that width (soft/rails-round.ts).
    */
   round?: EndRound;
+  /**
+   * Flat (upright or raked): the end ring wraps these lobes, circles round stated centres (x, y),
+   * with a valley where two meet; each may hold a mouth of its own (`depth`). soft/rails-lobes.ts.
+   */
+  lobes?: EndLobe[];
+  /** The last stations blend into the lobed ring over this length (metres, default 0.4). */
+  lobe_blend?: number;
+  /**
+   * Flat with inset: a thin rim round the mouth, `width` metres of the face in its own material,
+   * level with the face (`flush`, no step; it replaces a `lip`).
+   */
+  rim?: { width: number; flush?: boolean; material?: string };
 }
 
 export type RailsEndSpec = RailsEnd | "flat" | "point" | "round";
