@@ -756,6 +756,51 @@ export class Part {
     });
   }
 
+  /**
+   * A closed solid from flat polygon faces (indices into `points`, metres), sewn into one shell;
+   * `merge` joins neighbouring faces in one plane. Every face of the result is named by
+   * `name(info)` (its role under `id`), from its own geometry.
+   */
+  static polyhedron(
+    cad: Cad,
+    a: {
+      id: string;
+      points: Vec3[];
+      faces: number[][];
+      merge?: boolean;
+      name: (info: FaceInfo) => string | null;
+    },
+  ): Part {
+    const t = performance.now();
+    const scope = cad.scope();
+    return scope.run(() => {
+      const built = wrap(
+        () => cad.polyhedron(a.points, a.faces, a.merge ?? true),
+        "extrude",
+        a.id,
+        "check that the faces are flat and close the body",
+      );
+      const names = cad.faces(built.solid).map((face) => {
+        const role = a.name(cad.faceInfo(face));
+        return {
+          face,
+          name: role
+            ? ({ op: a.id, role, via: "history" } as FaceName)
+            : null,
+        };
+      });
+      return Part.finishNew(
+        cad,
+        a.id,
+        scope,
+        built.solid,
+        names,
+        "extrude",
+        t,
+      );
+    });
+  }
+
   // ---------- operations ----------
 
   /** Hollow the part with a wall of `thickness` metres; faces matching `open` are removed. */

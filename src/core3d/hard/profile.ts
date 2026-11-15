@@ -28,6 +28,8 @@ import { directionWord } from "../place/frame.ts";
 import { addRefLine, planeAxes } from "./refs.ts";
 import { alongTool, isAcrossAlong } from "./across-along.ts";
 import type { AcrossAlong } from "./across-along.ts";
+import { buildPillow, isPillow } from "./shaped.ts";
+import type { PillowSpec } from "./shaped.ts";
 
 export interface ProfileSpec {
   outline: LoopSpec;
@@ -41,6 +43,7 @@ export interface ProfileSpec {
     | { taper: [number, number] }
     | { shape: ShapeRow[] }
     | AcrossAlong
+    | { pillow: PillowSpec }
     | { section: LoopSpec };
   /**
    * Width by stations along the outline's u; a station's `across` is the across chamfer or round
@@ -751,6 +754,15 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
       "use left, right, front, back, top or bottom",
     );
   const c0 = spec.centre ?? 0;
+  if (isPillow(spec.across)) {
+    const sp = swellOf(id, spec, 0);
+    return buildPillow(cad, id, { ...spec, plane }, spec.across.pillow, {
+      widthAt: (u) => (sp ? blendAt(sp.widths, u, sp.blend) : w),
+      changes: sp
+        ? [sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at]
+        : null,
+    });
+  }
   const ax = planeAxes(plane);
   const b = bounds(spec.outline);
   const reach =
