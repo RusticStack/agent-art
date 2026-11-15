@@ -285,16 +285,22 @@ if (PART === "housing") {
   });
   feat("hs_tab", "boss", "housing", {
     face: "hs_slot_a:floor.left",
-    outline: { rounded: [0.0095, 0.0026, 0.001] },
-    at: at(284, 109),
-    height: 0.0016,
+    // round 6: longer, at the slot's front, standing 0.8 mm proud (round 5: sunk in the slot)
+    outline: {
+      rounded: ROUND >= 6 ? [0.011, 0.0028, 0.001] : [0.0095, 0.0026, 0.001],
+    },
+    at: ROUND >= 6 ? at(283, 109) : at(284, 109),
+    height: ROUND >= 6 ? 0.0038 : 0.0016,
     allow_overlap: true,
   });
   feat("hs_bead", "boss", "housing", {
     face: "hs_slot_b:floor.left",
-    outline: { rounded: [0.0055, 0.0028, 0.0013] },
-    at: at(276, 197),
-    height: 0.0015,
+    // round 6: larger, at the slot's front, standing proud (round 5: flush, unseen)
+    outline: {
+      rounded: ROUND >= 6 ? [0.0075, 0.0038, 0.0016] : [0.0055, 0.0028, 0.0013],
+    },
+    at: ROUND >= 6 ? at(264, 195) : at(276, 197),
+    height: ROUND >= 6 ? 0.0022 : 0.0015,
     allow_overlap: true,
   });
   // the button on the bevel: a round head in a rounded square window (the kit's fastener)
