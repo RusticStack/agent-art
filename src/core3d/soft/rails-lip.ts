@@ -27,6 +27,11 @@ export interface ShareLip {
   at?: "front" | "rear" | "both";
   /** The recess's material (default the body's). */
   material?: string;
+  /**
+   * true: a station added on the host just past each lip end, so its side returns from the lip's
+   * profile to flat in one short row (default false: the host's stations as stated).
+   */
+  host_station?: boolean;
 }
 
 export const lipFacets = (n: number | undefined) =>

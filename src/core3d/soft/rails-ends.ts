@@ -8,6 +8,7 @@
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import type { EndLobe } from "./rails-lobes.ts";
 import type { EndRound } from "./rails-round.ts";
+import type { EndDisc, EndSlats } from "./rails-endface.ts";
 
 /** How one end of a rails body closes. A string is the kind alone. */
 export interface RailsEnd {
@@ -74,10 +75,19 @@ export interface RailsEnd {
   /** The last stations blend into the lobed ring over this length (metres, default 0.4). */
   lobe_blend?: number;
   /**
+   * Rows of cells over the blend (default: each about 0.6 of the smallest lobe's radius long,
+   * stations added); 1 keeps the stations as stated.
+   */
+  lobe_rows?: number;
+  /**
    * Flat with inset: a thin rim round the mouth, `width` metres of the face in its own material,
    * level with the face (`flush`, no step; it replaces a `lip`).
    */
   rim?: { width: number; flush?: boolean; material?: string };
+  /** Flat: a round disc set into the end face (or standing out), a rim round it (rails-endface.ts). */
+  disc?: EndDisc;
+  /** Flat: slats, parallel slots sunk into the end face or the disc's floor (rails-endface.ts). */
+  slats?: EndSlats;
 }
 
 export type RailsEndSpec = RailsEnd | "flat" | "point" | "round";
