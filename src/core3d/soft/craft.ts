@@ -53,6 +53,7 @@ import { buildStepped } from "./steps.ts";
 import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
 import { redraw, regionFilter } from "./drawn.ts";
+import type { MaterialSpec } from "../surface/materials.ts";
 import {
   buildRailsGroup,
   sharesOf,
@@ -291,6 +292,11 @@ export interface CraftResult extends SoftBody {
       gaps: OutlineGap[];
     }[];
     gaps: OutlineGap[];
+    /**
+     * Materials by name from the bodies that state them (rails bodies' `materials`); a triangle
+     * carries its own in its region name as `~<material>` (soft/rails-paint.ts).
+     */
+    materials: Record<string, MaterialSpec>;
   };
 }
 
@@ -1155,9 +1161,15 @@ export function buildCraft(
     landmarks: [],
     report,
   };
+  const materials: Record<string, MaterialSpec> = Object.assign(
+    {},
+    ...[...built.values()].map(
+      (b) => (b as Partial<RailsBody>).rails?.materials ?? {},
+    ),
+  );
   return Object.assign(base, {
     report,
-    craft: { bodies, gaps },
+    craft: { bodies, gaps, materials },
     ...(drawn.length ? { drawn } : {}),
   });
 }

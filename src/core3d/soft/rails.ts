@@ -33,6 +33,8 @@ import {
 } from "./rails-ends.ts";
 import { measureRails, type RailsMeasure } from "./rails-reply.ts";
 import { expandSections, type SectionsSpec } from "./rails-sections.ts";
+import { painter, withMaterial, type RailsPaint } from "./rails-paint.ts";
+import type { MaterialSpec } from "../surface/materials.ts";
 
 type V2 = [number, number];
 
@@ -117,6 +119,12 @@ export interface RailsSpec extends SectionsSpec {
     by?: number;
     mirror?: boolean;
   }[];
+  /** The material of the whole body (a name from `materials` or a preset). */
+  material?: string;
+  /** Bands of cells between two rails, or parts of an end, in another material (later ones win). */
+  paint?: RailsPaint[];
+  /** Materials by name: a preset name, or { colour, roughness, metallic, from? }. */
+  materials?: Record<string, MaterialSpec>;
   /** Stored outlines to measure this body against (its reply's outline gaps). */
   outlines?: string[];
   origin_px?: Record<string, V2>;
@@ -152,6 +160,8 @@ export interface RailsInfo {
   /** Rail edges of `soft` folds, vertex pairs (an export smooths its normals across them). */
   soft: Uint32Array;
   measure: RailsMeasure;
+  /** Its materials by name, as stated (the triangles carry theirs in their region names). */
+  materials: Record<string, MaterialSpec>;
 }
 
 export type RailsBody = SoftBody & { rails: RailsInfo };
@@ -1272,6 +1282,31 @@ export function buildRailsGroup(
     const own: RailsTri[] = [];
     const rowName = (k: number) =>
       k < w.first ? "rear" : k >= w.last ? "front" : "";
+    const paint = painter(
+      w.op,
+      w.names,
+      !w.mirror,
+      w.spec.material,
+      w.spec.paint,
+    );
+    // what a cell row is, for the paint: a station row, or an end's ring (its outer ring's part)
+    const placeOf = (i: number, k: number) =>
+      k < w.first
+        ? { strip: i, zs: null, end: "rear" as const, part: w.ringKind[k] }
+        : k >= w.last
+          ? {
+              strip: i,
+              zs: null,
+              end: "front" as const,
+              part: w.ringKind[k + 1],
+            }
+          : {
+              strip: i,
+              zs: [w.zs[k - w.first], w.zs[k - w.first + 1]] as [
+                number,
+                number,
+              ],
+            };
     for (let i = 0; i < strips; i++) {
       const j = (i + 1) % R;
       const region = `${w.op}:${w.names[i]}-${w.names[j]}`;
@@ -1296,7 +1331,10 @@ export function buildRailsGroup(
         const pd = w.rings[k + 1][i];
         const ids = [pa, pb, pc, pd].map((p) => store.id(p));
         const rn = rowName(k) || rowName(k + 1);
-        const reg = rn ? `${w.op}:${rn}.${w.names[i]}-${w.names[j]}` : region;
+        const reg = withMaterial(
+          rn ? `${w.op}:${rn}.${w.names[i]}-${w.names[j]}` : region,
+          paint(placeOf(i, k)),
+        );
         const cell = cellNo++;
         const base = { body: b, region: reg, strip: i, row: k, cell };
         const uniq = new Set(ids).size;
@@ -1386,7 +1424,10 @@ export function buildRailsGroup(
         own.push({
           v: [t[0], t[1], t[2]],
           body: b,
-          region: `${w.op}:${side}`,
+          region: withMaterial(
+            `${w.op}:${side}`,
+            paint({ strip: -1, zs: null, end: side, part: "cap" }),
+          ),
           cell: cellNo++,
         });
     }
@@ -1660,6 +1701,19 @@ export function buildRailsGroup(
         `drawn: ${drawn.length} lines laid on the panels (${drawn.reduce((a, d) => a + d.stretches.length, 0)} stretches)${missed.length ? `; off the panels: ${missed.map((d) => `${d.name} ${r3(d.missed)} m`).join(", ")}` : ""}`,
       );
     }
+    if (w.spec.material || w.spec.paint?.length) {
+      const own = new Map<string, number>();
+      for (const t of kept)
+        if (t.body === b) {
+          const k = t.region.includes("~")
+            ? t.region.slice(t.region.lastIndexOf("~") + 1)
+            : "none";
+          own.set(k, (own.get(k) ?? 0) + 1);
+        }
+      report.push(
+        `materials: ${[...own.entries()].map(([k, n]) => `${k} ${n} triangles`).join(", ")} (carried in the region names as ~<material>)`,
+      );
+    }
     const soft = Uint32Array.from([...softByBody[b].values()].flat());
     if (soft.length)
       report.push(
@@ -1693,6 +1747,7 @@ export function buildRailsGroup(
         at,
         soft,
         measure: meas,
+        materials: w.spec.materials ?? {},
       },
     };
   });
