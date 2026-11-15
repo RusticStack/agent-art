@@ -12,7 +12,7 @@
 // "ob2" } } } (boxes in picture px). Env: MAP (map size, default 1024), TILE (render tile, default
 // 2400; larger tiles do not line up with the crops), EXPO (exposure, default 1.5), RAYS (occlusion rays, default 12), PLAIN (the statements
 // left out of the plain build, for the detail bake), MATS (JSON material overrides), EDGE (JSON:
-// curv, soft, opacity, line, wear), XLAYERS (JSON: extra surface layers), CROPH (crop height).
+// curv, soft, opacity, line, wear), WEAR_ON (a pattern of the bodies that get the worn edges), XLAYERS (JSON: extra surface layers), CROPH (crop height).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -207,7 +207,12 @@ doc = St.addLayers(doc, [
   {
     id: "edge_wear",
     kind: "fill",
-    on: { body: [...bodies].filter((b) => !soft.has(b)) },
+    on: {
+      body: [...bodies].filter(
+        (b) =>
+          !soft.has(b) && (!env.WEAR_ON || new RegExp(env.WEAR_ON).test(b)),
+      ),
+    },
     mask: [{ curvature: E.curv ?? [0.6, 1], soft: E.soft ?? 0.1 }],
     colour: E.colour ?? "#8d959a",
     roughness: 0.3,

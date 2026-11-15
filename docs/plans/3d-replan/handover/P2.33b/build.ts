@@ -1777,15 +1777,15 @@ if (H33) {
   // the sheet's middle line seen from above: front leaf, joggle, rear leaf (side px along, X)
   const jog: [number, number][] = H.jog ?? [
     [436, XF + T / 2],
-    [518, XF + T / 2],
-    [527, XR + T / 2],
+    [514, XF + T / 2],
+    [531, XR + T / 2],
     [572, XR + T / 2],
   ];
   add("h33_strip", "bar", "form", [], {
     section: { rect: [H.stripH ?? 0.04, T] },
     path: {
       points: jog.map(([x, X]) => px(x, H.stripY ?? 482, X)),
-      radius: H.jogR ?? 0.002,
+      radius: H.jogR ?? 0.003,
     },
   });
   add("h33_outline", "profile", "form", [], {
@@ -1848,41 +1848,69 @@ if (H33) {
     [0.5, 2.8],
     [0.9, 2.8],
     [1.05, 2.6],
-    [1.05, 1.4],
-    [0.45, 1.4],
-    [0.45, 0],
+    [1.05, 0],
   ];
   const bolts: [number, number, number][] = H.bolts ?? [
     [455, 467, XF + T],
     [488, 513, XF + T],
     [547, 479, XR + T],
   ];
-  bolts.forEach(([x, y, X], k) =>
-    turned(`h33_bolt_${k}`, px(x, y, X - 0.0002), "x", ring),
-  );
+  bolts.forEach(([x, y, X], k) => {
+    turned(`h33_bolt_${k}`, px(x, y, X - 0.0002), "x", ring);
+    // the hex socket in the head's top: shallow detail, left out of the plain build and baked.
+    // A pocket on the turned head's top face lands mirrored across X = 0 (P2.33b tool stop 1),
+    // so the socket is cut by a hex prism stated in place
+    if (H.hex !== false) {
+      const r = (H.hexR ?? 1.5) / 1000;
+      const top = X - 0.0002 + 0.00105;
+      const dep = H.hexDepth ?? 0.0009;
+      add(`h33_hexp_${k}`, "extrude", "form", [], {
+        section: {
+          start: [r, 0],
+          segments: [1, 2, 3, 4, 5].map((i) => ({
+            to: [
+              r * Math.cos((i * Math.PI) / 3),
+              r * Math.sin((i * Math.PI) / 3),
+            ],
+          })),
+          close: true,
+          frame: {
+            origin: px(x, y, top - dep),
+            xDir: [0, 0, 1],
+            normal: [1, 0, 0],
+          },
+        },
+        distance: dep + 0.0005,
+      });
+      add(
+        `h33_hex_${k}`,
+        "cut",
+        "features",
+        [part(`h33_bolt_${k}`), `h33_hexp_${k}`],
+        {},
+      );
+      head.set(`h33_bolt_${k}`, `h33_hex_${k}`);
+    }
+  });
   // the knuckle: a dark block on the front leaf, its barrel along the weapon, the pin through it
   const XK = H.xk ?? XF + T + 0.0034;
   const KY = H.ky ?? 452;
   add("h33_link", "profile", "form", [], {
     outline: pxLoop(
       H.link ?? [
-        [494, 410],
-        [520, 410],
-        [520, 430],
-        [525, 432],
-        [525, 460],
-        [515, 470],
-        [499, 470],
-        [489, 460],
-        [489, 432],
-        [494, 430],
+        [495, 408],
+        [520, 408],
+        [523, 440],
+        [524, 452],
+        [490, 452],
+        [492, 440],
       ],
-      H.linkArcs ?? { 5: [523, 467], 7: [491, 467] },
+      H.linkArcs ?? {},
     ),
     plane: "left",
-    width: H.linkW ?? 0.0068,
+    width: H.linkW ?? 0.006,
     centre: XK,
-    across: { round: H.linkRound ?? 0.0022 },
+    across: { round: H.linkRound ?? 0.0015 },
   });
   ALL.push("h33_link");
   const rodAt = (id: string, st: [number, number][], y: number, X: number) => {
@@ -1902,8 +1930,8 @@ if (H33) {
   rodAt(
     "h33_knuckle",
     H.knuckle ?? [
-      [486, 0.0036],
-      [526, 0.0036],
+      [487, 0.0036],
+      [525, 0.0036],
     ],
     KY,
     XK,
@@ -1939,16 +1967,16 @@ if (H33) {
     ],
   );
   // the wire loop: legs from the pin's ends, its bottom bar swung out from the plate
-  const DX = H.loopOut ?? 0.004;
+  const DX = H.loopOut ?? 0.006;
   add("h33_loop", "bar", "form", [], {
     section: { circle: { center: [0, 0], radius: H.loopR ?? 0.00075 } },
     path: {
       points: (
         H.loop ?? [
-          [489, 441, -0.001],
-          [489, 482, DX],
-          [526, 482, DX],
-          [526, 441, -0.001],
+          [489, 438, 0],
+          [489, 483, DX],
+          [526, 483, DX],
+          [526, 438, 0],
         ]
       ).map(([x, y, d]: number[]) => px(x!, y!, XK + d!)),
       radius: H.loopBend ?? 0.0015,
