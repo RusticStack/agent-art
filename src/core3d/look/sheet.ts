@@ -24,6 +24,8 @@ import {
 import type { Mesh, MeshFacts } from "./mesh.ts";
 import { documentNormals, shadingText } from "./normals.ts";
 import type { ShadingOptions } from "./normals.ts";
+import { materialsOnMesh, materialsText } from "./materials.ts";
+import type { MaterialSpec } from "../surface/materials.ts";
 import { placeFaults } from "./faults.ts";
 import type { FaultLine, PlacedFault } from "./faults.ts";
 
@@ -358,6 +360,18 @@ export type SheetOptions = {
    * A mesh with its own corner normals (an exact solid's) keeps them.
    */
   shading?: "flat" | "document" | ShadingOptions;
+  /**
+   * Materials that read (off by default; sheets without them are unchanged): the document's
+   * named materials. A region wears the material in its name (`~name`), the mesh's
+   * `regionMaterials`, or an `assign` entry; it is drawn with its roughness, metallic, clear
+   * coat, transmission and tint, emissive, reflecting a generated studio (a soft box over the
+   * key, a strip behind, a horizon band). With materials the shading defaults to "document".
+   */
+  materials?: Record<string, MaterialSpec>;
+  /** Materials on bodies or regions by name (a preset name, a named material, or numbers). */
+  assign?: { region: string | string[]; material: MaterialSpec }[];
+  /** Strength of the studio's reflections on materials, 0..3 (default 1). */
+  reflect?: number;
 };
 
 /** The look presets: the flat studio, and one hard key with long hard shadows (a look picture's light). */
@@ -609,6 +623,8 @@ export type Sheet = {
   probe: [number, number, number][] | null;
   /** How the normals were made (`shading`), with the edges of each kind; null for flat facets. */
   shading: string | null;
+  /** The materials drawn (`materials`, `assign`), with their numbers; null without them. */
+  materials: string | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -899,7 +915,28 @@ export class Studio {
       throw new Error(
         'look: hard edges were asked for, but the mesh has none; use edges "feature"',
       );
-    const sh = shadingOf(mesh, opts.shading, mode);
+    // materials that read: per triangle, with the studio's reflections
+    const wantMats = !!(opts.materials || opts.assign?.length);
+    let mats: ReturnType<typeof materialsOnMesh> | null = null;
+    const reflect = opts.reflect ?? 1;
+    if (wantMats) {
+      if (mode === "textured")
+        throw new Error(
+          "look: materials are for clay or colors sheets; a textured mesh brings its own maps",
+        );
+      if (!(reflect >= 0 && reflect <= 3))
+        throw new Error(`look: reflect ${reflect} must be 0 to 3 (default 1)`);
+      mats = materialsOnMesh(mesh, {
+        materials: opts.materials,
+        assign: opts.assign,
+      });
+      skipped.push(...mats.skipped);
+    }
+    const sh = shadingOf(
+      mesh,
+      opts.shading ?? (wantMats ? "document" : undefined),
+      mode,
+    );
     mesh = sh.mesh;
 
     // scale
@@ -1059,11 +1096,18 @@ export class Studio {
     }
     // a glTF file brings its own materials; a surface texture keeps its glass regions see-through
     if (mode === "textured" && !mesh.texture) glassTris = [];
+    // with materials, glass is a material's transmission
+    if (mats) glassTris = [];
 
     const req: WireSheetRequest & {
       look?: LookLight | null;
       normals?: string | null;
       glass?: string | null;
+      materials?: {
+        list: ReturnType<typeof materialsOnMesh>["list"];
+        of: string;
+        reflect: number;
+      } | null;
       seams?: string | null;
       texture?: {
         uv: string;
@@ -1080,6 +1124,9 @@ export class Studio {
           ? b64(mesh.normals, "f32")
           : null,
       glass: glassTris.length ? b64(glassTris, "u32") : null,
+      materials: mats
+        ? { list: mats.list, of: b64(mats.of, "u32"), reflect }
+        : null,
       useColors: mode === "colors",
       clay: opts.clay,
       edges,
@@ -1290,6 +1337,7 @@ export class Studio {
       probe:
         (out as { probe?: [number, number, number][] | null }).probe ?? null,
       shading: sh.text,
+      materials: mats ? materialsText(mats, reflect) : null,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,
@@ -1406,7 +1454,7 @@ export function sheetLine(sheet: Sheet, out: string): string {
     ? `, close-up of [${sheet.close.min.map((v) => +v.toFixed(4)).join(", ")}]..[${sheet.close.max.map((v) => +v.toFixed(4)).join(", ")}] m`
     : "";
   const closeCam = sheet.closeCamera ? ` (${sheet.closeCamera})` : "";
-  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.shading ? ` | ${sheet.shading}` : ""}`;
+  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.materials ? ` | ${sheet.materials}` : ""}${sheet.shading ? ` | ${sheet.shading}` : ""}`;
   if (sheet.placedAt)
     line += ` | model box centre at picture (${Math.round(sheet.placedAt.at[0])}, ${Math.round(sheet.placedAt.at[1])}) ${sheet.placedAt.by}`;
   if (sheet.overlay) {
