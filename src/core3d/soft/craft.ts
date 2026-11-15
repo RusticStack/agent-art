@@ -56,6 +56,7 @@ import { redraw, regionFilter } from "./drawn.ts";
 import type { MaterialSpec } from "../surface/materials.ts";
 import { mainMaterial, materialOfRegion, withMaterial } from "./rails-paint.ts";
 import { bodySubmesh } from "../kernel/mesh/submesh.ts";
+import { buildTube, type TubeSpec } from "./tube.ts";
 import {
   buildRailsGroup,
   sharesOf,
@@ -153,7 +154,8 @@ export interface CraftBody {
     | "steps"
     | "planform"
     | "canopy"
-    | "rails";
+    | "rails"
+    | "tube";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -940,9 +942,12 @@ export function buildCraft(
           ];
         break;
       }
+      case "tube":
+        b = buildTube(it.name, s as unknown as TubeSpec);
+        break;
       default:
         throw fail(
-          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps`,
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps, rails, tube`,
           it.name,
           '{ "kind": "from_views" }',
         );
