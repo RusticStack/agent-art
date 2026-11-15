@@ -198,6 +198,9 @@ interface Entry {
   fromDisk?: boolean;
 }
 
+/** A statement that ran this long (ms) keeps its part on disk. */
+const KEEP_SLOW_MS = 2000;
+
 /** Kinds that combine several inputs (a missing input is left out, not waited on). */
 const COMBINE = new Set(["union"]);
 
@@ -1356,12 +1359,19 @@ export class HardBuilder {
       };
       store.put(e.key, m, v instanceof Part && m.part ? v.pack() : undefined);
     };
-    // last first: a union finished part by part shares the finish's record, which keeps the part
+    // last first: a union finished part by part shares the finish's record, which keeps the part.
+    // A slow statement keeps its part too: a later change after it starts from there instead of
+    // running it again (the compact weapon's grip body: 10 s of a 60 s late change)
     for (const op of [...doc.ops].reverse()) {
       const e = meta.get(op.id);
       if (!e) continue;
       const sink = op.id === last;
-      put(e, op.id, op.kind, sink || unionTaken.has(op.id));
+      put(
+        e,
+        op.id,
+        op.kind,
+        sink || unionTaken.has(op.id) || e.ms >= KEEP_SLOW_MS,
+      );
     }
     // the parts finished before a union and the joins of finished parts
     for (const e of this.cache.values())
