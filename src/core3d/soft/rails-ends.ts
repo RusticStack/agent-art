@@ -21,8 +21,17 @@ export interface RailsEnd {
    * middle) set back toward the body (negative: forward). With `rake`, both.
    */
   sweep?: number;
-  /** Flat: a rim this wide (metres) inside the end ring, in its plane. */
-  inset?: number;
+  /**
+   * Flat: a rim this wide (metres) inside the end ring, in its plane; or per side
+   * (`{ "top": 0.25, "bottom": 0.06, "inner": 0.12, "outer": 0.12 }`, `sides` for inner and
+   * outer): a mouth that is a slot under a broad top rim.
+   */
+  inset?: number | (EndSides & { sides?: number });
+  /**
+   * Flat: a lip, the end ring brought out along the cut's normal by `proud` metres on the stated
+   * sides (default top), so the rim stands proud of the face there (a mouth under a lip).
+   */
+  lip?: { proud: number; sides?: EndSide[] };
   /** Flat with inset: the mouth inside the rim sunk this deep (metres). */
   recess?: number;
   /**
@@ -185,6 +194,135 @@ export function roundRings(
     );
   }
   return rings;
+}
+
+/** Sides of an end ring, as seen on the cut: top, bottom, inner (toward x 0), outer. */
+export type EndSide = "top" | "bottom" | "inner" | "outer";
+export type EndSides = Partial<Record<EndSide, number>>;
+
+/**
+ * Per edge of the loop (edge i runs from point i to i + 1): its inward direction in the plane and
+ * how much of it faces each side (shares summing to 1). An edge whose inward direction points down
+ * is on the top; one whose inward direction points away from x 0 is on the inner side.
+ */
+function edgeSides(
+  loop: Vec3[],
+  out: Vec3,
+): { m: (Vec3 | null)[]; share: Record<EndSide, number>[]; n: Vec3 } {
+  const { c, n } = loopPlane(loop, out);
+  const N = loop.length;
+  const flat = (v: Vec3): Vec3 => norm(sub(v, mul(n, dot(v, n))));
+  const up = flat([0, 1, 0]);
+  const m: (Vec3 | null)[] = [];
+  const share: Record<EndSide, number>[] = [];
+  for (let i = 0; i < N; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % N];
+    const e = sub(b, a);
+    const zero = { top: 0, bottom: 0, inner: 0, outer: 0 };
+    if (Math.hypot(e[0], e[1], e[2]) < 1e-9) {
+      m.push(null);
+      share.push(zero);
+      continue;
+    }
+    let d = norm(cross(n, e));
+    const mid = mul(add(a, b), 0.5);
+    if (dot(d, sub(c, mid)) < 0) d = mul(d, -1);
+    m.push(d);
+    // away from the centre line, in the plane (a ring off the centre: its side away from x 0)
+    const awayX = flat([Math.sign(mid[0]) || Math.sign(c[0]) || 1, 0, 0]);
+    const k = {
+      top: Math.max(0, -dot(d, up)) ** 2,
+      bottom: Math.max(0, dot(d, up)) ** 2,
+      inner: Math.max(0, dot(d, awayX)) ** 2,
+      outer: Math.max(0, -dot(d, awayX)) ** 2,
+    };
+    const s = k.top + k.bottom + k.inner + k.outer || 1;
+    share.push({
+      top: k.top / s,
+      bottom: k.bottom / s,
+      inner: k.inner / s,
+      outer: k.outer / s,
+    });
+  }
+  return { m, share, n };
+}
+
+/**
+ * A ring inside the loop by a width per side (metres; `sides` for inner and outer together) in
+ * its plane: each edge moves in by its sides' widths (shared where it faces two), each point to
+ * where its two edges' moved lines meet, held inside 0.8 of the way to the middle.
+ */
+export function insetSidesLoop(
+  loop: Vec3[],
+  w: EndSides & { sides?: number },
+  out: Vec3,
+): Vec3[] {
+  const { c } = loopPlane(loop, out);
+  const { m, share } = edgeSides(loop, out);
+  const N = loop.length;
+  const val = (k: EndSide) =>
+    w[k] ?? (k === "inner" || k === "outer" ? w.sides : undefined) ?? 0;
+  const width = share.map(
+    (s) =>
+      s.top * val("top") +
+      s.bottom * val("bottom") +
+      s.inner * val("inner") +
+      s.outer * val("outer"),
+  );
+  return loop.map((p, i) => {
+    let a = (i - 1 + N) % N;
+    for (let g = 0; g < N && !m[a]; g++) a = (a - 1 + N) % N;
+    let b = i;
+    for (let g = 0; g < N && !m[b]; g++) b = (b + 1) % N;
+    const n1 = m[a];
+    const n2 = m[b];
+    if (!n1 || !n2) return mul(add(p, c), 0.5);
+    const w1 = width[a];
+    const w2 = width[b];
+    const k = dot(n1, n2);
+    let d: Vec3;
+    // edges within about 20 deg of each other (rails close together, a gently bent side): the
+    // point moves along their mean direction by their mean width, not to where two nearly
+    // parallel moved lines meet (far off when the widths differ)
+    if (k > 0.94) {
+      const bi = norm(add(n1, n2));
+      d = mul(bi, (w1 + w2) / 2 / Math.max(0.3, dot(bi, n1)));
+    } else {
+      const al = (w1 - k * w2) / (1 - k * k);
+      const be = (w2 - k * w1) / (1 - k * k);
+      d = add(mul(n1, al), mul(n2, be));
+    }
+    const far = Math.hypot(...sub(c, p));
+    const most = Math.min(0.8 * far, 3 * Math.max(w1, w2));
+    const l = Math.hypot(d[0], d[1], d[2]);
+    if (l > most) d = mul(d, most / l);
+    return add(p, d);
+  });
+}
+
+/**
+ * The lip: the end ring brought out along the cut's normal by `proud` metres on the stated sides
+ * (each point by how much its two edges face them), so a rim stands proud of the face there.
+ */
+export function lipLoop(
+  loop: Vec3[],
+  sides: EndSide[],
+  proud: number,
+  out: Vec3,
+): Vec3[] {
+  const { m, share, n } = edgeSides(loop, out);
+  const N = loop.length;
+  const of = (i: number) => sides.reduce((s, k) => s + share[i][k], 0);
+  return loop.map((p, i) => {
+    // the nearest edges of length on both sides: points where rails run together move as one
+    let a = (i - 1 + N) % N;
+    for (let g = 0; g < N && !m[a]; g++) a = (a - 1 + N) % N;
+    let b = i;
+    for (let g = 0; g < N && !m[b]; g++) b = (b + 1) % N;
+    const f = Math.min(1, 0.5 * (of(a) + of(b)));
+    return add(p, mul(n, proud * f));
+  });
 }
 
 /**

@@ -20,7 +20,7 @@ export interface RailsPaint {
   z?: [number, number];
   /** A part of an end: `rim`, `recess`, `cap`, `round`, `taper`, `point` or `all` of it. */
   end?: "front" | "rear";
-  part?: "rim" | "recess" | "cap" | "round" | "taper" | "point" | "all";
+  part?: "rim" | "recess" | "cap" | "round" | "taper" | "point" | "lip" | "all";
 }
 
 /** The material a region name carries, or null. */
@@ -117,6 +117,36 @@ export function painter(
   };
 }
 
+/**
+ * The material on most of the area of these triangles (all of the mesh by default), or null when
+ * none carries one. The rule for a weld piece and for a triangle the join left without material.
+ */
+export function mainMaterial(
+  m: RegionMesh,
+  keep?: (t: number) => boolean,
+): string | null {
+  const area = new Map<string, number>();
+  const P = m.positions;
+  for (let t = 0; t < m.region.length; t++) {
+    if (keep && !keep(t)) continue;
+    const mat = materialOfRegion(m.regions[m.region[t]].name);
+    if (!mat) continue;
+    const [a, b, c] = [0, 1, 2].map((k) => 3 * m.triangles[3 * t + k]);
+    const u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]];
+    const v = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+    const s = Math.hypot(
+      u[1] * v[2] - u[2] * v[1],
+      u[2] * v[0] - u[0] * v[2],
+      u[0] * v[1] - u[1] * v[0],
+    );
+    area.set(mat, (area.get(mat) ?? 0) + s);
+  }
+  let best: string | null = null;
+  let most = -1;
+  for (const [k, a] of area) if (a > most) ((most = a), (best = k));
+  return best;
+}
+
 /** Triangles per material (regions without one counted as "none"). */
 export function materialCounts(
   m: RegionMesh,
@@ -149,7 +179,8 @@ export function materialLook(
     try {
       const md = materialOf(defs[mat] ?? mat, defs);
       if (md.glass) glass.add(mat);
-      const col = md.colour;
+      // glass is drawn in its tint when it states one (the colour seen through it)
+      const col = md.glass?.tint ?? md.colour;
       if (Array.isArray(col)) c = [col[0], col[1], col[2]];
       else {
         const p = parseColor(col) as number[];

@@ -904,9 +904,12 @@ function buildMesh(req) {
         // textured: the glass's own tint from the base colour, reflecting the studio
         map: textured ? req.texture.maps.baseColor : null,
         envMapIntensity: ENV_INTENSITY * 1.5,
-        color: new THREE.Color(textured ? "#ffffff" : GLASS),
+        // in colours the glass is drawn in its own colour (a material's tint), else the studio tint
+        vertexColors: !textured && !!useColors,
+        color: new THREE.Color(textured || useColors ? "#ffffff" : GLASS),
         transparent: true,
-        opacity: 0.28,
+        // in its own colour the pane is thinner, so what is behind still reads through a deep tint
+        opacity: useColors && !textured ? 0.22 : 0.28,
         depthWrite: false,
         roughness: 0.15,
         metalness: 0,
@@ -1876,7 +1879,8 @@ async function sheet(req) {
       // far-side edges in the overlay: "faint" (default), "off" or "full"
       hidden: (extra && extra.hidden) || "faint",
       // our render over the picture at this opacity (with our outline) instead of edges over a dimmed picture
-      opacity: extra && typeof extra.opacity === "number" ? extra.opacity : null,
+      opacity:
+        extra && typeof extra.opacity === "number" ? extra.opacity : null,
       outlines: (extra && extra.outlines) || [],
     };
   }
