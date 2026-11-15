@@ -115,3 +115,70 @@ export function genus(cad: Cad, p: Part): number {
   for (let t = 0; t < T.length; t++) used.add(id[T[t]!]!);
   return 1 - (used.size - edges.size + F) / 2;
 }
+
+// ---------- a welding union of bevelled parts (the finish tests and proof) ----------
+
+const rect = (u0: number, v0: number, u1: number, v1: number) => ({
+  start: [u0, v0],
+  segments: [{ to: [u1, v0] }, { to: [u1, v1] }, { to: [u0, v1] }],
+  close: true,
+});
+const profile = (id: string, o: unknown, width: number, round = 0): S => ({
+  id,
+  kind: "profile",
+  inputs: [],
+  params: {
+    outline: o,
+    plane: "left",
+    width,
+    ...(round ? { across: { chamfer: round } } : {}),
+  },
+});
+
+/** 2n + 3 parts: the base, 2n blocks into its top (two rows), two blocks 0.5 mm over it. */
+export function weldSteps(lastTop = 0.05, finish = true, n = 15): S[] {
+  const parts: S[] = [profile("base", rect(0, 0, 0.32, 0.04), 0.05, 0.002)];
+  for (let k = 0; k < n; k++)
+    for (const [row, w] of [
+      [0, 0.012],
+      [1, 0.03],
+    ] as const)
+      parts.push(
+        profile(
+          `b${row}_${k}`,
+          rect(
+            0.01 + k * 0.02,
+            0.038,
+            0.022 + k * 0.02,
+            row ? 0.046 : k === n - 1 ? lastTop : 0.05,
+          ),
+          w,
+          0.001,
+        ),
+      );
+  // over the base by 0.5 mm: the weld closes the gap
+  parts.push(profile("g0", rect(0.05, -0.012, 0.09, -0.0005), 0.02, 0.001));
+  parts.push(profile("g1", rect(0.2, -0.012, 0.24, -0.0005), 0.02, 0.001));
+  return [
+    ...parts,
+    {
+      id: "all",
+      kind: "union",
+      inputs: parts.map((p) => p.id),
+      params: { weld: 0.0008 },
+    },
+    ...(finish
+      ? [
+          {
+            id: "fin",
+            kind: "finish",
+            inputs: ["all"],
+            params: {
+              clamp: true,
+              rules: [{ chamfer: 0.0006, edges: "outer" }],
+            },
+          },
+        ]
+      : []),
+  ];
+}

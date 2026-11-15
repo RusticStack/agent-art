@@ -219,6 +219,8 @@ export class FinishError extends KernelError {
 const SAME_POINT = 1e-6;
 /** Two edge ends this close are one corner when sizing a finish (library tolerance is 1e-7 to a few um). */
 const END_POINT = 1e-5;
+/** The fuzzy value (m) a one-call join is tried again with when the plain call fails. */
+const JOIN_FUZZY = 1e-7;
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const dist = (a: Vec3, b: Vec3) =>
   Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -1085,10 +1087,31 @@ export class Part {
     const ids = tools.map((x) => `"${x.id}"`).join(", ");
     const where = () =>
       `parts ${ids} joined to "${this.id}"; together they span ${fmtP(this.cad.bounds(this.shape).min)} to ${fmtP(this.cad.bounds(this.shape).max)} m`;
+    // the tools' face areas, read before the join: reading a face's measures meshes it, and
+    // meshing the faces a fuzzy join shares with its result leaves the result invalid
+    const areas = own.run(() =>
+      tools.map((x) =>
+        x
+          .sources()
+          .map((s) => ({ face: s.face, area: x.faceInfoOf(s.face).area })),
+      ),
+    );
     try {
       own.run(() => {
+        const shapes = [this.shape, ...tools.map((x) => x.shape)];
         try {
-          res = cad.fuseMany([this.shape, ...tools.map((x) => x.shape)]);
+          res = cad.fuseMany(shapes);
+          // faces that touch along a line or within the library's tolerance (a pin in a
+          // ring of teeth) can leave the one-call join with stray slivers in place of the
+          // solid; the same call with a 0.1 um fuzzy value joins them as the chain does. The
+          // inputs' meshes are dropped first: the library boxes a meshed face by its mesh,
+          // and with a fuzzy value those boxes miss contacts (an invalid result on the
+          // compact weapon's finished parts; a valid one on the same parts unmeshed)
+          const n = cad.solidCount(res.shape);
+          if (n !== 1 || !validOf(cad, res.shape)) {
+            for (const s of shapes) cad.clean(s);
+            res = cad.fuseMany(shapes, { fuzzy: JOIN_FUZZY });
+          }
         } catch (e) {
           throw translate(
             e,
@@ -1098,6 +1121,13 @@ export class Part {
           );
         }
         const solids = cad.solidCount(res.shape);
+        if (solids === 0)
+          throw new KernelError(
+            "boolean.failed",
+            `join of ${ids} on part "${this.id}" left no solid.`,
+            where(),
+            "join them one by one to name the part that fails",
+          );
         if (solids > 1)
           throw new KernelError(
             "boolean.pieces",
@@ -1120,13 +1150,12 @@ export class Part {
     // the share of each tool's face area the result keeps a piece of (a face cut by the
     // others counts whole: 0 means no face of it is left)
     const shares = own.run(() =>
-      tools.map((x) => {
+      areas.map((faces) => {
         let all = 0;
         let kept = 0;
-        for (const s of x.sources()) {
-          const a = cad.faceInfo(s.face).area;
-          all += a;
-          if (!res!.history.deleted(s.face)) kept += a;
+        for (const f of faces) {
+          all += f.area;
+          if (!res!.history.deleted(f.face)) kept += f.area;
         }
         return all > 0 ? kept / all : 0;
       }),

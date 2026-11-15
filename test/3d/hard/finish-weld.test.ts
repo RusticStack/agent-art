@@ -1,6 +1,6 @@
 // The finish part by part on a union that welds gaps. A base with 12 bevelled blocks standing
-// into its top and two blocks 0.5 mm over it (the proof script builds the same with 30 blocks) (the union's weld: 0.8 mm closes the gaps): the
-// finished parts join in one call (the welds are made on the parts before their finish), the
+// into its top and two blocks 0.5 mm over it (the union's weld, 0.8 mm, closes the gaps; the proof
+// script builds the same with 30 blocks): the finished parts join in one call (the welds are made on the parts before their finish), the
 // solid is closed, one piece, within 0.5 % of the joined part's finish, and a late change to one
 // block finishes that block alone. The fault this reproduces: the finished parts were joined
 // without the union's welds, so two pieces stayed apart and the finish fell back to the joined
@@ -11,77 +11,12 @@ import { loadCad } from "../../../src/core3d/backends/cad.ts";
 import { HardBuilder, buildReply } from "../../../src/core3d/hard/build.ts";
 import { finishReport } from "../../../src/core3d/hard/finish.ts";
 import { Part } from "../../../src/core3d/kernel/exact/part.ts";
-import { docOf } from "./through-helpers.ts";
-import type { S } from "./through-helpers.ts";
+import { docOf, weldSteps } from "./through-helpers.ts";
 
 const show = (title: string, lines: string[]) => {
   if (process.env.PROOF) console.log([`== ${title}`, ...lines].join("\n"));
 };
 const cad = await loadCad();
-const rect = (u0: number, v0: number, u1: number, v1: number) => ({
-  start: [u0, v0],
-  segments: [{ to: [u1, v0] }, { to: [u1, v1] }, { to: [u0, v1] }],
-  close: true,
-});
-const profile = (id: string, o: unknown, width: number, round = 0): S => ({
-  id,
-  kind: "profile",
-  inputs: [],
-  params: {
-    outline: o,
-    plane: "left",
-    width,
-    ...(round ? { across: { chamfer: round } } : {}),
-  },
-});
-
-/** 2n + 3 parts: the base, 2n blocks into its top (two rows), two blocks 0.5 mm over it. */
-export function weldSteps(lastTop = 0.05, finish = true, n = 15): S[] {
-  const parts: S[] = [profile("base", rect(0, 0, 0.32, 0.04), 0.05, 0.002)];
-  for (let k = 0; k < n; k++)
-    for (const [row, w] of [
-      [0, 0.012],
-      [1, 0.03],
-    ] as const)
-      parts.push(
-        profile(
-          `b${row}_${k}`,
-          rect(
-            0.01 + k * 0.02,
-            0.038,
-            0.022 + k * 0.02,
-            row ? 0.046 : k === n - 1 ? lastTop : 0.05,
-          ),
-          w,
-          0.001,
-        ),
-      );
-  // over the base by 0.5 mm: the weld closes the gap
-  parts.push(profile("g0", rect(0.05, -0.012, 0.09, -0.0005), 0.02, 0.001));
-  parts.push(profile("g1", rect(0.2, -0.012, 0.24, -0.0005), 0.02, 0.001));
-  return [
-    ...parts,
-    {
-      id: "all",
-      kind: "union",
-      inputs: parts.map((p) => p.id),
-      params: { weld: 0.0008 },
-    },
-    ...(finish
-      ? [
-          {
-            id: "fin",
-            kind: "finish",
-            inputs: ["all"],
-            params: {
-              clamp: true,
-              rules: [{ chamfer: 0.0006, edges: "outer" }],
-            },
-          },
-        ]
-      : []),
-  ];
-}
 
 const N = 6;
 

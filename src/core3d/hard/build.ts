@@ -1122,7 +1122,7 @@ export class HardBuilder {
         const why = ue.refusals[0]?.cause ?? "the finished parts did not join";
         if (ue.value instanceof Part) ue.value.dispose();
         return whole(
-          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^Join of .*? (leaves|made)/, "the join $1").slice(0, 200)}`,
+          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^join of .*? (leaves|made|left)/i, "the join $1").slice(0, 200)}`,
         );
       }
       ue.key = ukey;
