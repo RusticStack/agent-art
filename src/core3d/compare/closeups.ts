@@ -61,6 +61,10 @@ export type CloseupPicture = {
   extra?: { name: string; box: Box }[];
   /** The picture's outline: a PNG of its size (white inside) or W x H bytes; else found by flood fill. */
   outline?: string | Uint8Array;
+  /** Light of this picture's renders (else the spec's). */
+  light?: SheetOptions["light"];
+  /** Sheet options of this picture's colour render, over the spec's (a look, a light). */
+  colourOptions?: Partial<SheetOptions>;
 };
 
 /** The model: a look mesh with regions for clay (and parts), and one in colour or texture. */
@@ -123,6 +127,8 @@ export type SheetRecord = {
   /** The shift laid on the model panels (align "tile"), picture px. */
   shift_px?: [number, number];
   places_not_measured: boolean | null;
+  /** The view lies on the picture but this sheet's silhouette is off over the threshold. */
+  off_here?: boolean;
   note?: string;
 };
 
@@ -504,13 +510,14 @@ export async function closeups(
     const clayShot = await shot(m.clay, {
       mode: "clay",
       edges: "feature",
-      light,
+      light: pic.light ?? light,
     });
     const colShot = await shot(colourMesh, {
       mode: colourMode,
       edges: false,
-      light,
+      light: pic.light ?? light,
       ...(spec.colourOptions ?? {}),
+      ...(pic.colourOptions ?? {}),
     });
     // one size for all three: the picture as the studio scaled it
     const RW = clayShot.ref.width;
@@ -619,7 +626,7 @@ export async function closeups(
         }
       : null;
     const alignNote = alignment
-      ? `the model's silhouette sits off the picture's by median ${f1(alignment.median_px)} px (${alignment.median_m} m), largest ${f1(alignment.largest_px)} px (${alignment.largest_m} m) at picture (${alignment.at_px.join(", ")})${alignment.places_not_measured ? `: over ${thr} px, places in this view are not measured, shapes are` : ""}`
+      ? `the model's silhouette sits off the picture's by median ${f1(alignment.median_px)} px (${alignment.median_m} m), largest ${f1(alignment.largest_px)} px (${alignment.largest_m} m) at picture (${alignment.at_px.join(", ")})${alignment.places_not_measured ? `: over ${thr} px, places in this view are not measured, shapes are` : ""}${pic.outline ? "" : " (the picture's outline found by flood fill from its border, a guess on a busy backdrop: give outline for a sure number)"}`
       : `alignment not measured: no outline found in the picture (${Math.round(fgShare * 100)} % of it is foreground); give the picture's outline to measure it`;
 
     // the grid: stated, by real size, or about `tiles` square tiles
@@ -756,7 +763,12 @@ export async function closeups(
         }
       }
       const gap = field ? silhouetteGap(field, b) : null;
-      const notMeasured = field ? (gap ? gap.median > thr : null) : null;
+      // the view as a whole lies on the picture, but not here: a difference of place or size
+      const offHere =
+        !!gap &&
+        !!alignment &&
+        !alignment.places_not_measured &&
+        gap.median > thr;
       const p = await panelOf(id, b, shift);
       const file = path.join(
         dir,
@@ -781,9 +793,13 @@ export async function closeups(
         sub.push(
           `silhouette off the picture's here: median ${f1(gap.median)} px, largest ${f1(gap.largest)} px`,
         );
-      if (alignment?.places_not_measured || notMeasured)
+      if (alignment?.places_not_measured)
         warn.push(
           "places in this view are not measured: compare shapes, not positions",
+        );
+      if (offHere)
+        warn.push(
+          `the view lies on the picture (median ${f1(alignment!.median_px)} px) but here the silhouette is off by median ${f1(gap!.median)} px: a part out of place or of the wrong size`,
         );
       if (!field) warn.push("alignment not measured here (no picture outline)");
       if (shiftText) warn.push(shiftText);
@@ -812,12 +828,8 @@ export async function closeups(
         file,
         gap_px: gap ? f3(gap.median) : null,
         ...(shiftText ? { shift_px: shift } : {}),
-        places_not_measured:
-          alignment?.places_not_measured || notMeasured
-            ? true
-            : field
-              ? false
-              : null,
+        places_not_measured: alignment ? alignment.places_not_measured : null,
+        ...(offHere ? { off_here: true } : {}),
         ...(note ? { note } : {}),
       };
       viewSheets.push({ rec, warn: warn.length > 0 });

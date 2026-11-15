@@ -30,15 +30,21 @@ type V3 = [number, number, number];
 
 /** Named boxes (a mirrored pair under one name): faces as regions `<body>:<face>~<material>`. */
 function craft(
-  o: { noFin?: boolean; podShift?: number; noseLong?: number } = {},
+  o: {
+    noFin?: boolean;
+    podShift?: number;
+    podOut?: number;
+    noseLong?: number;
+  } = {},
 ): RegionMesh {
   const s = o.podShift ?? 0;
+  const w = o.podOut ?? 0;
   const n = o.noseLong ?? 0;
   const boxes: [string, string, V3, V3][] = [
     ["hull", "paint", [-0.6, -0.4, -4], [0.6, 0.5, 3]],
     ["nose", "paint", [-0.35, -0.3, 3], [0.35, 0.2, 4.5 + n]],
-    ["pod", "red", [2.0, -0.5, -2.2 + s], [2.8, 0.3, 1.4 + s]],
-    ["pod", "red", [-2.8, -0.5, -2.2 + s], [-2.0, 0.3, 1.4 + s]],
+    ["pod", "red", [2.0 + w, -0.5, -2.2 + s], [2.8 + w, 0.3, 1.4 + s]],
+    ["pod", "red", [-2.8 - w, -0.5, -2.2 + s], [-2.0 - w, 0.3, 1.4 + s]],
     ["wing", "paint", [0.6, -0.1, -1.8], [2.0, 0.05, 0.8]],
     ["wing", "paint", [-2.0, -0.1, -1.8], [-0.6, 0.05, 0.8]],
   ];
@@ -338,4 +344,29 @@ test("a second call after a model change renders the model only and reuses the p
   const after = await decode(b.sheets.find((s) => s.id === tile.id)!.file);
   assert.equal(after.width, before.width);
   assert.ok(!Buffer.from(after.data).equals(Buffer.from(before.data)));
+});
+
+test("a view that lies on the picture names the tiles where a part is out of place", async () => {
+  const top = await picture("top4", TOP);
+  const r = await closeups(craft({ podOut: 0.5 }), {
+    asset: "the generated craft",
+    pictures: [{ name: "top", file: top, camera: TOP }],
+    out: path.join(dir, "f"),
+    materials: MATERIALS,
+    grid: [4, 3],
+    parts: false,
+    studio,
+  });
+  const v = r.views[0]!;
+  assert.equal(v.alignment!.places_not_measured, false, v.alignment_note);
+  const off = r.sheets.filter((s) => s.off_here);
+  assert.ok(off.length >= 1);
+  // the pods lie 20 px out: picture x 188 to 240 and 400 to 452 hold the old and the new
+  // place; every flagged tile holds one
+  for (const s of off)
+    assert.ok(
+      (s.box_px[0] < 240 && s.box_px[0] + s.box_px[2] > 188) ||
+        (s.box_px[0] < 452 && s.box_px[0] + s.box_px[2] > 400),
+      JSON.stringify(s.box_px),
+    );
 });
