@@ -8,6 +8,7 @@
 // Axes: metres, Y up, the craft faces +Z, its left is +X.
 import { triangulatePolygon, minAngle2 } from "./cdt.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
+import { dropPoints } from "./one-side.ts";
 import {
   lineDist,
   segDist,
@@ -724,6 +725,8 @@ export interface Lifted {
   bot: number[];
   /** Lines for the reply (a cut built plainer than stated, and why). */
   notes: string[];
+  /** Points taken out of the top and of the bottom skin (lines of the other skin only). */
+  dropped?: [number, number];
 }
 
 /** Whether segments ab and cd cross at a point inside both. */
@@ -808,8 +811,11 @@ export function liftPlan(
   opts: {
     /** Walls and cut faces taller than this get points up their sides (a faceted build). */
     wallStep?: number;
+    /** Per plan point: 1 on lines of the top skin only, -1 of the bottom only (the other skin drops it), 0 both. */
+    only?: Int8Array;
   } = {},
 ): Lifted {
+  const droppedPts = [0, 0];
   const pos: number[] = [];
   const tri: number[] = [];
   const reg: number[] = [];
@@ -826,27 +832,49 @@ export function liftPlan(
   };
   const add = (p: Vec3) => pos.push(p[0], p[1], p[2]) / 3 - 1;
   const warn: string[] = [];
-  const isBound = new Uint8Array(m.pts.length);
-  // 1: beside a closing edge (sharp, round), 2: beside a blunt edge (keeps a wall)
-  const closes = new Uint8Array(m.pts.length);
-  for (const b of m.bound) {
-    isBound[b.u] = 1;
-    isBound[b.v] = 1;
-    // the centre line is no edge
-    if (m.pts[b.u][0] <= EPS && m.pts[b.v][0] <= EPS) continue;
-    const k = b.seg.edge.kind;
-    // a designed edge with a low flat side closes at its shoulder; a taller side is a wall, and so
-    // is every designed side of a faceted build (its corners taken from where they turn)
-    const tall =
-      k === "designed" &&
-      ((b.seg.edge.design?.side ?? 0) >= 0.1 || field.designWall > 0);
-    const f =
-      k === "blunt" || tall
-        ? 2
-        : k === "sharp" || k === "round" || k === "designed"
-          ? 1
-          : 0;
-    for (const v of [b.u, b.v]) closes[v] |= f;
+  const marks = (mm: PlanMesh2) => {
+    const isBound = new Uint8Array(mm.pts.length);
+    // 1: beside a closing edge (sharp, round), 2: beside a blunt edge (keeps a wall)
+    const closes = new Uint8Array(mm.pts.length);
+    for (const b of mm.bound) {
+      isBound[b.u] = 1;
+      isBound[b.v] = 1;
+      // the centre line is no edge
+      if (mm.pts[b.u][0] <= EPS && mm.pts[b.v][0] <= EPS) continue;
+      const k = b.seg.edge.kind;
+      // a designed edge with a low flat side closes at its shoulder; a taller side is a wall, and
+      // so is every designed side of a faceted build (its corners taken from where they turn)
+      const tall =
+        k === "designed" &&
+        ((b.seg.edge.design?.side ?? 0) >= 0.1 || field.designWall > 0);
+      const f =
+        k === "blunt" || tall
+          ? 2
+          : k === "sharp" || k === "round" || k === "designed"
+            ? 1
+            : 0;
+      for (const v of [b.u, b.v]) closes[v] |= f;
+    }
+    return { isBound, closes };
+  };
+  let { isBound, closes } = marks(m);
+  // a plan edge across the inside between two points of a closing edge (where top and bottom meet
+  // in one point) would pinch both skins into one edge there (the wing between a notch's corner and
+  // the trailing edge at large panels): its middle is taken as a point of the inside
+  {
+    const sp = splitChords(m, (i) => isBound[i] === 1 && closes[i] === 1);
+    if (sp.split) {
+      m = sp.mesh;
+      ({ isBound, closes } = marks(m));
+      if (opts.only) {
+        const o = new Int8Array(m.pts.length);
+        o.set(opts.only.subarray(0, Math.min(opts.only.length, o.length)));
+        opts = { ...opts, only: o };
+      }
+      warn.push(
+        `${sp.split} plan edge${sp.split > 1 ? "s" : ""} across the inside between two points of a closing edge took a point at the middle (top and bottom would have met along it): at ${sp.at.map((q) => `[${q.map((v) => Math.round(v * 1000) / 1000).join(", ")}]`).join(", ")}`,
+      );
+    }
   }
   const top: number[] = [];
   const bot: number[] = [];
@@ -1046,15 +1074,33 @@ export function liftPlan(
   };
   const rTop = R("top");
   const rBot = R("bottom");
-  for (const [a, b, c] of m.tris) {
+  // a line of one skin only: the other skin loses its points (one-side.ts)
+  const side = (s: 1 | -1): [number, number, number][] => {
+    if (!opts.only) return m.tris;
+    const drop: number[] = [];
+    opts.only.forEach((o, i) => {
+      if (o === -s && !isBound[i] && top[i] >= 0) drop.push(i);
+    });
+    if (!drop.length) return m.tris;
+    const ix = s > 0 ? top : bot;
+    const r = dropPoints(m.pts, m.tris, drop, (i) => P3v(ix[i]));
+    droppedPts[s > 0 ? 0 : 1] = r.dropped;
+    return r.tris;
+  };
+  const noVolume = (a: number, b: number, c: number) =>
+    top[a] === bot[a] && top[b] === bot[b] && top[c] === bot[c];
+  for (const [a, b, c] of side(1)) {
     const q: V2 = [
       (m.pts[a][0] + m.pts[b][0] + m.pts[c][0]) / 3,
       (m.pts[a][1] + m.pts[b][1] + m.pts[c][1]) / 3,
     ];
     // top and bottom one and the same (every corner on a closed edge): no volume, left out
-    if (top[a] === bot[a] && top[b] === bot[b] && top[c] === bot[c]) continue;
+    if (noVolume(a, b, c)) continue;
     const band = bands.find((s) => lineDist(q, s.pts).d < s.width);
     T(top[a], top[c], top[b], band ? R(`spine.${band.name}`) : rTop);
+  }
+  for (const [a, b, c] of side(-1)) {
+    if (noVolume(a, b, c)) continue;
     T(bot[a], bot[b], bot[c], rBot);
   }
   // walls on the edge (centre edges excluded); cut stretches gathered
@@ -1392,5 +1438,78 @@ export function liftPlan(
     top,
     bot,
     notes: warn,
+    ...(droppedPts[0] || droppedPts[1]
+      ? { dropped: droppedPts as [number, number] }
+      : {}),
   };
+}
+
+/**
+ * Splits every inner plan edge whose two ends satisfy `pinch` (points of a closing edge) at its
+ * middle: the two triangles on it become four. Edges of the boundary are never split.
+ */
+export function splitChords(
+  m: PlanMesh2,
+  pinch: (i: number) => boolean,
+): { mesh: PlanMesh2; split: number; at: V2[] } {
+  const boundary = new Set<string>();
+  const key = (u: number, v: number) => (u < v ? `${u},${v}` : `${v},${u}`);
+  for (const b of m.bound) boundary.add(key(b.u, b.v));
+  const pts = m.pts.slice();
+  let tris = m.tris.map((t) => [t[0], t[1], t[2]] as [number, number, number]);
+  let hard = m.hard.slice();
+  const at: V2[] = [];
+  for (let guard = 0; guard < 1000; guard++) {
+    const owner = new Map<string, number[]>();
+    tris.forEach((t, k) => {
+      for (let e = 0; e < 3; e++) {
+        const kk = key(t[e], t[(e + 1) % 3]);
+        const l = owner.get(kk);
+        if (l) l.push(k);
+        else owner.set(kk, [k]);
+      }
+    });
+    let found: [number, number, number[]] | null = null;
+    for (const [kk, ks] of owner) {
+      if (ks.length !== 2 || boundary.has(kk)) continue;
+      const [u, v] = kk.split(",").map(Number);
+      if (u >= m.pts.length || v >= m.pts.length) continue;
+      if (pinch(u) && pinch(v)) {
+        found = [u, v, ks];
+        break;
+      }
+    }
+    if (!found) break;
+    const [u, v, ks] = found;
+    const M =
+      pts.push([(pts[u][0] + pts[v][0]) / 2, (pts[u][1] + pts[v][1]) / 2]) - 1;
+    at.push(pts[M]);
+    const add: [number, number, number][] = [];
+    for (const k of ks) {
+      const t = tris[k];
+      // (a, b) the edge in this triangle's order, w the far corner
+      const j = [0, 1, 2].find(
+        (e) =>
+          (t[e] === u && t[(e + 1) % 3] === v) ||
+          (t[e] === v && t[(e + 1) % 3] === u),
+      )!;
+      const a = t[j];
+      const b = t[(j + 1) % 3];
+      const w = t[(j + 2) % 3];
+      add.push([a, M, w], [M, b, w]);
+    }
+    const gone = new Set(ks);
+    tris = [...tris.filter((_, k) => !gone.has(k)), ...add];
+    hard = hard.flatMap(([a, b]) =>
+      key(a, b) === key(u, v)
+        ? ([
+            [a, M],
+            [M, b],
+          ] as [number, number][])
+        : [[a, b] as [number, number]],
+    );
+  }
+  return at.length
+    ? { mesh: { ...m, pts, tris, hard }, split: at.length, at }
+    : { mesh: m, split: 0, at };
 }

@@ -15,6 +15,7 @@ const LABEL = "#e8edf2";
 const CLAY = "#b4b4b4";
 const EDGE = "#15181c";
 const HARD = "#f2b134"; // hard edges, when asked for
+const SEAM = "#0b0d10"; // lines drawn on the panels (seams), not built
 const EDGE_ANGLE = 20; // degrees
 const MARGIN = 0.06; // fraction of the tile left empty on each side of the model's longer extent
 const KEY = [-0.55, 0.75, 0.65]; // upper front left, camera space
@@ -938,6 +939,25 @@ function buildMesh(req) {
     const lg = new THREE.BufferGeometry();
     lg.setAttribute("position", new THREE.BufferAttribute(lp, 3));
     group.add(new THREE.LineSegments(lg, lineMaterial(HARD, 1)));
+  }
+  // Seams: lines drawn on the panels (not built), thin and dark, hidden behind the model.
+  if (req.seams) {
+    const sp = f32(req.seams);
+    const lp = new Float32Array(sp.length);
+    for (let i = 0; i < sp.length; i += 3) {
+      lp[i] = sp[i] - center.x;
+      lp[i + 1] = sp[i + 1] - center.y;
+      lp[i + 2] = sp[i + 2] - center.z;
+    }
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute("position", new THREE.BufferAttribute(lp, 3));
+    const sm = lineMaterial(SEAM, 0.95);
+    // (on the facets themselves: drawn over the face they lie on, still hidden by nearer faces)
+    sm.depthFunc = THREE.LessEqualDepth;
+    sm.polygonOffset = true;
+    sm.polygonOffsetFactor = -2;
+    sm.polygonOffsetUnits = -2;
+    group.add(new THREE.LineSegments(lg, sm));
   }
   // Fault triangles: drawn red over the clay, seen through the model.
   const faults = req.faults || [];

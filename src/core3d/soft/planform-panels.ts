@@ -61,6 +61,8 @@ export interface LayoutLine {
   keep?: boolean;
   /** Its name in the reply (a crease, a spine's edge, a hollow's rim). */
   name?: string;
+  /** A line of the top skin only (1) or the bottom only (-1): the other skin drops its points. */
+  side?: 1 | -1;
 }
 
 export interface PanelOptions {
@@ -244,6 +246,7 @@ export function panelMesh(
       stats: PanelStats;
       hardChains: { src: number; pts: V2[] }[];
       layout: { kind: LayoutKind; pts: V2[]; name?: string }[];
+      only: Int8Array;
     })
   | null {
   const size = opts.size;
@@ -799,19 +802,22 @@ export function panelMesh(
     src: number;
     name?: string;
     keep?: boolean;
+    side?: 1 | -1;
   }[] = [];
   const margin = size * 0.35;
-  const lineClear = (q: V2, toCentre = false) => {
+  const lineClear = (q: V2, toCentre = false, keep = false) => {
     if (!inPlan(q) || (!toCentre && q[0] < Math.min(size * 0.3, 0.05)))
       return false;
-    // clear of the edge and of the outermost row
+    // clear of the edge and of the outermost row (a stated fold or panel line by less: it stays
+    // at any panel size)
+    const clear = keep ? Math.min(size * 0.2, 0.05) : size * 0.2;
     for (const s of allSegs)
       if (
         segDist(q, s.a, s.b) <
         (s.off.some((o) => o > 0)
           ? Math.min(...s.off.filter((o) => o > 0))
           : 0) +
-          size * 0.2
+          clear
       )
         return false;
     return true;
@@ -857,7 +863,7 @@ export function panelMesh(
       cur = [];
     };
     for (const q of dense) {
-      if (lineClear(q, strips && !!ln.toCentre)) cur.push(q);
+      if (lineClear(q, strips && !!ln.toCentre, !!ln.keep)) cur.push(q);
       else flush();
     }
     flush();
@@ -1233,6 +1239,7 @@ export function panelMesh(
         src: r.src,
         name: r.name,
         keep: r.keep,
+        side: r.side,
       });
   }
   const allChainPts = (): V2[] => pts.map((p) => p.p);
@@ -1267,10 +1274,17 @@ export function panelMesh(
     row: boolean;
     name?: string;
     keep?: boolean;
+    side?: 1 | -1;
   }[] = [];
   const taken: [number, number][] = [...loopSegs];
   const candidates = [
-    ...lineChains.filter((l) => l.hard).map((l) => ({ ...l, row: false })),
+    // stated folds and panel lines first: no other line cuts them
+    ...lineChains
+      .filter((l) => l.hard && l.keep)
+      .map((l) => ({ ...l, row: false })),
+    ...lineChains
+      .filter((l) => l.hard && !l.keep)
+      .map((l) => ({ ...l, row: false })),
     ...rowChains.map((ids) => ({ ids, hard: false, src: -1, row: true })),
     ...lineChains.filter((l) => !l.hard).map((l) => ({ ...l, row: false })),
   ];
@@ -2411,6 +2425,24 @@ export function panelMesh(
     if (k.length > 1)
       hardChains.push({ src: c.src, pts: k.map((i) => pts[i].p) });
   }
+  // per point: on lines of one skin only (1 top, -1 bottom), 0 on a line of both or none
+  const only = new Int8Array(outPts.length);
+  {
+    const both = new Uint8Array(outPts.length);
+    for (const c of chosen) {
+      const k = c.ids.filter((i) => !removed.has(i)).map(idOf);
+      const sd = c.side ?? 0;
+      // rows and lines of both skins hold their points on both; station lines and columns are neutral
+      const neutral = !c.hard && !c.row && !sd;
+      for (const i of k) {
+        if (neutral) continue;
+        if (!sd) both[i] = 1;
+        else if (only[i] && only[i] !== sd) both[i] = 1;
+        else only[i] = sd;
+      }
+    }
+    for (let i = 0; i < only.length; i++) if (both[i]) only[i] = 0;
+  }
   let smallest2 = 180;
   for (const [a, b, c] of tris)
     smallest2 = Math.min(smallest2, minAngle2(outPts[a], outPts[b], outPts[c]));
@@ -2442,6 +2474,7 @@ export function panelMesh(
     hard,
     hardChains,
     layout,
+    only,
     smallest2,
     rounds: 0,
     dev,
