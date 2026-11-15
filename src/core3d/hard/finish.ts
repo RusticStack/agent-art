@@ -112,9 +112,13 @@ export function facetEdge(name: string): boolean {
   if (!a || !b) return false;
   const pil = (f: string) => /:(pillow|border)_[a-z]+$/.test(f);
   const mid = (f: string) => /:side_[a-z]+$/.test(f);
+  // a bar lying on a face (details.ts): its facets and its foot are the shape
+  const bar = (f: string) => /:ridge_(top|foot)$/.test(f);
   const opA = a.split(":")[0];
   const opB = b.split(":")[0];
   if (opA !== opB) return false;
+  if (bar(a) && bar(b) && (a.endsWith("foot") || b.endsWith("foot") || a === b))
+    return true;
   return (
     (pil(a) && (pil(b) || mid(b))) || (pil(b) && mid(a)) || (a === b && mid(a))
   );

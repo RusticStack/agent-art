@@ -12,7 +12,7 @@
 // - band: { along | from, to, offset?, width, depth | raise, on? }: a strip following a stretch
 //   of the outline round its corners and fillets, from `offset` to `offset + width` in.
 // Stretches are named outline sides: along: ["front", "low"], or from / to in the outline's order.
-// Faces: <id>:ridge_top, ridge_side, band_top, band_side (ridges' band); <id>:panel_floor or
+// Faces: <id>:ridge_top (the round facets), ridge_foot (walls and ends), band_top, band_side (ridges' band); <id>:panel_floor or
 // panel_top, panel_wall; <id>:band_floor or band_top, band_wall.
 
 import type { Cad, Vec3 } from "../backends/cad.ts";
@@ -578,7 +578,7 @@ function barPart(
     merge: true,
     name: (f) => {
       const d = f.normal[0] * up[0] + f.normal[1] * up[1] + f.normal[2] * up[2];
-      return d > 0.05 ? "ridge_top" : "ridge_side";
+      return d > 0.05 ? "ridge_top" : "ridge_foot";
     },
   });
 }
@@ -971,8 +971,8 @@ function addFaceRidges(
   body.joinMany(tools);
   const faces = body
     .faces({})
-    .items.filter((f) => /:ridge_(top|side)/.test(f.base)).length;
+    .items.filter((f) => /:ridge_(top|foot)/.test(f.base)).length;
   const L0 = Math.min(...Array.from({ length: count }, (_, k) => lengthOf(k)));
   const L1 = Math.max(...Array.from({ length: count }, (_, k) => lengthOf(k)));
-  return `ridges: ${count} ${section} bar(s) ${fmt(r.width)} m wide, ${fmt(r.height)} m high, lying on the ${sides.length === 2 ? "both sides" : `${sides[0]! > 0 ? plus : minus} side`} along ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(pitch)} m pitch, ${fmt(inset)} m in from the edge, ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m long, leaning ${fmt(r.lean ?? 0)} deg, ${ends} ends${band ? `, on a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}; ${faces} ridge faces (${id}:ridge_top, ${id}:ridge_side${band ? `, ${id}:band_top, ${id}:band_side` : ""}); volume +${fmt((body.measure().volume - v0) * 1e6)} cm3`;
+  return `ridges: ${count} ${section} bar(s) ${fmt(r.width)} m wide, ${fmt(r.height)} m high, lying on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`} along ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(pitch)} m pitch, ${fmt(inset)} m in from the edge, ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m long, leaning ${fmt(r.lean ?? 0)} deg, ${ends} ends${band ? `, on a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}; ${faces} ridge faces (${id}:ridge_top, ${id}:ridge_foot${band ? `, ${id}:band_top, ${id}:band_side` : ""}); volume +${fmt((body.measure().volume - v0) * 1e6)} cm3`;
 }
