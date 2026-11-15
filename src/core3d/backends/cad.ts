@@ -113,6 +113,27 @@ export interface CadMesh {
   faceOfTriangle: Int32Array;
 }
 
+/** See `Cad.stats`. Tolerances in metres. */
+export interface ShapeStats {
+  type: string;
+  /** The shape itself stands at a place other than its own (a location). */
+  located: boolean;
+  faces: number;
+  edges: number;
+  vertices: number;
+  /** Faces that carry a mesh (triangles). */
+  meshed: number;
+  /** Edges not flagged same-parameter. */
+  notSameParameter: number;
+  tolerance: {
+    vertexMax: number;
+    vertexMean: number;
+    edgeMax: number;
+    edgeMean: number;
+    faceMax: number;
+  };
+}
+
 export class CadError extends Error {
   readonly libraryMessage: string;
   constructor(message: string, libraryMessage: string) {
@@ -216,6 +237,14 @@ export interface Cad {
   invalidParts(shape: ShapeRef): { faces: ShapeRef[]; edges: ShapeRef[] };
   /** The largest vertex and edge tolerances of a shape (metres) and where that vertex is. */
   tolerance(shape: ShapeRef): { vertex: number; edge: number; at: Vec3 };
+  /**
+   * What the library holds for a shape beyond its geometry, to compare two forms of one part
+   * (built here, or read back from bytes): its type, the faces that carry a mesh, the edges whose
+   * curves are not stated on the same parameter, and the largest and mean tolerances (metres).
+   */
+  stats(shape: ShapeRef): ShapeStats;
+  /** Edges of `a` that are the same library edge as one of `b` (shared, whatever the place). */
+  sharedEdges(a: ShapeRef, b: ShapeRef): number;
   /** The shape as the library's binary form, to move it to another library instance. */
   toBytes(shape: ShapeRef): Uint8Array;
   /** A shape from `toBytes` (of this or another instance); faces and edges come back in the same order. */
@@ -1136,6 +1165,96 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
             OC.BRep_Tool.Tolerance(T(OC.TopoDS.Edge(T(ee.Current())))) / S,
           );
         return { vertex, edge, at };
+      });
+    },
+    stats(shape) {
+      return local(() => {
+        const TYPES = ["COMPOUND", "COMPSOLID", "SOLID", "SHELL", "FACE"];
+        const st = raw(shape).ShapeType();
+        const type =
+          TYPES.find((k) => OC.TopAbs_ShapeEnum[`TopAbs_${k}`] === st) ??
+          "OTHER";
+        // each distinct sub-shape of a kind once
+        const each = (kind: string, fn: (s: any) => void): number => {
+          const ex = T(
+            new OC.TopExp_Explorer(
+              raw(shape),
+              OC.TopAbs_ShapeEnum[`TopAbs_${kind}`],
+              OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+            ),
+          );
+          const seen = new Map<number, any[]>();
+          let n = 0;
+          for (; ex.More(); ex.Next()) {
+            const cur = T(ex.Current());
+            const h = OC.ReplicadShapeHasher.HashCode(cur, HASH_MAX);
+            const b = seen.get(h) ?? [];
+            if (b.some((x) => x.IsSame(cur))) continue;
+            b.push(cur);
+            seen.set(h, b);
+            n++;
+            fn(cur);
+          }
+          return n;
+        };
+        let meshed = 0;
+        let faceMax = 0;
+        const faces = each("FACE", (s) => {
+          const F = T(OC.TopoDS.Face(s));
+          if (triangulationOf(F)) meshed++;
+          faceMax = Math.max(faceMax, OC.BRep_Tool.Tolerance(F) / S);
+        });
+        let nsp = 0;
+        let eMax = 0;
+        let eSum = 0;
+        const edges = each("EDGE", (s) => {
+          const E = T(OC.TopoDS.Edge(s));
+          const t = OC.BRep_Tool.Tolerance(E) / S;
+          eMax = Math.max(eMax, t);
+          eSum += t;
+          if (!OC.BRep_Tool.SameParameter(E)) nsp++;
+        });
+        let vMax = 0;
+        let vSum = 0;
+        const vertices = each("VERTEX", (s) => {
+          const t = OC.BRep_Tool.Tolerance(T(OC.TopoDS.Vertex(s))) / S;
+          vMax = Math.max(vMax, t);
+          vSum += t;
+        });
+        return {
+          type,
+          located: !T(raw(shape).Location()).IsIdentity(),
+          faces,
+          edges,
+          vertices,
+          meshed,
+          notSameParameter: nsp,
+          tolerance: {
+            vertexMax: vMax,
+            vertexMean: vertices ? vSum / vertices : 0,
+            edgeMax: eMax,
+            edgeMean: edges ? eSum / edges : 0,
+            faceMax,
+          },
+        };
+      });
+    },
+    sharedEdges(a, b) {
+      return local(() => {
+        const plain = T(new OC.TopLoc_Location());
+        const bucket = new Map<number, any[]>();
+        for (const e of explore(b, "edge")) {
+          const p = T(raw(e).Located(plain, false));
+          const h = OC.ReplicadShapeHasher.HashCode(p, HASH_MAX);
+          bucket.set(h, [...(bucket.get(h) ?? []), p]);
+        }
+        let n = 0;
+        for (const e of explore(a, "edge")) {
+          const p = T(raw(e).Located(plain, false));
+          const h = OC.ReplicadShapeHasher.HashCode(p, HASH_MAX);
+          if ((bucket.get(h) ?? []).some((x) => x.IsPartner(p))) n++;
+        }
+        return n;
       });
     },
     toBytes(shape) {
