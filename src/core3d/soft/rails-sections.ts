@@ -19,7 +19,7 @@ export interface SectionPoint {
   name: string;
   u: number;
   v: number;
-  fold?: "sharp" | "soft";
+  fold?: "sharp" | "soft" | "crisp";
 }
 
 /** A section point in metres (a section with `"unit": "m"`): x across, y up. */
@@ -27,7 +27,7 @@ export interface SectionPointM {
   name: string;
   x: number;
   y: number;
-  fold?: "sharp" | "soft";
+  fold?: "sharp" | "soft" | "crisp";
 }
 
 /** A preset section and its few numbers (all fractions of the box). */
@@ -269,12 +269,53 @@ export function expandSections(
   },
   read: (name: string, v: RailFromViews) => { pts: Vec3[]; words: string },
   refs: References | undefined,
-): { rails: RailSpec[]; words: string[] } {
+): { rails: RailSpec[]; words: string[]; stations?: number[] } {
   const mirror = spec.mirror !== false;
   const list: (SectionShape & { at: number })[] = spec.sections?.length
     ? [...spec.sections].sort((a, b) => a.at - b.at)
     : [{ ...(spec.section as SectionShape), at: 0 }];
-  const g = spec.guides;
+  // sections all in metres and no guides (or some left out): each guide is the box of each
+  // section (the same body as stating them so), and the stations are the sections' z
+  const allM = list.every(
+    (s) => "points" in s && (s as { unit?: string }).unit === "m",
+  );
+  const derived: string[] = [];
+  let g = spec.guides;
+  let derivedStations: number[] | null = null;
+  if (
+    allM &&
+    (!g || !g.top || !g.bottom || (!g.half_width && !(g.inner && g.outer)))
+  ) {
+    const pts = (s: (typeof list)[number]) =>
+      (s as { points: SectionPointM[] }).points;
+    for (const s of list)
+      for (const p of pts(s))
+        if (typeof p.x !== "number" || typeof p.y !== "number")
+          throw fail(
+            `rails ${op}: section point "${p.name}" at z ${r3(s.at)} has no x and y (the section is "unit": "m")`,
+            `${op}: section at z ${r3(s.at)}, point ${p.name}`,
+            `{ "name": "${p.name}", "x": 0.4, "y": 0.1 }`,
+          );
+    const boxOf = (f: (p: SectionPointM[]) => number): V2[] =>
+      list.map((s) => [s.at, r3(f(pts(s)))] as V2);
+    const xs = (p: SectionPointM[]) => p.map((q) => q.x);
+    const ys = (p: SectionPointM[]) => p.map((q) => q.y);
+    const made: SectionGuides = {
+      top: boxOf((p) => Math.max(...ys(p))),
+      bottom: boxOf((p) => Math.min(...ys(p))),
+    };
+    if (mirror) made.half_width = boxOf((p) => Math.max(...xs(p)));
+    else {
+      made.inner = boxOf((p) => Math.min(...xs(p)));
+      made.outer = boxOf((p) => Math.max(...xs(p)));
+    }
+    const out: SectionGuides = { ...made, ...(g ?? {}) } as SectionGuides;
+    for (const k of Object.keys(made) as (keyof SectionGuides)[])
+      if (!g || g[k] === undefined) derived.push(k);
+    if (out.inner && out.outer && out.half_width && mirror) delete out.inner;
+    g = out;
+    if (spec.stations === undefined) derivedStations = list.map((s) => s.at);
+  }
   if (!g || !g.top || !g.bottom || (!g.half_width && !(g.inner && g.outer)))
     throw fail(
       `rails ${op}: a section needs guides: "top" and "bottom" heights and "half_width" (or a ring's "inner" and "outer" sides), each [[z, value], ...] in metres or { "outline": <name> }`,
@@ -414,6 +455,7 @@ export function expandSections(
   if (list.length > 1) for (const s of list) zset.add(s.at);
   if (Array.isArray(spec.stations))
     for (const z of spec.stations as number[]) zset.add(z);
+  for (const z of derivedStations ?? []) zset.add(z);
   const zAll = [...zset].sort((a, b) => a - b);
   const lo = Math.max(top[0][0], bot[0][0]);
   const hi = Math.min(top[top.length - 1][0], bot[bot.length - 1][0]);
@@ -461,7 +503,7 @@ export function expandSections(
         const x = mirror && u < 1e-9 ? 0 : b.x0 + u * b.w;
         return [x, b.y0 + v * b.h, z] as Vec3;
       }),
-      ...(folds[i] === "soft" ? { fold: "soft" as const } : {}),
+      ...(folds[i] !== "sharp" ? { fold: folds[i] } : {}),
     };
     if (!o) return gen;
     if (o.points || o.views) {
@@ -495,6 +537,11 @@ export function expandSections(
     .map((w, k) => (list.length > 1 ? `${w} at z ${r3(list[k].at)}` : w));
   const anyPoints = list.some((s) => "points" in s && s.points);
   const words = [
+    ...(derived.length
+      ? [
+          `guides derived from the sections in metres: ${derived.join(", ")} from each section's box (no "guides" needed)${derivedStations ? `; stations at the ${derivedStations.length} sections' z` : ""}`,
+        ]
+      : []),
     ...(anyPoints
       ? [
           `section points read ${inMetres.length ? `in metres (x, y) at z ${inMetres.join(", ")}${inMetres.length < list.length ? ", in the guides' unit box (u, v) elsewhere" : ""}, turned into the guides' box there` : "in the guides' unit box (u, v)"}`,
@@ -503,5 +550,11 @@ export function expandSections(
     `section: ${what.join(", ")}${list.length > 1 ? " (blended between)" : ""}; ${names.length} rails scaled into the guides (${used.join(", ")}) at ${zs.length} z from ${r3(zs[0])} to ${r3(zs[zs.length - 1])}`,
     `rails from the section: ${names.filter((n) => !overridden.includes(n)).join(", ")}${overridden.length ? `; stated by points instead: ${overridden.join(", ")}` : ""}${withAdded.length ? `; section points with a stated "with": ${withAdded.join(", ")}` : ""}${added.length ? `; added: ${added.map((a) => `${a.name} after ${a.after}`).join(", ")}` : ""}`,
   ];
-  return { rails, words };
+  return {
+    rails,
+    words,
+    ...(derivedStations
+      ? { stations: [...derivedStations].sort((a, b) => a - b) }
+      : {}),
+  };
 }

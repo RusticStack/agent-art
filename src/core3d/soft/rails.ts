@@ -36,7 +36,13 @@ import {
 } from "./rails-ends.ts";
 import { measureRails, type RailsMeasure } from "./rails-reply.ts";
 import { expandSections, type SectionsSpec } from "./rails-sections.ts";
-import { painter, withMaterial, type RailsPaint } from "./rails-paint.ts";
+import {
+  paintCuts,
+  painter,
+  withMaterial,
+  type PaintPlace,
+  type RailsPaint,
+} from "./rails-paint.ts";
 import type { MaterialSpec } from "../surface/materials.ts";
 import {
   applyForms,
@@ -74,6 +80,17 @@ import {
   lobeTarget,
   lobeValleys,
 } from "./rails-lobes.ts";
+import {
+  creaseProfile,
+  frameProfile,
+  LineError,
+  railReliefs,
+  surfaceLines,
+  type RailRelief,
+  type RailsCrease,
+  type RailsFrame,
+  type RailsGroove,
+} from "./rails-lines.ts";
 import {
   lipBump,
   lipStations,
@@ -136,9 +153,11 @@ export interface RailSpec {
   curve?: "straight" | "smooth";
   /**
    * `sharp` (default): the panels meet at their angle; `soft`: shaded smooth across it in an
-   * export (its edges are kept in `rails.soft`, not in the mesh's hard edges).
+   * export (its edges are kept in `rails.soft`, not in the mesh's hard edges); `crisp`: a crease
+   * that shows, a ridge of two narrow facets turning 20 deg at the rail (`creases` states its
+   * angle and width).
    */
-  fold?: "sharp" | "soft";
+  fold?: "sharp" | "soft" | "crisp";
   /**
    * The fold at this rail rounded: `{ width, facets }` (metres across the band, 1 to 4 panels), or
    * along the body `[{ z, width }, ...]` (0 = crisp there, blended between).
@@ -201,6 +220,12 @@ export interface RailsSpec extends SectionsSpec {
   /** Stored outlines to measure this body against (its reply's outline gaps). */
   outlines?: string[];
   origin_px?: Record<string, V2>;
+  /** Engraved lines (panel lines, hatch outlines, ports): grooves of 2 or 3 facets (rails-lines.ts). */
+  grooves?: RailsGroove[];
+  /** Creases that show: a ridge or valley along a rail or a line, turning `angle` deg. */
+  creases?: RailsCrease[];
+  /** Raised frames along a rail or a line (a canopy's arch). */
+  frames?: RailsFrame[];
 }
 
 /**
@@ -257,6 +282,8 @@ interface Rail {
   pts: Vec3[];
   curve: "straight" | "smooth";
   fold: "sharp" | "soft";
+  /** Stated `crisp`: a crease is made at it (railReliefs). */
+  crisp?: boolean;
   with: { rail: number; from: number; to: number }[];
   words?: string;
   round?: RailRound;
@@ -453,8 +480,9 @@ function resolveRails(
   op: string,
   spec: RailsSpec,
   refs: References | undefined,
-): { rails: Rail[]; words: string[] } {
+): { rails: Rail[]; words: string[]; stations?: number[] } {
   let pre: string[] | undefined;
+  let derived: number[] | undefined;
   if (spec.section || spec.sections?.length) {
     const ex = expandSections(
       op,
@@ -464,6 +492,7 @@ function resolveRails(
     );
     spec = { ...spec, rails: ex.rails };
     pre = ex.words;
+    derived = ex.stations;
   }
   if (!spec.rails?.length || spec.rails.length < 2)
     throw fail(
@@ -501,11 +530,23 @@ function resolveRails(
       w = r.words;
       words.push(r.words);
     }
+    if (
+      s.fold !== undefined &&
+      s.fold !== "sharp" &&
+      s.fold !== "soft" &&
+      s.fold !== "crisp"
+    )
+      throw fail(
+        `rails ${op}: rail ${s.name} has fold "${String(s.fold)}", not one of sharp, soft, crisp`,
+        `${op}: rail ${s.name}`,
+        `"fold": "crisp" (a crease that shows), "sharp" (default) or "soft" (shaded smooth in an export)`,
+      );
     return {
       name: s.name,
       pts,
       curve: s.curve ?? "straight",
-      fold: s.fold ?? "sharp",
+      fold: s.fold === "soft" ? ("soft" as const) : ("sharp" as const),
+      ...(s.fold === "crisp" ? { crisp: true } : {}),
       with: (s.with ?? []).map((x) => ({
         rail: idx(x.rail, `rail ${s.name} "with"`),
         from: Math.min(x.from, x.to),
@@ -570,7 +611,7 @@ function resolveRails(
         "give one of them its own points in metres",
       );
   }
-  return { rails, words };
+  return { rails, words, ...(derived ? { stations: derived } : {}) };
 }
 
 /** A rail's point at z (straight or smooth between its points; its `with` stretches first). */
@@ -1203,7 +1244,9 @@ export function buildRailsGroup(
       ...(ctx.origin_px ? { origin_px: ctx.origin_px } : {}),
       ...it.spec,
     };
-    const { rails, words } = resolveRails(it.op, spec, ctx.refs);
+    const res = resolveRails(it.op, spec, ctx.refs);
+    const { rails, words } = res;
+    if (res.stations) spec.stations = res.stations;
     const mirror = spec.mirror !== false;
     if (mirror)
       for (const k of [0, rails.length - 1]) {
@@ -1757,6 +1800,101 @@ export function buildRailsGroup(
         w.spec = { ...w.spec, paint: [...(w.spec.paint ?? []), ...r.paint] };
     } catch (e) {
       if (e instanceof FormError) throw fail(e.message, e.place, e.retry);
+      throw e;
+    }
+  }
+  // reliefs on rails: creases (and crisp folds) and frames, made of rails added beside the rail
+  for (const w of works) {
+    const list: RailRelief[] = [];
+    for (const r of w.rails)
+      if (r.crisp)
+        list.push({
+          kind: "crease",
+          rail: r.name,
+          name: r.name,
+          profile: creaseProfile({}),
+          angle: 20,
+        });
+    (w.spec.creases ?? []).forEach((c, k) => {
+      if (c.rail)
+        list.push({
+          kind: "crease",
+          rail: c.rail,
+          name: c.name ?? `crease${k + 1}`,
+          profile: creaseProfile(c),
+          angle: c.angle ?? 20,
+          ...(c.valley ? { valley: true } : {}),
+          ...(c.from !== undefined ? { from: c.from } : {}),
+          ...(c.to !== undefined ? { to: c.to } : {}),
+        });
+      else if (!c.line)
+        throw fail(
+          `rails ${w.op}: crease ${k + 1} names no "rail" and no "line"`,
+          `${w.op}: creases ${k + 1}`,
+          `{ "rail": "${w.names[Math.floor(w.names.length / 2)]}", "angle": 20, "width": 0.03 }`,
+        );
+    });
+    (w.spec.frames ?? []).forEach((f, k) => {
+      if (f.rail)
+        list.push({
+          kind: "frame",
+          rail: f.rail,
+          name: f.name ?? `frame${k + 1}`,
+          profile: frameProfile(f),
+          ...(f.from !== undefined ? { from: f.from } : {}),
+          ...(f.to !== undefined ? { to: f.to } : {}),
+        });
+      else if (!f.line)
+        throw fail(
+          `rails ${w.op}: frame ${k + 1} names no "rail" and no "line"`,
+          `${w.op}: frames ${k + 1}`,
+          `{ "rail": "${w.names[Math.floor(w.names.length / 2)]}", "width": 0.04, "height": 0.02 }`,
+        );
+    });
+    if (!list.length) continue;
+    for (const rr of list)
+      for (const x of works)
+        for (const sh of x.shares) {
+          const names =
+            x === w
+              ? [sh.ownA, sh.ownB]
+              : works[sh.host] === w
+                ? [sh.hostRail, sh.hostAnd]
+                : [];
+          if (names.includes(rr.rail))
+            throw fail(
+              `rails ${w.op}: rail ${rr.rail} is shared with ${x === w ? works[sh.host].op : x.op}, so it takes no ${rr.kind}`,
+              `${w.op}: ${rr.kind} on ${rr.rail}`,
+              `state the ${rr.kind} on a rail of its own, or along a "line"`,
+            );
+        }
+    try {
+      w.words.push(
+        ...railReliefs(
+          w.op,
+          { names: w.names, P: w.P, zs: w.zs, mirror: w.mirror },
+          list,
+          (pos, name, q) => {
+            if (w.names.includes(name))
+              throw new LineError(
+                `rails ${w.op}: a relief adds rail ${name}, which the body has already`,
+                `${w.op}: ${name}`,
+                "give the crease or frame its own rail, or leave one out",
+              );
+            w.rails.splice(pos, 0, {
+              name,
+              pts: [],
+              curve: "straight",
+              fold: "sharp",
+              with: [],
+            });
+            w.names.splice(pos, 0, name);
+            w.P.forEach((ring, s) => ring.splice(pos, 0, q[s]));
+          },
+        ),
+      );
+    } catch (e) {
+      if (e instanceof LineError) throw fail(e.message, e.place, e.retry);
       throw e;
     }
   }
@@ -2352,6 +2490,21 @@ export function buildRailsGroup(
     w.first = rear.length;
     w.last = rear.length + S;
   }
+  // what a cell row is, for the paint: a station row, or an end's ring (its outer ring's part)
+  const placeOfW = (w: Work, i: number, k: number): PaintPlace =>
+    k < w.first
+      ? { strip: i, zs: null, end: "rear" as const, part: w.ringKind[k] }
+      : k >= w.last
+        ? {
+            strip: i,
+            zs: null,
+            end: "front" as const,
+            part: w.ringKind[k + 1],
+          }
+        : {
+            strip: i,
+            zs: [w.zs[k - w.first], w.zs[k - w.first + 1]] as [number, number],
+          };
   // cells and caps
   const store = new Store();
   const tris: RailsTri[] = [];
@@ -2369,25 +2522,9 @@ export function buildRailsGroup(
       !w.mirror,
       w.spec.material,
       w.spec.paint,
+      { mirror: w.mirror || !!w.mirroredWith },
     );
-    // what a cell row is, for the paint: a station row, or an end's ring (its outer ring's part)
-    const placeOf = (i: number, k: number) =>
-      k < w.first
-        ? { strip: i, zs: null, end: "rear" as const, part: w.ringKind[k] }
-        : k >= w.last
-          ? {
-              strip: i,
-              zs: null,
-              end: "front" as const,
-              part: w.ringKind[k + 1],
-            }
-          : {
-              strip: i,
-              zs: [w.zs[k - w.first], w.zs[k - w.first + 1]] as [
-                number,
-                number,
-              ],
-            };
+    const placeOf = (i: number, k: number) => placeOfW(w, i, k);
     // how a bent cell is split; the diagonal folds over `split_angle` counted for the reply
     const spl = w.spec.split ?? "strip";
     const split = typeof spl === "string" ? spl : "flow";
@@ -2427,7 +2564,12 @@ export function buildRailsGroup(
         const rn = rowName(k) || rowName(k + 1);
         const reg = withMaterial(
           rn ? `${w.op}:${rn}.${w.names[i]}-${w.names[j]}` : region,
-          paint(placeOf(i, k)),
+          paint({
+            ...placeOf(i, k),
+            c: [0, 1, 2].map(
+              (q) => (pa[q] + pb[q] + pc[q] + pd[q]) / 4,
+            ) as Vec3,
+          }),
         );
         const cell = cellNo++;
         const base = { body: b, region: reg, strip: i, row: k, cell };
@@ -2698,7 +2840,68 @@ export function buildRailsGroup(
       tris.push({ ...t, v: [m[0], m[2], m[1]], mirrored: true });
     }
   });
-  const kept = tris.filter((t) => !t.drop);
+  let kept = tris.filter((t) => !t.drop);
+  // lines: paint edges cut exactly, grooves, creases and frames along lines, body by body
+  const disp = new Map<number, Vec3>();
+  const lineEdges: [number, number][] = [];
+  const lineSplits = new Map<string, number[]>();
+  works.forEach((w, b) => {
+    const paints = w.spec.paint ?? [];
+    const needs =
+      paints.some((p) => paintCuts(p, w.zs)) ||
+      !!w.spec.grooves?.length ||
+      !!w.spec.creases?.some((c) => c.line) ||
+      !!w.spec.frames?.some((f) => f.line);
+    if (!needs) return;
+    const mirror = w.mirror || !!w.mirroredWith;
+    const R = w.names.length;
+    try {
+      const r = surfaceLines({
+        op: w.op,
+        body: b,
+        mirror,
+        tris: kept,
+        at: (v) => store.p(v),
+        add: (p) => store.id(p),
+        stations: w.zs,
+        paints,
+        stripsOf: (p) => {
+          if (!p.from || !p.to) return null;
+          const a = w.names.indexOf(p.from);
+          const c = w.names.indexOf(p.to);
+          const set = new Set<number>();
+          if (a <= c) for (let i = a; i < c; i++) set.add(i);
+          else if (!w.mirror)
+            for (let i = a; i !== c; i = (i + 1) % R) set.add(i);
+          else for (let i = c; i < a; i++) set.add(i);
+          return set;
+        },
+        place: (t) =>
+          t.strip === undefined || t.row === undefined
+            ? null
+            : placeOfW(w, t.strip, t.row),
+        paint: (resolved) =>
+          painter(w.op, w.names, !w.mirror, w.spec.material, paints, {
+            mirror,
+            resolved,
+          }),
+        grooves: w.spec.grooves ?? [],
+        creases: w.spec.creases ?? [],
+        frames: w.spec.frames ?? [],
+      });
+      kept = r.tris;
+      for (const [v, d] of r.disp) {
+        const o = disp.get(v) ?? [0, 0, 0];
+        disp.set(v, [o[0] + d[0], o[1] + d[1], o[2] + d[2]]);
+      }
+      lineEdges.push(...r.edges);
+      for (const [k, v] of r.splits) lineSplits.set(k, v);
+      w.words.push(...r.words);
+    } catch (e) {
+      if (e instanceof LineError) throw fail(e.message, e.place, e.retry);
+      throw e;
+    }
+  });
   // regions in order of first use
   const regionNames: string[] = [];
   const regionIx = new Map<string, number>();
@@ -2721,7 +2924,19 @@ export function buildRailsGroup(
   for (let t = 0; t < T.length; t += 3)
     for (let e = 0; e < 3; e++)
       meshEdges.add(ek(T[t + e], T[t + ((e + 1) % 3)]));
+  // an edge as built, or the pieces a line cut it into
+  const edgePieces = (a: number, c: number, depth = 0): [number, number][] => {
+    if (meshEdges.has(ek(a, c))) return [[a, c]];
+    const chain = lineSplits.get(ek(a, c));
+    if (!chain || depth > 8) return [];
+    const out: [number, number][] = [];
+    for (let k = 0; k + 1 < chain.length; k++)
+      out.push(...edgePieces(chain[k], chain[k + 1], depth + 1));
+    return out;
+  };
   const hard = new Map<string, [number, number]>();
+  for (const [a, c] of lineEdges)
+    if (meshEdges.has(ek(a, c))) hard.set(ek(a, c), [a, c]);
   const softByBody = works.map(() => new Map<string, [number, number]>());
   works.forEach((w, b) => {
     const copies = (a: Vec3, c: Vec3): [Vec3, Vec3][] =>
@@ -2735,8 +2950,8 @@ export function buildRailsGroup(
       for (const [p, q] of copies(a, c)) {
         const va = store.id(p);
         const vc = store.id(q);
-        if (va === vc || !meshEdges.has(ek(va, vc))) continue;
-        map.set(ek(va, vc), [va, vc]);
+        if (va === vc) continue;
+        for (const [x, y] of edgePieces(va, vc)) map.set(ek(x, y), [x, y]);
       }
     };
     const R = w.rails.length;
@@ -2753,8 +2968,11 @@ export function buildRailsGroup(
       }
   });
   for (const m of softByBody) for (const k of m.keys()) hard.delete(k);
+  const finalPos = disp.size ? [...store.pos] : store.pos;
+  for (const [v, d] of disp)
+    for (let q = 0; q < 3; q++) finalPos[v * 3 + q] += d[q];
   const mesh = makeMesh({
-    positions: store.pos,
+    positions: finalPos,
     triangles: T,
     region: Rg,
     regionNames,
