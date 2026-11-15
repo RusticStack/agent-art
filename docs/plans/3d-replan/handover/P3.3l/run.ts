@@ -154,7 +154,7 @@ const persp = await pictureSheet(mesh, {
   outline: cam.outline,
   regions: [
     ...(looks.persp ?? []).map((p) => ({
-      name: p.name,
+      name: `${p.name} box`,
       box: p.box as [number, number, number, number],
     })),
     ...bodyRegions,

@@ -282,15 +282,21 @@ export function insetSidesLoop(
     const w2 = width[b];
     const k = dot(n1, n2);
     let d: Vec3;
-    if (1 - k * k < 1e-3) d = mul(n1, (w1 + w2) / 2);
-    else {
+    // edges within about 20 deg of each other (rails close together, a gently bent side): the
+    // point moves along their mean direction by their mean width, not to where two nearly
+    // parallel moved lines meet (far off when the widths differ)
+    if (k > 0.94) {
+      const bi = norm(add(n1, n2));
+      d = mul(bi, (w1 + w2) / 2 / Math.max(0.3, dot(bi, n1)));
+    } else {
       const al = (w1 - k * w2) / (1 - k * k);
       const be = (w2 - k * w1) / (1 - k * k);
       d = add(mul(n1, al), mul(n2, be));
     }
     const far = Math.hypot(...sub(c, p));
+    const most = Math.min(0.8 * far, 3 * Math.max(w1, w2));
     const l = Math.hypot(d[0], d[1], d[2]);
-    if (l > 0.8 * far) d = mul(d, (0.8 * far) / l);
+    if (l > most) d = mul(d, most / l);
     return add(p, d);
   });
 }

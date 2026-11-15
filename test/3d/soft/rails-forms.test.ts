@@ -6,7 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildRails, type RailsSpec } from "../../../src/core3d/soft/rails.ts";
 import { craftHeadline } from "../../../src/core3d/soft/craft.ts";
-import { lipLoop } from "../../../src/core3d/soft/rails-ends.ts";
+import {
+  insetSidesLoop,
+  lipLoop,
+} from "../../../src/core3d/soft/rails-ends.ts";
 import type { Vec3 } from "../../../src/core3d/kernel/mesh/types.ts";
 import { hullSpec, hullRail, SECTION } from "./railshull.ts";
 
@@ -239,6 +242,34 @@ test("a lip where rails run together: the points that coincide move as one", () 
   spec.rails.splice(2, 0, { name: "top2", points: spec.rails[1]!.points });
   const b = buildRails("pod", spec);
   assert.ok(b.mesh.check?.ok, b.report[0]);
+});
+
+test("a per-side inset where two sides' edges are nearly parallel stays near its widths", () => {
+  // a pod-like ring (front view) whose inner side bends by a few degrees between rails close
+  // together: before, the corner solve threw such points far across the ring
+  const loop: Vec3[] = (
+    [
+      [0, 0.76],
+      [0.004, 0.8],
+      [0.11, 0.86],
+      [0.28, 0.98],
+      [0.78, 0.98],
+      [0.89, 0.84],
+      [1, 0.56],
+      [0.92, 0.2],
+      [0.7, 0],
+      [0.35, 0.09],
+      [0.11, 0.26],
+      [0, 0.55],
+    ] as [number, number][]
+  ).map(([x, y]) => [3 + 1.5 * x, -1 + 1.4 * y, 2] as Vec3);
+  const w = { top: 0.3, bottom: 0.08, inner: 0.1, outer: 0.1 };
+  const r = insetSidesLoop(loop, w, [0, 0, 1]);
+  for (let i = 0; i < loop.length; i++) {
+    const d = Math.hypot(r[i]![0] - loop[i]![0], r[i]![1] - loop[i]![1]);
+    assert.ok(d <= 3 * 0.3 + 1e-9, `point ${i} moved ${d}`);
+    assert.ok(Math.abs(r[i]![2] - 2) < 1e-9);
+  }
 });
 
 test("the craft's headline says first when bodies are left out and what the numbers cover", () => {

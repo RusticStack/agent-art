@@ -1265,10 +1265,11 @@ export async function pictureSheet(
     if (gap) foot.push(`${label}: ${gapText(gap)}`);
     if (eg) foot.push(`${elabel}: ${gapText(eg)}`);
     if (!pm) foot.push("no mask for this region: drawn only");
-    const file = path.join(
-      spec.out,
-      `${name}-${r.name.replace(/[^\w.-]+/g, "_")}.png`,
-    );
+    // two regions of one name (a box and a body) get files of their own: -2, -3, ...
+    const stem = `${name}-${r.name.replace(/[^\w.-]+/g, "_")}`;
+    let file = path.join(spec.out, `${stem}.png`);
+    for (let n = 2; files.includes(file); n++)
+      file = path.join(spec.out, `${stem}-${n}.png`);
     await writeSheet(ps, V.ow, V.oh, foot, file);
     files.push(file);
     results.push({
