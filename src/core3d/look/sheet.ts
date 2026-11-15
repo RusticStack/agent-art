@@ -17,6 +17,7 @@ import {
   meshFacts,
   meshKind,
   readMeshFile,
+  regionMatches,
   regionTriangles,
   trianglesBox,
 } from "./mesh.ts";
@@ -657,8 +658,7 @@ function knownRegions(
   names: string[],
 ): { found: string[]; missing: string[] } {
   const all = mesh.regionNames ?? [];
-  const hit = (n: string) =>
-    all.some((r) => r === n || r.startsWith(`${n}:`) || r.startsWith(`${n}.`));
+  const hit = (n: string) => all.some((r) => regionMatches(r, n));
   return {
     found: names.filter(hit),
     missing: names.filter((n) => !hit(n)),

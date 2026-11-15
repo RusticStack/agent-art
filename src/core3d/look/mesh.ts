@@ -104,7 +104,19 @@ function hue(h: number): [number, number, number] {
   return [f(0), f(8), f(4)];
 }
 
-/** Triangles whose region name is `name`, or starts with `name:` (an operation id). */
+/**
+ * Whether region `r` is named by `n`: the name itself, a body's op prefix (`n:`), a prefix up to
+ * a dot (`pod:left` for `pod:left.span1.top`), a face's pieces (`n#k`, as a face cut into
+ * pieces is named) or the region with a material on it (`n~material`).
+ */
+export function regionMatches(r: string, n: string): boolean {
+  if (r === n) return true;
+  if (!r.startsWith(n)) return false;
+  const c = r[n.length];
+  return c === ":" || c === "." || c === "#" || c === "~";
+}
+
+/** Triangles whose region is named by one of `names` (`regionMatches`). */
 export function regionTriangles(m: Mesh, names: string[]): number[] {
   if (!m.region || !m.regionNames)
     throw new Error(
@@ -114,8 +126,7 @@ export function regionTriangles(m: Mesh, names: string[]): number[] {
   for (const n of names) {
     let hit = false;
     m.regionNames.forEach((r, i) => {
-      // a name, a body's op prefix, or a prefix up to a dot ("pod:left" for "pod:left.span1.top")
-      if (r === n || r.startsWith(`${n}:`) || r.startsWith(`${n}.`)) {
+      if (regionMatches(r, n)) {
         want.add(i);
         hit = true;
       }
