@@ -32,6 +32,15 @@ import { alongTool, isAcrossAlong } from "./across-along.ts";
 import type { AcrossAlong } from "./across-along.ts";
 import { addRidges, buildPillow, isPillow } from "./shaped.ts";
 import type { PillowSpec, RidgeSpec } from "./shaped.ts";
+import { buildBordered } from "./border.ts";
+import type { BorderSpec } from "./border.ts";
+import { addDetails, isFaceRidges, loopBorder } from "./details.ts";
+import type {
+  BandSpec,
+  FaceRidgeSpec,
+  LoopShape,
+  PanelSpec,
+} from "./details.ts";
 
 export interface ProfileSpec {
   outline: LoopSpec;
@@ -58,8 +67,21 @@ export interface ProfileSpec {
   views?: { outline: LoopSpec; plane: PlaneName }[];
   /** Openings through the body: loops in the outline's plane (or traced refs). */
   holes?: (LoopSpec | CircleSpec)[];
-  /** Ridges that wrap round a stretch of the outline from one flat side to the other (`shaped.ts`). */
-  ridges?: RidgeSpec;
+  /**
+   * Ridges: lying on a flat side along a stretch of the outline (`on`, `along`: details.ts), or
+   * wrapped round a stretch of the outline from one flat side to the other (`side`, `shaped.ts`).
+   */
+  ridges?: RidgeSpec | FaceRidgeSpec;
+  /** Flat sides falling to the outline in a shaped border (`border.ts`). */
+  border?: BorderSpec;
+  /** The piece stands this far off the face behind it (with a border: the drop stays under it). */
+  proud?: number;
+  /** A loop: an inner outline with the same section on its edges as on the outer ones. */
+  loop?: LoopShape;
+  /** Panels following a stretch of the outline at an offset (`details.ts`). */
+  panel?: PanelSpec | PanelSpec[];
+  /** Bands following a stretch of the outline (`details.ts`). */
+  band?: BandSpec | BandSpec[];
 }
 
 /**
@@ -732,9 +754,37 @@ function placeList(all: string[]): string {
 }
 
 export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
+  // details on the body (ridges on a face, panels, bands): the body first, then each detail
+  if (
+    spec &&
+    ((spec.ridges !== undefined && isFaceRidges(spec.ridges)) ||
+      spec.panel !== undefined ||
+      spec.band !== undefined)
+  ) {
+    const { panel, band, ...rest } = spec;
+    const ridges = isFaceRidges(spec.ridges) ? spec.ridges : undefined;
+    if (ridges) delete (rest as ProfileSpec).ridges;
+    const body = buildProfile(cad, id, rest);
+    const sp = swellOf(id, rest, 0);
+    return addDetails(cad, id, rest, body, { ridges, panel, band }, (u) =>
+      sp ? blendAt(sp.widths, u, sp.blend) : rest.width,
+    );
+  }
   if (spec?.ridges !== undefined) {
     const { ridges, ...rest } = spec;
-    return addRidges(cad, id, rest, ridges, (s) => buildProfile(cad, id, s));
+    return addRidges(cad, id, rest, ridges as RidgeSpec, (s) =>
+      buildProfile(cad, id, s),
+    );
+  }
+  // a loop: the inner outline as a hole, the stated section as a border on every edge
+  if (spec?.loop !== undefined) {
+    const { loop, ...rest } = spec;
+    const lb = loopBorder(id, loop, rest.width);
+    spec = {
+      ...rest,
+      holes: [...(rest.holes ?? []), lb.inner],
+      ...(lb.border ? { border: lb.border } : { across: lb.across }),
+    } as ProfileSpec;
   }
   // a feature's outline form ({ loop: { start, segments } }) is taken as the loop itself
   const wrapped = (spec?.outline as unknown as { loop?: unknown } | undefined)
@@ -762,14 +812,45 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
       "use left, right, front, back, top or bottom",
     );
   const c0 = spec.centre ?? 0;
-  if (isPillow(spec.across)) {
+  if (isPillow(spec.across) || spec.border !== undefined) {
     const sp = swellOf(id, spec, 0);
-    return buildPillow(cad, id, { ...spec, plane }, spec.across.pillow, {
-      widthAt: (u) => (sp ? blendAt(sp.widths, u, sp.blend) : w),
+    const shape = {
+      widthAt: (u: number) => (sp ? blendAt(sp.widths, u, sp.blend) : w),
       changes: sp
-        ? [sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at]
+        ? ([sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at] as [
+            number,
+            number,
+          ])
         : null,
-    });
+    };
+    if (spec.border !== undefined) {
+      if (spec.across !== undefined && spec.across !== "flat")
+        bad(
+          id,
+          "border and across both shape the flat sides.",
+          "give one of them: border: { width, drop } or across",
+        );
+      if (spec.views?.length)
+        bad(
+          id,
+          "a bordered profile takes no views.",
+          "leave border out to cut the body to other views",
+        );
+      return buildBordered(
+        cad,
+        id,
+        { ...spec, plane, holes: spec.holes as never },
+        spec.border,
+        shape,
+      );
+    }
+    return buildPillow(
+      cad,
+      id,
+      { ...spec, plane, holes: spec.holes as never },
+      (spec.across as { pillow: PillowSpec }).pillow,
+      shape,
+    );
   }
   const ax = planeAxes(plane);
   const b = bounds(spec.outline);

@@ -110,7 +110,7 @@ export function facetEdge(name: string): boolean {
     .split("|")
     .map((f) => f.replace(/#\d+$/, ""));
   if (!a || !b) return false;
-  const pil = (f: string) => /:pillow_[a-z]+$/.test(f);
+  const pil = (f: string) => /:(pillow|border)_[a-z]+$/.test(f);
   const mid = (f: string) => /:side_[a-z]+$/.test(f);
   const opA = a.split(":")[0];
   const opB = b.split(":")[0];
