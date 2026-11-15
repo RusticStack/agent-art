@@ -9,7 +9,7 @@ import type { EndLobe } from "../../../src/core3d/soft/rails-lobes.ts";
 /** A box ring 1.6 m wide and 1.2 m tall from z -2 to 2, the rear end flat. */
 const ring = (
   lobes: EndLobe[],
-  extra: Partial<RailsSpec["ends"]> = {},
+  extra: Record<string, unknown> = {},
 ): RailsSpec => {
   const ln = (x: number, y: number): Vec3[] =>
     [-2, 2].map((z) => [x, y, z] as Vec3);
@@ -24,7 +24,9 @@ const ring = (
       { name: "in_bot", points: ln(0, -0.8) },
     ],
     stations: [-2, -1.6, -1.2, -0.6, 0, 2],
-    ends: { rear: { kind: "flat", lobes, lobe_blend: 0.8, ...extra } },
+    ends: {
+      rear: { kind: "flat", lobes, lobe_blend: 0.8, ...extra } as never,
+    },
   };
 };
 

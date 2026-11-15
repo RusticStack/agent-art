@@ -88,8 +88,10 @@ test('sections in metres ("unit": "m") build the same body as the same points in
   );
   // a point without x, y in a section in metres is refused
   const bad = structuredClone(metres);
-  (bad.sections![0].points[0] as unknown as Record<string, unknown>).x =
-    undefined;
+  (
+    (bad.sections![0] as unknown as { points: Record<string, unknown>[] })
+      .points[0] as Record<string, unknown>
+  ).x = undefined;
   assert.throws(
     () => buildRails("pod", bad),
     /section point "a" at z -2 has no x and y/,
