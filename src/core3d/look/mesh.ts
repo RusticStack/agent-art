@@ -14,6 +14,8 @@ export type Mesh = {
   region?: Uint32Array | number[];
   regionNames?: string[];
   hardEdges?: Uint32Array | number[];
+  /** Folds the document calls soft, vertex pairs (a rails body's `rails.soft`): smooth with `shading: "document"`. */
+  softEdges?: Uint32Array | number[];
   /**
    * Shading normals per triangle corner (9 numbers per triangle). With them the sheet shades
    * smoothly inside each face (an exact solid's own normals); without them every facet is flat.

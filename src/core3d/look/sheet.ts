@@ -22,6 +22,8 @@ import {
   trianglesBox,
 } from "./mesh.ts";
 import type { Mesh, MeshFacts } from "./mesh.ts";
+import { documentNormals, shadingText } from "./normals.ts";
+import type { ShadingOptions } from "./normals.ts";
 import { placeFaults } from "./faults.ts";
 import type { FaultLine, PlacedFault } from "./faults.ts";
 
@@ -349,6 +351,13 @@ export type SheetOptions = {
    * low fill), or its parts stated. Off by default; clay sheets are unchanged without it.
    */
   look?: LookPreset | (LookLight & { preset?: LookPreset });
+  /**
+   * Normals: "flat" (default: one normal per facet, as every sheet before) or "document": smooth
+   * across soft folds and unstated small folds, hard across stated hard edges, region borders,
+   * large folds and faceted bodies (`documentNormals`). An object is "document" with its numbers.
+   * A mesh with its own corner normals (an exact solid's) keeps them.
+   */
+  shading?: "flat" | "document" | ShadingOptions;
 };
 
 /** The look presets: the flat studio, and one hard key with long hard shadows (a look picture's light). */
@@ -598,6 +607,8 @@ export type Sheet = {
   values: string | null;
   /** The look's light probe (`look.probe`): sRGB per normal, or null. */
   probe: [number, number, number][] | null;
+  /** How the normals were made (`shading`), with the edges of each kind; null for flat facets. */
+  shading: string | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -753,6 +764,53 @@ function closeBox(
   };
 }
 
+/** The sheet's normals for `shading`: the mesh as it is (flat), or with corner normals from its edges. */
+function shadingOf(
+  mesh: Mesh,
+  shading: SheetOptions["shading"],
+  mode: string,
+): { mesh: Mesh; text: string | null } {
+  if (shading === undefined || shading === "flat") return { mesh, text: null };
+  if (shading !== "document" && (typeof shading !== "object" || !shading))
+    throw new Error(
+      `look: shading "${String(shading)}" is unknown; use "flat" (default), "document" or { soft, faceted, angle, least }`,
+    );
+  if (mode === "textured" && mesh.glb)
+    throw new Error(
+      "look: shading from the document needs the mesh's edges; a .glb brings its own normals (leave shading out)",
+    );
+  if (mesh.normals)
+    return {
+      mesh,
+      text: "shading: the mesh's own corner normals (an exact solid's), kept",
+    };
+  const own: ShadingOptions = shading === "document" ? {} : shading;
+  const o: ShadingOptions = mesh.softEdges?.length
+    ? {
+        ...own,
+        soft: [...Array.from(mesh.softEdges), ...Array.from(own.soft ?? [])],
+      }
+    : own;
+  const want = o.faceted;
+  if (Array.isArray(want) && !mesh.regionNames)
+    throw new Error(
+      "look: shading faceted by name needs a mesh with regions (use fromRegionMesh), or faceted: true",
+    );
+  const missing = Array.isArray(want) ? knownRegions(mesh, want).missing : [];
+  if (missing.length)
+    throw new Error(
+      `look: shading faceted "${missing.join('", "')}" matches no region (regions: ${(mesh.regionNames ?? []).slice(0, 12).join(", ")})`,
+    );
+  const { normals, counts } = documentNormals(
+    mesh,
+    o,
+    Array.isArray(want)
+      ? (r) => want.some((n) => regionMatches(r, n))
+      : undefined,
+  );
+  return { mesh: { ...mesh, normals }, text: shadingText(counts) };
+}
+
 /** A studio: one browser kept open for many sheets. Close it when done. */
 export class Studio {
   #r = new Renderer();
@@ -841,6 +899,8 @@ export class Studio {
       throw new Error(
         'look: hard edges were asked for, but the mesh has none; use edges "feature"',
       );
+    const sh = shadingOf(mesh, opts.shading, mode);
+    mesh = sh.mesh;
 
     // scale
     let scale: WireSheetRequest["scale"] = { mode: "fit" };
@@ -1016,7 +1076,9 @@ export class Studio {
     } = {
       ...toWire(mesh),
       normals:
-        mesh.normals && mode !== "textured" ? b64(mesh.normals, "f32") : null,
+        mesh.normals && (mode !== "textured" || (sh.text && !mesh.glb))
+          ? b64(mesh.normals, "f32")
+          : null,
       glass: glassTris.length ? b64(glassTris, "u32") : null,
       useColors: mode === "colors",
       clay: opts.clay,
@@ -1227,6 +1289,7 @@ export class Studio {
         : null,
       probe:
         (out as { probe?: [number, number, number][] | null }).probe ?? null,
+      shading: sh.text,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,
@@ -1343,7 +1406,7 @@ export function sheetLine(sheet: Sheet, out: string): string {
     ? `, close-up of [${sheet.close.min.map((v) => +v.toFixed(4)).join(", ")}]..[${sheet.close.max.map((v) => +v.toFixed(4)).join(", ")}] m`
     : "";
   const closeCam = sheet.closeCamera ? ` (${sheet.closeCamera})` : "";
-  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}`;
+  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.shading ? ` | ${sheet.shading}` : ""}`;
   if (sheet.placedAt)
     line += ` | model box centre at picture (${Math.round(sheet.placedAt.at[0])}, ${Math.round(sheet.placedAt.at[1])}) ${sheet.placedAt.by}`;
   if (sheet.overlay) {
