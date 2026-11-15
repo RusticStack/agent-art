@@ -485,6 +485,8 @@ export function sectionCrossings(
   P: Vec3[][],
   zs: number[],
   mirror: boolean,
+  /** Rails where the fold test is not made at a station (a shared rail whose side is left out). */
+  skipFold?: (rail: number, s: number) => boolean,
 ): RailCrossing[] {
   const out: RailCrossing[] = [];
   const R = names.length;
@@ -505,6 +507,7 @@ export function sectionCrossings(
       Math.hypot(ring[i][0] - ring[j][0], ring[i][1] - ring[j][1]) < 1e-9;
     for (let k = 0; k < R; k++) {
       if (mirror && (k === 0 || k === R - 1)) continue;
+      if (skipFold?.(k, s)) continue;
       let p = k - 1;
       while (p >= (mirror ? 0 : k - R) && same((p + R) % R, k)) p--;
       let n = k + 1;

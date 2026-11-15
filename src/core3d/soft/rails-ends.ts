@@ -6,6 +6,7 @@
 // ring and its mirror), so an inset rim keeps the centre line's points on it.
 // Axes: metres, Y up, the body faces +Z, its left is +X.
 import type { Vec3 } from "../kernel/mesh/types.ts";
+import type { EndRound } from "./rails-round.ts";
 
 /** How one end of a rails body closes. A string is the kind alone. */
 export interface RailsEnd {
@@ -58,6 +59,12 @@ export interface RailsEnd {
   side?: number;
   /** Round: the end flat at this fraction of the ring's size (default 0: a point). */
   flat?: number;
+  /**
+   * Flat (raked, swept, with a mouth or not): the rim between the end face and the body's sides
+   * rounded over `width` metres in `facets` panels (1 to 4, default 2); `mouth`: the lip between
+   * the rim and the recess wall rounded over that width (soft/rails-round.ts).
+   */
+  round?: EndRound;
 }
 
 export type RailsEndSpec = RailsEnd | "flat" | "point" | "round";
