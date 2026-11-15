@@ -24,7 +24,8 @@ import {
   endOf,
   insetLoop,
   loopPlane,
-  rakeRing,
+  roundRings,
+  shearRing,
   shiftLoop,
   taperLoop,
   type RailsEnd,
@@ -608,6 +609,9 @@ function chooseStations(
   return { zs, words };
 }
 
+/** The part of an end a ring of it is (a cell between rings takes the outer ring's part). */
+export type EndPart = "rim" | "recess" | "taper" | "round" | "point";
+
 /** One body during the build. */
 interface Work {
   op: string;
@@ -622,6 +626,8 @@ interface Work {
   share?: { host: number; rail: number; and: number; from: number; to: number };
   /** The rings of the whole body: rear extras, stations, front extras (half rings if mirrored). */
   rings: Vec3[][];
+  /** Per ring: a station, or the end part it is (rim, recess, taper, round, point). */
+  ringKind: (EndPart | "station")[];
   /** Index in `rings` of the first and last station ring. */
   first: number;
   last: number;
@@ -781,6 +787,7 @@ export function buildRailsGroup(
       P: [],
       words: [...words, ...st.words],
       rings: [],
+      ringKind: [],
       first: 0,
       last: 0,
       ends,
@@ -876,7 +883,10 @@ export function buildRailsGroup(
     const S = w.zs.length - 1;
     const rear: Vec3[][] = [];
     const front: Vec3[][] = [];
+    const rearKinds: EndPart[] = [];
+    const frontKinds: EndPart[] = [];
     for (const side of ["rear", "front"] as const) {
+      const kinds = side === "front" ? frontKinds : rearKinds;
       const e = w.ends[side];
       const dir = side === "front" ? 1 : -1;
       const out: Vec3 = [0, 0, dir];
@@ -885,11 +895,52 @@ export function buildRailsGroup(
       const extra = side === "front" ? front : rear;
       const half = (loop: Vec3[]) =>
         w.mirror ? loop.slice(0, w.rails.length) : loop;
-      if (kind === "flat" && e.rake) {
-        w.P[s] = rakeRing(w.P[s], e.rake, dir as 1 | -1);
-        w.endWords.push(
-          `${side} raked ${e.rake} deg (its top leaning ${e.rake > 0 ? "out" : "in"})`,
+      if ((kind === "flat" || kind === "round") && (e.rake || e.sweep)) {
+        const before = w.P[s];
+        const after = shearRing(
+          before,
+          e.rake ?? 0,
+          e.sweep ?? 0,
+          dir as 1 | -1,
+          w.mirror,
         );
+        // the cut must stay beyond the next station in (a negative rake or sweep reaches back)
+        if (S >= 1) {
+          const nb = w.P[side === "front" ? S - 1 : 1];
+          let lam = 1;
+          let worst = { k: -1, z: 0 };
+          after.forEach((p, k) => {
+            const room = dir * (before[k][2] - nb[k][2]);
+            const off = dir * (p[2] - before[k][2]);
+            if (room + off < 0.01 && off < 0) {
+              lam = Math.min(lam, Math.max(0, (room - 0.01) / -off));
+              if (worst.k < 0 || dir * (p[2] - worst.z) < 0)
+                worst = { k, z: p[2] };
+            }
+          });
+          if (worst.k >= 0) {
+            const zn = w.zs[side === "front" ? S - 1 : 1];
+            const deg = (a: number | undefined) =>
+              r3(
+                (Math.atan(lam * Math.tan(((a ?? 0) * Math.PI) / 180)) * 180) /
+                  Math.PI,
+              );
+            throw fail(
+              `rails ${w.op}: the ${side} cut (${e.rake ? `rake ${e.rake} deg` : ""}${e.rake && e.sweep ? ", " : ""}${e.sweep ? `sweep ${e.sweep} deg` : ""}) reaches z ${r3(worst.z)} at rail ${w.names[worst.k]}, past the station at z ${r3(zn)}`,
+              `${w.op}: ${side} end, rail ${w.names[worst.k]}`,
+              `move the station at z ${r3(zn)} to z ${r3(worst.z - dir * 0.05)} or beyond, or cut less: ${e.rake ? `"rake": ${deg(e.rake)}` : ""}${e.rake && e.sweep ? ", " : ""}${e.sweep ? `"sweep": ${deg(e.sweep)}` : ""}`,
+            );
+          }
+        }
+        w.P[s] = after;
+        if (e.rake)
+          w.endWords.push(
+            `${side} raked ${e.rake} deg (its top leaning ${e.rake > 0 ? "out" : "in"})`,
+          );
+        if (e.sweep)
+          w.endWords.push(
+            `${side} swept ${e.sweep} deg in plan (its ${w.mirror ? "sides" : "side away from the middle"} set ${e.sweep > 0 ? "back" : "forward"})`,
+          );
       }
       const ring = w.P[s];
       const loop = fullLoop(w, ring);
@@ -908,6 +959,7 @@ export function buildRailsGroup(
             apex[2] + pl.n[2] * L,
           ];
           extra.push(ring.map(() => a));
+          kinds.push("point");
           w.caps[side] = "none";
           w.endWords.push(
             `${side} a point ${r3(L)} m out of the end ring's middle`,
@@ -922,17 +974,69 @@ export function buildRailsGroup(
         if (w.mirror)
           for (const k of [0, w.rails.length - 1]) t[k] = [0, t[k][1], t[k][2]];
         extra.push(t);
+        kinds.push("taper");
         w.endWords.push(
           `${side} tapers over ${r3(L)} m to ${r3(sc)} of its size`,
         );
         if (e.then === "point") {
           const p2 = loopPlane(fullLoop(w, t), out);
+          const tip = e.tip ?? 0;
           extra.push(
-            t.map(() => [w.mirror ? 0 : p2.c[0], p2.c[1], p2.c[2]] as Vec3),
+            t.map(
+              () =>
+                [
+                  w.mirror ? 0 : p2.c[0] + p2.n[0] * tip,
+                  p2.c[1] + p2.n[1] * tip,
+                  p2.c[2] + p2.n[2] * tip,
+                ] as Vec3,
+            ),
           );
+          kinds.push("point");
           w.caps[side] = "none";
-          w.endWords.push(`then a point`);
+          w.endWords.push(
+            tip ? `then a point ${r3(tip)} m beyond` : `then a point`,
+          );
         } else w.caps[side] = "cap";
+        continue;
+      }
+      if (kind === "round") {
+        if (collapsed) {
+          w.caps[side] = "none";
+          w.endWords.push(`${side} closed where the rails meet (no round)`);
+          continue;
+        }
+        let x0 = Infinity;
+        let x1 = -Infinity;
+        for (const p of loop)
+          ((x0 = Math.min(x0, p[0])), (x1 = Math.max(x1, p[0])));
+        const L = e.length ?? 0.5 * (x1 - x0);
+        const steps = Math.max(1, Math.round(e.steps ?? 3));
+        const flat = Math.max(0, Math.min(0.95, e.flat ?? 0));
+        const rings = roundRings(loop, out, {
+          length: L,
+          steps,
+          plan: e.plan ?? 2,
+          side: e.side ?? 2,
+          flat,
+        });
+        rings.forEach((r, k) => {
+          const h = half(r);
+          if (w.mirror)
+            for (const q of [0, w.rails.length - 1])
+              h[q] = [0, h[q][1], h[q][2]];
+          // a point: the last ring is all one point on the centre (x 0 when mirrored)
+          if (k === rings.length - 1 && flat === 0) {
+            const pc = r[0];
+            extra.push(
+              h.map(() => [w.mirror ? 0 : pc[0], pc[1], pc[2]] as Vec3),
+            );
+          } else extra.push(h);
+          kinds.push("round");
+        });
+        w.caps[side] = flat === 0 ? "none" : "cap";
+        w.endWords.push(
+          `${side} round over ${r3(L)} m in ${steps} steps (profile in plan ${e.plan ?? 2}, in side view ${e.side ?? 2})${flat ? `, ending in a flat at ${r3(flat)} of its size` : ", ending in a point"}`,
+        );
         continue;
       }
       if (collapsed) {
@@ -946,16 +1050,59 @@ export function buildRailsGroup(
           for (const k of [0, w.rails.length - 1])
             ins[k] = [0, ins[k][1], ins[k][2]];
         extra.push(ins);
+        kinds.push("rim");
         if (e.recess && e.recess > 0) {
-          extra.push(shiftLoop(ins, pl.n, -e.recess));
-          w.endWords.push(
-            `${side} flat with a ${r3(e.inset)} m rim and a mouth ${r3(e.recess)} m deep inside it`,
+          // (default: along the body on a raked or swept cut, else along its normal, which is z)
+          const how = e.recess_dir ?? (e.rake || e.sweep ? "body" : "normal");
+          let floor: Vec3[];
+          if (how === "normal") floor = shiftLoop(ins, pl.n, -e.recess);
+          else if (how === "axis" || S < 1)
+            floor = shiftLoop(ins, out, -e.recess);
+          else {
+            // along the body: each point back along z, and in plan along its own rail's slope
+            // from the end station to the next one in (the well keeps the rim's width inside a
+            // body flaring or narrowing in plan), at most 45 deg off the axis; its height stays
+            // (a hood falling forward or a belly rising forward does not pull it through)
+            const nb = w.P[side === "front" ? S - 1 : 1];
+            floor = ins.map((p, k) => {
+              const a = ring[k];
+              const b = nb[k];
+              const dz = a[2] - b[2];
+              let sx = 0;
+              if (Math.abs(dz) > 1e-6)
+                sx = Math.max(-1, Math.min(1, (a[0] - b[0]) / dz));
+              const back = -dir * e.recess!;
+              return [
+                w.mirror && Math.abs(p[0]) < 1e-12 ? 0 : p[0] + sx * back,
+                p[1],
+                p[2] + back,
+              ] as Vec3;
+            });
+          }
+          extra.push(floor);
+          kinds.push("recess");
+          const zIn = w.zs[side === "front" ? S - 1 : 1];
+          const reach = floor.reduce(
+            (m, p) => (dir * (p[2] - m) < 0 ? p[2] : m),
+            floor[0][2],
           );
+          w.endWords.push(
+            `${side} flat with a ${r3(e.inset)} m rim and a mouth ${r3(e.recess)} m deep inside it (${how === "normal" ? "along the cut's normal" : how === "axis" ? "straight along z" : "along the body"})`,
+          );
+          if (S >= 1 && dir * (reach - zIn) < 0)
+            w.words.push(
+              `warning: the ${side} mouth's floor reaches z ${r3(reach)}, past the station at z ${r3(zIn)}; if the body is not valid there, recess at most ${r3(e.recess - Math.abs(reach - zIn) - 0.02)} m or move that station`,
+            );
         } else w.endWords.push(`${side} flat with a ${r3(e.inset)} m rim`);
       } else w.endWords.push(`${side} flat`);
       w.caps[side] = "cap";
     }
     w.rings = [...rear.reverse(), ...w.P, ...front];
+    w.ringKind = [
+      ...rearKinds.reverse(),
+      ...w.P.map(() => "station" as const),
+      ...frontKinds,
+    ];
     w.first = rear.length;
     w.last = rear.length + S;
   }

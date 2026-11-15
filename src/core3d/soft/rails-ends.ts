@@ -9,23 +9,49 @@ import type { Vec3 } from "../kernel/mesh/types.ts";
 
 /** How one end of a rails body closes. A string is the kind alone. */
 export interface RailsEnd {
-  /** `flat` (default): a cap; `point`: an apex; `taper`: a smaller ring, then a cap or a point. */
-  kind?: "flat" | "point" | "taper";
-  /** Flat: degrees from upright, the top leaning out (negative: in). */
+  /**
+   * `flat` (default): a cap; `point`: an apex; `taper`: a smaller ring, then a cap or a point;
+   * `round`: rings shrinking over `steps` to a small flat or a point along a round profile.
+   */
+  kind?: "flat" | "point" | "taper" | "round";
+  /** Flat, round: degrees from upright, the top leaning out (negative: in). */
   rake?: number;
+  /**
+   * Flat, round: degrees in plan, the side away from the centre line (a ring: away from its
+   * middle) set back toward the body (negative: forward). With `rake`, both.
+   */
+  sweep?: number;
   /** Flat: a rim this wide (metres) inside the end ring, in its plane. */
   inset?: number;
   /** Flat with inset: the mouth inside the rim sunk this deep (metres). */
   recess?: number;
-  /** Point: the apex this far out of the end ring's middle (metres, default 0); taper: its length. */
+  /**
+   * The recess goes back along the body (`body`, the default on a raked or swept cut: back along z
+   * and in plan along each rail's slope from the end station inward), straight along z (`axis`)
+   * or along the cut's normal (`normal`, the default on an upright cut, where it is z).
+   */
+  recess_dir?: "body" | "axis" | "normal";
+  /**
+   * Point: the apex this far out of the end ring's middle (metres, default 0); taper: its length;
+   * round: how far the round reaches out of the end ring (default half the ring's width).
+   */
   length?: number;
   /** Taper: the end ring's size against the last station's (default 0.6). */
   scale?: number;
   /** Taper: how the small ring closes (default flat). */
   then?: "flat" | "point";
+  /** Taper then point: the apex this far beyond the small ring (metres, default 0). */
+  tip?: number;
+  /** Round: rings out to the end (default 3). */
+  steps?: number;
+  /** Round: its profile in plan and in side view (2 round, 1 straight, larger fuller; default 2). */
+  plan?: number;
+  side?: number;
+  /** Round: the end flat at this fraction of the ring's size (default 0: a point). */
+  flat?: number;
 }
 
-export type RailsEndSpec = RailsEnd | "flat" | "point";
+export type RailsEndSpec = RailsEnd | "flat" | "point" | "round";
 
 export const endOf = (e: RailsEndSpec | undefined): RailsEnd =>
   e === undefined ? { kind: "flat" } : typeof e === "string" ? { kind: e } : e;
@@ -87,6 +113,78 @@ export function rakeRing(ring: Vec3[], deg: number, dir: 1 | -1): Vec3[] {
   const yc = (Math.min(...ys) + Math.max(...ys)) / 2;
   const t = Math.tan((deg * Math.PI) / 180);
   return ring.map((p) => [p[0], p[1], p[2] + dir * (p[1] - yc) * t] as Vec3);
+}
+
+/**
+ * Rake and sweep together: the end ring's points moved along the body (z) so its face leans `rake`
+ * from upright (top out) and `sweep` in plan (the side away from the middle set back). The middle
+ * in plan is x 0 for a mirrored body's half ring (both halves alike), else the ring's own middle.
+ * The ring stays one plane.
+ */
+export function shearRing(
+  ring: Vec3[],
+  rake: number,
+  sweep: number,
+  dir: 1 | -1,
+  mirror: boolean,
+): Vec3[] {
+  const ys = ring.map((p) => p[1]);
+  const yc = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const xs = ring.map((p) => p[0]);
+  const xc = mirror ? 0 : (Math.min(...xs) + Math.max(...xs)) / 2;
+  const tr = Math.tan((rake * Math.PI) / 180);
+  const ts = Math.tan((sweep * Math.PI) / 180);
+  // a ring off the centre line: "away from the middle" is away from x 0 too, so the outer side
+  // (farther from x 0) is set back; a mirrored half: |x| from 0
+  const away = (x: number) =>
+    mirror ? Math.abs(x) : (x - xc) * (xc >= 0 ? 1 : -1);
+  return ring.map(
+    (p) =>
+      [p[0], p[1], p[2] + dir * ((p[1] - yc) * tr - away(p[0]) * ts)] as Vec3,
+  );
+}
+
+/**
+ * A round end: rings out of the end loop along its normal, each scaled about the loop's middle
+ * by the profile (in plan by `plan`, in height by `side`), the last at `flat` of the size (a
+ * point when 0). Steps are even in the profile's angle, so the rings close up toward the end.
+ */
+export function roundRings(
+  loop: Vec3[],
+  out: Vec3,
+  o: {
+    length: number;
+    steps: number;
+    plan: number;
+    side: number;
+    flat: number;
+  },
+): Vec3[][] {
+  const { c, n } = loopPlane(loop, out);
+  let ex = norm(cross([0, 1, 0], n));
+  if (Math.hypot(...ex) < 0.5) ex = [1, 0, 0];
+  const ey = cross(n, ex);
+  const prof = (t: number, p: number) =>
+    Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, t), p)), 1 / p);
+  const rings: Vec3[][] = [];
+  for (let k = 1; k <= o.steps; k++) {
+    const t = Math.sin(((k / o.steps) * Math.PI) / 2);
+    const sx = o.flat + (1 - o.flat) * prof(t, o.plan);
+    const sy = o.flat + (1 - o.flat) * prof(t, o.side);
+    rings.push(
+      loop.map((p) => {
+        const d = sub(p, c);
+        const a = dot(d, ex);
+        const b = dot(d, ey);
+        const h = dot(d, n);
+        return add(
+          add(add(c, mul(ex, a * sx)), add(mul(ey, b * sy), mul(n, h))),
+          mul(n, o.length * t),
+        );
+      }),
+    );
+  }
+  return rings;
 }
 
 /**

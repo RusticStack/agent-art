@@ -46,7 +46,15 @@ test("a flat cut raked with an inset rim and a recess: the mouth", () => {
   const b = buildRails(
     "hull",
     hullSpec({
-      ends: { front: { kind: "flat", rake, inset: 0.08, recess: 0.15 } },
+      ends: {
+        front: {
+          kind: "flat",
+          rake,
+          inset: 0.08,
+          recess: 0.15,
+          recess_dir: "normal",
+        },
+      },
     }),
   );
   assert.ok(b.mesh.check?.ok, b.mesh.check?.message ?? "");
