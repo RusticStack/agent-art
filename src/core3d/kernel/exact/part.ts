@@ -221,6 +221,14 @@ const SAME_POINT = 1e-6;
 const END_POINT = 1e-5;
 /** The fuzzy value (m) a one-call join is tried again with when the plain call fails. */
 const JOIN_FUZZY = 1e-7;
+/**
+ * The largest vertex tolerance (m) a finish of size `size` may leave on the faces it makes or
+ * changes: half its size, at least 10 um. Above it the library has bridged a gap it could not
+ * close with the tolerance.
+ */
+export function looseLimit(size: number): number {
+  return Math.max(1e-5, 0.5 * size);
+}
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const dist = (a: Vec3, b: Vec3) =>
   Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -1120,25 +1128,43 @@ export class Part {
             "join them one by one to find the part that fails",
           );
         }
+        const all = [this as Part, ...tools];
+        // a part whose vertex tolerance spans millimetres swallows what touches it: named
+        // with every refusal (the cause on the compact weapon: a finish's loose corner)
+        const loose = () => {
+          const l = looseParts(cad, all);
+          return l ? ` ${l}.` : "";
+        };
         const solids = cad.solidCount(res.shape);
         if (solids === 0)
           throw new KernelError(
             "boolean.failed",
-            `join of ${ids} on part "${this.id}" left no solid.`,
+            `join of ${ids} on part "${this.id}" left no solid.${loose()}`,
             where(),
             "join them one by one to name the part that fails",
           );
         if (solids > 1)
           throw new KernelError(
             "boolean.pieces",
-            `Join of ${ids} leaves ${solids} separate pieces: some parts do not touch.`,
+            `Join of ${ids} leaves ${solids} separate pieces: some parts do not touch. ${piecesApart(cad, res.shape, all)}.${loose()}`,
             where(),
             "join them one by one to name the part that does not touch",
           );
         if (!validOf(cad, res.shape))
           throw new KernelError(
             "boolean.failed",
-            `join of ${ids} on part "${this.id}" made an invalid solid.`,
+            `join of ${ids} on part "${this.id}" made an invalid solid.${loose()}`,
+            where(),
+            "join them one by one to name the part that fails",
+          );
+        // the guard: one valid solid can still be a wrong join. Its volume lies between the
+        // largest part's and the sum of all; its faces number at most twice the parts' in all;
+        // its loosest vertex is no looser than the loosest part's (twice, plus 10 um)
+        const bad = joinGuard(cad, res.shape, shapes);
+        if (bad)
+          throw new KernelError(
+            "boolean.failed",
+            `join of ${ids} on part "${this.id}" is refused: ${bad}.${loose()}`,
             where(),
             "join them one by one to name the part that fails",
           );
@@ -1779,6 +1805,11 @@ export class Part {
           // the caller checks the whole part once at the end
           if (!changed.every((f) => validOf(this.cad, f))) return;
         } else if (!validOf(this.cad, r.shape)) return;
+        // a corner the library could not close stays "valid" with a vertex whose tolerance
+        // spans the gap (39 mm on a weapon's grip under a 0.6 mm chamfer): a later join reads
+        // that sphere as material and falls apart, so such a result is a refusal of the set
+        const loose = looseLimit(Math.max(...sizes));
+        if (changed.some((f) => this.cad.tolerance(f).vertex > loose)) return;
         // every new face must be measurable before the part takes the result: a face the
         // library made but cannot measure (its mesh or area throws) is refused here, and the
         // part is left as it was (naming the result measures these faces after the shape is
@@ -2690,6 +2721,95 @@ export class Part {
 // ---------- helpers ----------
 
 const opOf = (faceName: string): string => faceName.split(":")[0];
+
+/** Parts whose loosest vertex is over this (m) are named when a join fails. */
+const LOOSE_PART = 1e-4;
+
+/** The parts (loosest first, at most three) with a vertex looser than LOOSE_PART, or "". */
+function looseParts(cad: Cad, parts: Part[]): string {
+  const sc = cad.scope();
+  try {
+    return sc.run(() => {
+      const l = parts
+        .map((p) => ({ id: p.id, t: cad.tolerance(p.shape) }))
+        .filter((x) => x.t.vertex > LOOSE_PART)
+        .sort((a, b) => b.t.vertex - a.t.vertex);
+      return l.length
+        ? `Loose: ${l
+            .slice(0, 3)
+            .map(
+              (x) =>
+                `"${x.id}" has a vertex ${(x.t.vertex * 1000).toFixed(2)} mm loose at ${fmtP(x.t.at)} m (the library bridged a gap there)`,
+            )
+            .join("; ")}${l.length > 3 ? `; and ${l.length - 3} more` : ""}`
+        : "";
+    });
+  } finally {
+    sc.free();
+  }
+}
+
+/** Which parts ended in the pieces apart from the largest one: "apart: "a", "b" (2 pieces)". */
+function piecesApart(cad: Cad, shape: ShapeRef, parts: Part[]): string {
+  const sc = cad.scope();
+  try {
+    return sc.run(() => {
+      const sol = cad.solids(shape);
+      const vol = sol.map((s) => cad.volume(s));
+      const main = vol.indexOf(Math.max(...vol));
+      const apart: string[] = [];
+      for (const p of parts) {
+        const f = cad.faces(p.shape)[0];
+        if (!f) continue;
+        const pt = cad.faceInfo(f).point;
+        let best = main;
+        let bd = Infinity;
+        sol.forEach((s, k) => {
+          const d = cad.distanceToPoint(s, pt);
+          if (d < bd) {
+            bd = d;
+            best = k;
+          }
+        });
+        if (best !== main) apart.push(`"${p.id}"`);
+      }
+      return apart.length
+        ? `Apart from the largest piece: ${apart.slice(0, 8).join(", ")}${apart.length > 8 ? ` and ${apart.length - 8} more` : ""}`
+        : "No part lies wholly apart (the pieces are slivers)";
+    });
+  } finally {
+    sc.free();
+  }
+}
+
+/**
+ * The checks a one-call join's result must pass besides one valid solid: its volume between
+ * the largest input's and the inputs' sum (1e-6 of it either way), its faces at most twice the
+ * inputs' in all, its loosest vertex at most twice the loosest input's plus 10 um. The first
+ * that fails, as a sentence; "" when it passes.
+ */
+export function joinGuard(
+  cad: Cad,
+  result: ShapeRef,
+  inputs: ShapeRef[],
+): string {
+  const vols = inputs.map((s) => cad.volume(s));
+  const sum = vols.reduce((a, v) => a + v, 0);
+  const big = Math.max(...vols);
+  const v = cad.volume(result);
+  const slack = 1e-6 * sum;
+  if (v < big - slack || v > sum + slack)
+    return `its volume ${v.toExponential(6)} m3 lies outside the largest part's ${big.toExponential(6)} and the sum ${sum.toExponential(6)} m3`;
+  const faces = inputs.reduce((a, s) => a + cad.faces(s).length, 0);
+  const f = cad.faces(result).length;
+  if (f > 2 * faces)
+    return `it has ${f} faces, more than twice the parts' ${faces}`;
+  const tin = Math.max(...inputs.map((s) => cad.tolerance(s).vertex));
+  const tr = cad.tolerance(result);
+  if (tr.vertex > 2 * tin + 1e-5)
+    return `it has a vertex ${(tr.vertex * 1000).toFixed(3)} mm loose at ${fmtP(tr.at)} m, the parts at most ${(tin * 1000).toFixed(3)} mm`;
+  return "";
+}
 
 /**
  * The library's validity check on the geometry only: mesh data that a read of this or another
