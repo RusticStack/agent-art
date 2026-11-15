@@ -778,6 +778,44 @@ export function buildCraft(
                 (l) => l.name === `canopy ${it.name} foot`,
               )?.pts
             : undefined;
+        // faired into the host's rails behind its back: the host station `length` behind the row's
+        // rear end (the nearest one), the stated rails' points there, foot to centre
+        let fairRing: CanopySpec["fairRing"];
+        if (cs.fair) {
+          if (!railsUnder || !row || !railRow)
+            throw fail(
+              `canopy ${it.name}: "fair" runs its back onto rails of a rails body; give "row" on a rails body`,
+              it.name,
+              '{ "row": { "rail": "canopy_foot", "from": -2.2, "to": 1.5 }, "fair": { "onto": ["canopy_foot", "spine", "top_centre"], "length": 1 } }',
+            );
+          const zBack = Math.min(...railRow.map((p) => p[1]));
+          const want = zBack - cs.fair.length;
+          const behind = railsUnder.stations.filter((z) => z < zBack - 1e-6);
+          if (!behind.length)
+            throw fail(
+              `canopy ${it.name}: ${cs.on} has no station behind the canopy's back at z ${zBack}`,
+              it.name,
+              `start the row at a station of ${cs.on} with one behind it`,
+            );
+          const zf = behind.reduce((a, z) =>
+            Math.abs(z - want) < Math.abs(a - want) ? z : a,
+          );
+          const pts = cs.fair.onto.map((r) => {
+            const p = railsUnder.at(r, zf);
+            if (!p)
+              throw fail(
+                `canopy ${it.name}: "fair" names rail "${r}", which ${cs.on} does not have (${railsUnder.names.join(", ")})`,
+                it.name,
+                "name the host's rails from the canopy foot's rail to the centre line",
+              );
+            return [Math.abs(p[0]), p[1], p[2]] as Vec3;
+          });
+          fairRing = {
+            z: zf,
+            pts,
+            words: `${cs.on}'s ${cs.fair.onto.join(", ")} at its station z ${zf} (${Math.round((zBack - zf) * 1000) / 1000} m behind its back${Math.abs(zBack - zf - cs.fair.length) > 1e-6 ? `; ${cs.fair.length} m asked, the nearest station taken` : ""})`,
+          };
+        }
         const { row: _row, ...csNoRow } = cs as CanopySpec & { row?: unknown };
         b = buildCanopy(
           it.name,
@@ -794,6 +832,7 @@ export function buildCraft(
               : {}),
             outline: plan,
             ...(back ? { back } : {}),
+            ...(fairRing ? { fairRing } : {}),
             ...(footRow ? { foot: footRow } : {}),
           },
           base,

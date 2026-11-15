@@ -5,7 +5,7 @@
 // from the body's top, a designed edge whose shoulder lies on the body's surface.
 // Metres; Y up, nose +Z, the craft's left +X.
 import { KernelError } from "../kernel/exact/errors.ts";
-import { makeMesh, type RegionMesh } from "../kernel/mesh/types.ts";
+import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
 import { faceAngles } from "../kernel/mesh/face-angles.ts";
 import {
@@ -68,6 +68,14 @@ export interface CanopySpec {
   crown?: [number, number][] | { peak: number; front?: number; back?: number };
   /** Faceted: steepest wall allowed, degrees from level (default 70); steeper is refused. */
   walls?: number;
+  /**
+   * Faceted, on a rails body's row (craft): its back does not close but runs over `length` metres
+   * onto the host's rails `onto` (from the foot's rail to the centre line, e.g. a raised spine), its
+   * last ring lying on them (`sink` below); the walls limit is judged on the canopy proper only.
+   */
+  fair?: { onto: string[]; length: number };
+  /** Set by the craft from `fair`: the ring at z its back runs onto, foot to centre (+x side). */
+  fairRing?: { z: number; pts: Vec3[]; words: string };
 }
 
 /** The crown's height above the body along the length (faceted canopy), metres. */
@@ -265,14 +273,15 @@ function facetedCanopy(
   // top[j][k], bottom[j][k], k from -R to R (stored at k + R)
   const top: number[][] = [];
   const bot: number[][] = [];
-  const S = zs.length - 1;
+  let S = zs.length - 1;
   for (let j = 0; j <= S; j++) {
     const z = zs[j];
     const wj = ws[j];
     const tr: number[] = [];
     const br: number[] = [];
     // the rear end inside the block it slopes into stands at its crown; other ends are foot
-    const rearIn = j === 0 && !!back && back.z !== undefined;
+    const rearIn =
+      j === 0 && ((!!back && back.z !== undefined) || !!spec.fairRing);
     const endRow = (j === 0 || j === S) && !rearIn;
     const dz = Math.min(z - z0, z1 - z);
     // (the section's corner n may change along the length)
@@ -303,6 +312,46 @@ function facetedCanopy(
     top.push(tr);
     bot.push(br);
   }
+  // faired: one more ring behind the back, on the host's rails (foot to centre, mirrored)
+  const fairRing = spec.fairRing;
+  if (fairRing) {
+    const pl = fairRing.pts;
+    const len: number[] = [0];
+    for (let i = 1; i < pl.length; i++)
+      len.push(
+        len[i - 1] +
+          Math.hypot(
+            pl[i][0] - pl[i - 1][0],
+            pl[i][1] - pl[i - 1][1],
+            pl[i][2] - pl[i - 1][2],
+          ),
+      );
+    const L = len[len.length - 1];
+    // u 1 at the foot, 0 at the centre line: the point that far along the host's rails
+    const at = (u: number): Vec3 => {
+      const d = (1 - u) * L;
+      let i = 1;
+      while (i < pl.length - 1 && len[i] < d) i++;
+      const t = (d - len[i - 1]) / Math.max(1e-12, len[i] - len[i - 1]);
+      return [0, 1, 2].map(
+        (c) => pl[i - 1][c] + t * (pl[i][c] - pl[i - 1][c]),
+      ) as Vec3;
+    };
+    const tr: number[] = [];
+    const br: number[] = [];
+    const lie = Math.min(0.01, sink / 2);
+    for (let k = -R; k <= R; k++) {
+      const p = at(Math.abs(k) / R);
+      const x = Math.sign(k) * Math.abs(p[0]);
+      tr.push(add(x, p[1] - lie, fairRing.z));
+      br.push(add(x, p[1] - sink, fairRing.z));
+    }
+    top.unshift(tr);
+    bot.unshift(br);
+    S += 1;
+  }
+  const zOf = (j: number) =>
+    fairRing ? (j === 0 ? fairRing.z : zs[j - 1]) : zs[j];
   const T: number[] = [];
   const tri = (a: number, b: number, c: number) => {
     if (a === b || b === c || a === c) return;
@@ -345,9 +394,11 @@ function facetedCanopy(
     for (let t = 0; t < T.length; t += 3)
       [T[t + 1], T[t + 2]] = [T[t + 2], T[t + 1]];
   // the steepest panel of its top (degrees from level): a crown standing as a block is refused
+  // (faired: the panels running onto the host are not the canopy proper)
   let steep = 0;
   let steepAt: [number, number] = [0, 0];
-  for (let j = 0; j < S; j++)
+  let steepRow = 0;
+  for (let j = fairRing ? 1 : 0; j < S; j++)
     for (let i = 0; i < 2 * R; i++)
       for (const t of [
         [top[j][i], top[j][i + 1], top[j + 1][i + 1]],
@@ -362,12 +413,13 @@ function facetedCanopy(
         const l = Math.hypot(nx, ny, nz);
         if (l < 1e-12) continue;
         const a = (Math.acos(Math.min(1, Math.abs(ny) / l)) * 180) / Math.PI;
-        if (a > steep) ((steep = a), (steepAt = [p[0][0], p[0][2]]));
+        if (a > steep)
+          ((steep = a), (steepAt = [p[0][0], p[0][2]]), (steepRow = j));
       }
   const wallMax = spec.walls ?? 70;
   if (steep > wallMax + 1e-6)
     throw fail(
-      `its panels stand at up to ${r3(steep)} deg from level (over ${wallMax}): the crown would stand as a block ${r3(H)} m high over a foot ${r3(2 * w)} m wide`,
+      `its panels stand at up to ${r3(steep)} deg from level (over ${wallMax}) between its stations at z ${r3(zOf(steepRow))} and ${r3(zOf(steepRow + 1))}: the crown would stand as a block ${r3(H)} m high over a foot ${r3(2 * w)} m wide`,
       `canopy ${op} at plan [${r3(steepAt[0])}, ${r3(steepAt[1])}]`,
       `lower "height", state a "crown" that falls to the ends, a smaller "n", or allow it: "walls": ${Math.ceil(steep)}`,
     );
@@ -376,10 +428,10 @@ function facetedCanopy(
   // least angle of the panels (a planar quad counts as one face)
   const fa = faceAngles(mesh.positions, mesh.triangles);
   const jm = Math.round(S / 2);
-  const above = P[top[jm][R] * 3 + 1] - (spec.datum ?? baseAt(0, zs[jm]));
+  const above = P[top[jm][R] * 3 + 1] - (spec.datum ?? baseAt(0, zOf(jm)));
   const report = [
     `canopy ${op}: faceted, ${S + 1} stations across its length by ${2 * R} rows across it, ${T.length / 3} triangles, ${fa.faces} flat faces, each quad split along one diagonal; its foot runs along ${useBuilt ? `the edge row ${spec.on ?? "the body"} built for it (${zs.length} points)` : "the outline"} on ${spec.on ?? "the body"}'s skin as built, ${sink} m skirt into it; ${mesh.check.ok ? "closed and valid" : `NOT valid: ${mesh.check.message}`}; least angle ${r3(fa.least)} deg (of a flat face)`,
-    `canopy ${op}: height ${H} m above ${spec.datum !== undefined ? `the datum y ${spec.datum}` : `${spec.on ?? "the body"}'s top under its centre line`} (at its middle, z ${r3(zs[jm])}: ${r3(above)} m)${back && back.z !== undefined && back.y !== undefined ? `; its back slopes from z ${r3(back.from)} down to y ${r3(back.y)} at z ${r3(back.z)}${back.into ? ` (into ${back.into})` : ""}` : ""}${spec.crown ? `; its crown ${Array.isArray(spec.crown) ? `follows ${spec.crown.length} points [z, height]` : `peaks at z ${r3(spec.crown.peak)} (${H} m), falling to the front at ${spec.crown.front ?? 30} deg and to the back at ${spec.crown.back ?? 20} deg`}` : ""}; steepest panel ${r3(steep)} deg from level (at most ${wallMax})`,
+    `canopy ${op}: height ${H} m above ${spec.datum !== undefined ? `the datum y ${spec.datum}` : `${spec.on ?? "the body"}'s top under its centre line`} (at its middle, z ${r3(zOf(jm))}: ${r3(above)} m)${fairRing ? `; its back runs onto ${fairRing.words}` : ""}${back && back.z !== undefined && back.y !== undefined ? `; its back slopes from z ${r3(back.from)} down to y ${r3(back.y)} at z ${r3(back.z)}${back.into ? ` (into ${back.into})` : ""}` : ""}${spec.crown ? `; its crown ${Array.isArray(spec.crown) ? `follows ${spec.crown.length} points [z, height]` : `peaks at z ${r3(spec.crown.peak)} (${H} m), falling to the front at ${spec.crown.front ?? 30} deg and to the back at ${spec.crown.back ?? 20} deg`}` : ""}; steepest panel ${r3(steep)} deg from level (at most ${wallMax})`,
     ...(missing
       ? [
           `warning: canopy ${op}: ${missing} places of its foot have no body below them (taken from beside them)`,
