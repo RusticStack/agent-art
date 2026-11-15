@@ -1088,6 +1088,12 @@ export function applyPattern(
             const tryPlans = layoutOf(it, p.item, lay, p.host);
             return tryPlans.every((x) => !why(x));
           },
+          {
+            name: p.host.name,
+            across: p.host.info.across,
+            up: p.host.info.up,
+            frame: p.host.info.frame,
+          },
         ),
       );
     }
@@ -1382,6 +1388,12 @@ function suggest(
   it: PatternItem,
   current: number,
   fits: (lay: Layout) => boolean,
+  face?: {
+    name: string;
+    across: [number, number];
+    up: [number, number];
+    frame: { across: Vec3; up: Vec3 };
+  },
 ): string {
   const lay = it.layout;
   const safe = (l: Layout) => {
@@ -1420,6 +1432,32 @@ function suggest(
       let n = lay.count;
       while (n > 1 && !safe({ ...lay, count: n } as Layout)) n--;
       if (n < lay.count) tips.push(`count at most ${n}`);
+    }
+    // one copy is no row: the row along the face's own long direction, with the count and
+    // pitch that fit there (the face keeps its own axes, not a turned feature's)
+    const isOne = (t: string) => /^count at most 1( |$)/.test(t);
+    const one = tips.some(isOne);
+    if ((one || !tips.length) && face) {
+      for (let k = tips.length - 1; k >= 0; k--)
+        if (isOne(tips[k]!)) tips.splice(k, 1);
+      const W = face.across[1] - face.across[0];
+      const H = face.up[1] - face.up[0];
+      const along: "across" | "up" = W >= H ? "across" : "up";
+      const want = Math.max(2, lay.count ?? current);
+      let fit = 0;
+      for (let n = Math.min(want, 200); n >= 2 && !fit; n--)
+        if (safe({ type: "across", along, count: n } as Layout)) fit = n;
+      const axis = along === "across" ? face.frame.across : face.frame.up;
+      const lenAlong = along === "across" ? W : H;
+      const span = `face "${face.name}" is ${fmtM(W)} x ${fmtM(H)} m in its own (u, v), longest along ${along === "across" ? "u" : "v"} (${describeDirection(axis)})`;
+      if (fit)
+        tips.unshift(
+          `layout: { type: "across", along: "${along}", count: ${fit} } (${fit} copies, about ${fmtM(lenAlong / fit)} m apart, along the ${span})`,
+        );
+      else
+        tips.push(
+          `a face that takes the row: the ${span}, too small for 2 copies of this size; a smaller feature, or a larger face`,
+        );
     }
   } else if (lay.type === "grid") {
     const [pu, pv] =

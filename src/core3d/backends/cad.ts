@@ -183,7 +183,10 @@ export interface Cad {
    * Every shape joined in one library call (the first as argument, the rest as tools): one
    * intersection pass instead of a chain; the history maps the faces of every input.
    */
-  fuseMany(shapes: ShapeRef[]): OpResult;
+  fuseMany(
+    shapes: ShapeRef[],
+    opts?: { fuzzy?: number; parallel?: boolean },
+  ): OpResult;
   common(a: ShapeRef, b: ShapeRef): OpResult;
   /** Box around the shape. Padded by the library's tolerance unless `tight` (exact geometry, no gap). */
   bounds(shape: ShapeRef, tight?: boolean): { min: Vec3; max: Vec3 };
@@ -194,6 +197,8 @@ export interface Cad {
   transform(shape: ShapeRef, matrix: number[]): OpResult;
   /** Number of separate solids in a shape. */
   solidCount(shape: ShapeRef): number;
+  /** The solids of a shape (the pieces a join left apart), in the library's order. */
+  solids(shape: ShapeRef): ShapeRef[];
   /** Unit tangent of an edge at its middle, along its own direction. */
   tangent(edge: ShapeRef): Vec3;
   /** Outward unit normal of a face at the point on it nearest to `p`. */
@@ -925,7 +930,7 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         throw new CadError("Join failed.", "BRepAlgoAPI_Fuse not done");
       return { shape: ref(builder.Shape()), history: historyOf(builder) };
     },
-    fuseMany(shapes) {
+    fuseMany(shapes, opts) {
       if (shapes.length < 2)
         throw new CadError("Join failed.", "fewer than two shapes");
       const builder = T(new OC.BRepAlgoAPI_Fuse());
@@ -935,6 +940,8 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
       for (const s of shapes.slice(1)) tools.Append(raw(s));
       builder.SetArguments(args);
       builder.SetTools(tools);
+      if (opts?.fuzzy) builder.SetFuzzyValue(opts.fuzzy * S);
+      if (opts?.parallel) builder.SetRunParallel(true);
       builder.Build(progress());
       if (!builder.IsDone())
         throw new CadError("Join failed.", "BRepAlgoAPI_Fuse not done");
@@ -990,6 +997,21 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         min: [a.X() / S, a.Y() / S, a.Z() / S],
         max: [b.X() / S, b.Y() / S, b.Z() / S],
       };
+    },
+    solids(shape) {
+      const ex = T(
+        new OC.TopExp_Explorer(
+          raw(shape),
+          OC.TopAbs_ShapeEnum.TopAbs_SOLID,
+          OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+        ),
+      );
+      const out: ShapeRef[] = [];
+      while (ex.More()) {
+        out.push(ref(OC.TopoDS.Solid(T(ex.Current()))));
+        ex.Next();
+      }
+      return out;
     },
     solidCount(shape) {
       const ex = T(

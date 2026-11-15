@@ -102,6 +102,8 @@ export interface FeatureSpec {
     depth?: number;
     slope_out?: number;
     slope_in?: number;
+    /** "near" (default): on the face it stands on; "both": a frame at each end of a through opening. */
+    faces?: "near" | "both";
   };
   /** Step: the host face's edge it runs along, and its width in from that edge. */
   edge?: string;
@@ -332,6 +334,8 @@ interface Site {
   under: number;
   /** Per sample: face height over the origin's plane and distance to the far side. */
   col: { h: number; far: number }[];
+  /** The far frame of a through opening framed on both faces. */
+  far?: boolean;
   /** A raised feature past the face (off_face): the face it is clipped to. */
   clip?: string;
   /** A cut over pieces of one side at different heights: each piece and its height over o. */
@@ -405,6 +409,95 @@ const sideTo =
         : role === "cap.start"
           ? capStart
           : role;
+
+/** A point well inside the outline: its centre when inside, else the inside point farthest from its border. */
+function insidePoint(prims: Prim[]): V2 {
+  const poly = outlinePoints(prims);
+  if (insidePoly(poly, [0, 0]) && edgeDistance(poly, [0, 0]) > TOL)
+    return [0, 0];
+  const b = bounds2(poly);
+  let best: V2 = [0, 0];
+  let bestD = -1;
+  for (let i = 1; i < 24; i++)
+    for (let j = 1; j < 24; j++) {
+      const q: V2 = [
+        b.min[0] + (b.size[0] * i) / 24,
+        b.min[1] + (b.size[1] * j) / 24,
+      ];
+      if (!insidePoly(poly, q)) continue;
+      const d = edgeDistance(poly, q);
+      if (d > bestD) {
+        bestD = d;
+        best = q;
+      }
+    }
+  return best;
+}
+
+/**
+ * After a through cut: a ray through each opening, from over its near frame to past the far
+ * side and whatever stands on it, meets nothing of the part. A skin left across an opening is
+ * refused with its place and thickness (never "built" alone).
+ */
+function openCheck(
+  cad: Cad,
+  body: Part,
+  label: string,
+  ready: Site[],
+  rise: number,
+  across: boolean,
+): void {
+  const mesh = partMesh(cad, body);
+  const hasFar = ready.some((r) => r.far);
+  for (const s of across ? ready.slice(0, 1) : ready.filter((r) => !r.far)) {
+    const P = world(s, insidePoint(s.prims));
+    const n = across ? acrossSite(s).n : s.n;
+    const lifts = Math.max(...ready.map((r) => r.lift));
+    const over = s.lift + rise + 0.001;
+    // to the far side (across: the twin's face and its frame; framed on both faces: the far
+    // frame), not to material beyond it
+    const far = across
+      ? 2 * Math.abs(P[0]) + rise + lifts
+      : s.thickMax + (hasFar ? rise + lifts : 0);
+    const left = throughLeft(
+      mesh,
+      add(P, scale(n, over)),
+      scale(n, -1),
+      over + far + 2e-4,
+    );
+    if (!left) continue;
+    const past = left.t - over - far + (across || hasFar ? rise + lifts : 0);
+    fail(
+      "boolean.failed",
+      `${label}: the opening is not open: a ray through it meets the part at ${fmtP(left.at)} m, on face "${left.face}"${left.thick > 0 ? `, ${fmtMm(left.thick)} of material across it` : ""}${past > -1e-4 ? ` (${fmtMm(Math.max(0, past))} past the far side)` : ""}${s.twin ? " (twin)" : ""}.`,
+      `opening's centre ${fmtP(P)} m, cut along ${describeDirection(scale(n, -1))}`,
+      `cut it from the other side: an opening of the same outline on the face that holds "${left.face}"; or give symmetry: "none"`,
+      [{ label: "the material across the opening", at: left.at }],
+    );
+  }
+}
+
+/**
+ * The first material a ray meets within `len` metres (the mesh of a part): where, on which
+ * face, and how thick it is along the ray (0 when the ray ends inside it). Null when it meets
+ * nothing: the check a through feature's opening passes.
+ */
+export function throughLeft(
+  mesh: RegionMesh,
+  from: Vec3,
+  dir: Vec3,
+  len: number,
+): { at: Vec3; t: number; face: string; thick: number } | null {
+  const hits = new Hull(mesh).ray(from, dir, null).filter((h) => h.t <= len);
+  if (!hits.length) return null;
+  const h = hits[0]!;
+  return {
+    at: add(from, scale(dir, h.t)),
+    t: h.t,
+    face: mesh.regions[h.region]!.name,
+    thick: hits[1] ? hits[1].t - h.t : 0,
+  };
+}
 
 /** A site turned so its normal is square to the plane X = 0: a bore through both twins stays symmetric. */
 function acrossSite(s: Site): Site {
@@ -792,9 +885,54 @@ export function applyFeature(
         `cut it before the ${fineKind}: moveOp(doc, "${id}", { before: "${op}" }) and swap the two steps' inputs; or move its centre off the ${fineKind} with at: [...]`,
       );
   }
+  // a centre over an opening of the face (nothing under it): its outline's points say what is
+  // round it. On the face (a ring round an opening, or a cut that widens one): the face's plane
+  // there (the mean of those points' heights) stands in for the face at the centre. None on the
+  // face: a cut has nothing left to cut (open already).
+  let ringAt: Vec3 | null = null;
+  if (!h0 && kind !== "step") {
+    const n = host.normal;
+    const ux = unit(sub(ax, scale(n, dot(ax, n))));
+    const uy = cross(n, ux);
+    const pts = outlinePoints(prims).map((q) =>
+      add(add(o0, scale(ux, q[0])), scale(uy, q[1])),
+    );
+    const hs = pts
+      .map((p) => hitAt(p, n, hostSet))
+      .filter((h): h is Hit => !!h)
+      .map((h) => BIG - h.t);
+    // open: nothing under the centre, and the centre inside the face's extents (a centre off
+    // the face is told to move, below)
+    const d0 = sub(o0, host.frame.origin);
+    const qa = dot(d0, host.frame.across);
+    const qu = dot(d0, host.frame.up);
+    const inside =
+      qa >= host.across[0] &&
+      qa <= host.across[1] &&
+      qu >= host.up[0] &&
+      qu <= host.up[1];
+    const centreOpen = inside && !hitAt(o0, n, null);
+    // a stated ring on a flat face: that face's plane (as before)
+    if (spec.ring === true && host.planar)
+      ringAt = sub(
+        o0,
+        scale(host.normal, dot(sub(o0, host.frame.origin), host.normal)),
+      );
+    else if (centreOpen && hs.length >= Math.max(3, pts.length / 2))
+      ringAt = add(o0, scale(n, hs.reduce((a, b) => a + b, 0) / hs.length));
+    else if (centreOpen && !hs.length && kind !== "boss")
+      fail(
+        "boolean.miss",
+        `${label}: the place is open already: nothing of the part lies under its outline on "${spec.face}" (an earlier cut opened it).`,
+        `centre ${fmtP(o0)} m, outline ${bounds2(outlinePoints(prims))
+          .size.map(fmtM)
+          .join(" x ")} m`,
+        "leave it out; or give an outline larger than the opening to widen it",
+      );
+  }
   // a ring round an opening (outline: { ref, offset, ring: true }): its centre lies in the
-  // opening, so the plane of a flat host face stands in for the face there
-  const ring = spec.ring === true && !h0 && host.planar;
+  // opening, so the face's plane round it stands in for the face there
+  const ring = !h0 && ringAt !== null;
   if (!h0 && !ring) {
     // how far off, which way, the nearest place on the face and the face the centre does lie on
     const fo = host.frame;
@@ -820,15 +958,28 @@ export function applyFeature(
       const inward = sub(host.frame.origin, o0);
       const k = Math.hypot(...inward) || 1;
       const by = Math.min(0.0005, k);
+      const other = there && there.replace(/#\d+$/, "") !== spec.face;
+      // advice that changes something: never the stated place again, never off_face when it is
+      // given already or does nothing for this kind
+      const offOk = OFF_FACE_KINDS.includes(kind) && spec.off_face !== true;
+      const offAgain =
+        spec.off_face === true
+          ? "; off_face does not help here: it lets the outline run past the face, but the centre must stand on it"
+          : "";
+      const moved = add(o0, scale(inward, by / k));
       fail(
         "section.plane",
-        there && there.replace(/#\d+$/, "") !== spec.face
+        other
           ? `${label}: its centre ${fmtP(o0)} m lies on face "${there}" (cut into or standing on "${spec.face}" before it), not on "${spec.face}" itself.`
-          : `${label}: its centre ${fmtP(o0)} m lies on the border of face "${spec.face}" (within 0.05 mm).`,
+          : !there
+            ? `${label}: its centre ${fmtP(o0)} m lies over an opening inside face "${spec.face}": nothing of the part is under it.`
+            : `${label}: its centre ${fmtP(o0)} m lies on the border of face "${spec.face}" (within 0.05 mm).`,
         `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
-        there && there.replace(/#\d+$/, "") !== spec.face
+        other
           ? `name face "${there}" (the feature then stands on it), or move its centre off it; or say allow_overlap: true with its centre moved onto "${spec.face}"`
-          : `move its centre ${fmtMm(by)} toward ${describeDirection(inward)} (to ${fmtP(add(o0, scale(inward, by / k)))} m), or give off_face: true`,
+          : !there
+            ? `${kind === "boss" ? 'a band round the opening: outline: { ref: "<opening>", offset: <band width>, ring: true } (most of its outline must stand on the face)' : "an outline that reaches the face round the opening (it then widens the opening)"}; or move its centre onto the face (toward the face centre ${fmtP(host.frame.origin)} m)${offAgain}`
+            : `move its centre ${fmtMm(by)} toward ${describeDirection(inward)}, to ${fmtPApart(moved, o0)} m (now ${fmtPApart(o0, moved)} m)${offOk ? ", or give off_face: true" : ""}; or make the outline smaller${offAgain}`,
       );
     }
     fail(
@@ -837,11 +988,11 @@ export function applyFeature(
       `face centre ${fmtP(host.frame.origin)} m, ${fmtM(host.width)} x ${fmtM(host.height)} m`,
       spec.ring
         ? "a ring needs a flat host face; give the face of the opening's side"
-        : `move its centre ${fmtMm(dist)} toward ${describeDirection(mv)}, to ${fmtP(target)} m${there ? `, or name face "${there}"` : ""}; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }${(spec.at ?? []).some((r) => r.rel === "offset_from" && !("view" in r)) ? `; a point read off a picture takes view: "<its view>" (offset_from with view is carried along that view onto the face)` : ""}`,
+        : `move its centre ${fmtMm(dist)} toward ${describeDirection(mv)}, to ${fmtPApart(target, o0)} m${there ? `, or name face "${there}"` : ""}; for a band round an opening give outline: { ref: "<opening>", offset: <band width>, ring: true }${(spec.at ?? []).some((r) => r.rel === "offset_from" && !("view" in r)) ? `; a point read off a picture takes view: "<its view>" (offset_from with view is carried along that view onto the face)` : ""}`,
     );
   }
   const pm = ring
-    ? sub(o0, scale(host.normal, dot(sub(o0, host.frame.origin), host.normal)))
+    ? ringAt!
     : add(add(o0, scale(host.normal, BIG)), scale(host.normal, -h0!.t));
   // the mesh lies within its tolerance of the face: step onto the exact surface, take its normal
   const on = ring
@@ -889,6 +1040,45 @@ export function applyFeature(
         : {}),
       sfx: own === ".left" ? ".right" : ".left",
       twin: true,
+    });
+  }
+  // a frame on both faces of a through opening (rim: { faces: "both" }): a second frame where
+  // the bore leaves the body, its outline the same opening seen from that side
+  const rimFaces = kind === "framed" ? (spec.rim?.faces ?? "near") : "near";
+  if (rimFaces !== "near" && rimFaces !== "both")
+    fail(
+      "query.name",
+      `${label}: rim faces "${rimFaces}" is not a choice.`,
+      "",
+      'give rim: { faces: "near" } (the face it stands on) or { faces: "both" } (both ends of the opening)',
+    );
+  if (
+    rimFaces === "both" &&
+    !mirror &&
+    (spec.depth ?? "through") === "through"
+  ) {
+    const exit = hull
+      .ray(add(p0, scale(n0, -1e-6)), scale(n0, -1), null)
+      .find((h) => h.t > 1e-6);
+    const nF = exit ? hull.normal(exit.tri) : null;
+    if (!exit || !nF || dot(nF, n0) > -0.5)
+      fail(
+        "section.plane",
+        `${label}: rim faces "both": ${exit ? `the face where the opening leaves the body ("${mesh.regions[exit.region]!.name}") is not across from "${spec.face}"` : `the opening leaves the body nowhere along ${describeDirection(scale(n0, -1))}`}.`,
+        `centre ${fmtP(p0)} m`,
+        "leave faces out (the near face only), and stand a ring on the far face: boss with outline { ref, offset, ring: true }",
+      );
+    const oF = add(p0, scale(n0, -exit!.t - 1e-6));
+    const xF = unit(sub(x0, scale(nF!, dot(x0, nF!))));
+    sites.push({
+      o: oF,
+      n: nF!,
+      x: xF,
+      y: cross(nF!, xF),
+      prims: transformPrims(prims, 0, false, true),
+      sfx: ".far",
+      twin: true,
+      far: true,
     });
   }
 
@@ -1015,6 +1205,11 @@ export function applyFeature(
               }).loops[0]!,
             )
           : outlinePoints(s.prims);
+        // a frame's rim (the grown outline) stands only near its own face: deeper, only the
+        // bore counts, so a feature on the far face round the opening is no overlap
+        const bore = outlinePoints(s.prims);
+        const rimDeep =
+          kind === "framed" ? (spec.rim?.depth ?? 0) + 0.001 : Infinity;
         let worst = 0;
         let who = "";
         let where: Vec3 = [0, 0, 0];
@@ -1040,9 +1235,12 @@ export function applyFeature(
             if (Math.abs(w) < TOL || w < -dEff - TOL || w > reach + TOL)
               continue;
             const q: V2 = [dot(d, s.x), dot(d, s.y)];
-            if (!insidePoly(outer, q)) continue;
-            const e = edgeDistance(outer, q);
-            if (e > TOL) {
+            const poly = w < -rimDeep ? bore : outer;
+            if (!insidePoly(poly, q)) continue;
+            const e = edgeDistance(poly, q);
+            // deep in the bore: the mesh's chords of a wall on the opening's outline (a ring
+            // round it) stand up to 0.1 mm inside it
+            if (e > (poly === bore && grow ? 1e-4 : TOL)) {
               const nm = mesh.regions[mesh.region[t]!]!.name;
               inside.push({ q, op: nm.split(":")[0]! });
               if (e > worst) {
@@ -1122,14 +1320,14 @@ export function applyFeature(
         : s.prims,
     );
     const sample = (k: number) => [
-      ...(spec.ring ? [] : [[0, 0] as V2]),
+      ...(spec.ring || ring ? [] : [[0, 0] as V2]),
       ...poly.map((q) => [q[0] * k, q[1] * k] as V2),
     ];
     // a twin reads the face under its own centre (the mirrored host)
     // (a ring's centre lies in the opening: its own outline finds the twin's face)
     let tw: Hit | undefined;
     if (s.twin) {
-      if (spec.ring) {
+      if (spec.ring || ring) {
         for (const q of poly) {
           tw = hitAt(world(s, q), s.n, null);
           if (tw) break;
@@ -1587,7 +1785,9 @@ export function applyFeature(
     return { text, names: [] };
   }
   // a through cut off the plane whose far end is its own twin: one hole through both sides
+  const hasFar = ready.some((r) => r.far);
   const across =
+    !hasFar &&
     ready.length > 1 &&
     through &&
     first.thickMax >= 2 * Math.abs(first.o[0]) - 1e-6;
@@ -1837,23 +2037,40 @@ export function applyFeature(
             }),
           );
         }
+        // across the plane the one bore runs past the twin's frame too: that rim stands rh
+        // proud of the far face (on the twin's own lift), so the bore's end goes past its top
+        // (a frame on both faces: the same past the far frame)
+        const farRise =
+          across || hasFar
+            ? rh + Math.max(...ready.map((r) => r.lift)) + EPS
+            : 0;
+        // the far frame of a frame on both faces: its rim only; the near bore opens it
+        if (s.far) break;
         const bore = () =>
           cutT(
             tool(cad, id, across ? acrossSite(top) : top, {
               inward: true,
               start: top.lift,
-              length: through ? top.lift + throughLen : top.lift + depth,
+              length: through
+                ? top.lift + throughLen + farRise
+                : top.lift + depth,
               roles: sideTo("wall", "floor", "mouth"),
             }),
           );
-        // across the plane: one bore, after both frames
-        if (!across) bore();
+        // across the plane (or framed on both faces): one bore, after both frames
+        if (!across && !hasFar) bore();
         else if (!s.twin) late.push(bore);
         break;
       }
     }
   }
   for (const f of late) f();
+  // through means through: a ray through the opening (from over the near frame to past the far
+  // side and anything raised on it) meets nothing of the part; a skin left across it is refused
+  if (cuts && through) {
+    const rise = kind === "framed" ? spec.rim!.height : 0;
+    openCheck(cad, body, label, ready, rise, across);
+  }
   for (const n of body.names())
     if (n.startsWith(`${id}:`)) names.add(n.replace(/#\d+$/, ""));
 
@@ -1892,6 +2109,7 @@ export function applyFeature(
       ? `rim ${fmtM(spec.rim!.width)} m wide, ${fmtM(spec.rim!.height)} m high`
       : "",
     across ? "one opening through both sides" : "",
+    cuts && through ? "open (a ray through it meets nothing)" : "",
     kind === "boss" && bandHoles ? "a band round the opening" : "",
     acrossNotes[0] ?? "",
     piecesCut.length
@@ -1909,8 +2127,9 @@ export function applyFeature(
     cuts && !through
       ? `; ${fmtM(Math.min(...ready.map((s) => (follow ? s.under : s.thick))) - depth)} m left under it`
       : "";
-  const twin =
-    ready.length > 1
+  const twin = hasFar
+    ? `; framed on both faces (the far frame ${id}:*.far on "${spec.face}"'s opposite face)`
+    : ready.length > 1
       ? `; mirrored (${id}:*${first.sfx} and ${id}:*${ready[1]!.sfx})`
       : "";
   const text = `${kind} ${id} on ${spec.face} ${where}, faces ${describeDirection(first.n)}: ${sizeText}, ${how}${extra.length ? `, ${extra.join(", ")}` : ""}${under}${twin}${recessNote ? `; ${recessNote}` : ""}${offNotes.length ? `; ${offNotes.join("; ")}` : ""}${roundLine ? `; ${roundLine}` : ""}${names.size ? `; ${facesLine(names, id)}` : ""}; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`;
