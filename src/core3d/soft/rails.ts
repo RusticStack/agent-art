@@ -721,7 +721,8 @@ function chooseStations(
 }
 
 /** The part of an end a ring of it is (a cell between rings takes the outer ring's part). */
-export type EndPart = "rim" | "recess" | "taper" | "round" | "point" | "lip";
+export type EndPart =
+  "rim" | "recess" | "taper" | "round" | "point" | "lip" | "flush";
 
 /** One body during the build. */
 interface Work {
@@ -2149,8 +2150,19 @@ export function buildRailsGroup(
           `${w.op}: ${side} end`,
           `"inset": { "top": 0.2, "bottom": 0.05, "sides": 0.1 }, "lip": { "proud": ${r3(e.lip.proud)} }`,
         );
+      const flush = e.rim && e.rim.width > 0 ? e.rim : null;
+      if (flush && !insetOn)
+        throw fail(
+          `rails ${w.op}: the ${side} end has a rim but no inset (the rim is a band of the face round the mouth)`,
+          `${w.op}: ${side} end`,
+          `"inset": 0.08, "recess": 0.2, "rim": { "width": ${r3(flush.width)}, "flush": true }`,
+        );
+      if (insetOn && flush && e.lip?.proud)
+        w.endWords.push(
+          `${side} lip left out: the flush rim is level with the face (state one)`,
+        );
       if (insetOn) {
-        if (e.lip && e.lip.proud) {
+        if (e.lip && e.lip.proud && !flush) {
           const lp = half(
             lipLoop(loop, e.lip.sides ?? ["top"], e.lip.proud, out),
           );
@@ -2168,22 +2180,58 @@ export function buildRailsGroup(
         // side keeps at least half its stated width, so the mouth's wall keeps its thickness)
         const less = (v: number | undefined) =>
           v === undefined ? undefined : Math.max(0.5 * v, v - eaten);
-        const ins = half(
-          typeof e.inset === "number"
-            ? insetLoop(loop, less(e.inset)!, out)
-            : insetSidesLoop(
-                loop,
-                Object.fromEntries(
-                  Object.entries(e.inset!).map(([k, v]) => [k, less(v)]),
-                ) as Exclude<typeof e.inset, number | undefined>,
-                out,
-              ),
-        );
+        // the mouth's edge `minus` metres farther out (a flush rim's outer edge)
+        const insetOf = (minus: number) =>
+          half(
+            typeof e.inset === "number"
+              ? insetLoop(loop, Math.max(0, less(e.inset)! - minus), out)
+              : insetSidesLoop(
+                  loop,
+                  Object.fromEntries(
+                    Object.entries(e.inset!).map(([k, v]) => [
+                      k,
+                      v === undefined ? v : Math.max(0, less(v)! - minus),
+                    ]),
+                  ) as Exclude<typeof e.inset, number | undefined>,
+                  out,
+                ),
+          );
+        if (flush) {
+          const sides =
+            typeof e.inset === "number"
+              ? [less(e.inset)!]
+              : Object.values(e.inset!).map((v) => less(v)!);
+          const thin = Math.min(...sides.filter((v) => v !== undefined));
+          if (!(thin > flush.width + 1e-6))
+            throw fail(
+              `rails ${w.op}: the ${side} rim is ${r3(flush.width)} m wide, but the face round the mouth is only ${r3(thin)} m on its narrowest side`,
+              `${w.op}: ${side} end`,
+              `"rim": { "width": ${r3(Math.max(0.005, 0.5 * thin))}, "flush": true }, or a wider "inset"`,
+            );
+          const ro = insetOf(flush.width);
+          if (w.mirror)
+            for (const k of [0, w.rails.length - 1])
+              ro[k] = [0, ro[k][1], ro[k][2]];
+          extra.push(ro);
+          kinds.push("rim");
+          if (flush.material)
+            w.spec = {
+              ...w.spec,
+              paint: [
+                ...(w.spec.paint ?? []),
+                { material: flush.material, end: side, part: "flush" },
+              ],
+            };
+          w.endWords.push(
+            `${side} mouth framed by a flush rim ${r3(flush.width)} m wide, level with the face${flush.material ? `, in ${flush.material}` : ""} (paint part "flush")`,
+          );
+        }
+        const ins = insetOf(0);
         if (w.mirror)
           for (const k of [0, w.rails.length - 1])
             ins[k] = [0, ins[k][1], ins[k][2]];
         extra.push(ins);
-        kinds.push("rim");
+        kinds.push(flush ? "flush" : "rim");
         if (e.recess && e.recess > 0) {
           // (default: along the body on a raked or swept cut, else along its normal, which is z)
           const how = e.recess_dir ?? (e.rake || e.sweep ? "body" : "normal");

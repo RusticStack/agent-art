@@ -230,7 +230,94 @@ CASES["lobes2-fold"] = () => {
     lines: b.report,
   };
 };
-export { CASES, lookAt, mats };
+// a six-sided mouth on a raked, swept front (the shape the multi-view craft's pod mouth is stated
+// with): flat top, slanted upper sides, upright outer and inner sides, flat bottom
+const hexPod = (front: object, extra: Partial<RailsSpec> = {}): RailsSpec => {
+  const hex: [string, number, number][] = [
+    ["in_top", 0.3, 0.3],
+    ["out_top", 0.9, 0.3],
+    ["out_up", 1.15, 0.05],
+    ["out_low", 1.15, -0.35],
+    ["out_bot", 0.95, -0.5],
+    ["in_bot", 0.2, -0.5],
+    ["in_low", 0.05, -0.3],
+    ["in_up", 0.05, 0.05],
+  ];
+  const zs = [-1, 0, 1, 1.6];
+  // the body narrows and drops toward the mouth
+  const at = (x: number, y: number, z: number): Vec3 => {
+    const t = (z + 1) / 2.6;
+    return [0.6 + (x - 0.6) * (1 - 0.15 * t), y * (1 - 0.1 * t) - 0.15 * t, z];
+  };
+  return {
+    mirror: false,
+    rails: hex.map(([name, x, y]) => ({
+      name,
+      points: zs.map((z) => at(x, y, z)),
+    })),
+    stations: zs,
+    material: "silver",
+    paint: [
+      { material: "red", end: "front", part: "recess" },
+      { material: "dark", end: "front", part: "cap" },
+      { material: "brass", end: "front", part: "lip" },
+    ],
+    ends: { front: front as never },
+    ...extra,
+  };
+};
+const mouthOld = {
+  kind: "flat",
+  rake: 45,
+  sweep: 8,
+  inset: 0.05,
+  recess: 0.3,
+  lip: { proud: 0.03, sides: ["top", "inner", "outer"] },
+  round: { width: 0.06, facets: 2, mouth: 0.03 },
+};
+const frontCam = lookAt([0.6, -0.1, 6], [0.6, -0.15, 1.6], 12);
+const sideCam = lookAt([2.6, 0.9, 4.2], [0.6, -0.15, 1.4], 22);
+CASES["mouth-old"] = () => {
+  const b = buildRails("pod", hexPod(mouthOld));
+  return { mesh: b.mesh, cam: frontCam, lines: b.report };
+};
+CASES["mouth-old-side"] = () => {
+  const b = buildRails("pod", hexPod(mouthOld));
+  return { mesh: b.mesh, cam: sideCam, lines: [] };
+};
+const mouthRim = {
+  kind: "flat",
+  rake: 45,
+  sweep: 8,
+  inset: 0.05,
+  recess: 0.3,
+  rim: { width: 0.02, flush: true, material: "brass" },
+};
+CASES["mouth-rim"] = () => {
+  const b = buildRails("pod", hexPod(mouthRim));
+  return { mesh: b.mesh, cam: frontCam, lines: b.report };
+};
+CASES["mouth-rim-side"] = () => {
+  const b = buildRails("pod", hexPod(mouthRim));
+  return { mesh: b.mesh, cam: sideCam, lines: [] };
+};
+CASES["mouth-old-low"] = () => {
+  const b = buildRails("pod", hexPod(mouthOld));
+  return {
+    mesh: b.mesh,
+    cam: lookAt([1.2, -1.2, 3.4], [0.6, -0.55, 1.6], 14),
+    lines: [],
+  };
+};
+CASES["mouth-noround-low"] = () => {
+  const b = buildRails("pod", hexPod({ ...mouthOld, round: undefined }));
+  return {
+    mesh: b.mesh,
+    cam: lookAt([1.2, -1.2, 3.4], [0.6, -0.55, 1.6], 14),
+    lines: [],
+  };
+};
+export { CASES, hexPod, lookAt, mats };
 
 const out = process.argv[2] ?? "evidence/P3.3n/cases";
 const want = process.argv.slice(3);
