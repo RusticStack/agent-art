@@ -888,7 +888,29 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
                 ).Edge(),
               ),
             );
-          const fb = T(new OC.BRepBuilderAPI_MakeFace(T(w.Wire()), true));
+          const wire = T(w.Wire());
+          let fb = T(new OC.BRepBuilderAPI_MakeFace(wire, true));
+          if (!fb.IsDone()) {
+            // the plane search can miss a flat polygon: state its plane (Newell's normal)
+            const q = f.map((i) => points[i]!);
+            const nn = [0, 0, 0];
+            q.forEach((a, i) => {
+              const b = q[(i + 1) % q.length]!;
+              nn[0] += (a[1] - b[1]) * (a[2] + b[2]);
+              nn[1] += (a[2] - b[2]) * (a[0] + b[0]);
+              nn[2] += (a[0] - b[0]) * (a[1] + b[1]);
+            });
+            const l = Math.hypot(nn[0]!, nn[1]!, nn[2]!);
+            if (l > 0) {
+              const pln = T(
+                new OC.gp_Pln(
+                  pnt(q[0]!),
+                  dirOf([nn[0]! / l, nn[1]! / l, nn[2]! / l]),
+                ),
+              );
+              fb = T(new OC.BRepBuilderAPI_MakeFace(pln, wire, true));
+            }
+          }
           if (!fb.IsDone()) throw new Error(`face ${made.length} is not flat`);
           const face = T(fb.Face());
           made.push(face);

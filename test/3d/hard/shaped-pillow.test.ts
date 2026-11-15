@@ -185,6 +185,20 @@ test("fitReach keeps every inset edge's direction; triangulate covers a polygon"
     );
   }, 0);
   assert.ok(Math.abs(area - 3) < 1e-12, `area ${area}`);
+  // points in a line on a side (a split edge): no triangle of three points in a line
+  const R: [number, number][] = [
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [3, 0],
+    [3, 1],
+    [0, 1],
+  ];
+  for (const [i, j, k] of triangulate(R)) {
+    const [p, q, r] = [R[i]!, R[j]!, R[k]!];
+    const a = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    assert.ok(Math.abs(a) > 1e-9, `flat triangle ${i} ${j} ${k}`);
+  }
 });
 
 test("pillow in a document: a pocket on the middle face; one closed solid", async () => {

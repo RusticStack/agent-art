@@ -243,6 +243,15 @@ export function triangulate(poly: V2[]): [number, number, number][] {
     cross2(sub(b, a), sub(p, a)) > 1e-14 &&
     cross2(sub(c, b), sub(p, b)) > 1e-14 &&
     cross2(sub(a, c), sub(p, c)) > 1e-14;
+  // a point on the new edge would leave a triangle of three points in a line
+  const onSeg = (p: V2, a: V2, c: V2) => {
+    const e = sub(c, a);
+    const l2 = dot2(e, e);
+    const t = dot2(sub(p, a), e) / l2;
+    return (
+      t > -1e-9 && t < 1 + 1e-9 && Math.abs(cross2(e, sub(p, a))) <= 1e-9 * l2
+    );
+  };
   while (idx.length > 3) {
     let best = -1;
     let bestL = Infinity;
@@ -261,7 +270,7 @@ export function triangulate(poly: V2[]): [number, number, number][] {
           q === idx[(k + 1) % m]
         )
           continue;
-        if (inTri(poly[q]!, a, b, c)) ear = false;
+        if (inTri(poly[q]!, a, b, c) || onSeg(poly[q]!, a, c)) ear = false;
       }
       if (!ear) continue;
       const L = len(sub(c, a));
@@ -441,12 +450,43 @@ export function buildPillow(
     for (let k = 0; k <= steps; k++)
       idx[s]!.push(ring2[k]!.map((q, i) => P(q[0], q[1], sign * halfAt(k, i))));
   const faces: number[][] = [];
+  const area = (t: number[]) => {
+    const [a, b, c] = t.map((i) => points[i]!) as [Vec3, Vec3, Vec3];
+    const u: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v: Vec3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    return Math.hypot(
+      u[1] * v[2] - u[2] * v[1],
+      u[2] * v[0] - u[0] * v[2],
+      u[0] * v[1] - u[1] * v[0],
+    );
+  };
+  const same = (i: number, j: number) => {
+    const a = points[i]!;
+    const b = points[j]!;
+    return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-9;
+  };
+  /** A face with repeated points dropped; nothing when no area is left. */
+  const push = (q: number[]) => {
+    const r = q.filter((x, k) => !same(x, q[(k + 1) % q.length]!));
+    if (r.length < 3) return;
+    if (r.length === 3 && area(r) < 1e-13) return;
+    faces.push(r);
+  };
   const quad = (q: number[]) => {
     const g = planeGap(q.map((i) => points[i]!));
-    if (g < 1e-8) faces.push(q);
+    if (g < 1e-8) push(q);
     else {
-      faces.push([q[0]!, q[1]!, q[2]!]);
-      faces.push([q[0]!, q[2]!, q[3]!]);
+      // split along the diagonal that leaves the larger smaller triangle
+      const [a, b, c, d] = q as [number, number, number, number];
+      const m1 = Math.min(area([a, b, c]), area([a, c, d]));
+      const m2 = Math.min(area([b, c, d]), area([b, d, a]));
+      if (m1 >= m2) {
+        push([a, b, c]);
+        push([a, c, d]);
+      } else {
+        push([b, c, d]);
+        push([b, d, a]);
+      }
     }
   };
   for (let i = 0; i < n; i++) {
