@@ -1179,10 +1179,32 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
           const lim = p.limits(acrossEdges(p).map((e) => e.name));
           const small = Math.min(...lim.map((l) => l.allows));
           const fits = Math.floor(small * 0.9 * 1e5) / 1e5;
+          // the sides too short for the size: their names and lengths (the cause to state)
+          const sideOf = (edge: string) =>
+            edge
+              .split("|")
+              .map((n) => n.split(":").slice(1).join(":"))
+              .find((r) => r && !/^side_(left|right)$/.test(r)) ?? edge;
+          const short = lim
+            .filter((l) => l.allows < size)
+            .sort((x, y) => x.length - y.length);
+          const seen = new Set<string>();
+          const shortText = short
+            .filter((l) => {
+              const s = sideOf(l.edge);
+              if (seen.has(s)) return false;
+              seen.add(s);
+              return true;
+            })
+            .slice(0, 5)
+            .map(
+              (l) =>
+                `${sideOf(l.edge)} is ${(l.length * 1000).toFixed(2)} mm long (its faces allow ${(l.allows * 1000).toFixed(2)} mm)`,
+            );
           // advice: a size under every one tried (down to 0.0005 m), else none and why
           bad(
             id,
-            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m${tightAt}.`,
+            `the library refused the across ${kind === "chamfer" ? "chamfer" : "round"} of ${fmt(size)} m and every half of it down to 0.0005 m${tightAt}.${shortText.length ? ` Sides too short for it: ${shortText.join("; ")}${seen.size > 5 ? "; ..." : ""}: merge each into its neighbours (clean: 0.0005 on the ref, or restate the outline without them).` : ""}`,
             Number.isFinite(small) && fits >= 1e-4 && fits < 0.0005
               ? `give at most ${fmt(fits)} m (the shortest side allows that), or use across: "flat"`
               : Number.isFinite(small) && fits < 1e-4

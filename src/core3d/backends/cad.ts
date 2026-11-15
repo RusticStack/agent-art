@@ -230,6 +230,19 @@ export interface Cad {
   solidCount(shape: ShapeRef): number;
   /** The solids of a shape (the pieces a join left apart), in the library's order. */
   solids(shape: ShapeRef): ShapeRef[];
+  /**
+   * The shapes gathered as one, unchanged (a compound: no join, the same faces and edges; bodies
+   * that overlap stay whole and overlap).
+   */
+  compound(shapes: ShapeRef[]): ShapeRef;
+  /**
+   * Sets the tolerances of the shape's edges and vertices from its geometry (the library's
+   * UpdateTolerances): a vertex looser than its edges need is made as tight as they allow.
+   * Changes the shape in place.
+   */
+  updateTolerances(shape: ShapeRef): void;
+  /** True when `p` lies inside the solid `shape` (on its boundary is not inside). */
+  inside(shape: ShapeRef, p: Vec3): boolean;
   /** Unit tangent of an edge at its middle, along its own direction. */
   tangent(edge: ShapeRef): Vec3;
   /** Outward unit normal of a face at the point on it nearest to `p`. */
@@ -1139,6 +1152,31 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         ex.Next();
       }
       return out;
+    },
+    compound(shapes) {
+      const c = T(new OC.TopoDS_Compound());
+      const b = T(new OC.TopoDS_Builder());
+      b.MakeCompound(c);
+      for (const s of shapes) b.Add(c, raw(s));
+      return ref(c);
+    },
+    updateTolerances(shape) {
+      OC.BRepLib.UpdateTolerances(raw(shape), false);
+    },
+    inside(shape, p) {
+      const mm = toMm(p);
+      const vtx = T(
+        new OC.BRepBuilderAPI_MakeVertex(T(new OC.gp_Pnt(mm[0], mm[1], mm[2]))),
+      ).Vertex();
+      const d = new OC.BRepExtrema_DistShapeShape();
+      try {
+        d.LoadS1(vtx);
+        d.LoadS2(raw(shape));
+        d.Perform(progress());
+        return d.IsDone() && d.InnerSolution() && d.Value() / S < 1e-9;
+      } finally {
+        d.delete();
+      }
     },
     solidCount(shape) {
       const ex = T(

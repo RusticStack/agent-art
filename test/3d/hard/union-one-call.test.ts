@@ -52,7 +52,7 @@ const unionOf = (inputs: string[]): S => ({
   id: "all",
   kind: "union",
   inputs,
-  params: {},
+  params: { union: "all" },
 });
 
 const uniq = (p: Part) => [...new Set(p.names())].sort();

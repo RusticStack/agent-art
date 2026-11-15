@@ -124,7 +124,7 @@ const STEPS: S[] = [
     id: "all",
     kind: "union",
     inputs: ["row", "c_pk", "far", "inner"],
-    params: {},
+    params: { union: "all" },
   },
 ];
 

@@ -238,7 +238,12 @@ test("ridges, panel and band: the pieces join a body and take the finish, one cl
         },
       },
     },
-    { id: "all", kind: "union", inputs: ["body", "fg", "g"], params: {} },
+    {
+      id: "all",
+      kind: "union",
+      inputs: ["body", "fg", "g"],
+      params: { union: "all" },
+    },
     {
       id: "fin",
       kind: "finish",

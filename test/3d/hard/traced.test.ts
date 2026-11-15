@@ -78,7 +78,7 @@ test("one document builds the traced body: refs, across, weld, features, pattern
 
 test("without a weld the union still refuses the gap, and the advice names weld", async () => {
   const steps = tracedSteps(false).slice(0, 5);
-  steps[4]!.params = { weld: 0 } as never;
+  steps[4]!.params = { weld: 0, union: "all" } as never;
   const r = await build(steps);
   assert.equal(r.ok, false);
   assert.match(r.error!.message, /"rail" does not touch the rest/);

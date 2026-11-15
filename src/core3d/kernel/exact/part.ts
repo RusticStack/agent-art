@@ -79,6 +79,8 @@ export interface PackedPart {
   names: (FaceName | null)[];
   fine: [string, string][];
   log: OpRecord[];
+  /** A union's separate bodies (see `Part.group`). */
+  separate?: boolean;
 }
 
 interface FaceRec {
@@ -296,6 +298,11 @@ export class Part {
    * moves, so a finish can leave their edges out.
    */
   readonly fine = new Map<string, string>();
+  /**
+   * The part is a union's separate bodies (`Part.group`): a cut or a join works on the bodies
+   * it reaches, each alone. A part a cut split in two is not.
+   */
+  separate = false;
   readonly scope: Scope;
   private recs: FaceRec[];
   private faceCache: FaceItem[] | null = null;
@@ -319,6 +326,7 @@ export class Part {
     scope: Scope,
     shape: ShapeRef,
     recs: FaceRec[],
+    pieces = true,
   ) {
     this.cad = cad;
     this.id = id;
@@ -341,7 +349,7 @@ export class Part {
       const fn = self[k];
       self[k] = (...args: unknown[]) => scope.run(() => fn.apply(this, args));
     }
-    this.assignPieces();
+    if (pieces) this.assignPieces();
   }
 
   // ---------- constructors ----------
@@ -1371,7 +1379,7 @@ export class Part {
         ...r,
         face: this.cad.handle(r.face),
       }));
-      return new Part(this.cad, this.id, scope, shape, recs);
+      return new Part(this.cad, this.id, scope, shape, recs, false);
     });
     for (const [k, v] of this.fine) c.fine.set(k, v);
     // `measures`: a short-lived copy (a trial) starts from this part's face and edge measures
@@ -1401,7 +1409,7 @@ export class Part {
         ...r,
         face: this.cad.handle(r.face),
       }));
-      return new Part(this.cad, this.id, scope, shape, recs);
+      return new Part(this.cad, this.id, scope, shape, recs, false);
     });
     for (const [k, v] of this.fine) c.fine.set(k, v);
     c.log.push(...this.log.map((r) => ({ ...r })));
@@ -1461,6 +1469,7 @@ export class Part {
         names,
         fine: [...this.fine],
         log: this.log.map((r) => ({ ...r })),
+        ...(this.separate ? { separate: true } : {}),
       };
     });
   }
@@ -1488,6 +1497,7 @@ export class Part {
     });
     for (const [k, v] of packed.fine) part.fine.set(k, v);
     part.log.push(...packed.log.map((r) => ({ ...r })));
+    part.separate = !!packed.separate;
     return part;
   }
 
@@ -1928,6 +1938,273 @@ export class Part {
     return list[0];
   }
 
+  /**
+   * Separate bodies held as one part, unchanged: no join, every body stays a closed solid with
+   * its own faces, names and measures (bodies that overlap keep their hidden faces). A cut on it
+   * cuts the bodies the tool reaches, each alone; a join fuses the tool with the bodies it
+   * reaches. The parts given are not changed (the group holds its own references).
+   */
+  static group(parts: Part[], id = parts[0]?.id ?? "group"): Part {
+    if (!parts.length)
+      throw new KernelError(
+        "query.empty",
+        "A group needs at least one part.",
+        "no parts given",
+        "pass the bodies to gather",
+      );
+    const cad = parts[0]!.cad;
+    const scope = cad.scope();
+    const g = scope.run(() => {
+      const shape = cad.compound(parts.map((p) => cad.handle(p.shape)));
+      const recs = parts.flatMap((p) =>
+        p.recs.map((r) => ({ ...r, face: cad.handle(r.face) })),
+      );
+      return new Part(cad, id, scope, shape, recs, false);
+    });
+    g.separate = true;
+    scope.run(() => {
+      for (const p of parts) {
+        for (const [k, v] of p.fine) g.fine.set(k, v);
+        g.log.push(...p.log.map((r) => ({ ...r })));
+        const put = <V>(
+          to: Map<number, V[]>,
+          from: Map<number, V[]>,
+          h: (v: V) => V,
+        ) => {
+          for (const [k, list] of from)
+            to.set(k, [...(to.get(k) ?? []), ...list.map(h)]);
+        };
+        put(g.faceInfos, p.faceInfos, (x) => ({
+          face: cad.handle(x.face),
+          info: x.info,
+        }));
+        put(g.edgeInfos, p.edgeInfos, (x) => ({
+          edge: cad.handle(x.edge),
+          info: x.info,
+        }));
+        put(g.faceEdges, p.faceEdges, (x) => ({
+          face: cad.handle(x.face),
+          edges: x.edges.map((e) => cad.handle(e)),
+        }));
+      }
+    });
+    // each body's pieces stand; a name held by two bodies is numbered again across both
+    const owners = new Map<string, Set<number>>();
+    parts.forEach((p, k) => {
+      for (const r of p.recs)
+        if (r.name) {
+          const t = nameText(r.name);
+          owners.set(t, (owners.get(t) ?? new Set()).add(k));
+        }
+    });
+    if ([...owners.values()].some((s) => s.size > 1)) g.assignPieces();
+    return g;
+  }
+
+  /** The library's box round the part (padded by its tolerance; cheap: no exact fit). */
+  box(): { min: Vec3; max: Vec3 } {
+    return this.scope.run(() => this.cad.bounds(this.shape));
+  }
+
+  /**
+   * The separate bodies of a group, each its own part (its faces, names and measures; the
+   * names keep their piece numbers). A part of one body gives one copy.
+   */
+  bodies(): Part[] {
+    const cad = this.cad;
+    const solids = this.scope.run(() => cad.solids(this.shape));
+    if (solids.length < 2) return [this.copy({ measures: false })];
+    return solids.map((s) => {
+      const idx = this.scope.run(() => new FaceIndex(cad, cad.faces(s)));
+      const scope = cad.scope();
+      const b = scope.run(
+        () =>
+          new Part(
+            cad,
+            this.id,
+            scope,
+            cad.handle(s),
+            this.recs
+              .filter((r) => idx.find(r.face) >= 0)
+              .map((r) => ({ ...r, face: cad.handle(r.face) })),
+            false,
+          ),
+      );
+      for (const [k, v] of this.fine) b.fine.set(k, v);
+      b.log.push(...this.log.map((r) => ({ ...r })));
+      scope.run(() => {
+        const fh = new Set(cad.faces(s).map((f) => cad.hash(f)));
+        const eh = new Set(cad.edges(s).map((e) => cad.hash(e)));
+        for (const [h, v] of this.faceInfos)
+          if (fh.has(h))
+            b.faceInfos.set(
+              h,
+              v.map((x) => ({ face: cad.handle(x.face), info: x.info })),
+            );
+        for (const [h, v] of this.faceEdges)
+          if (fh.has(h))
+            b.faceEdges.set(
+              h,
+              v.map((x) => ({
+                face: cad.handle(x.face),
+                edges: x.edges.map((e) => cad.handle(e)),
+              })),
+            );
+        for (const [h, v] of this.edgeInfos)
+          if (eh.has(h))
+            b.edgeInfos.set(
+              h,
+              v.map((x) => ({ edge: cad.handle(x.edge), info: x.info })),
+            );
+      });
+      return b;
+    });
+  }
+
+  /** The number of separate bodies (solids) the part holds: 1 unless it is a group. */
+  bodyCount(): number {
+    return this.scope.run(() => this.cad.solidCount(this.shape));
+  }
+
+  /**
+   * A cut or a join on a group, body by body: the bodies whose box the tool's box meets are cut
+   * alone (or fused with the tool into one body); the others stay as they are.
+   */
+  private combineBodies(kind: "cut" | "join", tool: Part): this {
+    const t = performance.now();
+    const cad = this.cad;
+    this.scope.absorb(tool.scope);
+    this.scope.run(() => {
+      const solids = cad.solids(this.shape);
+      const tb = cad.bounds(tool.shape);
+      const pad = 1e-5;
+      const meets = (s: ShapeRef) => {
+        const b = cad.bounds(s);
+        return [0, 1, 2].every(
+          (k) => b.min[k]! <= tb.max[k]! + pad && tb.min[k]! <= b.max[k]! + pad,
+        );
+      };
+      const hit = solids.filter(meets);
+      const rest = solids.filter((s) => !meets(s));
+      const where = `tool "${tool.id}" spans ${fmtP(tb.min)} to ${fmtP(tb.max)} m; part "${this.id}" holds ${solids.length} separate bodies`;
+      if (!hit.length)
+        throw new KernelError(
+          kind === "cut" ? "boolean.miss" : "boolean.pieces",
+          kind === "cut"
+            ? `Cut "${tool.id}" does not touch part "${this.id}".`
+            : `Join "${tool.id}" does not touch any body of part "${this.id}".`,
+          where,
+          "move the tool into the part",
+        );
+      const ops: { input: FaceIndex | null; history: History }[] = [];
+      const made: ShapeRef[] = [];
+      let changed = 0;
+      try {
+        if (kind === "cut")
+          for (const s of hit) {
+            const res = cad.cut(s, tool.shape);
+            const dv = cad.volume(s) - cad.volume(res.shape);
+            if (Math.abs(dv) > 1e-12) changed++;
+            made.push(...cad.solids(res.shape));
+            ops.push({
+              input: new FaceIndex(cad, cad.faces(s)),
+              history: res.history,
+            });
+          }
+        else {
+          const res =
+            hit.length === 1
+              ? cad.fuse(hit[0]!, tool.shape)
+              : cad.fuseMany([...hit, tool.shape]);
+          const n = cad.solidCount(res.shape);
+          if (n > 1)
+            throw new KernelError(
+              "boolean.pieces",
+              `Join "${tool.id}" leaves ${n} separate pieces with the bodies of "${this.id}" it reaches: it does not touch them all.`,
+              where,
+              "move the tool into contact with the body it joins",
+            );
+          changed = 1;
+          made.push(...cad.solids(res.shape));
+          ops.push({
+            input: new FaceIndex(
+              cad,
+              hit.flatMap((s) => cad.faces(s)),
+            ),
+            history: res.history,
+          });
+        }
+      } catch (e) {
+        if (e instanceof KernelError) throw e;
+        throw translate(
+          e,
+          kind,
+          `${kind} "${tool.id}" on part "${this.id}"`,
+          "move the tool so it overlaps the part by more than 0.00001 m, or avoid faces that only touch",
+        );
+      }
+      if (kind === "cut" && !changed)
+        throw new KernelError(
+          "boolean.miss",
+          `Cut "${tool.id}" does not touch part "${this.id}".`,
+          where,
+          "move the tool into the part",
+        );
+      const shape = cad.compound([...rest, ...made]);
+      if (!validOf(cad, shape))
+        throw new KernelError(
+          "boolean.failed",
+          `${kind} "${tool.id}" on part "${this.id}" made an invalid solid.`,
+          `${where}; ${this.badPlaces(shape, tool)}`,
+          "move the tool so its faces do not just touch the part's faces",
+        );
+      const toolFaces = new FaceIndex(cad, cad.faces(tool.shape));
+      const owner = (f: ShapeRef) =>
+        ops.findIndex((o) => o.input!.find(f) >= 0);
+      const history: History = {
+        modified: (f) => {
+          const o = owner(f);
+          if (o >= 0) return ops[o]!.history.modified(f);
+          if (toolFaces.find(f) >= 0)
+            return ops.flatMap((x) => x.history.modified(f));
+          return [];
+        },
+        deleted: (f) => {
+          const o = owner(f);
+          if (o >= 0) return ops[o]!.history.deleted(f);
+          if (toolFaces.find(f) >= 0)
+            return ops.every((x) => x.history.deleted(f));
+          return false;
+        },
+        generated: (e) => ops.flatMap((x) => x.history.generated(e)),
+      };
+      const toolSources = tool
+        .sources()
+        .map((s) =>
+          kind === "cut"
+            ? { face: s.face, name: { ...s.name, role: CUT_ROLE(s.name.role) } }
+            : s,
+        );
+      const keep = { shape: this.shape, recs: this.recs };
+      this.adopt(shape, [...this.sources(), ...toolSources], history, []);
+      if (!this.measure().closed) {
+        this.shape = keep.shape;
+        this.recs = keep.recs;
+        this.faceCache = null;
+        this.edgeCache = null;
+        throw new KernelError(
+          "boolean.failed",
+          `${kind} "${tool.id}" made an invalid solid (found once its edges were read).`,
+          where,
+          "move the tool so its faces do not just touch the part's faces",
+        );
+      }
+    });
+    for (const [k, v] of tool.fine) this.fine.set(k, v);
+    this.record(kind, tool.id, t);
+    return this;
+  }
+
   /** Fuses `other` into this part without the one-piece check (for compound tools). */
   private fuseLoose(other: Part): void {
     const t = performance.now();
@@ -2104,6 +2381,9 @@ export class Part {
   }
 
   private combine(kind: "cut" | "join" | "intersect", tool: Part): this {
+    // a group of separate bodies: the bodies the tool reaches, each alone
+    if (kind !== "intersect" && this.separate && this.bodyCount() > 1)
+      return this.combineBodies(kind, tool);
     const t = performance.now();
     this.scope.absorb(tool.scope);
     const before = this.cad.volume(this.shape);

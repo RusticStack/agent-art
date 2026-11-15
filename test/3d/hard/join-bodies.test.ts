@@ -75,7 +75,7 @@ test("the union names the body that stands apart, the gap and the join that clos
     docOf([
       housing,
       rail(),
-      ["all", "union", "features", {}, ["housing", "rail"]],
+      ["all", "union", "features", { union: "all" }, ["housing", "rail"]],
     ]),
   );
   assert.equal(r.error?.id, "all");
@@ -92,7 +92,13 @@ test("join on a body extends it over the gap: a slab and a bar meet the housing 
       housing,
       rail({ join: "housing" }),
       strap({ join: "housing" }),
-      ["all", "union", "features", {}, ["housing", "rail", "strap"]],
+      [
+        "all",
+        "union",
+        "features",
+        { union: "all" },
+        ["housing", "rail", "strap"],
+      ],
     ]),
   );
   assert.ok(r.ok, r.error?.message ?? "");

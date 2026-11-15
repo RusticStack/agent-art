@@ -101,6 +101,13 @@ export interface UnionSpec {
    * true: the chain of joins only (one part after another, each checked), as before P2.19.
    */
   chain?: boolean;
+  /**
+   * Which bodies are joined into one solid. Default: none; every input stays a separate closed
+   * body (overlaps allowed, hidden faces counted), apart from the stated welds (`into`), which
+   * join the two parts they name. "all": every input joined into one solid (the cost is said).
+   * A list of groups (`[["a", "b"], ["c", "d", "e"]]`): each group joined into one body.
+   */
+  union?: "all" | string[][];
 }
 
 /** A refused form: cause, place (names and metres) and what to change. */
@@ -435,7 +442,7 @@ export function formLine(id: string, p: Part): string {
   const names = new Set(p.names()).size;
   const joins = joinsOf.get(p) ?? [];
   const welds = weldsOf.get(p) ?? [];
-  return `${id}: ${s.join(" x ")} m, ${m.closed && m.solids === 1 ? "closed" : `NOT closed (${m.solids} solids)`}, ${names} named faces${p.unnamedCount ? `, ${p.unnamedCount} unnamed` : ""}${joins.length ? `, joins ${joins.join(", ")}` : ""}${welds.length ? `; welds: ${welds.join("; ")}` : ""}`;
+  return `${id}: ${s.join(" x ")} m, ${m.closed && m.solids === 1 ? "closed" : m.closed && m.solids > 1 ? `${m.solids} separate closed bodies` : `NOT closed (${m.solids} solids)`}, ${names} named faces${p.unnamedCount ? `, ${p.unnamedCount} unnamed` : ""}${joins.length ? `, joins ${joins.join(", ")}` : ""}${welds.length ? `; welds: ${welds.join("; ")}` : ""}`;
 }
 
 function finishPart(p: Part, build: Build, joins: string[]): EvalOutput<Part> {
@@ -1342,6 +1349,223 @@ function buriedLine(ref: string, own: Box, all: Box): string {
   return `warning: "${ref}" lies wholly inside the other parts and adds nothing visible (it spans ${fmtP(own.min)} to ${fmtP(own.max)} m)${tries.length ? `; if an axis sign slipped (a body along y has section y along -Z): ${tries.slice(0, 2).join("; ")}` : ""}`;
 }
 
+const boxGapOf = (a: Box, b: Box): number =>
+  Math.max(
+    0,
+    ...[0, 1, 2].map((k) =>
+      Math.max(a.min[k]! - b.max[k]!, b.min[k]! - a.max[k]!),
+    ),
+  );
+
+/**
+ * The parts whose box stands apart from every other part's box (by more than 1 um), each with
+ * the nearest part by box and the gap: the separate bodies' contact rule (cheap: no distance
+ * between solids). A part whose box meets another's counts as touching it.
+ */
+export function apartByBox(
+  boxes: Box[],
+): { i: number; nearest: number; gap: number }[] {
+  const out: { i: number; nearest: number; gap: number }[] = [];
+  for (let i = 0; i < boxes.length; i++) {
+    let best = -1;
+    let gap = Infinity;
+    for (let j = 0; j < boxes.length; j++) {
+      if (j === i) continue;
+      const g = boxGapOf(boxes[i]!, boxes[j]!);
+      if (g < gap) {
+        gap = g;
+        best = j;
+      }
+    }
+    if (best >= 0 && gap > 1e-6) out.push({ i, nearest: best, gap });
+  }
+  return out;
+}
+
+/** Face names of body A whose point lies inside body B, by the two input parts (kept across builds). */
+const hiddenCache = new WeakMap<Part, WeakMap<Part, string[]>>();
+
+/** The names of `a`'s faces whose point lies inside `b` (a face hidden inside an overlap). */
+function hiddenIn(a: Part, b: Part, bb: Box): string[] {
+  const inBox = (p: Vec3) =>
+    [0, 1, 2].every((k) => p[k]! >= bb.min[k]! && p[k]! <= bb.max[k]!);
+  const out: string[] = [];
+  const sc = b.cad.scope();
+  try {
+    sc.run(() => {
+      for (const f of a.faces({}).items)
+        if (inBox(f.point) && b.cad.inside(b.shape, f.point)) out.push(f.name);
+    });
+  } finally {
+    sc.free();
+  }
+  return out;
+}
+
+/**
+ * The default union: no join. Every input stays a separate closed body in one part (a group),
+ * with its names, faces and measures. Stated welds (`into`) and `union: [[...]]` groups join
+ * only the parts they name. A part whose box stands apart from the others is welded toward the
+ * nearest within `weld`, else kept apart and said. Faces hidden inside overlaps are counted.
+ */
+function separateBodies(
+  a: EvalArgs<unknown>,
+  parts: Part[],
+  own: (i: number) => Part,
+  mine: () => Part[],
+  weld: number,
+  welds: string[],
+  report: (
+    who: string,
+    r: { face: string; into: string; gap: number; by: number }[],
+  ) => void,
+): Part {
+  const t0 = performance.now();
+  const P = a.params as unknown as UnionSpec;
+  const ids = a.op.inputs;
+  const n = parts.length;
+  const src = a.inputs.map((x) => (x.value instanceof Part ? x.value : null));
+  const changed = parts.map(() => false);
+  // stated welds changed their parts
+  for (const w of P.into ?? []) changed[ids.indexOf(w.part)] = true;
+  const up = parts.map((_, i) => i);
+  const find = (i: number): number =>
+    up[i] === i ? i : (up[i] = find(up[i]!));
+  const unite = (i: number, j: number) => {
+    up[find(i)] = find(j);
+  };
+  for (const w of P.into ?? []) unite(ids.indexOf(w.part), ids.indexOf(w.into));
+  if (Array.isArray(P.union))
+    for (const g of P.union)
+      for (const x of g.slice(1)) unite(ids.indexOf(g[0]!), ids.indexOf(x));
+  // parts apart from every other (by box): welded toward the nearest within `weld`
+  const boxes = parts.map((p) => p.box());
+  const apart: string[] = [];
+  for (const x of apartByBox(boxes)) {
+    if (weld > 0 && x.gap <= weld) {
+      let r: { face: string; into: string; gap: number; by: number }[] = [];
+      try {
+        r = own(x.i).weldInto(
+          parts[x.nearest]!,
+          weld,
+          weld,
+          `${a.op.id}_${ids[x.i]}`,
+        );
+      } catch {
+        r = [];
+      }
+      if (r.length) {
+        report(ids[x.i]!, r);
+        changed[x.i] = true;
+        boxes[x.i] = parts[x.i]!.box();
+        continue;
+      }
+    }
+    apart.push(
+      `"${ids[x.i]}" stands ${(x.gap * 1000).toFixed(2)} mm from every other body (nearest "${ids[x.nearest]}")`,
+    );
+  }
+  // the named joins: each group of parts joined into one body
+  const groups = new Map<number, number[]>();
+  for (let i = 0; i < n; i++)
+    groups.set(find(i), [...(groups.get(find(i)) ?? []), i]);
+  const bodies: { part: Part; members: number[] }[] = [];
+  const joined: string[] = [];
+  for (const members of groups.values()) {
+    let head = parts[members[0]!]!;
+    if (members.length > 1) {
+      try {
+        head = own(members[0]!);
+        head.joinMany(members.slice(1).map((k) => own(k)));
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        throw new FormError(
+          "union.join",
+          `union "${a.op.id}": joining ${members.map((k) => `"${ids[k]}"`).join(", ")} (a stated weld or group) failed: ${why.split(" Where:")[0]}`,
+          members
+            .map(
+              (k) =>
+                `"${ids[k]}" spans ${fmtP(boxes[k]!.min)} to ${fmtP(boxes[k]!.max)} m`,
+            )
+            .join("; "),
+          "move them into clear overlap (at least 0.0001 m), or leave them out of the weld: separate bodies need no join",
+        );
+      }
+      joined.push(members.map((k) => ids[k]).join(" + "));
+    }
+    bodies.push({ part: head, members });
+  }
+  // faces hidden inside an overlap: a face whose point lies inside another body
+  const bb = bodies.map((b) =>
+    b.members.length === 1 ? boxes[b.members[0]!]! : b.part.box(),
+  );
+  const hidden = bodies.map(() => new Set<string>());
+  for (let i = 0; i < bodies.length; i++)
+    for (let j = 0; j < bodies.length; j++) {
+      if (i === j || boxGapOf(bb[i]!, bb[j]!) > 0) continue;
+      const one = (b: { members: number[] }) =>
+        b.members.length === 1 && !changed[b.members[0]!]
+          ? src[b.members[0]!]
+          : null;
+      const si = one(bodies[i]!);
+      const sj = one(bodies[j]!);
+      let names = si && sj ? hiddenCache.get(si)?.get(sj) : undefined;
+      if (!names) {
+        names = hiddenIn(bodies[i]!.part, bodies[j]!.part, bb[j]!);
+        if (si && sj) {
+          const m = hiddenCache.get(si) ?? new WeakMap<Part, string[]>();
+          m.set(sj, names);
+          hiddenCache.set(si, m);
+        }
+      }
+      for (const x of names) hidden[i]!.add(x);
+    }
+  const buried: string[] = [];
+  const counts: string[] = [];
+  let hiddenAll = 0;
+  bodies.forEach((b, i) => {
+    const all = b.part.faces({}).items.length;
+    const h = hidden[i]!.size;
+    hiddenAll += h;
+    if (h) counts.push(`${ids[b.members[0]!]} ${h}`);
+    if (all && h === all)
+      buried.push(
+        buriedLine(
+          ids[b.members[0]!]!,
+          bb[i]!,
+          bb.reduce(
+            (s, x, k) =>
+              k === i
+                ? s
+                : {
+                    min: s.min.map((v, q) => Math.min(v, x.min[q]!)) as Vec3,
+                    max: s.max.map((v, q) => Math.max(v, x.max[q]!)) as Vec3,
+                  },
+            {
+              min: [Infinity, Infinity, Infinity] as Vec3,
+              max: [-Infinity, -Infinity, -Infinity] as Vec3,
+            },
+          ),
+        ),
+      );
+  });
+  const g = Part.group(
+    bodies.map((b) => b.part),
+    parts[0]!.id,
+  );
+  for (const p of mine()) p.dispose();
+  weldsOf.set(g, welds);
+  for (const l of buried) addRefLine(g, l);
+  counts.sort(
+    (x, y) => Number(y.split(" ").pop()) - Number(x.split(" ").pop()),
+  );
+  addRefLine(
+    g,
+    `union "${a.op.id}": ${bodies.length} separate closed bodies, not joined (an asset needs no join: overlapping bodies are kept whole)${joined.length ? `; joined as stated: ${joined.join("; ")}` : ""}; ${hiddenAll} face(s) hidden inside overlaps${counts.length ? ` (${counts.slice(0, 6).join(", ")}${counts.length > 6 ? ", ..." : ""})` : ""}${apart.length ? `; apart, kept as their own bodies: ${apart.slice(0, 4).join("; ")}${apart.length > 4 ? "; ..." : ""} (give weld, or move it into contact)` : ""}; ${((performance.now() - t0) / 1000).toFixed(1)} s. Give union: "all" to join every body into one solid (a join of all of them), or welds by name (into, or union: [["a", "b"]])`,
+  );
+  return g;
+}
+
 function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
   if (a.inputs.length < 2)
     throw new FormError(
@@ -1350,7 +1574,6 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       "",
       'give inputs: ["<part a>", "<part b>", ...]',
     );
-  const parts = a.inputs.map((_, k) => inputIn(a, k, sp));
   const P = a.params as unknown as UnionSpec;
   const weld = P.weld ?? 0;
   if (!(weld >= 0 && weld <= 0.01))
@@ -1359,6 +1582,26 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       `union "${a.op.id}": weld ${fmt(weld)} m is outside 0 to 0.01 m.`,
       "",
       "give weld in metres, for example 0.0005",
+    );
+  const mode = P.union;
+  if (
+    mode !== undefined &&
+    mode !== "all" &&
+    !(
+      Array.isArray(mode) &&
+      mode.every(
+        (g) =>
+          Array.isArray(g) &&
+          g.length >= 2 &&
+          g.every((x) => a.op.inputs.includes(x)),
+      )
+    )
+  )
+    throw new FormError(
+      "union.union",
+      `union "${a.op.id}": union must be "all" or a list of groups of two or more of its inputs.`,
+      `inputs ${JSON.stringify(a.op.inputs)}`,
+      `leave it out to keep the bodies separate; give union: "all" to join every body, or union: [["${a.op.inputs[0] ?? "a"}", "${a.op.inputs[1] ?? "b"}"]] to join only those`,
     );
   const welds: string[] = [];
   const mm = (v: number) => `${(v * 1000).toFixed(2)} mm`;
@@ -1371,7 +1614,50 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         `${who} extended ${mm(x.by)} into ${x.into.split(":")[0]} (gap ${mm(Math.max(0, x.gap))}, face ${x.face})`,
       );
   };
-  return guarded(parts, () => {
+  // separate bodies (the default): the inputs as they are, copied only where a weld or a named
+  // join changes them
+  const direct = mode !== "all" && !sp.mx;
+  const parts = a.inputs.map((x, k) =>
+    direct && x.value instanceof Part ? x.value : inputIn(a, k, sp),
+  );
+  const owned = parts.map((p, k) => p !== a.inputs[k]!.value);
+  const own = (i: number): Part => {
+    if (!owned[i]) {
+      parts[i] = parts[i]!.copy({ measures: true });
+      owned[i] = true;
+    }
+    return parts[i]!;
+  };
+  const mine = () => parts.filter((_, k) => owned[k]);
+  try {
+    return buildUnionOf(a, P, mode, parts, own, mine, weld, welds, report);
+  } catch (e) {
+    for (const p of mine())
+      try {
+        p.dispose();
+      } catch {
+        // already used up by a join
+      }
+    throw e;
+  }
+}
+
+function buildUnionOf(
+  a: EvalArgs<unknown>,
+  P: UnionSpec,
+  mode: UnionSpec["union"],
+  parts: Part[],
+  own: (i: number) => Part,
+  mine: () => Part[],
+  weld: number,
+  welds: string[],
+  report: (
+    who: string,
+    r: { face: string; into: string; gap: number; by: number }[],
+  ) => void,
+): Part {
+  const mm = (v: number) => `${(v * 1000).toFixed(2)} mm`;
+  {
     // stated welds first: { part, into, by } extends that part's facing sides into the other
     for (const w of P.into ?? []) {
       const i = a.op.inputs.indexOf(w.part);
@@ -1383,8 +1669,8 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
           `inputs ${JSON.stringify(a.op.inputs)}`,
           `give into: [{ part: "${a.op.inputs[1] ?? "a"}", into: "${a.op.inputs[0] ?? "b"}", by: 0.0005 }]`,
         );
-      const r = parts[i].weldInto(
-        parts[j],
+      const r = own(i).weldInto(
+        parts[j]!,
         w.gap ?? Math.max(weld, w.by),
         w.by,
         `${a.op.id}_${w.part}`,
@@ -1398,6 +1684,14 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         );
       report(w.part, r);
     }
+    if (mode !== "all")
+      return separateBodies(a, parts, own, mine, weld, welds, report);
+    const t0 = performance.now();
+    const allLine = (p: Part) =>
+      addRefLine(
+        p,
+        `union "${a.op.id}": all ${parts.length} parts joined into one solid (union: "all") in ${((performance.now() - t0) / 1000).toFixed(1)} s; leave union out to keep them as separate bodies (no join: a late change then costs only the changed body)`,
+      );
     let acc = parts[0];
     const boxes = parts.map((p) => p.measure().bounds);
     const buried: string[] = [];
@@ -1415,6 +1709,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
         });
         weldsOf.set(acc, welds);
         for (const l of buried) addRefLine(acc, l);
+        allLine(acc);
         return acc;
       } catch (e) {
         if (
@@ -1481,6 +1776,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
     }
     weldsOf.set(acc, welds);
     for (const l of buried) addRefLine(acc, l);
+    if (!pending.length) allLine(acc);
     if (pending.length) {
       const b = acc.measure().bounds;
       const far = pending.map((c) => {
@@ -1532,7 +1828,7 @@ function buildUnion(a: EvalArgs<unknown>, sp: Space): Part {
       );
     }
     return acc;
-  });
+  }
 }
 
 function buildMirror(a: EvalArgs<unknown>, sp: Space): Part {
@@ -1596,6 +1892,6 @@ export const FORMS_HELP = [
   'body: sections along a length. { along: "z", stations: [{ at: 0, name: "a", section: { rect: [0.04, 0.03] } }, { at: 0.12, name: "b", section: { rect: [0.03, 0.02], centre: [0, 0.004] } }] }. along x, y, z draws sections in the left, top, front plane (section x, y run along -Z, +Y for x; +X, -Z for y; +X, +Y for z; the reply says it); along { spine: [[x,y,z], ...] } draws them square to the spine (x across the spine\'s plane). Straight between stations; smooth: true for one smooth surface. Sections may differ in point count. Faces: <a>-<b>.<side> per span, start, end. All stations circles: a round body, one true cylinder or cone face <id>:round (shown at a 0.0002 m chord), ends end_a and end_b; groove_rings, teeth and knurl go round it.',
   'bar: a section along a path. { section: { rect: [0.02, 0.022], corner: { fillet: 0.004 } }, path: { points: [[0,0,0], [0,0,0.2], [0,0.1,0.25]], radius: 0.03 }, start: { into: "grip:s1-s2.top", blend: 0.003 }, end: "cap" }. Section x runs across the path\'s plane, y in it. An end with into flows into that face of an input and joins it. Faces: <side>.leg<k> and <side>.bend<k>, start, end.',
   'stack: housings joined in one step. { blocks: [{ name: "base", outline: { rect: [0.3, 0.05] }, plane: "left", depth: 0.04 }, { name: "top", outline: { rect: [0.1, 0.03] }, depth: 0.03, seat: "base.top" }, { name: "boss", on: "top.top", outline: { circle: { center: [0, 0], radius: 0.008 } }, height: 0.005 }] }. seat moves a plane-drawn block onto a face; on draws it on the face (offset [across, up]). Faces: <block>.<side>, <block>.start, <block>.end.',
-  'union: inputs ["a", "b", "c"] joined into one part; names keep their source step.',
+  'union: inputs ["a", "b", "c"] gathered into one part of separate closed bodies (not joined: an asset needs no join; overlaps allowed, the reply counts the hidden faces); names keep their source step. A finish on it finishes each body alone; a later change rebuilds only that body. A statement after the union works on the body whose faces it names. Joins only where stated: into: [{ part: "b", into: "a", by: 0.0005 }] (a weld), union: [["a", "b"]] (those joined into one body), union: "all" (every body joined into one solid; costs a join of all of them, said in the reply).',
   "mirror: input 0 (a form step) mirrored across X = 0 and joined to it; mirrored faces end in .m.",
 ].join("\n");
