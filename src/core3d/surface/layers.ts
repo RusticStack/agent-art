@@ -18,6 +18,7 @@ import { placedOutline, referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { Bake } from "./bake.ts";
 import { Bvh } from "./bvh.ts";
+import type { DetailBake } from "./detail.ts";
 import { outlineThroughCamera, perspectiveOf } from "./picture-mask.ts";
 import { topology } from "./topology.ts";
 import type { Topology } from "./topology.ts";
@@ -96,13 +97,27 @@ export interface MaskTerm extends Selector {
   near?: { landmark?: string; point?: V3; face?: string; radius: number };
   /** Another layer of kind mask, by id. */
   use?: string;
+  /**
+   * Texels whose baked detail (the stack's `detail`, `bakeDetail`) shows these faces of the
+   * detailed build (names as `region`, `face`, `body`); `detail: true` keeps only the detail's own
+   * faces (those the plain build does not have): a groove floor or an insert.
+   */
+  baked?: Selector & { detail?: boolean };
   invert?: boolean;
   /** Width of the soft edge of a range, in its own unit (default: curvature, occlusion 0.05; height and outline one texel). */
   soft?: number;
 }
 
 export type LayerKind =
-  "fill" | "paint" | "stamp" | "mask" | "decal" | "edges" | "wear" | "pattern";
+  | "fill"
+  | "paint"
+  | "stamp"
+  | "mask"
+  | "decal"
+  | "edges"
+  | "wear"
+  | "pattern"
+  | "baked";
 export const LAYER_KINDS: LayerKind[] = [
   "fill",
   "paint",
@@ -112,6 +127,7 @@ export const LAYER_KINDS: LayerKind[] = [
   "edges",
   "wear",
   "pattern",
+  "baked",
 ];
 
 export interface LayerSpec {
@@ -152,6 +168,13 @@ export interface LayerSpec {
   wear?: WearSpec;
   /** pattern: stripes, chevrons, camo, ribs, weave or knurl; `colour` is its main colour. */
   pattern?: PatternSpec;
+  /**
+   * baked: the stack's detail bake (`StackContext.detail`) where `on` and `mask` allow: its normal
+   * map (default on; relief layers are laid over it), its occlusion multiplied in at `occlusion`
+   * strength (0..1, default 1), its height kept for export. Colour and roughness per baked face go
+   * on fill layers with a `baked` mask term.
+   */
+  baked?: { normal?: boolean; occlusion?: number };
 }
 
 export interface StackContext {
@@ -169,6 +192,8 @@ export interface StackContext {
   cameras?: DecalHost["cameras"];
   /** A guide's picture by id (with its white balance gains): decals cut from a picture. */
   pictures?: DecalHost["picture"];
+  /** The detailed build baked onto this mesh's layout (`bakeDetail`): what `baked` layers and mask terms read. */
+  detail?: DetailBake;
 }
 
 export interface StackDefaults {
@@ -226,6 +251,8 @@ export interface Flattened {
    * this as the material's normalTexture.
    */
   normal: Uint8ClampedArray | null;
+  /** The baked detail's height where `baked` layers apply, metres per texel (export it as a height or displacement map); null without. */
+  bakedHeight?: Float32Array | null;
   /** Reply lines of edge lines, wear, patterns and lettering contrast. */
   effects: string[];
   notes: string[];
@@ -652,6 +679,26 @@ export function compose(
     throw new Error(`${what}: give a landmark, a point [x, y, z] or a face`);
   };
 
+  /** The stack's detail bake, checked against this layout. */
+  const detailOf = (what: string): DetailBake => {
+    const d = ctx.detail;
+    if (!d)
+      throw new LostError(
+        `${what} reads the baked detail, but none is given: bake it with bakeDetail(plainMesh, detailedMesh, { layout }) and pass it as the stack's detail (or state surface.detail in the document and evaluate with the detailed mesh)`,
+      );
+    if (d.size !== S || Math.abs(d.density - layout.density) > 1e-6)
+      throw new Error(
+        `${what}: the baked detail is ${d.size} texels at ${Math.round(d.density)} texels/m, this layout ${S} at ${Math.round(layout.density)}; bake it again on this layout`,
+      );
+    return d;
+  };
+  /** Baked layers: where each applies (cover), its normal, its occlusion strength. */
+  const bakedLayers: {
+    id: string;
+    cover: Float32Array;
+    normal: boolean;
+    occlusion: number;
+  }[] = [];
   const termMask = (term: MaskTerm, what: string): Float32Array => {
     const m = new Float32Array(N).fill(1);
     const sel =
@@ -662,6 +709,30 @@ export function compose(
       const set = faceSet(term, what);
       for (let i = 0; i < N; i++)
         m[i] = b.face[i] >= 0 && set[b.face[i]] ? 1 : 0;
+    }
+    if (term.baked) {
+      const d = detailOf(what);
+      const want = term.baked;
+      const named =
+        want.region !== undefined ||
+        want.face !== undefined ||
+        want.body !== undefined;
+      const ok = new Uint8Array(d.idNames.length);
+      if (named) {
+        const r = resolve(d.idNames, want, {});
+        if (r.missing.length)
+          throw new LostError(
+            `${r.missing.join(", ")} in ${what} is not a face of the baked detail (near by spelling: ${nearestNames(d.idNames, String(want.face ?? want.region ?? want.body), 3).join(", ")})`,
+          );
+        for (const k of r.regions) ok[k] = 1;
+      } else ok.fill(1);
+      if (want.detail) {
+        const own = new Set(d.detailNames);
+        d.idNames.forEach((n, k) => {
+          if (!own.has(n)) ok[k] = 0;
+        });
+      }
+      for (let i = 0; i < N; i++) m[i] *= d.id[i] >= 0 && ok[d.id[i]] ? 1 : 0;
     }
     if (term.curvature) {
       const s = term.soft ?? 0.05;
@@ -1264,6 +1335,23 @@ export function compose(
         cover[i] = b.face[i] >= 0 && (!onSet || onSet[b.face[i]]) ? opacity : 0;
       const m = termsMask(L.mask, what);
       if (m) for (let i = 0; i < N; i++) cover[i] *= m[i];
+      if (L.kind === "baked") {
+        const d = detailOf(what);
+        const oc = L.baked?.occlusion ?? 1;
+        if (!(oc >= 0 && oc <= 1))
+          throw new Error(`${what}: baked occlusion ${oc} must be 0 to 1`);
+        let n = 0;
+        for (let i = 0; i < N; i++) if (cover[i] > 0 && d.id[i] >= 0) n++;
+        bakedLayers.push({
+          id: L.id,
+          cover,
+          normal: L.baked?.normal !== false,
+          occlusion: d.occlusion ? oc : 0,
+        });
+        touched[L.id] = n;
+        applied.push(L.id);
+        continue;
+      }
       if (L.kind === "edges" || L.kind === "wear" || L.kind === "pattern") {
         const under = compositeLayers(baseStack, N * 4);
         const line = surfaceEffect(L, what, cover, onSet, under);
@@ -1600,6 +1688,68 @@ export function compose(
     normal = rn.normal;
     effects.push(rn.text);
   }
+  let bakedHeight: Float32Array | null = null;
+  if (bakedLayers.length) {
+    const d = ctx.detail!;
+    // where the baked normal and occlusion apply: the strongest baked layer at each texel
+    const wN = new Float32Array(N),
+      wO = new Float32Array(N);
+    for (const l of bakedLayers)
+      for (let i = 0; i < N; i++) {
+        const c = Math.min(1, l.cover[i]);
+        if (l.normal && c > wN[i]) wN[i] = c;
+        if (c * l.occlusion > wO[i]) wO[i] = c * l.occlusion;
+      }
+    const out = new Uint8ClampedArray(N * 4);
+    const dec = (a: Uint8ClampedArray, i: number) => [
+      a[i * 4] / 127.5 - 1,
+      a[i * 4 + 1] / 127.5 - 1,
+      a[i * 4 + 2] / 127.5 - 1,
+    ];
+    let normalTexels = 0,
+      under = 0;
+    bakedHeight = new Float32Array(N);
+    let hmax = 0;
+    for (let i = 0; i < N; i++) {
+      // the baked normal at its share, then the relief laid over it (reoriented normal mapping)
+      let base = [0, 0, 1];
+      if (wN[i] > 0) {
+        const bn = dec(d.normal, i);
+        base = base.map((v, k) => v * (1 - wN[i]) + bn[k] * wN[i]);
+        const l = Math.hypot(base[0], base[1], base[2]) || 1;
+        base = base.map((v) => v / l);
+        if (Math.abs(base[0]) + Math.abs(base[1]) > 0.01) normalTexels++;
+        bakedHeight[i] = d.height[i] * wN[i];
+        if (Math.abs(bakedHeight[i]) > hmax) hmax = Math.abs(bakedHeight[i]);
+      }
+      let r = base;
+      if (normal) {
+        const rn = dec(normal, i);
+        if (Math.abs(rn[0]) + Math.abs(rn[1]) > 0.01) {
+          if (wN[i] > 0) under++;
+          const t = [base[0], base[1], base[2] + 1];
+          const u = [-rn[0], -rn[1], rn[2]];
+          const k = (t[0] * u[0] + t[1] * u[1] + t[2] * u[2]) / t[2];
+          r = [t[0] * k - u[0], t[1] * k - u[1], t[2] * k - u[2]];
+          const l = Math.hypot(r[0], r[1], r[2]) || 1;
+          r = r.map((v) => v / l);
+        }
+      }
+      out[i * 4] = Math.round((r[0] * 0.5 + 0.5) * 255);
+      out[i * 4 + 1] = Math.round((r[1] * 0.5 + 0.5) * 255);
+      out[i * 4 + 2] = Math.round((r[2] * 0.5 + 0.5) * 255);
+      out[i * 4 + 3] = 255;
+      // occlusion multiplied: the low bake's times the detail's at its strength
+      if (wO[i] > 0 && d.occlusion)
+        mr[i * 4] = Math.round(
+          mr[i * 4] * (1 - wO[i] + wO[i] * d.occlusion[i]),
+        );
+    }
+    normal = out;
+    effects.push(
+      `baked detail (${bakedLayers.map((l) => l.id).join(", ")}): its normal map on ${normalTexels} tilted texels${under ? `, relief layers laid over it on ${under} (reoriented normal mapping)` : ""}; its occlusion multiplied into the occlusion map${d.occlusion ? "" : " (none baked)"}; its height kept for export in Flattened.bakedHeight (up to ${(hmax * 1000).toFixed(2)} mm); the outline is the plain mesh's`,
+    );
+  }
   return {
     size: S,
     baseColor,
@@ -1615,6 +1765,7 @@ export function compose(
     sheetOverlay,
     height,
     normal,
+    bakedHeight,
     effects,
     notes,
     ms: performance.now() - t0,

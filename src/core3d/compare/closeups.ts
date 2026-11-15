@@ -104,6 +104,12 @@ export type CloseupsSpec = {
   light?: SheetOptions["light"];
   /** More sheet options for the colour render only (a look preset, a clay colour...). */
   colourOptions?: Partial<SheetOptions>;
+  /**
+   * The clay panel also draws the colour model's normal map (a textured model's relief or baked
+   * detail) and its occlusion, so grooves that live in the maps show in clay too. Default false:
+   * clay is the plain geometry.
+   */
+  clayDetail?: boolean;
   /** A studio to render with (kept open); else one is started and closed. */
   studio?: { sheet: Studio["sheet"]; close?: () => Promise<void> };
 };
@@ -253,12 +259,15 @@ function isRegionMesh(m: unknown): m is RegionMesh {
 export function closeupModelOf(
   m: RegionMesh,
   materials: Record<string, MaterialSpec> = {},
+  soft?: Uint32Array | number[],
 ): CloseupModel {
   const clay = fromRegionMesh(m, "clay");
   const colour = fromRegionMesh(m, "clay");
   const look = materialLook(m, materials);
   colour.faceColors = look.faceColors;
   colour.regionMaterials = look.regionMaterials;
+  // the document's soft folds (a rails body's rails.soft): smooth in the colour panel's shading
+  if (soft) colour.softEdges = soft;
   return { clay, colour };
 }
 
@@ -398,6 +407,19 @@ export async function closeups(
       : colourMesh.faceColors
         ? "colors"
         : "clay";
+  const clayDetail = !!spec.clayDetail;
+  if (clayDetail) {
+    if (!colourMesh.texture?.normal)
+      throw new CloseupsError(
+        "clayDetail needs a colour model with a normal map; this one has none.",
+        "closeups({ clay, colour: texturedMesh(mesh, layout, maps) }, { clayDetail: true, ... }) with maps that carry relief or a baked layer",
+      );
+    if (colourMesh.indices.length !== m.clay.indices.length)
+      throw new CloseupsError(
+        `clayDetail: the clay model has ${m.clay.indices.length / 3} triangles, the textured one ${colourMesh.indices.length / 3}.`,
+        "make both from the same mesh (fromRegionMesh(mesh, 'clay') and texturedMesh(mesh, ...))",
+      );
+  }
   const wantParts =
     spec.parts === false
       ? null
@@ -507,11 +529,15 @@ export async function closeups(
         );
       return { ref: cut(ref), model: cut(mod) };
     };
-    const clayShot = await shot(m.clay, {
-      mode: "clay",
-      edges: "feature",
-      light: pic.light ?? light,
-    });
+    const clayShot = await shot(
+      clayDetail ? { ...m.clay, texture: colourMesh.texture } : m.clay,
+      {
+        mode: "clay",
+        edges: "feature",
+        light: pic.light ?? light,
+        ...(clayDetail ? { detail: { occlusion: 0.6 } } : {}),
+      },
+    );
     const colShot = await shot(colourMesh, {
       mode: colourMode,
       edges: false,
@@ -806,7 +832,12 @@ export async function closeups(
       await writePanels(
         [
           { rgb: p.pic, caption: "picture" },
-          { rgb: p.clay, caption: "model, clay + edges" },
+          {
+            rgb: p.clay,
+            caption: clayDetail
+              ? "model, clay + edges + normal map"
+              : "model, clay + edges",
+          },
           {
             rgb: p.col,
             caption: `model, ${colourMode === "textured" ? "texture" : colourMode === "colors" ? "colours" : "clay"}`,

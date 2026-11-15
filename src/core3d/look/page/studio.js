@@ -9,6 +9,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 // Studio constants. Changing any of these changes every picture.
+const DARK_SURROUND = "#14171b"; // the dark surround: near black, a hint of blue
 const BACKDROP = "#4d6a86"; // muted blue: differs from white, grey and near-black clay by hue or value
 const BAND = "#1c2127"; // label band and sheet background
 const LABEL = "#e8edf2";
@@ -155,6 +156,18 @@ function physicalOf(w, smooth, reflect) {
   m.polygonOffsetFactor = 1;
   m.polygonOffsetUnits = 1;
   return m;
+}
+
+// A material takes the surface's normal map (glTF tangent space, Y up the image: normalScale y -1
+// with flipY off) and the occlusion in the metallic-roughness map's R at the stated strength.
+function withDetail(m, d) {
+  m.normalMap = d.maps.normal || null;
+  m.normalScale = new THREE.Vector2(1, -1);
+  if (d.maps.metallicRoughness && d.occlusion > 0) {
+    m.aoMap = d.maps.metallicRoughness;
+    m.aoMapIntensity = d.occlusion;
+  }
+  m.needsUpdate = true;
 }
 
 // The triangles of a non-indexed geometry for which keep(t) holds, every attribute kept.
@@ -974,6 +987,16 @@ function buildMesh(req) {
       metalness: 0,
     });
   }
+  // the surface's normal map (and its occlusion) in a clay, colours or materials sheet
+  const dm = req.detail && req.detail.maps ? req.detail : null;
+  if (dm) {
+    if (!geo.attributes.uv)
+      geo.setAttribute(
+        "uv",
+        new THREE.BufferAttribute(new Float32Array(f32(dm.uv)), 2),
+      );
+    withDetail(material, dm);
+  }
   material.side = THREE.DoubleSide;
   material.polygonOffset = true;
   material.polygonOffsetFactor = 1;
@@ -992,6 +1015,7 @@ function buildMesh(req) {
         g,
         physicalOf(w, smooth, req.materials.reflect),
       );
+      if (dm) withDetail(mesh.material, dm);
       // see-through after the solid parts, so what is behind shows through
       if (w.transmission > 0) {
         mesh.renderOrder = 2;
@@ -1950,6 +1974,8 @@ async function sheet(req) {
     cols = req.columns;
   const { scene, rig } = studioScene(req.light);
   if (req.texture) req.texture.maps = await loadMaps(req.texture);
+  // a clay, colours or materials sheet that draws the surface's normal map (and its occlusion)
+  if (req.detail) req.detail.maps = await loadMaps(req.detail);
   if (req.textured && (!req.texture || req.texture.environment !== false))
     scene.environment = studioEnvironment(renderer());
   const model =
@@ -1959,6 +1985,20 @@ async function sheet(req) {
   renderer().shadowMap.enabled = !!req.look;
   renderer().shadowMap.type = THREE.PCFShadowMap;
   model.look = req.look ? setupLook(scene, rig, model, req.look) : null;
+  // the sheet's exposure: every light and every reflection times it (default 1: as before)
+  const ex = req.exposure ?? 1;
+  if (ex !== 1) {
+    scene.traverse((o) => {
+      if (o.isLight) o.intensity *= ex;
+    });
+    model.mesh.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material])
+        if (m.envMapIntensity !== undefined) m.envMapIntensity *= ex;
+    });
+  }
+  // a dark surround: light parts and highlights read against it
+  if (req.surround === "dark") scene.background = new THREE.Color(DARK_SURROUND);
   const views = req.views;
   const rows = Math.ceil(views.length / cols);
   const focus = req.focus || null;
@@ -2288,9 +2328,10 @@ async function sheet(req) {
     }
   });
   if (model.regionGeo) model.regionGeo.dispose();
-  const backdrop = model.look
-    ? `#${scene.background.getHexString()}`
-    : BACKDROP;
+  const backdrop =
+    model.look || req.surround === "dark"
+      ? `#${scene.background.getHexString()}`
+      : BACKDROP;
   const values =
     model.look && req.look.check && req.look.check.length
       ? valueProbe(scene, rig, model, req.look.check)
