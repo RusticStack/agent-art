@@ -110,6 +110,54 @@ test("ridges on a face: a bar past the outline and a pitch that does not fit are
   w.dispose();
 });
 
+test("ridges cut as grooves: slots across the front, through or into one side, their ends slits on the sides", () => {
+  const plain = handle({});
+  const v0 = plain.measure().volume;
+  const b0 = cad.bounds(plain.shape, true);
+  plain.dispose();
+  const GROOVES = {
+    on: "both",
+    along: ["front"],
+    count: 8,
+    width: 0.0025,
+    height: 0.012,
+    length: 0.006,
+    lean: 20,
+    cut: true,
+  };
+  const p = handle({ ridges: GROOVES });
+  const m = p.measure();
+  assert.ok(m.closed && m.solids === 1 && cad.isValid(p.shape));
+  // nothing added: the box is the plain body's, the volume less by about 8 slots
+  const b = cad.bounds(p.shape, true);
+  for (const k of [0, 1, 2] as const) {
+    assert.ok(Math.abs(b.min[k] - b0.min[k]) < 1e-6, `min ${k}`);
+    assert.ok(Math.abs(b.max[k] - b0.max[k]) < 1e-6, `max ${k}`);
+  }
+  const lost = (v0 - m.volume) * 1e6;
+  assert.ok(lost > 0.8 && lost < 3.5, `${lost} cm3`);
+  const names = new Set(p.faces({}).items.map((f) => f.base));
+  assert.ok(names.has("fg:groove_wall"), [...names].join(", "));
+  assert.ok(!names.has("fg:groove_floor"), "through: no floor");
+  assert.match(
+    refLines(p).join(" "),
+    /ridges \(grooves\): 8 groove\(s\) 0\.0025 m wide cut into front .* 0\.006 m deep from the edge, 0\.012 m in from both sides, .* leaning 20 deg, round inner ends; \d+ groove faces/,
+  );
+  p.dispose();
+  // into the left side only, 2 mm deep: a floor, the right side untouched
+  const q = handle({ ridges: { ...GROOVES, on: "left", height: 0.002 } });
+  const qn = new Set(q.faces({}).items.map((f) => f.base));
+  assert.ok(qn.has("fg:groove_floor") && qn.has("fg:groove_wall"));
+  const floor = q.faces({}).items.find((f) => f.base === "fg:groove_floor")!;
+  assert.ok(
+    Math.abs(floor.point[0] - (0.012 - 0.002)) < 2e-4,
+    `${floor.point}`,
+  );
+  const lostQ = (v0 - q.measure().volume) * 1e6;
+  assert.ok(lostQ > 0 && lostQ < lost / 3, `${lostQ} cm3`);
+  q.dispose();
+});
+
 const GRIP = {
   start: [0, 0],
   segments: [
