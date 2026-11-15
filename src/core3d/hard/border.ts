@@ -340,6 +340,26 @@ export function buildBorderBody(
   id: string,
   b: BorderBuild,
 ): { part: Part; info: BorderInfo } {
+  // Rings that meet exactly at the middle (a loop whose section is half its depth) leave a
+  // middle of no width; the sweep then runs a hair past the meeting so they merge into a ridge,
+  // or stops a hair short of it.
+  let first: unknown;
+  for (const sc of [1, 1.002, 0.998]) {
+    try {
+      return borderBodyAt(cad, id, b, sc);
+    } catch (e) {
+      first ??= e;
+    }
+  }
+  throw first;
+}
+
+function borderBodyAt(
+  cad: Cad,
+  id: string,
+  b: BorderBuild,
+  sc: number,
+): { part: Part; info: BorderInfo } {
   const { loops } = sectionPolylines(b.outline, b.holes ?? []);
   // weights from the drawn edges (before any split), so a split edge keeps one width
   const work = loops.map((l) => ({
@@ -437,7 +457,7 @@ export function buildBorderBody(
   try {
     sw = sweep(
       sl,
-      rings.slice(1).map((r) => r[0]),
+      rings.slice(1).map((r) => r[0] * sc),
     );
   } catch (e) {
     if (e instanceof SweepError)
@@ -549,7 +569,7 @@ export function buildBorderBody(
     if (!bordered) continue;
     for (const f of sw.facets) {
       const q = atCuts(f.pts).map((p) =>
-        P(p[0], p[1], s * half(s, p[2], p[0])),
+        P(p[0], p[1], s * half(s, p[2] / sc, p[0])),
       );
       polys.push(s > 0 ? q : q.reverse());
     }

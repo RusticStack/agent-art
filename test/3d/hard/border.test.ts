@@ -196,6 +196,29 @@ test("loop: the inner outline takes the same round section as the outer one, in 
     [...names].join(", "),
   );
   assert.ok(names.has("h:border_left"));
+  // a section of half the bar: the rings from both edges meet in a ridge along the bar
+  const full = make({
+    width: 0.012,
+    loop: {
+      inner: {
+        start: [0.015, 0.008],
+        segments: [
+          { to: [0.085, 0.008] },
+          { to: [0.085, 0.032], through: [0.094, 0.02] },
+          { to: [0.015, 0.032] },
+          { to: [0.015, 0.008], through: [0.006, 0.02] },
+        ],
+      },
+      section: { round: 0.004 },
+    },
+  });
+  assert.ok(
+    full.measure().closed &&
+      full.measure().solids === 1 &&
+      cad.isValid(full.shape),
+  );
+  assert.ok(Math.abs(at(full, 0.05, 0.004).thick - 0.012) < 1e-4);
+  full.dispose();
   assert.throws(
     () =>
       make({
