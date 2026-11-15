@@ -159,6 +159,18 @@ if (!env.NOCTX) {
       const p: [number, number] = [O[0] - cx / 3 / mpp, O[1] - cy / 3 / mpp];
       if (p[0] < bx || p[0] > bx + bw || p[1] < by || p[1] > by + bh)
         return false;
+      // ALLIN=1: every corner inside the box (a long triangle reaching out of the picture makes
+      // the sheet frame the model to its bounds, off the picture's framing)
+      if (env.ALLIN)
+        for (let k = 0; k < 3; k++) {
+          const v = w.triangles[t * 3 + k]! * 3;
+          const q = [
+            O[0] - w.positions[v + 2]! / mpp,
+            O[1] - w.positions[v + 1]! / mpp,
+          ];
+          if (q[0]! < bx || q[0]! > bx + bw || q[1]! < by || q[1]! > by + bh)
+            return false;
+        }
       for (const c of C.cut)
         if (c.bodies.includes(b) && inPoly(p, c.poly)) return false;
       return true;

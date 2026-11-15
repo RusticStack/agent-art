@@ -87,7 +87,7 @@ export const contextAssign = [
   { id: "a_band", material: "lining", name: ["grip_shell:band_*"] },
   { id: "a_sock", material: "socket", name: ["hw_*:socket_*", "hw_*_seat.*"] },
 ];
-const weave = (id: string, on: any, c = "#2a1813", c2 = "#0e0705") => ({
+export const weave = (id: string, on: any, c = "#2a1813", c2 = "#0e0705") => ({
   id,
   kind: "pattern",
   on,
@@ -101,7 +101,7 @@ const weave = (id: string, on: any, c = "#2a1813", c2 = "#0e0705") => ({
     along: { direction: [0, 1, 0] },
   },
 });
-const lookLayers = (bodies: string[], E: any) => [
+export const lookLayers = (bodies: string[], E: any) => [
   {
     id: "edge_wear",
     kind: "fill",
@@ -545,7 +545,10 @@ const signedVolume = (m: RM) => {
   return v / 6;
 };
 /** Move a body built in its own frame into the weapon's (a point map); the winding kept outward. */
-const placed = (m: RM, f: (x: number, y: number, z: number) => V3): RM => {
+export const placed = (
+  m: RM,
+  f: (x: number, y: number, z: number) => V3,
+): RM => {
   const P = new Float64Array(m.positions.length);
   for (let v = 0; v < P.length; v += 3) {
     const w = f(m.positions[v]!, m.positions[v + 1]!, m.positions[v + 2]!);
@@ -560,7 +563,7 @@ const placed = (m: RM, f: (x: number, y: number, z: number) => V3): RM => {
     for (let v = 0; v < P.length; v += 3) P[v] = -P[v]!;
   return out;
 };
-const concat = (ms: RM[]): RM => {
+export const concat = (ms: RM[]): RM => {
   const pos: number[] = [],
     tri: number[] = [],
     reg: number[] = [],
@@ -699,7 +702,12 @@ export async function build(g: ReturnType<typeof statements>) {
       ...(g.footStep > 0
         ? [
             p("ledge_i", W - g.footLean, T - c - g.footStep),
-            p("ledge_o", W, T - c - g.footStep - 0.6, g.footSoft ? "soft" : undefined),
+            p(
+              "ledge_o",
+              W,
+              T - c - g.footStep - 0.6,
+              g.footSoft ? "soft" : undefined,
+            ),
           ]
         : []),
       p("side_b", W, Bt + 1.5),
