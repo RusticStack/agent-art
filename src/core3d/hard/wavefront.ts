@@ -74,9 +74,19 @@ export function sweep(loops: SweepLoop[], levels: number[]): Sweep {
   const V: Vert[] = [];
   const W: number[][] = [];
   const end = levels[levels.length - 1]!;
-  // a corner between two edges in one line moving at different speeds gets a short edge
-  // across, moving along the line at the larger speed: the wider ring ends in a ramp there
-  const COLL = Math.sin((4 * Math.PI) / 180);
+  // a corner between two edges moving at different speeds whose corner would slide along the
+  // slower edge (in one line, or at a shallow angle: faster than 1.5 times the larger speed)
+  // gets a short edge across the slower one, moving along it at the larger speed: the wider ring
+  // ends in a ramp there instead of running down the slower edge
+  const SLIDE = 1.5;
+  const slides = (a: Line, b: Line): boolean => {
+    if (Math.abs(a.w - b.w) <= 1e-12 || dot(a.n, b.n) <= 0) return false;
+    const det = cross(a.n, b.n);
+    if (Math.abs(det) < 1e-12) return true;
+    const vx = (a.w * b.n[1] - a.n[1] * b.w) / det;
+    const vy = (a.n[0] * b.w - b.n[0] * a.w) / det;
+    return Math.hypot(vx, vy) > SLIDE * Math.max(a.w, b.w);
+  };
   for (const lp of loops) {
     const n = lp.pts.length;
     const lines: number[] = [];
@@ -97,15 +107,9 @@ export function sweep(loops: SweepLoop[], levels: number[]): Sweep {
       const p = lp.pts[i]!;
       const a = L[e1]!;
       const b = L[e2]!;
-      if (
-        Math.abs(cross(a.n, b.n)) < COLL &&
-        dot(a.n, b.n) > 0 &&
-        Math.abs(a.w - b.w) > 1e-12
-      ) {
-        const t: V2 = [(a.n[1] + b.n[1]) / 2, -(a.n[0] + b.n[0]) / 2];
-        const tl = len(t);
-        const s = a.w > b.w ? 1 : -1;
-        const nc: V2 = [(s * t[0]) / tl, (s * t[1]) / tl];
+      if (slides(a, b)) {
+        // along the slower edge, away from the corner
+        const nc: V2 = a.w > b.w ? [b.n[1], -b.n[0]] : [-a.n[1], a.n[0]];
         L.push({
           n: nc,
           c: dot(nc, p),

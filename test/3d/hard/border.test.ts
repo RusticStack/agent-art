@@ -125,6 +125,36 @@ test("border: width by stretch, rounded, on one side; a stretch of width 0 stays
   p.dispose();
 });
 
+test("border: a wide fall meeting an upright side at a shallow angle ends in a ramp, not down that side", () => {
+  // the corner arc's last piece meets the upright back at a shallow angle: without the ramp the
+  // arc's 12 mm fall would slide the whole back down to the low side
+  const p = make({
+    outline: {
+      start: [0, 0],
+      segments: [
+        { to: [0.1, 0], name: "low" },
+        { to: [0.1, 0.03], name: "back" },
+        { to: [0.08, 0.045], through: [0.095, 0.041], name: "corner" },
+        { to: [0, 0.045], name: "top" },
+      ],
+      close: true,
+    },
+    border: {
+      width: 0.012,
+      drop: 0.004,
+      stretches: [{ sides: ["back", "low"], width: 0 }],
+    },
+  });
+  assert.ok(p.measure().closed && cad.isValid(p.shape));
+  // along the back below the ramp (a border width under the corner) the face is level to the edge
+  for (const v of [0.003, 0.01, 0.016])
+    assert.ok(
+      Math.abs(at(p, 0.0995, v).top - 0.015) < 1e-5,
+      `back at ${v}: ${at(p, 0.0995, v).top}`,
+    );
+  p.dispose();
+});
+
 test("border: a proud piece keeps the drop under its proud height; bad values are refused with the call that works", () => {
   const p = make({
     proud: 0.005,
