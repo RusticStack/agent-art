@@ -115,15 +115,19 @@ function segHit(p: V2, p2: V2, q: V2, q2: V2): boolean {
   return t > 1e-9 && t < 1 - 1e-9 && u > 1e-9 && u < 1 - 1e-9;
 }
 
-function simple(poly: V2[]): boolean {
+/** The edges of a polyline that cross another edge (none: it is simple). */
+function crossings(poly: V2[]): number[] {
   const n = poly.length;
+  const out = new Set<number>();
   for (let i = 0; i < n; i++)
     for (let j = i + 2; j < n; j++) {
       if (i === 0 && j === n - 1) continue;
-      if (segHit(poly[i]!, poly[(i + 1) % n]!, poly[j]!, poly[(j + 1) % n]!))
-        return false;
+      if (segHit(poly[i]!, poly[(i + 1) % n]!, poly[j]!, poly[(j + 1) % n]!)) {
+        out.add(i);
+        out.add(j);
+      }
     }
-  return true;
+  return [...out];
 }
 
 /** Distance along the ray from p in direction d to the first edge that is not i's neighbour. */
@@ -224,8 +228,16 @@ export function fitReach(
         ok = false;
       }
     }
-    if (ok && simple(q)) break;
-    if (ok) for (let i = 0; i < n; i++) r[i] = r[i]! * 0.85;
+    if (ok) {
+      // lower the reach only round the edges that cross
+      const x = crossings(q);
+      if (!x.length) break;
+      for (const i of x)
+        for (let d = -2; d <= 3; d++) {
+          const k = (i + d + n) % n;
+          r[k] = r[k]! * 0.8;
+        }
+    }
     smooth();
   }
   const reduced: { at: V2; from: number; to: number }[] = [];

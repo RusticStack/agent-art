@@ -36,7 +36,7 @@ const PIECE: S[] = [
     swell: [{ at: 0.045, width: 0.032 }, { at: 0.1, width: 0.018 }],
     across: { pillow: { edge: 0.018, reach: [{ at: 0.02, reach: 0.009 }, { at: 0.12, reach: 0.005 }], steps: 3 } },
   }),
-  { id: "panel", kind: "pocket", inputs: ["g"], params: { face: "g:side_left", outline: { rounded: [0.012, 0.042, 0.004] }, at: [{ rel: "offset_from", point: [0.016, -0.052, -0.025], by: [0, 0] }], turn: 12, depth: 0.0012 } },
+  { id: "panel", kind: "pocket", inputs: ["g"], params: { face: "g:side_left", outline: { rounded: [0.01, 0.026, 0.003] }, at: [{ rel: "offset_from", point: [0.016, -0.04, -0.022], by: [0, 0] }], turn: 12, depth: 0.0012 } },
 ];
 // ---- the same the old way: a grip prism, a strut bar and a foot box (12 lines) ----
 const OLD_PIECE: S[] = [
@@ -64,7 +64,7 @@ const FORE: S[] = [
 // ---- the same the old way: a slab with straight bars on its side (8 lines) ----
 const OLD_FORE: S[] = [
   P("fg", { width: 0.026, across: { round: 0.003 }, outline: FORE[0]!.params && (FORE[0]!.params as { outline: object }).outline }),
-  { id: "bars", kind: "pattern", inputs: ["fg"], params: { on: "fg:side_left", feature: { kind: "boss", outline: { slot: [0.012, 0.0025] }, height: 0.0012 }, layout: { type: "row", from: [-0.02, 0.03], to: [-0.02, -0.03], count: 9 } } },
+  { id: "bars", kind: "pattern", inputs: ["fg"], params: { on: "fg:side_left", feature: { kind: "boss", outline: { slot: [0.012, 0.0025] }, height: 0.0012 }, layout: { type: "across", along: "up", count: 9 } } },
 ];
 
 const cad = await loadCad();
@@ -77,7 +77,7 @@ async function run(name: string, steps: S[], colours: { region: string; colour: 
   const r = await rebuildHard(cad, doc, {}, undefined, {});
   const p = r.report.results.get(steps[steps.length - 1]!.id) as Part;
   console.log(`## ${name}: ${((performance.now() - t) / 1000).toFixed(1)} s, ${steps.length} statement(s)`);
-  console.log(r.lines[0]);
+  console.log(r.lines.filter((l, i) => i === 0 || /refused/.test(l)).join("\n"));
   for (const s of steps) {
     const q = r.report.results.get(s.id) as Part | undefined;
     if (q) for (const l of refLines(q)) console.log(`  ${s.id}: ${l}`);
