@@ -953,6 +953,7 @@ export class HardBuilder {
       const joined = await this.runOne(u, headsBy, parts, false);
       const base = joined.value;
       if (!(base instanceof Part)) return joined;
+      const tw = performance.now();
       try {
         const p = runFinish(this.cad, f.id, base, f.params);
         base.dispose();
@@ -971,7 +972,10 @@ export class HardBuilder {
           ...parseError(err),
         });
       }
-      joined.notes.push(`"${f.id}" finished the joined part: ${why}`);
+      // the cost said with the cause: every later build pays it again until the parts join
+      joined.notes.push(
+        `"${f.id}" finished the joined part (${((performance.now() - tw) / 1000).toFixed(1)} s for the whole finish, ${((performance.now() - t) / 1000).toFixed(1)} s in all; a late change pays it again until the finished parts join): ${why}`,
+      );
       joined.ms = performance.now() - t;
       ran.push({ id: f.id, ms: joined.ms });
       return joined;
@@ -1122,7 +1126,7 @@ export class HardBuilder {
         const why = ue.refusals[0]?.cause ?? "the finished parts did not join";
         if (ue.value instanceof Part) ue.value.dispose();
         return whole(
-          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^join of .*? (leaves|made|left)/i, "the join $1").slice(0, 200)}`,
+          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^join of .*? (leaves|made|left|is refused)/i, "the join $1").slice(0, 600)}`,
         );
       }
       ue.key = ukey;
