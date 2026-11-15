@@ -1002,6 +1002,35 @@ function regionTris(
 }
 
 /**
+ * A model drawn in its colours through a camera at a picture's size (as the sheet draws it), and
+ * its outline mask (255 inside): a generated picture to compare against, for tests and proofs.
+ */
+export function renderModel(
+  mesh: RegionMesh,
+  o: {
+    camera: SheetCamera;
+    width: number;
+    height: number;
+    materials?: Record<string, MaterialSpec>;
+    colours?: SheetColours;
+    glass?: number;
+  },
+): { raster: Raster; mask: Uint8Array } {
+  const cam = cameraOf(o.camera, o.width, o.height, mesh);
+  const p = prepare(mesh, o.materials, o.colours, new Map(), []);
+  const V = renderView(
+    p,
+    cam,
+    { x: 0, y: 0, w: o.width, h: o.height, s: 1 },
+    o.glass ?? 0.6,
+  );
+  return {
+    raster: { width: V.ow, height: V.oh, channels: 3, data: V.rgb },
+    mask: Uint8Array.from(V.body, (b) => (b >= 0 ? 255 : 0)),
+  };
+}
+
+/**
  * The picture-camera sheet: picture, model in colour and edges over the picture through the
  * picture's camera, per region the same cropped with the silhouette gap where a mask is given.
  */

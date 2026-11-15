@@ -461,6 +461,31 @@ export function weldedInto(
   return added;
 }
 
+/**
+ * The craft reply's first line. When bodies were left out of the join (not valid, or welded into
+ * one that is not) or the join failed, it says so first and names which numbers do not cover them.
+ */
+export function craftHeadline(o: {
+  op: string;
+  bodies: string[];
+  mirrored: number;
+  valid: number;
+  joined: boolean;
+  meshOk: boolean;
+  meshMessage: string;
+  triangles: number;
+  leftOut: string[];
+  joinFailed: boolean;
+}): string {
+  const base = `craft ${o.op}: ${o.bodies.length} bodies (${o.mirrored} mirrored), ${o.valid} valid${o.joined ? `; joined: ${o.meshOk ? "one closed, valid piece" : `NOT valid: ${o.meshMessage}`}` : ""}, ${o.triangles} triangles`;
+  const kept = o.bodies.filter((b) => !o.leftOut.includes(b));
+  if (o.leftOut.length)
+    return `craft ${o.op}: ${o.leftOut.length} of ${o.bodies.length} bodies LEFT OUT of the join (${o.leftOut.join(", ")}): the triangles, validity and every outline number below are of ${kept.length ? kept.join(", ") : "nothing"} only, not of the whole craft; fix the left-out bodies first (their lines below say why). ${base.slice(`craft ${o.op}: `.length)}`;
+  if (o.joinFailed)
+    return `craft ${o.op}: the JOIN FAILED, so the bodies lie side by side (not one piece; the join's line below says why). ${base.slice(`craft ${o.op}: `.length)}`;
+  return base;
+}
+
 /** Bodies this close where a union fails (metres) are seated one into the other and joined again. */
 export const GRAZE_NEAR = 0.01;
 
@@ -1018,6 +1043,8 @@ export function buildCraft(
   // the whole model
   let mesh: RegionMesh;
   let joined: SoftBody | null = null;
+  let leftOut: string[] = [];
+  let joinFailed = false;
   if (spec.join) {
     if (!opts.kernel)
       throw fail(
@@ -1032,6 +1059,7 @@ export function buildCraft(
     const notValid = left.map((b) => b.name);
     for (const n of weldedInto(spec.bodies, notValid))
       left.push(spec.bodies.find((b) => b.name === n)!);
+    leftOut = left.map((b) => b.name);
     if (left.length)
       lines.push(
         `left out of the join (not valid): ${notValid.join(", ")}${
@@ -1134,6 +1162,7 @@ export function buildCraft(
         `join failed, the bodies are side by side: ${(e as Error).message}`,
       );
       joined = null;
+      joinFailed = true;
     }
   }
   // the faceted look on the whole joined craft
@@ -1216,7 +1245,18 @@ export function buildCraft(
       }`,
     );
   const report = [
-    `craft ${op}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mirror).length} mirrored), ${bodies.filter((b) => b.ok).length} valid${spec.join && joined ? `; joined: ${mesh.check?.ok ? "one closed, valid piece" : `NOT valid: ${mesh.check?.message ?? ""}`}` : ""}, ${mesh.triangles.length / 3} triangles`,
+    craftHeadline({
+      op,
+      bodies: spec.bodies.map((b) => b.name),
+      mirrored: spec.bodies.filter((b) => b.mirror).length,
+      valid: bodies.filter((b) => b.ok).length,
+      joined: !!(spec.join && joined),
+      meshOk: !!mesh.check?.ok,
+      meshMessage: mesh.check?.message ?? "",
+      triangles: mesh.triangles.length / 3,
+      leftOut,
+      joinFailed,
+    }),
     ...gaps.map(
       (g) =>
         `${g.view} ${g.outline}: median ${g.median_m} m, worst ${g.worst_m} m (${g.worst_side}) at [${g.worst_at.join(", ")}], ${Math.round(g.within * 100)} % within ${g.tolerance} m, overlap ${Math.round(g.overlap * 100)} %`,

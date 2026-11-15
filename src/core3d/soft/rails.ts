@@ -23,6 +23,8 @@ import {
   earClip,
   endOf,
   insetLoop,
+  insetSidesLoop,
+  lipLoop,
   loopPlane,
   roundRings,
   shearRing,
@@ -35,6 +37,16 @@ import { measureRails, type RailsMeasure } from "./rails-reply.ts";
 import { expandSections, type SectionsSpec } from "./rails-sections.ts";
 import { painter, withMaterial, type RailsPaint } from "./rails-paint.ts";
 import type { MaterialSpec } from "../surface/materials.ts";
+import {
+  applyForms,
+  crossingWords,
+  FormError,
+  sectionCrossings,
+  withFormStations,
+  type FormInfo,
+  type RailsForm,
+} from "./rails-forms.ts";
+import { faceAngles } from "../kernel/mesh/face-angles.ts";
 
 type V2 = [number, number];
 
@@ -127,6 +139,11 @@ export interface RailsSpec extends SectionsSpec {
   paint?: RailsPaint[];
   /** Materials by name: a preset name, or { colour, roughness, metallic, from? }. */
   materials?: Record<string, MaterialSpec>;
+  /**
+   * Forms made by added rails on a band of this body: a sunk `channel`, a raised `step`, a
+   * `bulge` (soft/rails-forms.ts).
+   */
+  forms?: RailsForm[];
   /** Stored outlines to measure this body against (its reply's outline gaps). */
   outlines?: string[];
   origin_px?: Record<string, V2>;
@@ -643,7 +660,7 @@ function chooseStations(
 }
 
 /** The part of an end a ring of it is (a cell between rings takes the outer ring's part). */
-export type EndPart = "rim" | "recess" | "taper" | "round" | "point";
+export type EndPart = "rim" | "recess" | "taper" | "round" | "point" | "lip";
 
 /** One body during the build. */
 interface Work {
@@ -678,6 +695,8 @@ interface Work {
   ends: { front: RailsEnd; rear: RailsEnd };
   endWords: string[];
   caps: { front: "cap" | "none" | "apex"; rear: "cap" | "none" | "apex" };
+  /** The forms applied (their added rails and true points). */
+  forms?: FormInfo[];
 }
 
 /** Vertex store, welded by position (shared rails and the mirror seam become one vertex). */
@@ -817,6 +836,14 @@ export function buildRailsGroup(
         r.pts = r.pts.map((p) => [0, p[1], p[2]] as Vec3);
       }
     const st = chooseStations(it.op, spec, rails);
+    if (spec.forms?.length) {
+      const fz = withFormStations(st.zs, spec.forms);
+      st.zs = fz.zs;
+      if (fz.added.length)
+        st.words.push(
+          `stations added for the forms: z ${fz.added.map(r3).join(", ")}`,
+        );
+    }
     const ends = {
       front: endOf(spec.ends?.front),
       rear: endOf(spec.ends?.rear),
@@ -1045,6 +1072,48 @@ export function buildRailsGroup(
         );
       }
     }
+  // forms: rails added on a band (channel, step, bulge); then every body's section order
+  for (const w of works) {
+    if (!w.spec.forms?.length) continue;
+    try {
+      const r = applyForms(
+        w.op,
+        { names: w.names, P: w.P, zs: w.zs, mirror: w.mirror },
+        w.spec.forms,
+        (pos, name, q, fold) => {
+          if (w.names.includes(name))
+            throw new FormError(
+              `rails ${w.op}: a form adds rail ${name}, which the body has already`,
+              `${w.op}: form ${name}`,
+              'give the form its own "name"',
+            );
+          w.rails.splice(pos, 0, {
+            name,
+            pts: [],
+            curve: "straight",
+            fold,
+            with: [],
+          });
+          w.names.splice(pos, 0, name);
+          w.P.forEach((ring, s) => ring.splice(pos, 0, q[s]));
+        },
+      );
+      w.forms = r.infos;
+      w.words.push(...r.infos.map((f) => f.words));
+      if (r.paint.length)
+        w.spec = { ...w.spec, paint: [...(w.spec.paint ?? []), ...r.paint] };
+    } catch (e) {
+      if (e instanceof FormError) throw fail(e.message, e.place, e.retry);
+      throw e;
+    }
+  }
+  for (const w of works) {
+    const cr = sectionCrossings(w.names, w.P, w.zs, w.mirror);
+    if (cr.length) {
+      const c = crossingWords(w.op, cr);
+      throw fail(c.cause, c.place, c.retry);
+    }
+  }
   // ends: rake the end station ring, then the extra rings beyond it
   for (const w of works) {
     const S = w.zs.length - 1;
@@ -1211,8 +1280,41 @@ export function buildRailsGroup(
         w.endWords.push(`${side} closed where the rails meet (no cap)`);
         continue;
       }
-      if (e.inset && e.inset > 0) {
-        const ins = half(insetLoop(loop, e.inset, out));
+      const insetOn =
+        typeof e.inset === "number"
+          ? e.inset > 0
+          : !!e.inset && Object.values(e.inset).some((v) => (v ?? 0) > 0);
+      const insetText =
+        typeof e.inset === "number"
+          ? `a ${r3(e.inset)} m rim`
+          : `a rim of ${Object.entries(e.inset ?? {})
+              .map(([k, v]) => `${k} ${r3(v ?? 0)}`)
+              .join(", ")} m`;
+      if (e.lip && !insetOn)
+        throw fail(
+          `rails ${w.op}: the ${side} end has a lip but no inset (the lip is the rim's edge standing proud)`,
+          `${w.op}: ${side} end`,
+          `"inset": { "top": 0.2, "bottom": 0.05, "sides": 0.1 }, "lip": { "proud": ${r3(e.lip.proud)} }`,
+        );
+      if (insetOn) {
+        if (e.lip && e.lip.proud) {
+          const lp = half(
+            lipLoop(loop, e.lip.sides ?? ["top"], e.lip.proud, out),
+          );
+          if (w.mirror)
+            for (const k of [0, w.rails.length - 1])
+              lp[k] = [0, lp[k][1], lp[k][2]];
+          extra.push(lp);
+          kinds.push("lip");
+          w.endWords.push(
+            `${side} lip ${r3(e.lip.proud)} m proud on its ${(e.lip.sides ?? ["top"]).join(", ")}`,
+          );
+        }
+        const ins = half(
+          typeof e.inset === "number"
+            ? insetLoop(loop, e.inset, out)
+            : insetSidesLoop(loop, e.inset!, out),
+        );
         if (w.mirror)
           for (const k of [0, w.rails.length - 1])
             ins[k] = [0, ins[k][1], ins[k][2]];
@@ -1254,13 +1356,13 @@ export function buildRailsGroup(
             floor[0][2],
           );
           w.endWords.push(
-            `${side} flat with a ${r3(e.inset)} m rim and a mouth ${r3(e.recess)} m deep inside it (${how === "normal" ? "along the cut's normal" : how === "axis" ? "straight along z" : "along the body"})`,
+            `${side} flat with ${insetText} and a mouth ${r3(e.recess)} m deep inside it (${how === "normal" ? "along the cut's normal" : how === "axis" ? "straight along z" : "along the body"})`,
           );
           if (S >= 1 && dir * (reach - zIn) < 0)
             w.words.push(
               `warning: the ${side} mouth's floor reaches z ${r3(reach)}, past the station at z ${r3(zIn)}; if the body is not valid there, recess at most ${r3(e.recess - Math.abs(reach - zIn) - 0.02)} m or move that station`,
             );
-        } else w.endWords.push(`${side} flat with a ${r3(e.inset)} m rim`);
+        } else w.endWords.push(`${side} flat with ${insetText}`);
       } else w.endWords.push(`${side} flat`);
       w.caps[side] = "cap";
     }
@@ -1714,6 +1816,29 @@ export function buildRailsGroup(
         }
       report.push(
         `materials: ${[...own.entries()].map(([k, n]) => `${k} ${n} triangles`).join(", ")} (carried in the region names as ~<material>)`,
+      );
+    }
+    // per form: its cells' triangles and their least flat-face angle (true points apart)
+    for (const f of w.forms ?? []) {
+      const set = new Set(f.rails);
+      const R = w.names.length;
+      const pts = new Set(f.points.map((p) => store.id(p)));
+      const mine = kept.filter(
+        (t) =>
+          t.body === b &&
+          !t.mirrored &&
+          t.strip !== undefined &&
+          (set.has(w.names[t.strip]) || set.has(w.names[(t.strip + 1) % R])),
+      );
+      const away = mine.filter((t) => !t.v.some((v) => pts.has(v)));
+      const fa = away.length
+        ? faceAngles(
+            store.pos,
+            away.flatMap((t) => t.v),
+          )
+        : null;
+      report.push(
+        `form ${f.label}: ${mine.length} triangles a side (${mine.length - away.length} at its ${f.points.length} true point${f.points.length === 1 ? "" : "s"}, where its rails meet)${fa ? `; least flat face away from them ${r1(fa.least)} deg, ${fa.under10} faces under 10 deg` : ""}`,
       );
     }
     const soft = Uint32Array.from([...softByBody[b].values()].flat());
