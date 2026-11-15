@@ -901,7 +901,17 @@ export function applyFeature(
       .map((p) => hitAt(p, n, hostSet))
       .filter((h): h is Hit => !!h)
       .map((h) => BIG - h.t);
-    const centreOpen = !hitAt(o0, n, null);
+    // open: nothing under the centre, and the centre inside the face's extents (a centre off
+    // the face is told to move, below)
+    const d0 = sub(o0, host.frame.origin);
+    const qa = dot(d0, host.frame.across);
+    const qu = dot(d0, host.frame.up);
+    const inside =
+      qa >= host.across[0] &&
+      qa <= host.across[1] &&
+      qu >= host.up[0] &&
+      qu <= host.up[1];
+    const centreOpen = inside && !hitAt(o0, n, null);
     // a stated ring on a flat face: that face's plane (as before)
     if (spec.ring === true && host.planar)
       ringAt = sub(
