@@ -198,6 +198,9 @@ interface Entry {
   fromDisk?: boolean;
 }
 
+/** A statement that ran this long (ms) keeps its part on disk. */
+const KEEP_SLOW_MS = 2000;
+
 /** Kinds that combine several inputs (a missing input is left out, not waited on). */
 const COMBINE = new Set(["union"]);
 
@@ -953,6 +956,7 @@ export class HardBuilder {
       const joined = await this.runOne(u, headsBy, parts, false);
       const base = joined.value;
       if (!(base instanceof Part)) return joined;
+      const tw = performance.now();
       try {
         const p = runFinish(this.cad, f.id, base, f.params);
         base.dispose();
@@ -971,7 +975,10 @@ export class HardBuilder {
           ...parseError(err),
         });
       }
-      joined.notes.push(`"${f.id}" finished the joined part: ${why}`);
+      // the cost said with the cause: every later build pays it again until the parts join
+      joined.notes.push(
+        `"${f.id}" finished the joined part (${((performance.now() - tw) / 1000).toFixed(1)} s for the whole finish, ${((performance.now() - t) / 1000).toFixed(1)} s in all; a late change pays it again until the finished parts join): ${why}`,
+      );
       joined.ms = performance.now() - t;
       ran.push({ id: f.id, ms: joined.ms });
       return joined;
@@ -1122,7 +1129,7 @@ export class HardBuilder {
         const why = ue.refusals[0]?.cause ?? "the finished parts did not join";
         if (ue.value instanceof Part) ue.value.dispose();
         return whole(
-          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^join of .*? (leaves|made|left)/i, "the join $1").slice(0, 200)}`,
+          `the finished parts do not join in one call: ${welded.apart ? `${welded.apart}; ` : ""}${why.replace(/^join of .*? (leaves|made|left|is refused)/i, "the join $1").slice(0, 600)}`,
         );
       }
       ue.key = ukey;
@@ -1352,12 +1359,19 @@ export class HardBuilder {
       };
       store.put(e.key, m, v instanceof Part && m.part ? v.pack() : undefined);
     };
-    // last first: a union finished part by part shares the finish's record, which keeps the part
+    // last first: a union finished part by part shares the finish's record, which keeps the part.
+    // A slow statement keeps its part too: a later change after it starts from there instead of
+    // running it again (the compact weapon's grip body: 10 s of a 60 s late change)
     for (const op of [...doc.ops].reverse()) {
       const e = meta.get(op.id);
       if (!e) continue;
       const sink = op.id === last;
-      put(e, op.id, op.kind, sink || unionTaken.has(op.id));
+      put(
+        e,
+        op.id,
+        op.kind,
+        sink || unionTaken.has(op.id) || e.ms >= KEEP_SLOW_MS,
+      );
     }
     // the parts finished before a union and the joins of finished parts
     for (const e of this.cache.values())
