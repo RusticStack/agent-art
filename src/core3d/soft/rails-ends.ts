@@ -376,6 +376,10 @@ function clippedInset(
       const d = (s[0] - x) ** 2 + (s[1] - y) ** 2;
       if (d < bd) ((bd = d), (best = s));
     }
+    // within 2 mm of a corner of the cut: on the corner, so points that land together are one
+    // point (no sliver between them)
+    for (const q of poly)
+      if (Math.hypot(q[0] - best[0], q[1] - best[1]) < 0.002) best = q;
     const h = dot(sub(p, c), n);
     return add(add(c, add(mul(ex, best[0]), mul(ey, best[1]))), mul(n, h));
   });
