@@ -163,6 +163,15 @@ export interface RailsSpec extends SectionsSpec {
   /** A quad within this many degrees of planar is one panel (default 0.5). */
   flat?: number;
   /**
+   * How a bent cell is split in two: `strip` (default: along the diagonal most of its strip agrees
+   * on), `fold` (each along the diagonal that folds least), or `{ flow: <rail> }` (along the
+   * diagonal nearest that rail's run between the two rings). The reply counts the cells folding
+   * more than `angle` degrees (default 8) across their diagonal.
+   */
+  split?: "strip" | "fold" | { flow: string };
+  /** The diagonal fold the reply counts (degrees, default 8). */
+  split_angle?: number;
+  /**
    * This body's first rail is rail `rail` of body `of` and its last rail that body's next rail
    * (toward its last, or `and`) over z `from` to `to`: same vertices, the two sides between them
    * left out, one closed piece. Its rails there are taken from the other body.
@@ -2330,6 +2339,19 @@ export function buildRailsGroup(
                 number,
               ],
             };
+    // how a bent cell is split; the diagonal folds over `split_angle` counted for the reply
+    const spl = w.spec.split ?? "strip";
+    const split = typeof spl === "string" ? spl : "flow";
+    const flowRail = typeof spl === "object" ? w.names.indexOf(spl.flow) : -1;
+    if (typeof spl === "object" && flowRail < 0)
+      throw fail(
+        `rails ${w.op}: "split" follows rail "${spl.flow}", which is not one of ${w.names.join(", ")}`,
+        `${w.op}: split`,
+        `"split": { "flow": "${w.names[Math.floor(R / 2)]}" } or "split": "fold"`,
+      );
+    const splitAngle = w.spec.split_angle ?? 8;
+    const diag = { n: 0, most: 0, at: [0, 0, 0] as Vec3 };
+    let centred = 0;
     for (let i = 0; i < strips; i++) {
       const j = (i + 1) % R;
       const region = `${w.op}:${w.names[i]}-${w.names[j]}`;
@@ -2367,10 +2389,64 @@ export function buildRailsGroup(
             g === "ac"
               ? Math.min(triLeast(pa, pb, pc), triLeast(pa, pc, pd))
               : Math.min(triLeast(pa, pb, pd), triLeast(pb, pc, pd));
-          if (leastOf(dg) < 10 && leastOf(dg === "ac" ? "bd" : "ac") >= 10)
+          const foldOf = (g: "ac" | "bd") =>
+            g === "ac" ? turnDeg(pa, pb, pc, pd) : turnDeg(pb, pc, pd, pa);
+          if (split === "fold") {
+            // the diagonal that folds least (a tie within 0.5 deg keeps the strip's)
+            const other = dg === "ac" ? "bd" : "ac";
+            if (foldOf(other) < foldOf(dg) - 0.5) dg = other;
+          } else if (flowRail >= 0) {
+            // the diagonal nearest the flow rail's run between the two rings
+            const f = vsub(w.rings[k + 1][flowRail], w.rings[k][flowRail]);
+            const cosTo = (u: Vec3) =>
+              Math.abs(f[0] * u[0] + f[1] * u[1] + f[2] * u[2]) /
+              Math.max(1e-18, vlen(f) * vlen(u));
+            dg = cosTo(vsub(pc, pa)) >= cosTo(vsub(pd, pb)) ? "ac" : "bd";
+          } else if (
+            leastOf(dg) < 10 &&
+            leastOf(dg === "ac" ? "bd" : "ac") >= 10
+          )
             dg = dg === "ac" ? "bd" : "ac";
-          const turn =
-            dg === "ac" ? turnDeg(pa, pb, pc, pd) : turnDeg(pb, pc, pd, pa);
+          let turn = foldOf(dg);
+          // still folding over the angle: four triangles round the cell's middle, so the fold is
+          // shared out over four edges (each about half)
+          const stationRow = k >= w.first && k + 1 <= w.last;
+          if (split === "fold" && turn > splitAngle && stationRow) {
+            const m = [0, 1, 2].map(
+              (q) => (pa[q] + pb[q] + pc[q] + pd[q]) / 4,
+            ) as Vec3;
+            const mid = store.id(m);
+            const quad = [pa, pb, pc, pd];
+            let most = 0;
+            for (let q = 0; q < 4; q++)
+              most = Math.max(
+                most,
+                turnDeg(m, quad[q], quad[(q + 1) % 4], quad[(q + 2) % 4]),
+              );
+            turn = most;
+            for (let q = 0; q < 4; q++)
+              own.push({
+                ...base,
+                v: [ids[q], ids[(q + 1) % 4], mid],
+                flat: false,
+              });
+            centred++;
+            if (turn > splitAngle) {
+              diag.n++;
+              if (turn > diag.most)
+                ((diag.most = turn), (diag.at = [...m] as Vec3));
+            }
+            continue;
+          }
+          if (turn > splitAngle && stationRow) {
+            diag.n++;
+            if (turn > diag.most) {
+              diag.most = turn;
+              diag.at = [0, 1, 2].map(
+                (q) => (pa[q] + pb[q] + pc[q] + pd[q]) / 4,
+              ) as Vec3;
+            }
+          }
           const flat = turn < flatDeg(w);
           if (dg === "ac") {
             own.push({ ...base, v: [ids[0], ids[1], ids[2]], flat });
@@ -2408,6 +2484,9 @@ export function buildRailsGroup(
         }
       }
     }
+    w.words.push(
+      `split: ${split === "fold" ? `each bent cell along the diagonal that folds least${centred ? `, ${centred} cell${centred === 1 ? "" : "s"} folding more than ${r1(splitAngle)} deg that way made of four triangles round their middle (each fold about half)` : ""}` : split === "flow" ? `each bent cell along the diagonal nearest rail ${(spl as { flow: string }).flow}'s run` : "each bent cell along the diagonal its strip agrees on"}; ${diag.n} cell${diag.n === 1 ? "" : "s"} between stations fold more than ${r1(splitAngle)} deg across ${diag.n === 1 ? "its" : "their"} diagonal${diag.n ? ` (most ${r1(diag.most)} deg at [${diag.at.map(r3).join(", ")}])${split === "strip" ? `; "split": "fold" splits each along the diagonal that folds least` : "; more stations or rails there make the cells flatter"}` : ""}`,
+    );
     // the mirror copy of the half
     if (w.mirror) {
       const half = [...own];

@@ -170,6 +170,66 @@ const CASES: Record<
     };
   },
 };
+const swell = (split?: string): RailsSpec => {
+  const ats = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5];
+  const N = 7;
+  return {
+    sections: ats.map((at) => ({
+      at,
+      points: Array.from({ length: N }, (_, k) => {
+        const a = (Math.PI * k) / (N - 1);
+        return {
+          name: `p${k}`,
+          u: Math.sin(a),
+          v: 0.5 + 0.5 * Math.cos(a),
+          fold: "soft" as const,
+        };
+      }),
+    })),
+    guides: {
+      half_width: [
+        [-2.5, 0.3],
+        [-1.2, 0.95],
+        [2.5, 0.55],
+      ],
+      top: [
+        [-2.5, 0.15],
+        [1.2, 0.75],
+        [2.5, 0.4],
+      ],
+      bottom: [
+        [-2.5, -0.15],
+        [1.2, -0.6],
+        [2.5, -0.35],
+      ],
+    },
+    rails: [],
+    stations: ats,
+    material: "silver",
+    ...(split ? { split: split as "fold" } : {}),
+  };
+};
+for (const s of ["strip", "fold"])
+  CASES[`swell-${s}`] = () => {
+    const b = buildRails("b", swell(s));
+    return {
+      mesh: b.mesh,
+      cam: lookAt([3.2, 1.6, 3.6], [0, 0, 0]),
+      lines: b.report,
+    };
+  };
+CASES["lobes2-fold"] = () => {
+  const sp = box([
+    { centre: [0.45, 0.0], radius: 0.38, depth: 0.2 },
+    { centre: [1.15, 0.0], radius: 0.38, depth: 0.2, inset: 0.08 },
+  ]);
+  const b = buildRails("pod", { ...sp, split: "fold" });
+  return {
+    mesh: b.mesh,
+    cam: lookAt([2.6, 1.6, -5.2], [0.8, -0.2, -1.5]),
+    lines: b.report,
+  };
+};
 export { CASES, lookAt, mats };
 
 const out = process.argv[2] ?? "evidence/P3.3n/cases";
