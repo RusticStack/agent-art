@@ -10,11 +10,17 @@
 // - mirror input 0: a body, bar, stack, union or mirror step; mirrored across X = 0 and joined
 // Help text with one worked example per kind: `FORMS_HELP`.
 
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { Cad, Frame, Vec3 } from "../backends/cad.ts";
+import { BUILD_STORE_VERSION } from "./build-store.ts";
 import type { EvalArgs, EvalOutput } from "../doc/rebuild.ts";
 import { fmt, fmtP, KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
 import type { PathSpec } from "../kernel/exact/part.ts";
+import { meshIndex } from "../kernel/exact/inside-mesh.ts";
+import type { MeshIndex } from "../kernel/exact/inside-mesh.ts";
 import {
   cross3,
   planeFrame,
@@ -1398,24 +1404,149 @@ function onFaceOf(b: Part, p: Vec3): boolean {
   });
 }
 
+// ---- hidden faces kept on disk: per pair of bodies, by what each body is (its faces' names,
+// points and areas), so a new process counts only the pairs a change touched ----
+let pairDir: string | null = null;
+let pairs: Map<string, string[]> | null = null;
+let pairsDirty = false;
+const PAIR_FILE = "hidden-pairs.json";
+const PAIR_MAX = 20000;
+
+/** The folder the build store keeps (null: counts kept in memory only). Set by the builder. */
+export function setHiddenStore(dir: string | null): void {
+  if (dir === pairDir) return;
+  pairDir = dir;
+  pairs = null;
+}
+
+function pairMap(): Map<string, string[]> | null {
+  if (!pairDir) return null;
+  if (pairs) return pairs;
+  pairs = new Map();
+  try {
+    const j = JSON.parse(
+      fs.readFileSync(path.join(pairDir, PAIR_FILE), "utf8"),
+    ) as { version: string; pairs: [string, string[]][] };
+    if (j.version === BUILD_STORE_VERSION) pairs = new Map(j.pairs);
+  } catch {
+    // no file yet, or unreadable: counted again
+  }
+  return pairs;
+}
+
+function savePairs(): void {
+  if (!pairDir || !pairs || !pairsDirty) return;
+  try {
+    fs.mkdirSync(pairDir, { recursive: true });
+    // the newest last: a full map drops the oldest pairs
+    const list = [...pairs].slice(-PAIR_MAX);
+    fs.writeFileSync(
+      path.join(pairDir, PAIR_FILE),
+      JSON.stringify({ version: BUILD_STORE_VERSION, pairs: list }),
+    );
+    pairsDirty = false;
+  } catch {
+    // a store that cannot be written: kept in memory
+  }
+}
+
+/** What a body is, for the pair store: its faces' names, points and areas. */
+const bodySigs = new WeakMap<Part, string>();
+function bodySig(p: Part): string {
+  const had = bodySigs.get(p);
+  if (had) return had;
+  const r = (v: number) => Math.round(v * 1e7);
+  const s = createHash("sha1")
+    .update(
+      JSON.stringify(
+        p
+          .faces({})
+          .items.map((f) => [
+            f.name,
+            ...f.centre.map(r),
+            Math.round(f.area * 1e10),
+          ]),
+      ),
+    )
+    .digest("hex")
+    .slice(0, 24);
+  bodySigs.set(p, s);
+  return s;
+}
+
+/** Each body's mesh index for the cheap inside test (by part; a changed part is a new part). */
+const meshIndexes = new WeakMap<Part, MeshIndex>();
+/** The chord of the prefilter's mesh (m): coarse, the band round the surface goes to the exact test. */
+const PREFILTER_CHORD = 0.0001;
+/** Points tested in this process: by the mesh alone, by the exact test (for the union's line). */
+export const insideStats = { mesh: 0, exact: 0 };
+/** Bodies whose mesh is not closed (every point of theirs goes to the exact test). */
+const unsoundMeshes: string[] = [];
+
+function meshIndexOf(b: Part): MeshIndex {
+  const had = meshIndexes.get(b);
+  if (had) return had;
+  let idx: MeshIndex;
+  try {
+    const m = b.mesh(PREFILTER_CHORD, 0.5);
+    // the mesh lies within its chord of a curved face; a flat face's triangles lie on it: within
+    // 1 µm a point is on the face (a contact), as the exact test's own contact rule
+    const near = 3 * PREFILTER_CHORD + 2e-6;
+    idx = meshIndex(m, near, { band: 4e-6, on: 1e-6 });
+  } catch {
+    idx = { sound: false, near: 0, side: () => "unknown" };
+  }
+  if (!idx.sound) unsoundMeshes.push(b.names()[0]?.split(":")[0] ?? b.id);
+  meshIndexes.set(b, idx);
+  return idx;
+}
+
+/**
+ * Inside `b` for each point: the mesh tells points away from the surface and points on its flat
+ * faces, the exact test the rest. `strict`: a point on a face of `b` counts as not inside (else
+ * as inside: inside or on). Call inside a library scope.
+ */
+function insideBody(b: Part, ps: Vec3[], strict: boolean): boolean[] {
+  const idx = meshIndexOf(b);
+  const out = ps.map(() => false);
+  const ask: number[] = [];
+  ps.forEach((p, k) => {
+    const s = idx.side(p);
+    if (s === "unknown") ask.push(k);
+    else out[k] = s === "inside" || (s === "on" && !strict);
+  });
+  insideStats.mesh += ps.length - ask.length;
+  insideStats.exact += ask.length;
+  if (ask.length) {
+    const ins = b.cad.insideAll(
+      b.shape,
+      ask.map((k) => ps[k]!),
+    );
+    ask.forEach((k, q) => {
+      out[k] = !!ins[q] && !(strict && onFaceOf(b, ps[k]!));
+    });
+  }
+  return out;
+}
+
 /** The names of `a`'s faces whose point lies inside `b` (a face hidden inside an overlap). */
 function hiddenIn(a: Part, b: Part, bb: Box): string[] {
   const inBox = (p: Vec3) =>
     [0, 1, 2].every((k) => p[k]! >= bb.min[k]! && p[k]! <= bb.max[k]!);
   const out: string[] = [];
+  const fs = a.faces({}).items.filter((f) => inBox(f.point));
+  if (!fs.length) return out;
   const sc = b.cad.scope();
   try {
     sc.run(() => {
-      const cad = b.cad;
-      const fs = a.faces({}).items.filter((f) => inBox(f.point));
-      if (!fs.length) return;
-      const ins = cad.insideAll(
-        b.shape,
-        fs.map((f) => f.point),
-      );
       // strictly inside: a point on one of b's faces (a contact) is not hidden
+      const ins = insideBody(
+        b,
+        fs.map((f) => f.point),
+        true,
+      );
       fs.forEach((f, k) => {
-        if (ins[k] && !onFaceOf(b, f.point)) out.push(f.name);
+        if (ins[k]) out.push(f.name);
       });
     });
   } finally {
@@ -1522,6 +1653,10 @@ function separateBodies(
     b.members.length === 1 ? boxes[b.members[0]!]! : b.part.box(),
   );
   const hidden = bodies.map(() => new Set<string>());
+  const st0 = { ...insideStats };
+  const th = performance.now();
+  let fromStore = 0;
+  let counted = 0;
   for (let i = 0; i < bodies.length; i++)
     for (let j = 0; j < bodies.length; j++) {
       if (i === j || boxGapOf(bb[i]!, bb[j]!) > 0) continue;
@@ -1532,8 +1667,27 @@ function separateBodies(
       const si = one(bodies[i]!);
       const sj = one(bodies[j]!);
       let names = si && sj ? hiddenCache.get(si)?.get(sj) : undefined;
+      const store = pairMap();
+      const key = store
+        ? `${bodySig(bodies[i]!.part)}|${bodySig(bodies[j]!.part)}`
+        : "";
+      if (!names && store) {
+        names = store.get(key);
+        if (names) {
+          // used again: kept among the newest
+          store.delete(key);
+          store.set(key, names);
+          pairsDirty = true;
+          fromStore++;
+        }
+      }
       if (!names) {
         names = hiddenIn(bodies[i]!.part, bodies[j]!.part, bb[j]!);
+        if (store) {
+          store.set(key, names);
+          pairsDirty = true;
+        }
+        counted++;
         if (si && sj) {
           const m = hiddenCache.get(si) ?? new WeakMap<Part, string[]>();
           m.set(sj, names);
@@ -1542,6 +1696,11 @@ function separateBodies(
       }
       for (const x of names) hidden[i]!.add(x);
     }
+  const byMesh = insideStats.mesh - st0.mesh;
+  const byExact = insideStats.exact - st0.exact;
+  savePairs();
+  const unsound = unsoundMeshes.splice(0);
+  const countLine = `counted in ${((performance.now() - th) / 1000).toFixed(1)} s (${counted} pair(s) counted, ${fromStore} read from the store; ${byMesh + byExact} point(s): ${byMesh} told by the mesh, ${byExact} by the exact test${unsound.length ? `; mesh not closed, every point exact: ${unsound.slice(0, 4).join(", ")}` : ""})`;
   const buried: string[] = [];
   const sunk: string[] = [];
   const counts: string[] = [];
@@ -1563,7 +1722,7 @@ function separateBodies(
         sunkIn = sc.run(() =>
           mids.every(
             (p) =>
-              others.some((o) => o.part.cad.insideAll(o.part.shape, [p])[0]) ||
+              others.some((o) => insideBody(o.part, [p], false)[0]) ||
               others.some((o) => onFaceOf(o.part, p)),
           ),
         );
@@ -1605,7 +1764,7 @@ function separateBodies(
   );
   addRefLine(
     g,
-    `union "${a.op.id}": ${bodies.length} separate closed bodies, not joined (an asset needs no join: overlapping bodies are kept whole)${joined.length ? `; joined as stated: ${joined.join("; ")}` : ""}; ${hiddenAll} face(s) hidden inside overlaps${counts.length ? ` (${counts.slice(0, 6).join(", ")}${counts.length > 6 ? ", ..." : ""})` : ""}${buried.length ? `; every face of ${buried.slice(0, 6).join(", ")}${buried.length > 6 ? ", ..." : ""} has its point inside another body (look whether it shows)` : ""}${apart.length ? `; apart, kept as their own bodies: ${apart.slice(0, 4).join("; ")}${apart.length > 4 ? "; ..." : ""} (give weld, or move it into contact)` : ""}; ${((performance.now() - t0) / 1000).toFixed(1)} s. Give union: "all" to join every body into one solid (a join of all of them), or welds by name (into, or union: [["a", "b"]])`,
+    `union "${a.op.id}": ${bodies.length} separate closed bodies, not joined (an asset needs no join: overlapping bodies are kept whole)${joined.length ? `; joined as stated: ${joined.join("; ")}` : ""}; ${hiddenAll} face(s) hidden inside overlaps${counts.length ? ` (${counts.slice(0, 6).join(", ")}${counts.length > 6 ? ", ..." : ""})` : ""}, ${countLine}${buried.length ? `; every face of ${buried.slice(0, 6).join(", ")}${buried.length > 6 ? ", ..." : ""} has its point inside another body (look whether it shows)` : ""}${apart.length ? `; apart, kept as their own bodies: ${apart.slice(0, 4).join("; ")}${apart.length > 4 ? "; ..." : ""} (give weld, or move it into contact)` : ""}; ${((performance.now() - t0) / 1000).toFixed(1)} s. Give union: "all" to join every body into one solid (a join of all of them), or welds by name (into, or union: [["a", "b"]])`,
   );
   return g;
 }
