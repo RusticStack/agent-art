@@ -6,7 +6,11 @@
 //     materials: { <name>: { from?, colour?, roughness?, metallic?, emissive?, glass?, ... } },
 //     assign: [ { id?, material, region? | face? | body? | kind? | role? | name? } ],
 //     layers: [ { id, kind: "fill" | "paint" | "stamp" | "mask", ... } ],
-//     guides: [ { id, picture, camera?, strength?, export? } ] }
+//     guides: [ { id, picture, camera?, strength?, export? } ],
+//     detail: { features: ["<op>" | "<op>.<key>"], cage_mm?, occlusion?, keep? } }
+//
+// With `detail`, the plain build is `plainDoc(doc, detail.features).doc`; evaluating the plain mesh
+// with `{ high: detailedMesh }` bakes the detail onto it, and `baked` layers lay it in the stack.
 //
 // A guide is a reference picture projected through its camera onto the texels it sees; sheets show
 // it over the base colour at its strength. It is never in the exported maps unless `export: true`.
@@ -36,6 +40,10 @@ import {
   pictureOrigin,
   stackLine,
 } from "./layers.ts";
+import { bakeDetail } from "./detail.ts";
+import type { DetailBake } from "./detail.ts";
+import { plainDoc } from "./detail-doc.ts";
+import type { DetailSpec } from "./detail-doc.ts";
 import { formsOf, listSurface } from "./listing.ts";
 import type { ListOptions } from "./listing.ts";
 import type { Form } from "./select.ts";
@@ -85,6 +93,23 @@ export interface SurfaceSpec {
   guides?: GuideSpec[];
   /** The look's light the sheets take (values.ts writes it from a look picture). */
   look?: Record<string, unknown>;
+  /** What is detail: built in the detailed mesh, dropped from the plain one, baked onto it (`detail-doc.ts`). */
+  detail?: DetailSpec;
+}
+
+/**
+ * States what is detail (merged into what is there): `features` names statements or
+ * "<statement>.<key>" details; `plainDoc(doc, features)` gives the plain build's document.
+ */
+export function setDetail(doc: AssetDoc, d: Partial<DetailSpec>): EditResult {
+  const s = surfaceOf(doc);
+  const next = { ...s.detail, ...d } as DetailSpec;
+  // checks the names now (throws with the statements there)
+  plainDoc(doc, next.features);
+  s.detail = next;
+  return save(doc, s, `surface: detail ${next.features.join(", ")}`, [
+    "detail",
+  ]);
 }
 
 export interface GuideSpec {
@@ -455,7 +480,12 @@ export function regionPlaces(
 export function evaluateSurface(
   doc: AssetDoc,
   mesh: RegionMesh,
-  ctx: Omit<StackContext, "owners" | "refs"> = {},
+  ctx: Omit<StackContext, "owners" | "refs" | "detail"> & {
+    /** The detailed build's mesh: baked onto `mesh` (the plain build) as `surface.detail` states. */
+    high?: RegionMesh;
+    /** Body owners of the detailed build (default those of `mesh`). */
+    highOwners?: Map<string, string>;
+  } = {},
   cache: SurfaceCache = new SurfaceCache(),
 ): SurfaceResult {
   const t0 = performance.now();
@@ -544,13 +574,29 @@ export function evaluateSurface(
     }
     return { ...image, gains };
   };
+  // the detailed build baked onto this layout (cached by both meshes, the layout and the options)
+  let detail: DetailBake | undefined;
+  if (ctx.high) {
+    const d = s.detail ?? { features: [] };
+    detail = bakeDetail(mesh, ctx.high, {
+      layout,
+      cage_mm: d.cage_mm,
+      occlusion: d.occlusion,
+      keep: d.keep,
+      owners,
+      highOwners: ctx.highOwners,
+      store: cache.disk,
+    });
+  }
+  const { high: _high, highOwners: _ho, ...stackCtx } = ctx;
   const maps = compose(
     mesh,
     layout,
     baked,
     s.layers,
     {
-      ...ctx,
+      ...stackCtx,
+      detail,
       owners,
       kinds: opKinds(doc.ops),
       forms: parts.forms,
@@ -640,6 +686,12 @@ export function evaluateSurface(
       ? bakeLine(baked)
       : `bake: cached${didBake === "disk" ? " (disk)" : ""}`,
   );
+  if (detail)
+    lines.push(
+      detail.from === "new"
+        ? detail.text
+        : `bake detail: cached (${detail.from}); ${detail.text.split("\n")[0].replace(/^bake detail: /, "")}`,
+    );
   lines.push(materialsText(maps));
   lines.push(stackLine(maps));
   lines.push(...decalLines(maps.decals));
