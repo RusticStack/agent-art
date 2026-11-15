@@ -55,6 +55,12 @@ export interface ShareRunout {
   facets?: number;
   /** Which end of the stretch (default front). */
   at?: "front" | "rear" | "both";
+  /**
+   * How the carried edge ends: on a short stretch of the sharer's side this wide (metres; default a
+   * quarter of the shared face's width there), so the cells round it stay quads; `"point"`: one
+   * point (the faces meet in a fan there, as before).
+   */
+  end?: "point" | number;
 }
 
 export const r3 = (v: number) => Math.round(v * 1000) / 1000;

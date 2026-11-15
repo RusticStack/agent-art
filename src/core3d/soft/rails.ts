@@ -67,6 +67,17 @@ import {
   type ShareRunout,
   type WidthAlong,
 } from "./rails-round.ts";
+import {
+  lipBump,
+  lipStations,
+  LIP_ROOM,
+  lipFacets,
+  lipNames,
+  lipPoints,
+  lipSize,
+  sideNormal,
+  type ShareLip,
+} from "./rails-lip.ts";
 
 type V2 = [number, number];
 
@@ -194,6 +205,8 @@ export interface RailsShare {
   fillet?: ShareFillet;
   /** The host's shared edge carried on along this body's side past the stretch's end, rounded off. */
   runout?: ShareRunout;
+  /** A rounded lip over a recess where the bodies meet, at the stretch's ends (rails-lip.ts). */
+  lip?: ShareLip;
 }
 
 /** A body's shares as a list. */
@@ -720,6 +733,10 @@ interface Work {
     fillet?: ShareFillet;
     /** The run-out stations past each end (front: increasing z, rear: decreasing). */
     runout?: { front: number[]; rear: number[] };
+    runoutSpec?: ShareRunout;
+    lip?: ShareLip;
+    /** Rails a lip added between the shared pair (host's, this body's): left out with it. */
+    lipRails?: { host: string[]; own: string[] };
   }[];
   /** The rails as stated (before blends, fillets, rounds and forms added theirs). */
   stated?: string[];
@@ -1015,6 +1032,129 @@ function applyFillet(
   }
 }
 
+/** The centre of a ring (its points' mean), a point inside a convex-ish section. */
+const ringMid = (ring: Vec3[]): Vec3 => {
+  const c: Vec3 = [0, 0, 0];
+  for (const p of ring) for (let k = 0; k < 3; k++) c[k] += p[k] / ring.length;
+  return c;
+};
+
+/** Insert `list` (ordered from rail `u` toward rail `l`) between two neighbouring rails. */
+function insertBetween(
+  W: Work,
+  u: string,
+  l: string,
+  list: { name: string; q: Vec3[] }[],
+) {
+  const R = W.names.length;
+  const iu = W.names.indexOf(u);
+  const il = W.names.indexOf(l);
+  const next = (i: number) => (W.mirror ? i + 1 : (i + 1) % R);
+  if (next(iu) === il) insertRails(W, iu, true, list);
+  else insertRails(W, il, true, [...list].reverse());
+}
+
+/**
+ * A lip across a share (rails-lip.ts): rails added between the two shared rails on both bodies,
+ * the same points over the shared stretch (hidden there with the shared face, shaped at the
+ * stretch's ends), and past each end along the sharer's own side, shrinking over `length`.
+ */
+function applyLip(
+  w: Work,
+  H: Work,
+  sh: Work["shares"][number],
+  groupWords: string[],
+) {
+  const lip = sh.lip!;
+  const nf = lipFacets(lip.facets);
+  const len = Math.max(1e-6, lip.length ?? 0.4);
+  const at = lip.at ?? "both";
+  const frontOn = at !== "rear";
+  const rearOn = at !== "front";
+  const oA = w.names.indexOf(sh.ownA);
+  const oB = w.names.indexOf(sh.ownB);
+  // the upper of the two shared rails over the stretch carries the lip's top
+  let dy = 0;
+  w.zs.forEach((z, s) => {
+    if (z >= sh.core[0] - 1e-9 && z <= sh.core[1] + 1e-9)
+      dy += w.P[s][oA][1] - w.P[s][oB][1];
+  });
+  const upperA = dy >= 0;
+  const [uOwn, lOwn] = upperA ? [sh.ownA, sh.ownB] : [sh.ownB, sh.ownA];
+  const [uHost, lHost] = upperA
+    ? [sh.hostRail, sh.hostAnd]
+    : [sh.hostAnd, sh.hostRail];
+  let clamped = 0;
+  let most = { o: 0, r: 0, d: 0 };
+  const profile = (U: Vec3, L: Vec3, inside: Vec3, z: number, s: number) => {
+    const side = Math.hypot(U[0] - L[0], U[1] - L[1]);
+    const sz = lipSize(lip, z, side);
+    if (s > 0.5) {
+      if (sz.clamped) clamped++;
+      if (sz.r > most.r) most = sz;
+    }
+    return lipPoints(U, L, sideNormal(U, L, inside), sz, nf, s);
+  };
+  const inS = (z: number) => z >= sh.from - 1e-9 && z <= sh.to + 1e-9;
+  // in the shared stretch the lip lies in the shared face (the other body stands there); past an
+  // end it stands out of the sharer's side, at full size a quarter of `length` on, then shrinks
+  const scaleAt = (z: number) => {
+    if (inS(z)) return 0;
+    if (frontOn && z > sh.to) return lipBump((z - sh.to) / len);
+    if (rearOn && z < sh.from) return lipBump((sh.from - z) / len);
+    return 0;
+  };
+  const iu = w.names.indexOf(uOwn);
+  const il = w.names.indexOf(lOwn);
+  const own = w.zs.map((z, s) =>
+    profile(w.P[s][iu], w.P[s][il], ringMid(w.P[s]), z, scaleAt(z)),
+  );
+  const hu = H.names.indexOf(uHost);
+  const hl = H.names.indexOf(lHost);
+  const host = H.zs.map((z, s) => {
+    const ws = w.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
+    if (inS(z) && ws >= 0) return own[ws].map((p) => [...p] as Vec3);
+    return profile(H.P[s][hu], H.P[s][hl], ringMid(H.P[s]), z, 0);
+  });
+  const mk = (prefix: string, Q: Vec3[][]) =>
+    lipNames(prefix, nf).map((name, k) => ({ name, q: Q.map((r) => r[k]) }));
+  const hList = mk(`lip_${uHost}`, host);
+  const wList = mk(`lip_${uOwn}`, own);
+  insertBetween(H, uHost, lHost, hList);
+  insertBetween(w, uOwn, lOwn, wList);
+  // the nose's own rails fold soft (one rounded edge); the recess's corners stay sharp
+  for (const W of [H, w])
+    for (const r of W.rails)
+      for (const L of [hList, wList])
+        if (L.slice(0, nf - 1).some((x) => x.name === r.name)) r.fold = "soft";
+  sh.lipRails = {
+    host: hList.map((x) => x.name),
+    own: wList.map((x) => x.name),
+  };
+  if (lip.material) {
+    // the recess: from the point under the nose to where it comes back to the side
+    const a = wList[nf - 1].name;
+    const b = wList[nf + 2].name;
+    const [p, q] = w.names.indexOf(a) < w.names.indexOf(b) ? [a, b] : [b, a];
+    w.spec = {
+      ...w.spec,
+      paint: [
+        ...(w.spec.paint ?? []),
+        { material: lip.material, from: p, to: q },
+      ],
+    };
+  }
+  const ends = [
+    rearOn ? `z ${r3(sh.from)}` : "",
+    frontOn ? `z ${r3(sh.to)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
+  groupWords.push(
+    `lip: ${H.op}'s ${uHost} and ${w.op}'s ${uOwn} end at ${ends} in a lip standing ${r3(most.o)} m out of ${w.op}'s side, its nose ${r3(most.r)} m in radius in ${nf} facet${nf === 1 ? "" : "s"}, over a recess ${r3(most.d)} m deep; past ${at === "both" ? "each end" : "the end"} it runs on along ${w.op}'s side, shrinking into it over ${r3(len)} m (quads, no point); rails added: ${hList.length} on each body (${hList[0].name}.., ${wList[0].name}..)${clamped ? `; narrower than stated at ${clamped} station${clamped === 1 ? "" : "s"} (the whole lip takes at most ${LIP_ROOM} of the side)` : ""}${lip.material ? `; the recess in ${lip.material}` : ""}`,
+  );
+}
+
 /** Build several rails bodies as one mesh (bodies sharing rails come after the body they share). */
 export function buildRailsGroup(
   items: RailsGroupInput[],
@@ -1202,6 +1342,22 @@ export function buildRailsGroup(
       };
       const addH = addTo(H);
       const addW = addTo(w);
+      // a lip: the sharer's stations past each end where the lip stands and shrinks
+      if (sh.lip) {
+        const at = sh.lip.at ?? "both";
+        const len = Math.max(1e-6, sh.lip.length ?? 0.4);
+        const more = [
+          ...(at !== "rear" ? lipStations(to, 1, len) : []),
+          ...(at !== "front" ? lipStations(from, -1, len) : []),
+        ].filter(
+          (z) =>
+            z > wz0 + 1e-9 &&
+            z < wz1 - 1e-9 &&
+            !w.zs.some((q) => Math.abs(q - z) < 0.02 * len),
+        );
+        w.zs = [...w.zs, ...more].sort((a, c) => a - c);
+        addW.push(...more);
+      }
       const blend = sh.blend && sh.blend > 0 ? sh.blend : 0;
       w.shares.push({
         host,
@@ -1215,9 +1371,16 @@ export function buildRailsGroup(
         core,
         ...(sh.fillet ? { fillet: sh.fillet } : {}),
         ...(roFront.length || roRear.length
-          ? { runout: { front: roFront, rear: roRear } }
+          ? { runout: { front: roFront, rear: roRear }, runoutSpec: ro! }
           : {}),
+        ...(sh.lip ? { lip: sh.lip } : {}),
       });
+      if (sh.lip && sh.blend)
+        throw fail(
+          `rails ${w.op}: its share states both "blend" and "lip"; a lip shapes the shared edge itself`,
+          `${w.op}: shares ${sh.rail}`,
+          `"lip": { "overhang": 0.1, "radius": 0.06, "recess": 0.1 }, with a "fillet" for the round beside it`,
+        );
       groupWords.push(
         `shares: ${sh.own ? `${w.op}'s ${own[0]} is ${sh.of}'s ${sh.rail} and its ${own[1]}` : `${w.op}'s first rail is ${sh.of}'s ${sh.rail} and its last`} ${sh.of}'s ${H.names[ai]} over z ${r3(from)} to ${r3(to)} (the same vertices; ${sh.of}'s side between them and ${w.op}'s ${sh.own ? "side between its two" : "closing side"} are left out there)${blend ? `, blended over ${r3(blend)} m on both bodies` : ""}; stations added: ${sh.of} ${addH.length ? `z ${addH.map(r3).join(", ")}` : "none"}, ${w.op} ${addW.length ? `z ${addW.map(r3).join(", ")}` : "none"}`,
       );
@@ -1268,21 +1431,84 @@ export function buildRailsGroup(
           ];
           const onSide = nearestOnSegment(w.P[we][oA], w.P[we][oB], m);
           const L = Math.abs(lastZ - endZ);
+          const side = endZ === sh.core[1] ? "front" : "rear";
+          const lipHere =
+            sh.lip &&
+            (sh.lip.at ?? "both") !== (side === "front" ? "rear" : "front");
+          const endW = sh.runoutSpec?.end;
+          // the end: one point (as before), or a short stretch of the sharer's side (the lip's
+          // width when a lip ends there), so the faces round it stay quads
+          let ends: [Vec3, Vec3] | null = null;
+          let endText = `narrowing on a round profile to one point at [${onSide.slice(0, 2).map(r3).join(", ")}, ${r3(lastZ)}]`;
+          if (endW !== "point" || lipHere) {
+            const sA = w.P[we][oA];
+            const sB = w.P[we][oB];
+            const sl = Math.hypot(sA[0] - sB[0], sA[1] - sB[1]) || 1;
+            let ex: Vec3 = [(sA[0] - sB[0]) / sl, (sA[1] - sB[1]) / sl, 0];
+            if (ex[0] * (top[0] - bot[0]) + ex[1] * (top[1] - bot[1]) < 0)
+              ex = [-ex[0], -ex[1], 0];
+            const at = (p: Vec3, k: number): Vec3 => [
+              p[0] + ex[0] * k,
+              p[1] + ex[1] * k,
+              lastZ,
+            ];
+            if (lipHere) {
+              const r = lipSize(sh.lip!, lastZ, sl).r;
+              const span = Math.min(sl, (4 * r) / LIP_ROOM);
+              ends =
+                top[1] >= bot[1]
+                  ? [at(sA, 0), at(sA, -span)]
+                  : [at(sB, span), at(sB, 0)];
+              endText = `ending on the lip's ${r3(span)} m of ${w.op}'s side at z ${r3(lastZ)}`;
+            } else {
+              const e = Math.min(
+                0.9 * sl,
+                typeof endW === "number"
+                  ? Math.max(0, endW)
+                  : 0.25 * Math.hypot(top[0] - bot[0], top[1] - bot[1]),
+              );
+              ends = [at(onSide, e / 2), at(onSide, -e / 2)];
+              endText = `narrowing on a round profile to ${r3(e)} m of ${w.op}'s side at [${onSide.slice(0, 2).map(r3).join(", ")}, ${r3(lastZ)}] (its faces end in quads; "end": "point" for one point)`;
+            }
+          }
+          // how far the run-out moved the host's edge off where the host states it
+          let moved = { d: 0, z: 0, first: NaN, ok: endZ };
           for (const z of list) {
             const hs = H.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
-            const [a, c] = runoutPair(
-              top,
-              bot,
-              onSide,
-              z,
-              Math.abs(z - endZ) / L,
-            );
+            const t = Math.abs(z - endZ) / L;
+            let a: Vec3;
+            let c: Vec3;
+            if (ends) {
+              const f = Math.sqrt(Math.max(0, 1 - t * t));
+              const mix = (e: Vec3, p: Vec3): Vec3 => [
+                e[0] + f * (p[0] - e[0]),
+                e[1] + f * (p[1] - e[1]),
+                z,
+              ];
+              a = mix(ends[0], top);
+              c = mix(ends[1], bot);
+            } else [a, c] = runoutPair(top, bot, onSide, z, t);
+            let here = 0;
+            for (const [own, now] of [
+              [H.P[hs][hA], a],
+              [H.P[hs][hB], c],
+            ] as [Vec3, Vec3][]) {
+              const d = Math.hypot(own[0] - now[0], own[1] - now[1]);
+              here = Math.max(here, d);
+              if (d > moved.d) moved = { ...moved, d, z };
+            }
+            if (here > 0.1 && Number.isNaN(moved.first)) moved.first = z;
+            if (here <= 0.1 && Number.isNaN(moved.first)) moved.ok = z;
             H.P[hs][hA] = a;
             H.P[hs][hB] = c;
           }
           groupWords.push(
-            `run-out: ${H.op}'s ${sh.hostRail} and ${sh.hostAnd} carried on ${r3(L)} m past z ${r3(endZ)} along ${w.op}'s side in ${list.length} stations (z ${list.map(r3).join(", ")}), narrowing on a round profile to one point at [${onSide.slice(0, 2).map(r3).join(", ")}, ${r3(lastZ)}]`,
+            `run-out: ${H.op}'s ${sh.hostRail} and ${sh.hostAnd} carried on ${r3(L)} m past z ${r3(endZ)} along ${w.op}'s side in ${list.length} stations (z ${list.map(r3).join(", ")}), ${endText}`,
           );
+          if (moved.d > 0.1)
+            groupWords.push(
+              `warning: the run-out moves ${H.op}'s edge up to ${r3(moved.d)} m off where ${H.op} states it (z ${r3(moved.z)}): its edge now runs along ${w.op}'s side where ${H.op}'s own plan does not reach; ${moved.ok !== endZ ? `a run-out of ${r3(Math.abs(moved.ok - endZ))} m keeps it within 0.1 m` : "no run-out keeps it within 0.1 m here (its first station already moves it more)"}, or state ${H.op}'s edge out to ${w.op} there`,
+            );
         }
       }
       w.zs.forEach((z, s) => {
@@ -1294,6 +1520,7 @@ export function buildRailsGroup(
           ] as Vec3;
       });
       if (sh.fillet) applyFillet(w, H, sh, pairs, groupWords);
+      if (sh.lip) applyLip(w, H, sh, groupWords);
       if (!sh.blend) continue;
       // a blend: on each body one more rail beside each shared rail, `blend` metres along its
       // neighbouring side (at most 0.45 of that side), and the shared rail moved to the middle of
@@ -2096,16 +2323,20 @@ export function buildRailsGroup(
   });
   // shares: the host's side between the two rails and the sharer's side between its two left out
   // over the stretch; a ring sharing with a mirrored body is mirrored with it
-  const stripOf = (W: Work, a: string, c: string) => {
-    const i = W.names.indexOf(a);
-    const j = W.names.indexOf(c);
-    return Math.abs(i - j) === 1 ? Math.min(i, j) : W.names.length - 1;
+  // the strips between the two shared rails (one, or a lip's between them)
+  const stripsOf = (W: Work, a: string, c: string, more: string[] = []) => {
+    const set = new Set([a, c, ...more]);
+    const R = W.names.length;
+    const out = new Set<number>();
+    for (let k = 0; k < (W.mirror ? R - 1 : R); k++)
+      if (set.has(W.names[k]) && set.has(W.names[(k + 1) % R])) out.add(k);
+    return out;
   };
   works.forEach((w, b) => {
     for (const sh of w.shares) {
       const H = works[sh.host];
-      const hStrip = stripOf(H, sh.hostRail, sh.hostAnd);
-      const wStrip = stripOf(w, sh.ownA, sh.ownB);
+      const hStrips = stripsOf(H, sh.hostRail, sh.hostAnd, sh.lipRails?.host);
+      const wStrips = stripsOf(w, sh.ownA, sh.ownB, sh.lipRails?.own);
       const inS = (W: Work, k: number) => {
         const s0 = k - W.first;
         if (s0 < 0 || s0 + 1 > W.zs.length - 1) return false;
@@ -2114,14 +2345,16 @@ export function buildRailsGroup(
       for (const t of tris) {
         if (
           t.body === sh.host &&
-          t.strip === hStrip &&
+          t.strip !== undefined &&
+          hStrips.has(t.strip) &&
           t.row !== undefined &&
           inS(H, t.row)
         )
           t.drop = true;
         if (
           t.body === b &&
-          t.strip === wStrip &&
+          t.strip !== undefined &&
+          wStrips.has(t.strip) &&
           t.row !== undefined &&
           inS(w, t.row)
         )

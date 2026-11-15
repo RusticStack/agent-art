@@ -397,7 +397,10 @@ test("a fillet where a pod shares the hull's edge: a hollow across both bodies, 
 test("a run-out where the pod runs on past the hull's edge: the edge carried along the pod's side to a point, no square face; one valid piece", () => {
   const g = buildRailsGroup([
     { op: "hull", spec: hullSpec() },
-    { op: "pod", spec: pod({ runout: { length: 0.6, facets: 3 } }) },
+    {
+      op: "pod",
+      spec: pod({ runout: { length: 0.6, facets: 3, end: "point" } }),
+    },
   ]);
   assert.ok(g.mesh.check?.ok, g.mesh.check?.message ?? "");
   assert.equal(g.mesh.check?.pieces, 1);
