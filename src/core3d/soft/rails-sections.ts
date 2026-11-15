@@ -22,6 +22,14 @@ export interface SectionPoint {
   fold?: "sharp" | "soft";
 }
 
+/** A section point in metres (a section with `"unit": "m"`): x across, y up. */
+export interface SectionPointM {
+  name: string;
+  x: number;
+  y: number;
+  fold?: "sharp" | "soft";
+}
+
 /** A preset section and its few numbers (all fractions of the box). */
 export type SectionPreset =
   | { preset: "box"; chamfer?: number }
@@ -37,7 +45,11 @@ export type SectionPreset =
   | { preset: "teardrop"; n?: number; steps?: number; widest?: number }
   | { preset: "wedge"; bottom?: number; chamfer?: number };
 
-export type SectionShape = (SectionPreset | { points: SectionPoint[] }) & {
+export type SectionShape = (
+  | SectionPreset
+  | { points: SectionPoint[]; unit?: "box" }
+  | { points: SectionPointM[]; unit: "m" }
+) & {
   /** Ring only: the rail the ring starts at (default the inner side's at mid height). */
   start?: string;
 };
@@ -225,7 +237,7 @@ function shapePoints(sh: SectionShape, mirror: boolean): SectionPoint[] {
         "section",
         '{ "points": [{ "name": "top", "u": 0, "v": 1 }, { "name": "side", "u": 1, "v": 0.5 }, { "name": "keel", "u": 0, "v": 0 }] }',
       );
-    return sh.points.map((p) => ({ ...p }));
+    return (sh.points as SectionPoint[]).map((p) => ({ ...p }));
   }
   const half = presetHalf(sh as SectionPreset);
   return mirror ? half : ringOf(half, sh.start);
@@ -328,8 +340,36 @@ export function expandSections(
     const w = lerpTab(hw!, z);
     return mirror ? { x0: c, w, y0, h } : { x0: c - w, w: 2 * w, y0, h };
   };
-  // the sections' points and one name order over all of them
-  const shapes = list.map((s) => shapePoints(s, mirror));
+  // the sections' points and one name order over all of them; points in metres turned into the
+  // guides' box at the section's z (the same reading as the rails make, so the body passes
+  // through the stated metres at that station)
+  const inMetres: string[] = [];
+  const shapes = list.map((s) => {
+    if (!("points" in s) || (s as { unit?: string }).unit !== "m")
+      return shapePoints(s, mirror);
+    const b = box(s.at);
+    if (Math.abs(b.w) < 1e-12 || Math.abs(b.h) < 1e-12)
+      throw fail(
+        `rails ${op}: the section at z ${r3(s.at)} is in metres, but the guides' box there has no width or height`,
+        `${op}: section at z ${r3(s.at)}`,
+        "give the guides a width and height at that z",
+      );
+    inMetres.push(r3(s.at).toString());
+    return (s.points as SectionPointM[]).map((p) => {
+      if (typeof p.x !== "number" || typeof p.y !== "number")
+        throw fail(
+          `rails ${op}: section point "${p.name}" at z ${r3(s.at)} has no x and y (the section is "unit": "m")`,
+          `${op}: section at z ${r3(s.at)}, point ${p.name}`,
+          `{ "name": "${p.name}", "x": 0.4, "y": 0.1 }`,
+        );
+      return {
+        name: p.name,
+        u: (p.x - b.x0) / b.w,
+        v: (p.y - b.y0) / b.h,
+        ...(p.fold ? { fold: p.fold } : {}),
+      };
+    });
+  });
   const names: string[] = [];
   for (const sh of shapes) {
     let after = -1;
@@ -453,7 +493,13 @@ export function expandSections(
         : (s as SectionPreset).preset,
     )
     .map((w, k) => (list.length > 1 ? `${w} at z ${r3(list[k].at)}` : w));
+  const anyPoints = list.some((s) => "points" in s && s.points);
   const words = [
+    ...(anyPoints
+      ? [
+          `section points read ${inMetres.length ? `in metres (x, y) at z ${inMetres.join(", ")}${inMetres.length < list.length ? ", in the guides' unit box (u, v) elsewhere" : ""}, turned into the guides' box there` : "in the guides' unit box (u, v)"}`,
+        ]
+      : []),
     `section: ${what.join(", ")}${list.length > 1 ? " (blended between)" : ""}; ${names.length} rails scaled into the guides (${used.join(", ")}) at ${zs.length} z from ${r3(zs[0])} to ${r3(zs[zs.length - 1])}`,
     `rails from the section: ${names.filter((n) => !overridden.includes(n)).join(", ")}${overridden.length ? `; stated by points instead: ${overridden.join(", ")}` : ""}${withAdded.length ? `; section points with a stated "with": ${withAdded.join(", ")}` : ""}${added.length ? `; added: ${added.map((a) => `${a.name} after ${a.after}`).join(", ")}` : ""}`,
   ];
