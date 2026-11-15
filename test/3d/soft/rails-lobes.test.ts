@@ -58,7 +58,8 @@ test("one, two and three lobes: the end ring wraps each circle, valid, one piece
     assert.match(
       rep,
       new RegExp(
-        `rear wraps ${lobes.length} lobes?.*stations blended into it over 0.8 m: z -2, -1.6`,
+        // P3.3o: the blend's rows added between the stated stations
+        `rear wraps ${lobes.length} lobes?.*stations blended into it over 0.8 m: z -2, (-[\\d.]+, )*-1\\.6`,
       ),
     );
     // the ring's top points lie on a lobe's circle (above every centre: the cowls' tops)

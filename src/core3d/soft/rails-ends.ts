@@ -75,6 +75,11 @@ export interface RailsEnd {
   /** The last stations blend into the lobed ring over this length (metres, default 0.4). */
   lobe_blend?: number;
   /**
+   * Rows of cells over the blend (default: each about 0.6 of the smallest lobe's radius long,
+   * stations added); 1 keeps the stations as stated.
+   */
+  lobe_rows?: number;
+  /**
    * Flat with inset: a thin rim round the mouth, `width` metres of the face in its own material,
    * level with the face (`flush`, no step; it replaces a `lip`).
    */
