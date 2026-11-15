@@ -2182,9 +2182,42 @@ if (P33) {
     [1415, 323, Q.latch ?? 0.0125, screwL],
     [1415, 422, Q.latch ?? 0.0125, screwL],
   ];
-  SC.forEach(([x, y, X, p], k) =>
-    turned(`p33_screw_${k}`, px(x, y, X - 0.0001), "x", p),
-  );
+  SC.forEach(([x, y, X, p], k) => {
+    turned(`p33_screw_${k}`, px(x, y, X - 0.0001), "x", p);
+    // Q.hex: a hex socket in the head's top (shallow detail: left out of the plain build, baked);
+    // a prism stated in place and cut, as P2.33b's (a pocket on a turned face lands mirrored)
+    if (Q.hex) {
+      const top = X - 0.0001 + p[p.length - 1]![0]! / 1000;
+      const r = (k < 2 ? Q.hex[0] : Q.hex[1]) / 1000;
+      const dep = Q.hexDepth ?? 0.0006;
+      add(`p33_hexp_${k}`, "extrude", "form", [], {
+        section: {
+          start: [r, 0],
+          segments: [1, 2, 3, 4, 5].map((i) => ({
+            to: [
+              r * Math.cos((i * Math.PI) / 3),
+              r * Math.sin((i * Math.PI) / 3),
+            ],
+          })),
+          close: true,
+          frame: {
+            origin: px(x, y, top - dep),
+            xDir: [0, 0, 1],
+            normal: [1, 0, 0],
+          },
+        },
+        distance: dep + 0.0005,
+      });
+      add(
+        `p33_hex_${k}`,
+        "cut",
+        "features",
+        [part(`p33_screw_${k}`), `p33_hexp_${k}`],
+        {},
+      );
+      head.set(`p33_screw_${k}`, `p33_hex_${k}`);
+    }
+  });
   // the two bolts in the cushion's rear face: a countersunk ring round a domed head
   const BO: [number, number][] = Q.bolts ?? [
     [1540, 290],
