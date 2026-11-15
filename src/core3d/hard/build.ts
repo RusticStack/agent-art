@@ -62,7 +62,7 @@ import {
   runFinish,
 } from "./finish.ts";
 import type { FinishReport } from "./finish.ts";
-import { apartByBox } from "./forms.ts";
+import { apartByBox, setHiddenStore } from "./forms.ts";
 import type { UnionSpec } from "./forms.ts";
 import { addRefLine, isRef, refLines } from "./refs.ts";
 import type { RefSpec } from "./refs.ts";
@@ -523,6 +523,8 @@ export class HardBuilder {
     } = {},
   ): Promise<BuildReport> {
     const check = !!o.check;
+    // the union's hidden-face counts of unchanged pairs are kept beside the statements' records
+    setHiddenStore(this.store ? this.store.dir : null);
     const later = o.finish === "later" ? withoutFinish(doc, o) : null;
     const part = partialDoc(later?.doc ?? doc, later?.partial ?? o);
     const r = await (check

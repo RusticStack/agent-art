@@ -57,6 +57,13 @@ export interface FaceRidgeSpec {
   section?: "round" | "flat";
   ends?: "round" | "square";
   band?: { width: number; height: number };
+  /**
+   * Grooves instead of bars: each one cut into the stretch's face (the outline side), `length`
+   * deep along its lean from the edge, `width` wide, and `height` deep into the body from each
+   * side named by `on` (half the body's width or more: through, open on both sides). The side
+   * shows only the grooves' ends as slits. Faces <id>:groove_wall, groove_floor.
+   */
+  cut?: boolean;
 }
 
 export interface PanelSpec {
@@ -496,6 +503,7 @@ function prismPart(
   z1: number,
   top: string,
   side: string,
+  bottom = side,
 ): Part {
   const points: Vec3[] = [];
   const P = (q: V2, z: number) => {
@@ -519,11 +527,44 @@ function prismPart(
     points,
     faces,
     merge: true,
-    name: (f) =>
-      f.normal[0] * up[0] + f.normal[1] * up[1] + f.normal[2] * up[2] > 0.99
-        ? top
-        : side,
+    name: (f) => {
+      const d = f.normal[0] * up[0] + f.normal[1] * up[1] + f.normal[2] * up[2];
+      return d > 0.99 ? top : d < -0.99 ? bottom : side;
+    },
   });
+}
+
+/** A groove's outline in the plane: from `out` outside the edge to `L` in along `a`, `w` wide, its inner end round or square. */
+function grooveOutline(
+  q0: V2,
+  a: V2,
+  L: number,
+  w: number,
+  out: number,
+  ends: "round" | "square",
+): V2[] {
+  const b: V2 = [-a[1], a[0]];
+  const w2 = w / 2;
+  const P = (s: number, x: number): V2 => [
+    q0[0] + a[0] * s + b[0] * x,
+    q0[1] + a[1] * s + b[1] * x,
+  ];
+  const pts: V2[] = [P(-out, -w2)];
+  if (ends === "round") {
+    const tip = L - w2;
+    for (let k = 0; k <= 6; k++) {
+      const t = -Math.PI / 2 + (Math.PI * k) / 6;
+      pts.push(P(tip + w2 * Math.cos(t), w2 * Math.sin(t)));
+    }
+  } else pts.push(P(L, -w2), P(L, w2));
+  pts.push(P(-out, w2));
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    area += p[0] * q[1] - q[0] * p[1];
+  }
+  return area < 0 ? pts.reverse() : pts;
 }
 
 function barPart(
@@ -886,6 +927,7 @@ function addFaceRidges(
     pointIn(outer, q) && !holes.some((h) => pointIn(h, q));
   const sides = sidesOf(id, r.on, plus, minus);
   const tools: Part[] = [];
+  const grooves: Part[] = [];
   const band = r.band;
   if (band && !(band.width > 0 && band.height > 0))
     bad(
@@ -934,7 +976,9 @@ function addFaceRidges(
           [q0[0] + a[0] * Lk + bb[0] * w2, q0[1] + a[1] * Lk + bb[1] * w2],
           [q0[0] + a[0] * Lk - bb[0] * w2, q0[1] + a[1] * Lk - bb[1] * w2],
         ];
-        const out = corners.find((x) => !inside(x));
+        const out = (r.cut ? corners.slice(2) : corners).find(
+          (x) => !inside(x),
+        );
         if (out)
           bad(
             id,
@@ -946,6 +990,24 @@ function addFaceRidges(
           ? pointIn(bandPolyV, [q0[0] + a[0] * w2, q0[1] + a[1] * w2])
           : false;
         const base = half + (onBand ? band!.height : 0);
+        if (r.cut) {
+          // the groove: from 1 mm outside the edge to its length in, cut from `height` under
+          // the side's face out past it (through when the height reaches the middle)
+          const z0 = Math.max(half - r.height, -half - 1e-3);
+          grooves.push(
+            prismPart(
+              c,
+              grooveOutline(q0, a, Lk, r.width, 1e-3, ends),
+              s,
+              z0,
+              base + 1e-3,
+              "groove_top",
+              "groove_wall",
+              "groove_floor",
+            ),
+          );
+          continue;
+        }
         tools.push(
           barPart(
             c,
@@ -964,15 +1026,28 @@ function addFaceRidges(
       }
     }
   } catch (e) {
-    for (const t of tools) t.dispose();
+    for (const t of [...tools, ...grooves]) t.dispose();
     throw e;
   }
   const v0 = body.measure().volume;
-  body.joinMany(tools);
+  if (tools.length) body.joinMany(tools);
+  for (const g of grooves) {
+    try {
+      body.cut(g);
+    } finally {
+      g.dispose();
+    }
+  }
   const faces = body
     .faces({})
-    .items.filter((f) => /:ridge_(top|foot)/.test(f.base)).length;
+    .items.filter((f) =>
+      r.cut
+        ? /:groove_(wall|floor)/.test(f.base)
+        : /:ridge_(top|foot)/.test(f.base),
+    ).length;
   const L0 = Math.min(...Array.from({ length: count }, (_, k) => lengthOf(k)));
   const L1 = Math.max(...Array.from({ length: count }, (_, k) => lengthOf(k)));
+  if (r.cut)
+    return `ridges (grooves): ${count} groove(s) ${fmt(r.width)} m wide cut into ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m deep from the edge, ${fmt(r.height)} m in from ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`}, ${fmt(pitch)} m pitch, leaning ${fmt(r.lean ?? 0)} deg, ${ends} inner ends${band ? `, through a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}; ${faces} groove faces (${id}:groove_wall, ${id}:groove_floor); volume ${fmt((body.measure().volume - v0) * 1e6)} cm3`;
   return `ridges: ${count} ${section} bar(s) ${fmt(r.width)} m wide, ${fmt(r.height)} m high, lying on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`} along ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(pitch)} m pitch, ${fmt(inset)} m in from the edge, ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m long, leaning ${fmt(r.lean ?? 0)} deg, ${ends} ends${band ? `, on a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}; ${faces} ridge faces (${id}:ridge_top, ${id}:ridge_foot${band ? `, ${id}:band_top, ${id}:band_side` : ""}); volume +${fmt((body.measure().volume - v0) * 1e6)} cm3`;
 }
