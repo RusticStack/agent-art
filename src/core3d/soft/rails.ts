@@ -107,7 +107,7 @@ export interface RailsSpec extends SectionsSpec {
    * (toward its last, or `and`) over z `from` to `to`: same vertices, the two sides between them
    * left out, one closed piece. Its rails there are taken from the other body.
    */
-  shares?: { rail: string; of: string; from: number; to: number; and?: string };
+  shares?: RailsShare | RailsShare[];
   /** Lines drawn on the panels (not built): plan [x, z], seen from the top or bottom. */
   drawn?: {
     name: string;
@@ -121,6 +121,26 @@ export interface RailsSpec extends SectionsSpec {
   outlines?: string[];
   origin_px?: Record<string, V2>;
 }
+
+/**
+ * One shared stretch: this body's two neighbouring rails `own` (default its first and last, for
+ * the first share) are body `of`'s rail `rail` and its neighbour `and` (default the next) over z
+ * `from` to `to`. `blend`: metres; one more rail on each body beside each shared rail, so the two
+ * flow into each other over that width.
+ */
+export interface RailsShare {
+  rail: string;
+  of: string;
+  from: number;
+  to: number;
+  and?: string;
+  own?: [string, string];
+  blend?: number;
+}
+
+/** A body's shares as a list. */
+export const sharesOf = (s: { shares?: RailsShare | RailsShare[] }) =>
+  s.shares ? (Array.isArray(s.shares) ? s.shares : [s.shares]) : [];
 
 /** What a rails body keeps for later steps (a canopy's foot row, an export's soft normals). */
 export interface RailsInfo {
@@ -140,6 +160,7 @@ const fail = (cause: string, place: string, retry: string) =>
   new KernelError("rails.spec", cause, place, retry);
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
+const r1 = (v: number) => Math.round(v * 10) / 10;
 
 /** A rail resolved: stated points sorted by z, and how it is read between them. */
 interface Rail {
@@ -623,7 +644,18 @@ interface Work {
   /** P[s][r]: station rings. */
   P: Vec3[][];
   words: string[];
-  share?: { host: number; rail: number; and: number; from: number; to: number };
+  shares: {
+    host: number;
+    hostRail: string;
+    hostAnd: string;
+    ownA: string;
+    ownB: string;
+    from: number;
+    to: number;
+    blend: number;
+  }[];
+  /** A ring mirrored with this mirrored body (it shares with it, or with one that does). */
+  mirroredWith?: string;
   /** The rings of the whole body: rear extras, stations, front extras (half rings if mirrored). */
   rings: Vec3[][];
   /** Per ring: a station, or the end part it is (rim, recess, taper, round, point). */
@@ -788,6 +820,7 @@ export function buildRailsGroup(
       words: [...words, ...st.words],
       rings: [],
       ringKind: [],
+      shares: [],
       first: 0,
       last: 0,
       ends,
@@ -795,89 +828,211 @@ export function buildRailsGroup(
       caps: { front: "cap", rear: "cap" },
     });
   }
-  // shares: the stations of both over the stretch, the first and last rails taken from the host
+  // shares: the stations of both over the stretch, two neighbouring rails taken from the host
   for (let b = 0; b < works.length; b++) {
     const w = works[b];
-    const sh = w.spec.shares;
-    if (!sh) continue;
-    const host = works.findIndex((x) => x.op === sh.of);
-    if (host < 0 || host >= b)
-      throw fail(
-        `rails ${w.op} shares a rail of "${sh.of}", which is not a rails body built before it`,
-        w.op,
-        `list the rails body "${sh.of}" before ${w.op}`,
-      );
+    const list = sharesOf(w.spec);
+    if (!list.length) continue;
     if (w.mirror)
       throw fail(
-        `rails ${w.op}: a body sharing a rail is a closed ring of rails ("mirror": false); it is mirrored with ${sh.of}`,
+        `rails ${w.op}: a body sharing a rail is a closed ring of rails ("mirror": false); it is mirrored with ${list[0].of}`,
         w.op,
         '"mirror": false',
       );
-    const H = works[host];
-    const ri = H.names.indexOf(sh.rail);
-    if (ri < 0)
-      throw fail(
-        `rails ${w.op} shares rail "${sh.rail}", which ${sh.of} does not have (${H.names.join(", ")})`,
-        w.op,
-        `"shares": { "rail": "${H.names[Math.floor(H.names.length / 2)]}", "of": "${sh.of}", ... }`,
-      );
-    const ai = sh.and !== undefined ? H.names.indexOf(sh.and) : ri + 1;
-    if (ai < 0 || Math.abs(ai - ri) !== 1 || ai >= H.names.length)
-      throw fail(
-        `rails ${w.op}: its last rail must be ${sh.of}'s rail next to ${sh.rail}${sh.and ? ` (${sh.and} is not)` : ` (there is none after it)`}`,
-        w.op,
-        `"and": "${H.names[ri - 1] ?? H.names[ri + 1]}"`,
-      );
-    const from = Math.min(sh.from, sh.to);
-    const to = Math.max(sh.from, sh.to);
-    const wz0 = w.zs[0];
-    const wz1 = w.zs[w.zs.length - 1];
-    if (
-      from < wz0 - 1e-9 ||
-      to > wz1 + 1e-9 ||
-      from < H.zs[0] - 1e-9 ||
-      to > H.zs[H.zs.length - 1] + 1e-9
-    )
-      throw fail(
-        `rails ${w.op}: the shared stretch z ${r3(from)} to ${r3(to)} runs past ${w.op} (z ${r3(wz0)} to ${r3(wz1)}) or ${sh.of} (z ${r3(H.zs[0])} to ${r3(H.zs[H.zs.length - 1])})`,
-        w.op,
-        "share a stretch inside both bodies",
-      );
-    const inS = (z: number) => z >= from - 1e-9 && z <= to + 1e-9;
-    const both = new Set<number>([from, to]);
-    for (const z of [...H.zs, ...w.zs]) if (inS(z)) both.add(z);
-    const addTo = (x: Work) => {
-      const before = new Set(x.zs);
-      const added = [...both].filter(
-        (z) => ![...before].some((q) => Math.abs(q - z) < 1e-9),
-      );
-      x.zs = [...x.zs.filter((z) => !inS(z) || both.has(z)), ...added].sort(
-        (a, c) => a - c,
-      );
-      // one value per z (the stretch's own numbers win)
-      x.zs = x.zs.filter((z, i) => i === 0 || z - x.zs[i - 1] > 1e-9);
-      return added.sort((a, c) => a - c);
-    };
-    const addH = addTo(H);
-    const addW = addTo(w);
-    w.share = { host, rail: ri, and: ai, from, to };
-    groupWords.push(
-      `shares: ${w.op}'s first rail is ${sh.of}'s ${sh.rail} and its last ${sh.of}'s ${H.names[ai]} over z ${r3(from)} to ${r3(to)} (the same vertices; ${sh.of}'s side between them and ${w.op}'s closing side are left out there); stations added: ${sh.of} ${addH.length ? `z ${addH.map(r3).join(", ")}` : "none"}, ${w.op} ${addW.length ? `z ${addW.map(r3).join(", ")}` : "none"}`,
-    );
-  }
-  // station rings
-  for (const w of works) {
-    w.P = w.zs.map((z) => w.rails.map((_, r) => evalRail(w.rails, r, z)));
-    if (w.share) {
-      const H = works[w.share.host];
-      w.zs.forEach((z, s) => {
-        if (z < w.share!.from - 1e-9 || z > w.share!.to + 1e-9) return;
-        const hs = H.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
-        w.P[s][0] = [...H.P[hs][w.share!.rail]] as Vec3;
-        w.P[s][w.rails.length - 1] = [...H.P[hs][w.share!.and]] as Vec3;
+    list.forEach((sh, n) => {
+      const host = works.findIndex((x) => x.op === sh.of);
+      if (host < 0 || host >= b)
+        throw fail(
+          `rails ${w.op} shares a rail of "${sh.of}", which is not a rails body built before it`,
+          w.op,
+          `list the rails body "${sh.of}" before ${w.op}`,
+        );
+      const H = works[host];
+      const RH = H.names.length;
+      const ri = H.names.indexOf(sh.rail);
+      if (ri < 0)
+        throw fail(
+          `rails ${w.op} shares rail "${sh.rail}", which ${sh.of} does not have (${H.names.join(", ")})`,
+          w.op,
+          `"shares": { "rail": "${H.names[Math.floor(RH / 2)]}", "of": "${sh.of}", ... }`,
+        );
+      const next = (i: number, j: number, R: number, ring: boolean) =>
+        Math.abs(i - j) === 1 ||
+        (ring &&
+          R > 2 &&
+          ((i === 0 && j === R - 1) || (j === 0 && i === R - 1)));
+      const ai = sh.and !== undefined ? H.names.indexOf(sh.and) : ri + 1;
+      if (ai < 0 || ai >= RH || !next(ri, ai, RH, !H.mirror))
+        throw fail(
+          `rails ${w.op}: the second shared rail must be ${sh.of}'s rail next to ${sh.rail}${sh.and ? ` (${sh.and} is not)` : ` (there is none after it)`}`,
+          w.op,
+          `"and": "${H.names[ri - 1] ?? H.names[ri + 1]}"`,
+        );
+      // this body's own two rails that become the host's: first and last unless stated
+      const R = w.names.length;
+      const own = sh.own ?? (n === 0 ? [w.names[0], w.names[R - 1]] : null);
+      if (!own)
+        throw fail(
+          `rails ${w.op}: its share of ${sh.of} (the ${n + 1}${n === 1 ? "nd" : n === 2 ? "rd" : "th"}) needs "own": the two neighbouring rails of ${w.op} that become ${sh.of}'s ${sh.rail} and ${H.names[ai]}`,
+          w.op,
+          `"own": ["${w.names[Math.floor(R / 2)]}", "${w.names[Math.floor(R / 2) + 1]}"]`,
+        );
+      const oa = w.names.indexOf(own[0]);
+      const ob = w.names.indexOf(own[1]);
+      if (oa < 0 || ob < 0 || !next(oa, ob, R, true))
+        throw fail(
+          `rails ${w.op}: "own" must name two neighbouring rails of ${w.op} (${w.names.join(", ")}); ${own.join(" and ")} are not`,
+          w.op,
+          `"own": ["${w.names[0]}", "${w.names[1]}"]`,
+        );
+      const from = Math.min(sh.from, sh.to);
+      const to = Math.max(sh.from, sh.to);
+      const wz0 = w.zs[0];
+      const wz1 = w.zs[w.zs.length - 1];
+      if (
+        from < wz0 - 1e-9 ||
+        to > wz1 + 1e-9 ||
+        from < H.zs[0] - 1e-9 ||
+        to > H.zs[H.zs.length - 1] + 1e-9
+      )
+        throw fail(
+          `rails ${w.op}: the shared stretch z ${r3(from)} to ${r3(to)} runs past ${w.op} (z ${r3(wz0)} to ${r3(wz1)}) or ${sh.of} (z ${r3(H.zs[0])} to ${r3(H.zs[H.zs.length - 1])})`,
+          w.op,
+          "share a stretch inside both bodies",
+        );
+      const inS = (z: number) => z >= from - 1e-9 && z <= to + 1e-9;
+      const both = new Set<number>([from, to]);
+      for (const z of [...H.zs, ...w.zs]) if (inS(z)) both.add(z);
+      const addTo = (x: Work) => {
+        const before = new Set(x.zs);
+        const added = [...both].filter(
+          (z) => ![...before].some((q) => Math.abs(q - z) < 1e-9),
+        );
+        x.zs = [...x.zs.filter((z) => !inS(z) || both.has(z)), ...added].sort(
+          (a, c) => a - c,
+        );
+        // one value per z (the stretch's own numbers win)
+        x.zs = x.zs.filter((z, i) => i === 0 || z - x.zs[i - 1] > 1e-9);
+        return added.sort((a, c) => a - c);
+      };
+      const addH = addTo(H);
+      const addW = addTo(w);
+      const blend = sh.blend && sh.blend > 0 ? sh.blend : 0;
+      w.shares.push({
+        host,
+        hostRail: sh.rail,
+        hostAnd: H.names[ai],
+        ownA: own[0],
+        ownB: own[1],
+        from,
+        to,
+        blend,
       });
-    }
+      groupWords.push(
+        `shares: ${sh.own ? `${w.op}'s ${own[0]} is ${sh.of}'s ${sh.rail} and its ${own[1]}` : `${w.op}'s first rail is ${sh.of}'s ${sh.rail} and its last`} ${sh.of}'s ${H.names[ai]} over z ${r3(from)} to ${r3(to)} (the same vertices; ${sh.of}'s side between them and ${w.op}'s ${sh.own ? "side between its two" : "closing side"} are left out there)${blend ? `, blended over ${r3(blend)} m on both bodies` : ""}; stations added: ${sh.of} ${addH.length ? `z ${addH.map(r3).join(", ")}` : "none"}, ${w.op} ${addW.length ? `z ${addW.map(r3).join(", ")}` : "none"}`,
+      );
+    });
   }
+  // which ring bodies are mirrored with a mirrored body they share with (through any chain)
+  for (let pass = 0; pass < works.length; pass++)
+    for (const w of works)
+      for (const sh of w.shares) {
+        const H = works[sh.host];
+        const hm = H.mirror ? H.op : H.mirroredWith;
+        if (hm && !w.mirroredWith) w.mirroredWith = hm;
+        if (w.mirroredWith && !H.mirror && !H.mirroredWith)
+          H.mirroredWith = w.mirroredWith;
+      }
+  // station rings; a sharer's two rails taken from its host, then the blends
+  for (const w of works)
+    w.P = w.zs.map((z) => w.rails.map((_, r) => evalRail(w.rails, r, z)));
+  for (const w of works)
+    for (const sh of w.shares) {
+      const H = works[sh.host];
+      const inS = (z: number) => z >= sh.from - 1e-9 && z <= sh.to + 1e-9;
+      const pairs: [string, string][] = [
+        [sh.hostRail, sh.ownA],
+        [sh.hostAnd, sh.ownB],
+      ];
+      w.zs.forEach((z, s) => {
+        if (!inS(z)) return;
+        const hs = H.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
+        for (const [hr, or] of pairs)
+          w.P[s][w.names.indexOf(or)] = [
+            ...H.P[hs][H.names.indexOf(hr)],
+          ] as Vec3;
+      });
+      if (!sh.blend) continue;
+      // a blend: on each body one more rail beside each shared rail, `blend` metres along its
+      // neighbouring side (at most 0.45 of that side), and the shared rail moved to the middle of
+      // the round between them (a quadratic curve's middle), over the stretch; outside it the new
+      // rail runs together with the shared one
+      for (const [hr, or] of pairs) {
+        const away = (W: Work, r: string, other: string): number | null => {
+          const R = W.names.length;
+          const i = W.names.indexOf(r);
+          const j = W.names.indexOf(other);
+          const ring = !W.mirror;
+          const cand = [i - 1, i + 1]
+            .map((k) => (ring ? (k + R) % R : k))
+            .filter((k) => k >= 0 && k < R && k !== j);
+          return cand.length ? cand[0] : null;
+        };
+        const hn = away(H, hr, hr === sh.hostRail ? sh.hostAnd : sh.hostRail);
+        const wn = away(w, or, or === sh.ownA ? sh.ownB : sh.ownA);
+        if (hn === null || wn === null) {
+          w.words.push(
+            `warning: no blend at ${H.op}'s ${hr}: it has no side away from the shared stretch`,
+          );
+          continue;
+        }
+        const step = (p: Vec3, q: Vec3) => {
+          const d = vsub(q, p);
+          const l = vlen(d);
+          const k = l > 1e-12 ? Math.min(sh.blend, 0.45 * l) / l : 0;
+          return [p[0] + d[0] * k, p[1] + d[1] * k, p[2] + d[2] * k] as Vec3;
+        };
+        const hi = H.names.indexOf(hr);
+        const wi = w.names.indexOf(or);
+        const hq = H.zs.map((z, s) =>
+          inS(z) ? step(H.P[s][hi], H.P[s][hn]) : H.P[s][hi],
+        );
+        const wq = w.zs.map((z, s) =>
+          inS(z) ? step(w.P[s][wi], w.P[s][wn]) : w.P[s][wi],
+        );
+        H.zs.forEach((z, s) => {
+          if (!inS(z)) return;
+          const ws = w.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
+          const p = H.P[s][hi];
+          const m: Vec3 = [0, 1, 2].map(
+            (c) => 0.25 * hq[s][c] + 0.5 * p[c] + 0.25 * wq[ws][c],
+          ) as Vec3;
+          H.P[s][hi] = m;
+          w.P[ws][wi] = [...m] as Vec3;
+        });
+        // the new rails go between the shared rail and its neighbour away from the stretch
+        const insert = (W: Work, at: number, nb: number, q: Vec3[]) => {
+          const R = W.names.length;
+          const pos = nb === at + 1 ? at + 1 : nb === at - 1 ? at : R;
+          const name = `blend_${W.names[at]}_${W === H ? w.op : H.op}`;
+          W.rails.splice(pos, 0, {
+            name,
+            pts: [],
+            curve: "straight",
+            fold: "soft",
+            with: [],
+          });
+          W.names.splice(pos, 0, name);
+          W.P.forEach((ring, s) => ring.splice(pos, 0, q[s]));
+          return name;
+        };
+        const nh = insert(H, hi, hn, hq);
+        const nw = insert(w, wi, wn, wq);
+        groupWords.push(
+          `blend: ${H.op}'s ${hr} with ${w.op}'s ${or}: rails ${nh} and ${nw} added ${r3(sh.blend)} m out on each side over z ${r3(sh.from)} to ${r3(sh.to)}; the shared rail moved into the round between them`,
+        );
+      }
+    }
   // ends: rake the end station ring, then the extra rings beyond it
   for (const w of works) {
     const S = w.zs.length - 1;
@@ -1247,44 +1402,51 @@ export function buildRailsGroup(
     if (vol < 0) for (const t of own) t.v = [t.v[0], t.v[2], t.v[1]];
     tris.push(...own);
   });
-  // shares: the host's side between the two rails and the sharer's closing side left out over the
-  // stretch; the sharer is mirrored with its host
+  // shares: the host's side between the two rails and the sharer's side between its two left out
+  // over the stretch; a ring sharing with a mirrored body is mirrored with it
+  const stripOf = (W: Work, a: string, c: string) => {
+    const i = W.names.indexOf(a);
+    const j = W.names.indexOf(c);
+    return Math.abs(i - j) === 1 ? Math.min(i, j) : W.names.length - 1;
+  };
   works.forEach((w, b) => {
-    if (!w.share) return;
-    const sh = w.share;
-    const H = works[sh.host];
-    const hStrip = Math.min(sh.rail, sh.and);
-    const inS = (W: Work, k: number) => {
-      const s0 = k - W.first;
-      if (s0 < 0 || s0 + 1 > W.zs.length - 1) return false;
-      return W.zs[s0] >= sh.from - 1e-9 && W.zs[s0 + 1] <= sh.to + 1e-9;
-    };
-    for (const t of tris) {
-      if (
-        t.body === sh.host &&
-        t.strip === hStrip &&
-        t.row !== undefined &&
-        inS(H, t.row)
-      )
-        t.drop = true;
-      if (
-        t.body === b &&
-        t.strip === w.rails.length - 1 &&
-        t.row !== undefined &&
-        inS(w, t.row)
-      )
-        t.drop = true;
-    }
-    if (H.mirror) {
-      const mine = tris.filter((t) => t.body === b);
-      for (const t of mine) {
-        const m = t.v.map((v) => store.id(mx(store.p(v)))) as [
-          number,
-          number,
-          number,
-        ];
-        tris.push({ ...t, v: [m[0], m[2], m[1]], mirrored: true });
+    for (const sh of w.shares) {
+      const H = works[sh.host];
+      const hStrip = stripOf(H, sh.hostRail, sh.hostAnd);
+      const wStrip = stripOf(w, sh.ownA, sh.ownB);
+      const inS = (W: Work, k: number) => {
+        const s0 = k - W.first;
+        if (s0 < 0 || s0 + 1 > W.zs.length - 1) return false;
+        return W.zs[s0] >= sh.from - 1e-9 && W.zs[s0 + 1] <= sh.to + 1e-9;
+      };
+      for (const t of tris) {
+        if (
+          t.body === sh.host &&
+          t.strip === hStrip &&
+          t.row !== undefined &&
+          inS(H, t.row)
+        )
+          t.drop = true;
+        if (
+          t.body === b &&
+          t.strip === wStrip &&
+          t.row !== undefined &&
+          inS(w, t.row)
+        )
+          t.drop = true;
       }
+    }
+  });
+  works.forEach((w, b) => {
+    if (w.mirror || !w.mirroredWith) return;
+    const mine = tris.filter((t) => t.body === b);
+    for (const t of mine) {
+      const m = t.v.map((v) => store.id(mx(store.p(v)))) as [
+        number,
+        number,
+        number,
+      ];
+      tris.push({ ...t, v: [m[0], m[2], m[1]], mirrored: true });
     }
   });
   const kept = tris.filter((t) => !t.drop);
@@ -1314,7 +1476,7 @@ export function buildRailsGroup(
   const softByBody = works.map(() => new Map<string, [number, number]>());
   works.forEach((w, b) => {
     const copies = (a: Vec3, c: Vec3): [Vec3, Vec3][] =>
-      w.mirror || (w.share && works[w.share.host].mirror)
+      w.mirror || !!w.mirroredWith
         ? [
             [a, c],
             [mx(a), mx(c)],
@@ -1350,6 +1512,57 @@ export function buildRailsGroup(
     hardEdges: [...hard.values()].flat(),
   });
   mesh.check = checkMesh(mesh);
+  // the fold across each shared rail over its stretch (angle between the two faces' normals):
+  // a wall where two bodies meet shows as a large angle, a blend as two smaller ones
+  const edgeTris = new Map<string, number[]>();
+  for (let t = 0; t < T.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const k = ek(T[t + e], T[t + ((e + 1) % 3)]);
+      const l = edgeTris.get(k);
+      if (l) l.push(t / 3);
+      else edgeTris.set(k, [t / 3]);
+    }
+  const normalOf = (t: number): Vec3 => {
+    const [a, b, c] = [0, 1, 2].map((k) => store.p(T[t * 3 + k]));
+    return vcross(vsub(b, a), vsub(c, a));
+  };
+  const shareFolds = works.map((w) =>
+    w.shares.flatMap((sh) => {
+      const H = works[sh.host];
+      return [sh.hostRail, sh.hostAnd].map((hr) => {
+        const i = H.names.indexOf(hr);
+        const angs: number[] = [];
+        for (let s = 0; s + 1 < H.zs.length; s++) {
+          if (H.zs[s] < sh.from - 1e-9 || H.zs[s + 1] > sh.to + 1e-9) continue;
+          const l = edgeTris.get(
+            ek(store.id(H.P[s][i]), store.id(H.P[s + 1][i])),
+          );
+          if (!l || l.length !== 2) continue;
+          const n1 = normalOf(l[0]);
+          const n2 = normalOf(l[1]);
+          const d = vlen(n1) * vlen(n2);
+          if (d < 1e-20) continue;
+          angs.push(
+            (Math.acos(
+              Math.max(
+                -1,
+                Math.min(
+                  1,
+                  (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]) / d,
+                ),
+              ),
+            ) *
+              180) /
+              Math.PI,
+          );
+        }
+        angs.sort((a, b) => a - b);
+        return angs.length
+          ? `${H.op}'s ${hr} ${r1(angs[0])} / ${r1(angs[Math.floor(angs.length / 2)])} / ${r1(angs[angs.length - 1])} deg`
+          : `${H.op}'s ${hr} not measured`;
+      });
+    }),
+  );
   // per body: its reply
   const bodies: RailsBody[] = works.map((w, b) => {
     const meas = measureRails({
@@ -1370,10 +1583,10 @@ export function buildRailsGroup(
     const together = meas.together;
     const valid = mesh.check!.ok;
     const sharers = works
-      .filter((x) => x.share && x.share.host === b)
+      .filter((x) => x.shares.some((q) => q.host === b))
       .map((x) => x.op);
     const report = [
-      `rails ${w.op}: ${w.rails.length} rails, ${w.zs.length} stations (z ${r3(w.zs[0])} to ${r3(w.zs[w.zs.length - 1])}), ${meas.cells} cells a side${meas.merged || meas.vanished ? ` (${meas.merged} merged into triangles where rails run together, ${meas.vanished} vanished)` : ""}${meas.dropped ? `, ${meas.dropped} left out where it shares a rail` : ""}, ${nT} triangles${w.mirror ? " (mirrored about x 0)" : w.share ? ` (mirrored with ${works[w.share.host].op})` : ""}; ${
+      `rails ${w.op}: ${w.rails.length} rails, ${w.zs.length} stations (z ${r3(w.zs[0])} to ${r3(w.zs[w.zs.length - 1])}), ${meas.cells} cells a side${meas.merged || meas.vanished ? ` (${meas.merged} merged into triangles where rails run together, ${meas.vanished} vanished)` : ""}${meas.dropped ? `, ${meas.dropped} left out where it shares a rail` : ""}, ${nT} triangles${w.mirror ? " (mirrored about x 0)" : w.mirroredWith ? ` (mirrored with ${w.mirroredWith})` : ""}; ${
         works.length > 1
           ? `with ${works
               .filter((_, q) => q !== b)
@@ -1388,6 +1601,11 @@ export function buildRailsGroup(
       `ends: ${w.endWords.join("; ")}`,
       ...w.words,
       ...(sharers.length ? [`shared by: ${sharers.join(", ")}`] : []),
+      ...(shareFolds[b].length
+        ? [
+            `folds across the shared rails (between the two bodies' faces, least / median / most): ${shareFolds[b].join("; ")}`,
+          ]
+        : []),
     ];
     // outline gaps against stored outlines
     if (w.spec.outlines?.length && ctx.refs) {
@@ -1433,8 +1651,7 @@ export function buildRailsGroup(
           ...(d.by !== undefined ? { by: d.by } : {}),
           surface: d.surface ?? "top",
           plan: d.line,
-          mirror:
-            d.mirror ?? (w.mirror || !!(w.share && works[w.share.host].mirror)),
+          mirror: d.mirror ?? (w.mirror || !!w.mirroredWith),
         })),
         regionFilter(mesh, w.op),
       );
@@ -1488,9 +1705,9 @@ export function buildRails(
   spec: RailsSpec,
   ctx: { refs?: References; origin_px?: Record<string, V2> } = {},
 ): RailsBody {
-  if (spec.shares)
+  if (sharesOf(spec).length)
     throw fail(
-      `rails ${op} shares a rail of ${spec.shares.of}: build them together`,
+      `rails ${op} shares a rail of ${sharesOf(spec)[0].of}: build them together`,
       op,
       "buildRailsGroup([{ op: host, spec }, { op, spec }]) or a craft with both bodies",
     );

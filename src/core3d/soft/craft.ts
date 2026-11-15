@@ -53,7 +53,12 @@ import { buildStepped } from "./steps.ts";
 import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
 import { redraw, regionFilter } from "./drawn.ts";
-import { buildRailsGroup, type RailsBody, type RailsSpec } from "./rails.ts";
+import {
+  buildRailsGroup,
+  sharesOf,
+  type RailsBody,
+  type RailsSpec,
+} from "./rails.ts";
 
 type V2 = [number, number];
 
@@ -520,14 +525,8 @@ export function buildCraft(
     switch (it.kind) {
       case "rails": {
         const rs = s as unknown as RailsSpec;
-        if (rs.shares) {
-          const done = railsShared.get(it.name);
-          if (!done)
-            throw fail(
-              `rails ${it.name} shares a rail of "${rs.shares.of}", which is not a rails body listed before it`,
-              it.name,
-              `list the rails body "${rs.shares.of}" before ${it.name}`,
-            );
+        const done = railsShared.get(it.name);
+        if (done) {
           b = done;
           break;
         }
@@ -537,15 +536,38 @@ export function buildCraft(
             it.name,
             'leave out "mirror" (or state "mirror": false in its spec for a ring off the centre line)',
           );
-        const sharers = spec.bodies.filter(
-          (c) =>
-            c.kind === "rails" &&
-            (c.spec as unknown as RailsSpec).shares?.of === it.name,
+        // every rails body joined to this one by shares (in either direction, through any chain):
+        // built together as one mesh, in the document's order
+        const railsBodies = spec.bodies.filter((c) => c.kind === "rails");
+        const group = new Set<string>([it.name]);
+        for (let grew = true; grew;) {
+          grew = false;
+          for (const c of railsBodies)
+            for (const sh of sharesOf(c.spec as unknown as RailsSpec)) {
+              const a = group.has(c.name);
+              const h = group.has(sh.of);
+              if (a !== h) {
+                group.add(a ? sh.of : c.name);
+                grew = true;
+              }
+            }
+        }
+        const members = railsBodies.filter(
+          (c) => group.has(c.name) && c.name !== it.name,
         );
+        const missing = [...group].filter(
+          (n) => n !== it.name && !members.some((c) => c.name === n),
+        );
+        if (missing.length)
+          throw fail(
+            `rails ${it.name}: it shares rails with ${missing.join(", ")}, which ${missing.length === 1 ? "is" : "are"} not rails bodies of this craft`,
+            it.name,
+            "list each shared body as a rails body before the body that shares it",
+          );
         const g = buildRailsGroup(
           [
             { op: it.name, spec: rs },
-            ...sharers.map((c) => ({
+            ...members.map((c) => ({
               op: c.name,
               spec: c.spec as unknown as RailsSpec,
             })),
@@ -554,7 +576,7 @@ export function buildCraft(
         );
         b = g.bodies[0];
         b.report = [b.report[0], ...g.words, ...b.report.slice(1)];
-        sharers.forEach((c, i) => {
+        members.forEach((c, i) => {
           const own = g.bodies[i + 1];
           const empty = makeMesh({ positions: [], triangles: [] });
           empty.check = g.mesh.check;
@@ -908,7 +930,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail )/.test(
           l,
         ),
       ))
