@@ -43,7 +43,13 @@ import {
   buildStoreDir,
 } from "./build-store.ts";
 import type { StoredMeta } from "./build-store.ts";
-import { dropPrint, hasPrint, printGap, withChecking } from "./check-mode.ts";
+import {
+  dropPrint,
+  hasPrint,
+  printGap,
+  withChecking,
+  withoutChecking,
+} from "./check-mode.ts";
 import { fmtMm } from "./features.ts";
 import { facesLine } from "./face-names.ts";
 import { buildEvaluator } from "./evaluator.ts";
@@ -66,7 +72,7 @@ import { turnedAxis } from "./turned.ts";
 
 /** What check mode cannot foresee: said in its reply. */
 export const CHECK_LIMITS =
-  "check mode places and sizes every statement on the bodies as built, without cutting or joining, with the same tests as the build: a refusal within 1 mm of an earlier change on its body that it did not cut, or a statement that overlaps one, is a caution (cannot tell without a build); it cannot foresee unions, finishes, or the library refusing a cut";
+  "check mode places and sizes every statement on the bodies as built, without cutting or joining, with the same tests as the build; a statement that names a face of a change it did not cut, stands within 1 mm of one or overlaps one is checked on its body as the build makes it (those changes built for real, said in a note), and is a caution (cannot tell without a build) only when a union stands in that body's chain; it cannot foresee unions, finishes, or the library refusing a cut";
 
 /** The class of an entry in the refusal list. */
 export type RefusalClass =
@@ -742,6 +748,90 @@ export class HardBuilder {
       e.value = undefined;
     };
 
+    // ---- check mode: a body as the build makes it, for a statement that stands on cut faces ----
+    /** Real results by statement (check mode), and the parts made for them (freed after). */
+    const realVals = new Map<string, HardValue | undefined>();
+    const realMade: Part[] = [];
+    let realRuns = 0;
+    /** Check mode: the check result of `id` is not the build's (an uncut change up its chain). */
+    const staleOf = new Map<string, boolean>();
+    const stale = (id: string): boolean => {
+      if (uncut.has(id)) return true;
+      const known = staleOf.get(id);
+      if (known !== undefined) return known;
+      const o = opById.get(id);
+      const s =
+        !!o &&
+        (COMBINE.has(o.kind) ||
+          o.inputs.some((r) => !parts.has(r) && stale(refOwner(r))));
+      // only settled once the statement has run (uncut is known then)
+      if (meta.has(id)) staleOf.set(id, s);
+      return s;
+    };
+    /**
+     * Check mode: statement `id`'s result as the full build makes it: its chain run with check
+     * mode off. Undefined when a union, finish or refusal stands in the chain (not foreseen).
+     */
+    const realOf = async (id: string): Promise<HardValue | undefined> => {
+      if (realVals.has(id)) return realVals.get(id);
+      realVals.set(id, undefined);
+      const o = asRun.get(id) ?? opById.get(id);
+      if (!o || COMBINE.has(o.kind) || isFinish(o) || o.stage === "finish")
+        return undefined;
+      const tmp = new Map<string, HardValue>();
+      for (const r of o.inputs) {
+        if (parts.has(r)) continue;
+        const w = refOwner(r);
+        const v = stale(w) ? await realOf(w) : results.get(w);
+        if (v === undefined) return undefined;
+        tmp.set(w, v);
+      }
+      await this.makeAxes(o, opById, tmp, parts);
+      const e = await withoutChecking(() => this.runOne(o, tmp, parts, false));
+      realRuns++;
+      if (e.refusals.some((x) => x.class === "refused" && x.id === o.id)) {
+        // refused: the build passes its first input on
+        if (e.owned && e.value instanceof Part) e.value.dispose();
+        const v = COMBINE.has(o.kind)
+          ? undefined
+          : tmp.get(refOwner(o.inputs[0] ?? ""));
+        realVals.set(id, v);
+        return v;
+      }
+      if (e.owned && e.value instanceof Part) realMade.push(e.value);
+      realVals.set(id, e.value);
+      return e.value;
+    };
+    /**
+     * Check mode: statement `op` checked on its first input as the build makes it (refusals as
+     * the build gives them), or null when that body cannot be made here.
+     */
+    const checkOnReal = async (op: Operation): Promise<Refusal[] | null> => {
+      const w = refOwner(op.inputs[0] ?? "");
+      const base = await realOf(w);
+      if (base === undefined) return null;
+      const tmp = new Map(results);
+      tmp.set(w, base);
+      for (const r of op.inputs.slice(1))
+        if (!parts.has(r) && stale(refOwner(r))) {
+          const v = await realOf(refOwner(r));
+          if (v === undefined) return null;
+          tmp.set(refOwner(r), v);
+        }
+      dropPrint(op.id);
+      const e = await this.runOne(op, tmp, parts, true);
+      if (e.owned && e.value instanceof Part && e.value !== base)
+        e.value.dispose();
+      return e.refusals.map((x) =>
+        x.id === op.id
+          ? {
+              ...x,
+              cause: `${x.cause} (checked on the body as the build makes it)`,
+            }
+          : x,
+      );
+    };
+
     for (const op0 of doc.ops) {
       let op = op0;
       const skip = (why: string, waits: string, cls: RefusalClass) => {
@@ -806,6 +896,18 @@ export class HardBuilder {
         if (uncut.has(waitsOn) && !refused.has(waitsOn)) {
           const v = results.get(refOwner(op.inputs[0] ?? ""));
           if (v) results.set(op.id, v);
+          // checked on the body as the build makes it (its statements built for real)
+          const real = COMBINE.has(op.kind) ? null : await checkOnReal(op);
+          if (real) {
+            refusals.push(...real);
+            if (real.some((x) => x.id === op.id && x.class === "refused"))
+              refused.add(op.id);
+            else {
+              uncut.add(op.id);
+              standIn.set(op.id, waitsOn);
+            }
+            continue;
+          }
           refusals.push({
             id: op.id,
             kind: op.kind,
@@ -924,19 +1026,26 @@ export class HardBuilder {
         .join(
           ", ",
         )}${near.length > 3 ? ` and ${near.length - 3} more` : ""}, not cut in check mode`;
-      const mine: Refusal[] = entry.refusals.map((x) =>
-        near.length && x.class === "refused" && x.id === op.id
-          ? {
-              ...x,
-              class: "caution" as const,
-              cause: `cannot tell without a build: ${nearText}; as the body stands uncut: ${x.cause}`,
-              fix: `build it (only: ["${op.id}"]) to know; if the build refuses it: ${x.fix}`,
-            }
-          : x,
-      );
+      // near an uncut change: checked again on the body as the build makes it, when it can be made
+      const onReal =
+        near.length && !COMBINE.has(op.kind) ? await checkOnReal(op) : null;
+      const mine: Refusal[] =
+        onReal ??
+        entry.refusals.map((x) =>
+          near.length && x.class === "refused" && x.id === op.id
+            ? {
+                ...x,
+                class: "caution" as const,
+                cause: `cannot tell without a build: ${nearText}; as the body stands uncut: ${x.cause}`,
+                fix: `build it (only: ["${op.id}"]) to know; if the build refuses it: ${x.fix}`,
+              }
+            : x,
+        );
       // passed its checks, but next to an uncut change (an overlap with it, a face it splits):
       // also only a build can tell
-      if (near.length && !mine.some((r) => r.id === op.id))
+      if (onReal && !mine.some((r) => r.id === op.id && r.class === "refused"))
+        uncut.add(op.id);
+      if (!onReal && near.length && !mine.some((r) => r.id === op.id))
         mine.push({
           id: op.id,
           kind: op.kind,
@@ -994,6 +1103,14 @@ export class HardBuilder {
         uncut.add(op.id);
     }
 
+    if (realRuns)
+      notes.push(
+        `check mode built ${realRuns} statement(s) for real, to check the statements that stand on faces or next to changes it does not cut as the build checks them`,
+      );
+    {
+      const kept = new Set(results.values());
+      for (const p of realMade) if (!kept.has(p)) p.dispose();
+    }
     // after the build: parts a union buried, features whose faces are gone
     if (!check) this.lostFeatures(doc, meta, refusals, refused, dead);
     let last: string | null = null;

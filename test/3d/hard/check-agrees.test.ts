@@ -1,7 +1,7 @@
 // Check mode agrees with the build. Twelve statements on a housing whose side is in two pieces
 // (84 mm wide in front, 70 mm behind), read partly off a perspective picture: the build and check
 // mode name the same refusals; a statement that stands next to a change check mode does not cut
-// is a caution ("cannot tell without a build"), never a refusal. The fault this reproduces: a
+// is checked on its body as the build makes it (check mode cuts those changes for it). The fault this reproduces: a
 // picture point over the front bevel was carried onto the plane of whichever side piece was the
 // largest, and a window cut in the front piece made the rear piece the largest, so check mode
 // (no window) and the build (window) placed the same slot 7 mm apart.
@@ -248,7 +248,7 @@ const ids = (r: BuildReport, cls: string) =>
     .map((x) => x.id)
     .sort();
 
-test("check mode and the build name the same refusals; near an uncut change it is a caution", async () => {
+test("check mode and the build name the same refusals; near an uncut change it checks on the body the build makes", async () => {
   assert.equal(STEPS.length, 12);
   const doc = docOf(STEPS);
   const b = new HardBuilder(cad, { refs });
@@ -273,11 +273,15 @@ test("check mode and the build name the same refusals; near an uncut change it i
   // the slot over the bevel: placed alike, never refused
   assert.ok(!ids(c, "refused").includes("slot_top"), cl);
   assert.ok(!ids(r, "refused").includes("slot_top"), rl);
-  // the pocket into the window: a caution in check mode, with its cause
+  // the pocket into the window: check mode cuts the window for it and refuses it as the build does
   const pw = c.refusals.find((x) => x.id === "p_win")!;
-  assert.equal(pw.class, "caution", cl);
-  assert.match(pw.cause, /cannot tell without a build: .*"win"/);
-  // a caution is no refusal
-  assert.match(buildReply(c)[0]!, /caution/);
+  const pb = r.refusals.find((x) => x.id === "p_win")!;
+  assert.equal(pw.class, "refused", cl);
+  assert.equal(pw.code, pb.code);
+  assert.equal(
+    pw.cause.replace(" (checked on the body as the build makes it)", ""),
+    pb.cause,
+  );
+  assert.ok(c.notes.some((n) => /^check mode built \d+ statement/.test(n)));
   b.dispose();
 });
