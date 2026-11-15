@@ -41,6 +41,7 @@ import {
   applyForms,
   crossingWords,
   FormError,
+  formStations,
   sectionCrossings,
   withFormStations,
   type FormInfo,
@@ -1810,6 +1811,25 @@ export function buildRailsGroup(
           w.endWords.push(
             `${side} flat with ${insetText} and a mouth ${r3(e.recess)} m deep inside it (${how === "normal" ? "along the cut's normal" : how === "axis" ? "straight along z" : "along the body"})`,
           );
+          // a form's station inside the mouth (its fade or end): refused, with where to end it
+          const zEnd = w.zs[s];
+          (w.spec.forms ?? []).forEach((f, fi) => {
+            const inMouth = formStations([f]).filter(
+              (z) => dir * (z - reach) > 1e-9 && dir * (zEnd - z) > 1e-9,
+            );
+            if (!inMouth.length) return;
+            const label = f.name ?? `${f.kind}${fi + 1}`;
+            const fade = Math.max(0, f.fade ?? 0.3);
+            const zi = inMouth.reduce((a, b) => (dir * (b - a) < 0 ? b : a));
+            const clear = reach - dir * 0.05;
+            const key = dir > 0 ? "to" : "from";
+            const fix = clear - dir * fade;
+            throw fail(
+              `rails ${w.op}: form ${label} has a station at z ${r3(zi)}, inside the ${side} mouth (its floor reaches z ${r3(reach)}, the end is at z ${r3(zEnd)})`,
+              `${w.op}: form ${label}, ${side} end`,
+              `end the form with its fade clear of the mouth: "${key}": ${r3(fix)} (its fade of ${r3(fade)} m then ends at z ${r3(clear)}), or recess less: "recess": ${r3(Math.max(0, e.recess! - Math.abs(zi - reach) - 0.05))}`,
+            );
+          });
           if (S >= 1 && dir * (reach - zIn) < 0)
             w.words.push(
               `warning: the ${side} mouth's floor reaches z ${r3(reach)}, past the station at z ${r3(zIn)}; if the body is not valid there, recess at most ${r3(e.recess - Math.abs(reach - zIn) - 0.02)} m or move that station`,
