@@ -54,7 +54,8 @@ import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
 import { redraw, regionFilter } from "./drawn.ts";
 import type { MaterialSpec } from "../surface/materials.ts";
-import { materialOfRegion, withMaterial } from "./rails-paint.ts";
+import { mainMaterial, materialOfRegion, withMaterial } from "./rails-paint.ts";
+import { bodySubmesh } from "../kernel/mesh/submesh.ts";
 import {
   buildRailsGroup,
   sharesOf,
@@ -486,6 +487,53 @@ export function craftHeadline(o: {
   return base;
 }
 
+/**
+ * Materials complete: a triangle the join left without a material (a weld, a seam, a piece
+ * of a body whose own regions carry one) takes the material on most of its body's area (the body
+ * is its region's name before ":"). Regions are renamed in place. The line counts what is left
+ * without one (bodies that state no material at all). Nothing when no triangle has a material.
+ */
+export function fillMaterials(mesh: RegionMesh): {
+  filled: number;
+  left: number;
+  line: string;
+} {
+  const bodyOf = (n: string) => {
+    const i = n.indexOf(":");
+    return i < 0 ? n : n.slice(0, i);
+  };
+  const any = mesh.regions.some((r) => materialOfRegion(r.name));
+  if (!any) return { filled: 0, left: 0, line: "" };
+  const main = new Map<string, string | null>();
+  const regionBody = mesh.regions.map((r) => bodyOf(r.name));
+  for (const b of new Set(regionBody))
+    main.set(
+      b,
+      mainMaterial(mesh, (t) => regionBody[mesh.region[t]] === b),
+    );
+  const count = new Uint32Array(mesh.regions.length);
+  for (let t = 0; t < mesh.region.length; t++) count[mesh.region[t]]++;
+  let filled = 0;
+  let left = 0;
+  const bare = new Set<string>();
+  mesh.regions = mesh.regions.map((r, i) => {
+    if (materialOfRegion(r.name)) return r;
+    const m = main.get(regionBody[i]);
+    if (!m) {
+      left += count[i];
+      if (count[i]) bare.add(regionBody[i]);
+      return r;
+    }
+    filled += count[i];
+    return { ...r, name: withMaterial(r.name, m) };
+  });
+  return {
+    filled,
+    left,
+    line: `materials complete: ${filled} triangles without one (welds, seams) took their body's main material${left ? `; ${left} triangles have none (bodies with no material stated: ${[...bare].join(", ")}); state "material" on them` : "; every triangle has a material"}`,
+  };
+}
+
 /** Bodies this close where a union fails (metres) are seated one into the other and joined again. */
 export const GRAZE_NEAR = 0.01;
 
@@ -558,6 +606,8 @@ export function buildCraft(
   // rails bodies that share a rail of an earlier one: built with it as one mesh; here they keep
   // their own reply and an empty mesh (the joined piece is the host's)
   const railsShared = new Map<string, RailsBody>();
+  /** A rails body built in another's piece: the name of that piece (its triangles are there). */
+  const sharedHost = new Map<string, string>();
   const buildOne = (it: CraftBody, s: Record<string, unknown>): SoftBody => {
     let b: SoftBody;
     const refs = refsFor(it);
@@ -619,6 +669,7 @@ export function buildCraft(
           const own = g.bodies[i + 1];
           const empty = makeMesh({ positions: [], triangles: [] });
           empty.check = g.mesh.check;
+          sharedHost.set(c.name, it.name);
           railsShared.set(c.name, {
             ...own,
             mesh: empty,
@@ -946,11 +997,16 @@ export function buildCraft(
     for (const it of spec.bodies) {
       const on = seatOn(it);
       if (!on || !built.has(on.on)) continue;
-      const base = built.get(on.on) as SoftBody;
-      const baseItem = spec.bodies.find((x) => x.name === on.on);
-      const baseMesh = baseItem?.mirror
-        ? concat([base.mesh, mirrorPair(on.on, base)[1].mesh])
-        : base.mesh;
+      // a body built in another's piece (rails joined by shares): its own triangles there
+      const host = sharedHost.get(on.on);
+      const base = built.get(host ?? on.on) as SoftBody;
+      const baseItem = spec.bodies.find((x) => x.name === (host ?? on.on));
+      const own = host ? bodySubmesh(base.mesh, on.on) : null;
+      const baseMesh = own
+        ? own
+        : baseItem?.mirror
+          ? concat([base.mesh, mirrorPair(on.on, base)[1].mesh])
+          : base.mesh;
       const b = built.get(it.name) as SoftBody;
       const r = seatInto(it.name, b.mesh, on.on, baseMesh, on);
       if (!r.contact) continue;
@@ -1078,7 +1134,14 @@ export function buildCraft(
         body: built.get(it.name) as SoftBody,
         ...(it.mirror ? { mirror: true } : {}),
         ...(it.weld && !left.some((l) => l.name === it.weld?.into)
-          ? { into: it.weld.into, weld: it.weld.depth ?? 0.05 }
+          ? sharedHost.has(it.weld.into)
+            ? {
+                // into a body built in another's piece: that piece, its own triangles there
+                into: sharedHost.get(it.weld.into)!,
+                intoRegions: it.weld.into,
+                weld: it.weld.depth ?? 0.05,
+              }
+            : { into: it.weld.into, weld: it.weld.depth ?? 0.05 }
           : {}),
       }));
     lines.push(...seatWords);
@@ -1193,6 +1256,8 @@ export function buildCraft(
     mesh = concat(list);
     mesh.check = checkMesh(mesh, { skipSelfIntersection: true, pieces: 1e6 });
   }
+  const filled = fillMaterials(mesh);
+  if (filled.line) lines.push(filled.line);
   if (spec.walls !== false) {
     const size = spec.walls ?? 0.2;
     lines.push(...wallWords(findWalls(mesh, { size }), size));
