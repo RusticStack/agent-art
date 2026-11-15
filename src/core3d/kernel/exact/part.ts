@@ -81,6 +81,8 @@ export interface PackedPart {
   log: OpRecord[];
   /** A union's separate bodies (see `Part.group`). */
   separate?: boolean;
+  /** Each face's piece and piece count, in face order (unpack then measures no face). */
+  pieces?: [number, number][];
 }
 
 interface FaceRec {
@@ -1457,16 +1459,19 @@ export class Part {
         const h = this.cad.hash(r.face);
         byHash.set(h, [...(byHash.get(h) ?? []), r]);
       }
-      const names = faces.map((f) => {
-        const r = (byHash.get(this.cad.hash(f)) ?? []).find((x) =>
+      const recs = faces.map((f) =>
+        (byHash.get(this.cad.hash(f)) ?? []).find((x) =>
           this.cad.same(x.face, f),
-        );
-        return r?.name ? { ...r.name } : null;
-      });
+        ),
+      );
+      const names = recs.map((r) => (r?.name ? { ...r.name } : null));
       return {
         id: this.id,
         bytes: this.cad.toBytes(this.shape),
         names,
+        pieces: recs.map((r): [number, number] =>
+          r ? [r.piece, r.pieces] : [0, 1],
+        ),
         fine: [...this.fine],
         log: this.log.map((r) => ({ ...r })),
         ...(this.separate ? { separate: true } : {}),
@@ -1487,13 +1492,16 @@ export class Part {
           `part "${packed.id}"`,
           "rebuild the part in this library instance",
         );
+      // the pieces as packed (no face measured), else assigned again
+      const pk =
+        packed.pieces?.length === faces.length ? packed.pieces : undefined;
       const recs = faces.map((face, i) => ({
         face,
         name: packed.names[i] ? { ...packed.names[i]! } : null,
-        piece: 0,
-        pieces: 1,
+        piece: pk ? pk[i]![0] : 0,
+        pieces: pk ? pk[i]![1] : 1,
       }));
-      return new Part(cad, packed.id, scope, shape, recs);
+      return new Part(cad, packed.id, scope, shape, recs, !pk);
     });
     for (const [k, v] of packed.fine) part.fine.set(k, v);
     part.log.push(...packed.log.map((r) => ({ ...r })));

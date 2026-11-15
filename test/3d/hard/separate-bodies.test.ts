@@ -38,6 +38,11 @@ test("separate bodies: finished one by one, valid body by body, a late change re
     refLines(u).join("\n"),
   );
   assert.match(line!, new RegExp(`${heads.length} separate closed bodies`));
+  // the shaped pieces stand into their blocks: some of their faces are hidden there
+  const hid = Number(
+    /; (\d+) face\(s\) hidden inside overlaps/.exec(line!)?.[1],
+  );
+  assert.ok(hid > 0, line);
   assert.ok(
     lines.some((l) => /kept as separate bodies/.test(l)),
     lines.join("\n"),
@@ -239,4 +244,29 @@ test("a feature after the union runs on the body it names; naming two bodies is 
       /union: \[\["(base|a)", "(base|a)"\]\]/.test(x.fix),
     JSON.stringify(two.refusals),
   );
+});
+
+test("inside: a point in a solid of a group is inside; outside and far are not", async () => {
+  const b = new HardBuilder(cad);
+  const r = await b.build(
+    assemblyDoc([
+      {
+        id: "plate",
+        kind: "profile",
+        params: { plane: "left", width: 0.02, outline: rect(0, 0, 0.1, 0.04) },
+      },
+    ]),
+  );
+  const p = r.results.get("plate") as Part;
+  const g = Part.group([p.copy()], "g");
+  assert.deepEqual(
+    cad.insideAll(g.shape, [
+      [0, 0.02, -0.05],
+      [0, 0.06, -0.05],
+      [0.5, 0.02, -0.05],
+    ]),
+    [true, false, false],
+  );
+  g.dispose();
+  b.dispose();
 });

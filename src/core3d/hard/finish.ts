@@ -749,7 +749,8 @@ export function joinedEdges(
           );
           faceBoxes.set(q, l);
         }
-        return { all: q.measure().bounds, l };
+        // the library's plain box (a prefilter; no measure of the whole part)
+        return { all: q.box(), l };
       });
       for (const e of part.edges({}).items) {
         const m = e.mid;
