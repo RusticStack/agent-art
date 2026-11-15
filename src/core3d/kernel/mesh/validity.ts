@@ -391,6 +391,9 @@ function triTri(
   const B = [0, 1, 2].map((k) => point(m, m.triangles[b * 3 + k]));
   const co = coplanarOverlap(A, B);
   if (co) return { at: co, coplanar: true };
+  // in one plane without overlap: they do not cross (an edge test in their plane is ill-posed and
+  // found false crossings between two cells of one flat strip)
+  if (inOnePlane(A, B)) return null;
   for (const [S, Tr] of [
     [A, B],
     [B, A],
@@ -400,6 +403,15 @@ function triTri(
       if (hit) return { at: hit, coplanar: false };
     }
   return null;
+}
+
+/** B's corners all within 1 nanometre of A's plane (A not degenerate). */
+function inOnePlane(A: Vec3[], B: Vec3[]): boolean {
+  const n = crossV(sub(A[1], A[0]), sub(A[2], A[0]));
+  const ln = Math.hypot(n[0], n[1], n[2]);
+  if (ln < 1e-20) return false;
+  const u: Vec3 = [n[0] / ln, n[1] / ln, n[2] / ln];
+  return B.every((p) => Math.abs(dotV(sub(p, A[0]), u)) <= 1e-9);
 }
 
 /**

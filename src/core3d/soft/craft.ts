@@ -53,6 +53,7 @@ import { buildStepped } from "./steps.ts";
 import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
 import { redraw, regionFilter } from "./drawn.ts";
+import { buildRailsGroup, type RailsBody, type RailsSpec } from "./rails.ts";
 
 type V2 = [number, number];
 
@@ -143,7 +144,8 @@ export interface CraftBody {
     | "skin"
     | "steps"
     | "planform"
-    | "canopy";
+    | "canopy"
+    | "rails";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -509,10 +511,64 @@ export function buildCraft(
       );
     return outlineWorld(o, f, 4).map((p) => [p[0], p[2]] as V2);
   };
+  // rails bodies that share a rail of an earlier one: built with it as one mesh; here they keep
+  // their own reply and an empty mesh (the joined piece is the host's)
+  const railsShared = new Map<string, RailsBody>();
   const buildOne = (it: CraftBody, s: Record<string, unknown>): SoftBody => {
     let b: SoftBody;
     const refs = refsFor(it);
     switch (it.kind) {
+      case "rails": {
+        const rs = s as unknown as RailsSpec;
+        if (rs.shares) {
+          const done = railsShared.get(it.name);
+          if (!done)
+            throw fail(
+              `rails ${it.name} shares a rail of "${rs.shares.of}", which is not a rails body listed before it`,
+              it.name,
+              `list the rails body "${rs.shares.of}" before ${it.name}`,
+            );
+          b = done;
+          break;
+        }
+        if (it.mirror && rs.mirror !== false)
+          throw fail(
+            `rails ${it.name} is a half section mirrored about x 0 already; "mirror": true would build it twice`,
+            it.name,
+            'leave out "mirror" (or state "mirror": false in its spec for a ring off the centre line)',
+          );
+        const sharers = spec.bodies.filter(
+          (c) =>
+            c.kind === "rails" &&
+            (c.spec as unknown as RailsSpec).shares?.of === it.name,
+        );
+        const g = buildRailsGroup(
+          [
+            { op: it.name, spec: rs },
+            ...sharers.map((c) => ({
+              op: c.name,
+              spec: c.spec as unknown as RailsSpec,
+            })),
+          ],
+          { refs, ...(origin ? { origin_px: origin } : {}) },
+        );
+        b = g.bodies[0];
+        b.report = [b.report[0], ...g.words, ...b.report.slice(1)];
+        sharers.forEach((c, i) => {
+          const own = g.bodies[i + 1];
+          const empty = makeMesh({ positions: [], triangles: [] });
+          empty.check = g.mesh.check;
+          railsShared.set(c.name, {
+            ...own,
+            mesh: empty,
+            report: [
+              `${own.report[0]}; its triangles are in ${it.name}'s piece`,
+              ...own.report.slice(1),
+            ],
+          });
+        });
+        break;
+      }
       case "from_views":
         b = buildFromViews(
           it.name,
@@ -627,7 +683,45 @@ export function buildCraft(
           under.planform && !cs.facets
             ? (x: number, z: number) => under.planform!.heights(x, z).top
             : (x: number, z: number) => topOf(under.mesh, x, z);
-        const plan = canopyPlan(cs, it.name, refs);
+        // on a rails body: its foot on a stated rail over a stretch of stations (`row`), its plan
+        // that row and its mirror when no outline is given
+        const railsUnder = (under as Partial<RailsBody>).rails;
+        const row = (
+          cs as CanopySpec & {
+            row?: { rail: string; from?: number; to?: number };
+          }
+        ).row;
+        let railRow: V2[] | undefined;
+        if (row) {
+          if (!railsUnder)
+            throw fail(
+              `canopy ${it.name}: "row" puts its foot on a rail of a rails body; ${cs.on} is not one`,
+              it.name,
+              '{ "outline": [[-0.3, 3.4], [0.3, 3.4], [0.3, 1.6], [-0.3, 1.6]] }',
+            );
+          const zs = railsUnder.stations.filter(
+            (z) =>
+              z >= (row.from ?? -Infinity) - 1e-9 &&
+              z <= (row.to ?? Infinity) + 1e-9,
+          );
+          railRow = zs
+            .map((z) => railsUnder.at(row.rail, z))
+            .filter((p): p is Vec3 => !!p)
+            .map((p) => [Math.abs(p[0]), p[2]] as V2);
+          if (railRow.length < 2)
+            throw fail(
+              `canopy ${it.name}: rail ${row.rail} of ${cs.on} has fewer than two stations between z ${row.from} and ${row.to}`,
+              it.name,
+              `name one of ${railsUnder.names.join(", ")} and a stretch over two or more of its stations (${railsUnder.stations.join(", ")})`,
+            );
+        }
+        const plan =
+          railRow && typeof cs.outline !== "string" && !cs.outline?.length
+            ? [
+                ...railRow,
+                ...[...railRow].reverse().map((p) => [-p[0], p[1]] as V2),
+              ]
+            : canopyPlan(cs, it.name, refs);
         // its back sloping into a stated block: that block's front face and top there
         let back = cs.back;
         if (back?.into && (back.z === undefined || back.y === undefined)) {
@@ -643,21 +737,33 @@ export function buildCraft(
           };
         }
         // faceted on a panelled planform: its foot is the edge row that body built for it
-        const footRow = cs.facets
-          ? (
-              under as SoftBody & {
-                planform?: {
-                  plan?: { layout?: { name?: string; pts: V2[] }[] };
-                };
-              }
-            ).planform?.plan?.layout?.find(
-              (l) => l.name === `canopy ${it.name} foot`,
-            )?.pts
-          : undefined;
+        const footRow = railRow
+          ? railRow
+          : cs.facets
+            ? (
+                under as SoftBody & {
+                  planform?: {
+                    plan?: { layout?: { name?: string; pts: V2[] }[] };
+                  };
+                }
+              ).planform?.plan?.layout?.find(
+                (l) => l.name === `canopy ${it.name} foot`,
+              )?.pts
+            : undefined;
+        const { row: _row, ...csNoRow } = cs as CanopySpec & { row?: unknown };
         b = buildCanopy(
           it.name,
           {
-            ...cs,
+            ...csNoRow,
+            // a foot on a rail: one canopy station per body station (no points between them)
+            ...(railRow && cs.facets
+              ? {
+                  facets: {
+                    along: 1,
+                    ...(typeof cs.facets === "object" ? cs.facets : {}),
+                  },
+                }
+              : {}),
             outline: plan,
             ...(back ? { back } : {}),
             ...(footRow ? { foot: footRow } : {}),
@@ -802,7 +908,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail )/.test(
           l,
         ),
       ))
@@ -837,7 +943,7 @@ export function buildCraft(
         }`,
       );
     const parts: JoinPart[] = spec.bodies
-      .filter((it) => !left.includes(it))
+      .filter((it) => !left.includes(it) && !railsShared.has(it.name))
       .map((it) => ({
         name: it.name,
         body: built.get(it.name) as SoftBody,
@@ -950,6 +1056,7 @@ export function buildCraft(
     const list: RegionMesh[] = [];
     for (const it of spec.bodies) {
       const b = built.get(it.name) as SoftBody;
+      if (railsShared.has(it.name)) continue;
       list.push(b.mesh);
       if (it.mirror) list.push(mirrorPair(it.name, b)[1].mesh);
     }
