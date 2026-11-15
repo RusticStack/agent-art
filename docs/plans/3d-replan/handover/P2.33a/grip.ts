@@ -32,6 +32,8 @@ export const materials: Record<string, any> = {
   brass: { colour: "#c0905a", roughness: 0.35, metallic: 1 },
   socket: { colour: "#101112", roughness: 0.5, metallic: 0.6 },
   plate_light: { colour: "#1c2023", roughness: 0.4, metallic: 0.4 },
+  // the toe bar reads near white in all three pictures (a polished face lit by the room)
+  bright: { colour: "#e4e6e8", roughness: 0.3, metallic: 0.25 },
 };
 
 // ---------------------------------------------------------------- the context (P2.32's whole build)
@@ -205,6 +207,11 @@ type GripSpec = {
   wearOn: string[];
   /** the foot sides lean in toward the top by this, mm (a flared shoe) */
   footLean: number;
+  /** the foot's two-step top: the raised top's side drops this far (mm) to a ledge out to the full width (0: none) */
+  footStep: number;
+  /** the foot's ends: front and rear round out this far (mm; 0: flat caps) */
+  footRound: [number, number];
+  barMaterial: string;
   edge: any;
   detail: boolean;
 };
@@ -270,6 +277,9 @@ const base: GripSpec = {
   bandStep: [0, 0],
   wearOn: ["handle", "foot"],
   footLean: 0,
+  footStep: 0,
+  footRound: [0, 0],
+  barMaterial: "metal",
   edge: {},
   detail: false,
 };
@@ -351,6 +361,56 @@ const ROUNDS: Record<string, Partial<GripSpec>> = {
       ],
     },
   },
+  // r4 (r3's sheet): the narrowed foot now hides inside the handle in both obliques, where the
+  // pictures' shoe stands out past the grip's sides with a two-step top (a raised top about the
+  // grip's width, a ledge out to the full width); the handle's flat lower end showed as an
+  // upright box below the toe's top seen from the side: the handle starts at the foot's top.
+  r4: {
+    stations: [
+      [-2, 47, 14.5],
+      [20, 47, 14.4],
+      [80, 47.5, 14],
+      [154, 41.5, 13.6],
+      [220, 35, 13.5],
+      [271, 32, 13.5],
+      [295, 31, 13.5],
+    ],
+    footLean: 3.5,
+    footStep: 2.5,
+    screws: [
+      { name: "screw_back", c: [915, 598], X: 14.8, r: 2.4 },
+      { name: "screw_foot", c: [998, 613], X: 18.1, r: 2.7 },
+    ],
+  },
+  // r5 (r4's sheet): the toe is an upright flat face outlined bright where the pictures' toe is
+  // a rounded nose; the rear end the same; the toe bar reads mid grey where all three pictures
+  // show it near white; the brass toe pin did not show (shorter than the foot is wide).
+  r5: {
+    footRound: [3, 2.5],
+    barMaterial: "bright",
+    pin: { c: [878, 703], r: 2.1, half: 18.8 },
+    foot: {
+      F0: [853, 688],
+      F1: [1020, 640],
+      stations: [
+        [0, 30, -14, 12],
+        [8, 34, -22, 15.5],
+        [30, 39, -22, 17.5],
+        [36, 40, 0, 18],
+        [88, 46, 0, 18],
+        [96, 50, 0, 18],
+        [122, 53, 0, 18],
+        [174, 56, 0, 17.5],
+        [184, 50, 0, 16],
+        [189, 40, 2, 13],
+      ],
+      chamfer: 2.5,
+      split: [
+        [955, 598],
+        [975, 660],
+      ],
+    },
+  },
 };
 
 export function statements(round: string) {
@@ -366,6 +426,7 @@ export function statements(round: string) {
     { id: "a_lining", material: "lining", name: ["*~lining"] },
     { id: "a_metal", material: "metal", name: ["*~metal"] },
     { id: "a_brass", material: "brass", name: ["*~brass"] },
+    { id: "a_bright", material: "bright", name: ["*~bright"] },
     { id: "a_sock", material: "socket", name: ["*~socket"] },
   ];
   const layers = [
@@ -593,6 +654,12 @@ export async function build(g: ReturnType<typeof statements>) {
       p("top", 0, T),
       p("top_e", W - g.footLean - c, T, "soft"),
       p("side_t", W - g.footLean, T - c),
+      ...(g.footStep > 0
+        ? [
+            p("ledge_i", W - g.footLean, T - c - g.footStep),
+            p("ledge_o", W, T - c - g.footStep - 0.6),
+          ]
+        : []),
       p("side_b", W, Bt + 1.5),
       p("bot_e", W - 1.5, Bt, "soft"),
       p("bottom", 0, Bt),
@@ -628,7 +695,16 @@ export async function build(g: ReturnType<typeof statements>) {
             facets: 2,
           },
         ],
-        ends: { front: { kind: "flat" }, rear: { kind: "flat" } },
+        ends: {
+          front:
+            g.footRound[0] > 0
+              ? { kind: "round", length: g.footRound[0] / 1000 }
+              : { kind: "flat" },
+          rear:
+            g.footRound[1] > 0
+              ? { kind: "round", length: g.footRound[1] / 1000 }
+              : { kind: "flat" },
+        },
       },
     },
   ]);
@@ -690,7 +766,7 @@ export async function build(g: ReturnType<typeof statements>) {
           [g.bar.across / 2000, g.bar.thick / 2000],
           [-g.bar.across / 2000, g.bar.thick / 2000],
         ],
-        material: "metal",
+        material: g.barMaterial,
       },
     },
     {
