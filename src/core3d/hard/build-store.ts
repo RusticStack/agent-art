@@ -17,7 +17,8 @@ import { readStore, trimStore, writeStore } from "../surface/store.ts";
 import type { FinishReport } from "./finish.ts";
 
 /** Changes whenever what a statement's result holds or how it is keyed changes. */
-export const BUILD_STORE_VERSION = `hard-build-1/${toolVersion()}`;
+// 2: a finish refuses a result with a loose vertex (parts finished before that may carry one)
+export const BUILD_STORE_VERSION = `hard-build-2/${toolVersion()}`;
 
 /** The folder is kept under this many bytes (the oldest used files go first). */
 export const BUILD_STORE_LIMIT = 4 * 1024 ** 3;
