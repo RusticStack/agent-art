@@ -217,8 +217,9 @@ const entries = [
     ? []
     : [{ id: "ln_pad", material: "lining", body: "pad_band" }]),
   { id: "ln_hole", material: "lining", region: "fg_hole", role: "rim" },
-  // P2.21: the far side's frames are their own statements now (rings raised on the far face)
-  ...(process.env.OLD
+  // P2.21: the far side's frames are their own statements now (rings raised on the far face);
+  // P2.24: not with OLD_FG_HOLE=1 (P2.22's framed through openings, as this package builds)
+  ...(process.env.OLD || process.env.OLD_FG_HOLE
     ? []
     : [
         {
@@ -243,7 +244,7 @@ const entries = [
       "guard_pad",
       "lever",
       "lever_ribs",
-      ...(process.env.OLD ? [] : ["guard_r"]),
+      ...(process.env.OLD || process.env.OLD_FG_HOLE ? [] : ["guard_r"]),
     ],
   },
   { id: "br_parts", material: "brass", region: ["tg_pin", "rx_pin", "pin1"] },
