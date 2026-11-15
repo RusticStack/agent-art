@@ -31,6 +31,7 @@ import {
   type RailsEndSpec,
 } from "./rails-ends.ts";
 import { measureRails, type RailsMeasure } from "./rails-reply.ts";
+import { expandSections, type SectionsSpec } from "./rails-sections.ts";
 
 type V2 = [number, number];
 
@@ -51,6 +52,8 @@ export interface RailFromViews {
   top?: string | V2[];
   /** Top outline: take the crossing whose x lies in this range (default the outermost). */
   within?: [number, number];
+  /** Top outline: the outermost (default) or innermost crossing in that range. */
+  crossing?: "outer" | "inner";
   x?: number;
   side?: string | V2[];
   /** Side outline: its top, bottom or middle at each z (default top). */
@@ -83,8 +86,11 @@ export interface RailSpec {
   fold?: "sharp" | "soft";
 }
 
-export interface RailsSpec {
-  /** Ordered round the section: the first and last on the centre line when mirrored. */
+export interface RailsSpec extends SectionsSpec {
+  /**
+   * Ordered round the section: the first and last on the centre line when mirrored. With a
+   * `section`: only rails that replace a section rail by name (points, views) or add a `with`.
+   */
   rails: RailSpec[];
   /** z values, or `{ auto: true, max }`: where the rails bend, at most `max` (default 12). */
   stations?:
@@ -182,7 +188,7 @@ function simplify(pts: V2[], tol: number): V2[] {
 }
 
 /** A rail's points read off the views (see RailFromViews). */
-function railFromViews(
+export function railFromViews(
   name: string,
   v: RailFromViews,
   refs: References | undefined,
@@ -268,7 +274,8 @@ function railFromViews(
     if (v.within)
       c = c.filter((x) => x >= v.within![0] - 1e-9 && x <= v.within![1] + 1e-9);
     else c = c.filter((x) => x >= -1e-9);
-    return c.length ? Math.max(...c) : null;
+    if (!c.length) return null;
+    return v.crossing === "inner" ? Math.min(...c) : Math.max(...c);
   };
   const yAt = (z: number): number | null => {
     if (!side) return v.y!;
@@ -335,6 +342,17 @@ function resolveRails(
   spec: RailsSpec,
   refs: References | undefined,
 ): { rails: Rail[]; words: string[] } {
+  let pre: string[] | undefined;
+  if (spec.section || spec.sections?.length) {
+    const ex = expandSections(
+      op,
+      spec,
+      (name, v) => railFromViews(name, v, refs, spec.origin_px),
+      refs,
+    );
+    spec = { ...spec, rails: ex.rails };
+    pre = ex.words;
+  }
   if (!spec.rails?.length || spec.rails.length < 2)
     throw fail(
       `rails ${op}: needs two or more rails round the section`,
@@ -361,7 +379,7 @@ function resolveRails(
       );
     return i;
   };
-  const words: string[] = [];
+  const words: string[] = [...(pre ?? [])];
   const rails: Rail[] = spec.rails.map((s) => {
     let pts: Vec3[] = [];
     let w: string | undefined;
