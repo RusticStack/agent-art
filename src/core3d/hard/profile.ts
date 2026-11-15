@@ -7,6 +7,8 @@
 //   flat sides) | { taper: [width at the top, width at the bottom] } | { section: loop } (in the
 //   plane square to the outline's u: x across, y up).
 // - swell: [{ at, width }]: the width along the outline's u by stations (straight between).
+// - across { pillow }: a shaped piece (thickest in the middle, falling to the outline in flat
+//   steps) and ridges { side, count, ... } wrapped round a stretch of the outline: shaped.ts.
 // - views: more outlines from other views ({ outline, plane } or refs); the body is cut to
 //   each one's extrusion through (a form from two or three views).
 // Faces: <id>:side_<k> (outline side k, as the tracing overlay numbers it), <id>:side_<word>
@@ -28,6 +30,8 @@ import { directionWord } from "../place/frame.ts";
 import { addRefLine, planeAxes } from "./refs.ts";
 import { alongTool, isAcrossAlong } from "./across-along.ts";
 import type { AcrossAlong } from "./across-along.ts";
+import { addRidges, buildPillow, isPillow } from "./shaped.ts";
+import type { PillowSpec, RidgeSpec } from "./shaped.ts";
 
 export interface ProfileSpec {
   outline: LoopSpec;
@@ -41,6 +45,7 @@ export interface ProfileSpec {
     | { taper: [number, number] }
     | { shape: ShapeRow[] }
     | AcrossAlong
+    | { pillow: PillowSpec }
     | { section: LoopSpec };
   /**
    * Width by stations along the outline's u; a station's `across` is the across chamfer or round
@@ -53,6 +58,8 @@ export interface ProfileSpec {
   views?: { outline: LoopSpec; plane: PlaneName }[];
   /** Openings through the body: loops in the outline's plane (or traced refs). */
   holes?: (LoopSpec | CircleSpec)[];
+  /** Ridges that wrap round a stretch of the outline from one flat side to the other (`shaped.ts`). */
+  ridges?: RidgeSpec;
 }
 
 /**
@@ -725,6 +732,10 @@ function placeList(all: string[]): string {
 }
 
 export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
+  if (spec?.ridges !== undefined) {
+    const { ridges, ...rest } = spec;
+    return addRidges(cad, id, rest, ridges, (s) => buildProfile(cad, id, s));
+  }
   // a feature's outline form ({ loop: { start, segments } }) is taken as the loop itself
   const wrapped = (spec?.outline as unknown as { loop?: unknown } | undefined)
     ?.loop;
@@ -751,6 +762,15 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
       "use left, right, front, back, top or bottom",
     );
   const c0 = spec.centre ?? 0;
+  if (isPillow(spec.across)) {
+    const sp = swellOf(id, spec, 0);
+    return buildPillow(cad, id, { ...spec, plane }, spec.across.pillow, {
+      widthAt: (u) => (sp ? blendAt(sp.widths, u, sp.blend) : w),
+      changes: sp
+        ? [sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at]
+        : null,
+    });
+  }
   const ax = planeAxes(plane);
   const b = bounds(spec.outline);
   const reach =
@@ -1254,6 +1274,6 @@ export function profileKinds(cad: Cad) {
 }
 
 export const PROFILE_HELP = [
-  'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }. swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default: flat where the width holds, one smooth face where it changes), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
+  'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }, { pillow: { edge, reach, steps?, curve? } } (a shaped piece: full width in the middle falling to the edge thickness at the outline over reach metres, in flat steps; reach may be stations [{ at, reach }]; faces pillow_left / pillow_right, the middle side_left / side_right). ridges: { side, count, width, height, length: m | [first, last] } wraps bars round that outline side onto both flat sides, round tips (faces ridge_top, ridge_side). swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default: flat where the width holds, one smooth face where it changes), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
   "Faces: <id>:side_<k> (traced side k), side_left / side_right (the flat sides), chamfer_<k>_<side> or round_<k>_<side>, taper.<n>, section.<n>, swell.<n>, view<i>.<n>.",
 ].join("\n");

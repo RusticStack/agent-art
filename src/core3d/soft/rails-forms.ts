@@ -83,6 +83,12 @@ export class FormError extends Error {
 }
 
 const fadeOf = (f: RailsForm) => Math.max(0, f.fade ?? 0.3);
+/**
+ * A bulge's profile along the body: as stated; unstated, `flat` for a rise and `round` for a dip
+ * (a negative rise is a soft dip, deepest at its middle, not a trench; state "flat" for a trench).
+ */
+export const alongEff = (f: RailsForm): NonNullable<RailsForm["along"]> =>
+  f.along ?? (f.kind === "bulge" && (f.rise ?? 0.1) < 0 ? "round" : "flat");
 const smooth = (t: number) => {
   const u = Math.max(0, Math.min(1, t));
   return u * u * (3 - 2 * u);
@@ -109,10 +115,7 @@ export function formStations(forms: RailsForm[] | undefined): number[] {
     out.push(a, b);
     if (L > 0) out.push(a - L, b + L);
     const n =
-      f.stations ??
-      (f.kind === "bulge" && f.along !== undefined && f.along !== "flat"
-        ? 2
-        : 0);
+      f.stations ?? (f.kind === "bulge" && alongEff(f) !== "flat" ? 2 : 0);
     for (let k = 1; k <= n; k++) out.push(a + ((b - a) * k) / (n + 1));
     if (Array.isArray(f.along))
       for (const [z] of f.along) if (z > a && z < b) out.push(z);
@@ -155,7 +158,7 @@ export function withFormStations(
 function alongOf(f: RailsForm, z: number): number {
   const a = Math.min(f.from, f.to);
   const b = Math.max(f.from, f.to);
-  const al = f.along ?? "flat";
+  const al = alongEff(f);
   if (al === "flat") return ramp(f, z);
   if (al === "round") {
     if (z <= a || z >= b) return 0;
@@ -453,7 +456,7 @@ export function applyForms(
       });
     const what =
       f.kind === "bulge"
-        ? `a bulge rising ${r3(f.rise ?? 0.1)} m (across ${Array.isArray(f.across) ? "as stated" : (f.across ?? "round")}, along ${Array.isArray(f.along) ? "as stated" : (f.along ?? "flat")})`
+        ? `${(f.rise ?? 0.1) < 0 ? `a dip ${r3(-(f.rise ?? 0))} m deep` : `a bulge rising ${r3(f.rise ?? 0.1)} m`} (across ${Array.isArray(f.across) ? "as stated" : (f.across ?? "round")}, along ${Array.isArray(f.along) ? "as stated" : alongEff(f)}${(f.rise ?? 0.1) < 0 && f.along === undefined ? ': a soft dip, deepest at its middle; state "along": "flat" for a trench of one depth' : ""})`
         : f.kind === "channel"
           ? `a channel ${r3(f.width ?? 0.1)} m wide, ${r3(f.depth ?? 0.04)} m deep, its floor flat`
           : `a step ${r3(f.width ?? 0.1)} m wide standing ${r3(f.height ?? 0.03)} m proud`;
@@ -474,6 +477,62 @@ export interface RailCrossing {
   z: number;
   at: Vec3;
   other: Vec3;
+  /**
+   * A fold (the section turning back at rail `a`, `turn` degrees): the narrowest place of that
+   * section, a rail lying `gap` metres from a side it is not on (the real cause: a side laid
+   * nearly on another).
+   */
+  fold?: {
+    prev: string;
+    turn: number;
+    rail: string;
+    side: [string, string];
+    /** The end of that side nearer to the rail. */
+    near: string;
+    gap: number;
+    p: Vec3;
+    q: Vec3;
+  };
+}
+
+/**
+ * Of the rails `only` (a fold's rail and its two neighbours), the one lying nearest to a side of
+ * the section it is not on (rails together skipped).
+ */
+function narrowest(
+  ring: Vec3[],
+  mirror: boolean,
+  only: number[],
+): { j: number; a: number; b: number; gap: number; q: Vec3 } | null {
+  const R = ring.length;
+  const segs: [number, number][] = [];
+  for (let i = 0; i + 1 < R; i++) segs.push([i, i + 1]);
+  if (!mirror && R > 2) segs.push([R - 1, 0]);
+  const d2 = (p: Vec3, q: Vec3) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  let best: { j: number; a: number; b: number; gap: number; q: Vec3 } | null =
+    null;
+  for (const j of only) {
+    const p = ring[j];
+    for (const [a, b] of segs) {
+      if (a === j || b === j) continue;
+      const A = ring[a];
+      const B = ring[b];
+      if (d2(A, p) < 1e-9 || d2(B, p) < 1e-9 || d2(A, B) < 1e-9) continue;
+      const dx = B[0] - A[0];
+      const dy = B[1] - A[1];
+      const t = Math.max(
+        0,
+        Math.min(
+          1,
+          ((p[0] - A[0]) * dx + (p[1] - A[1]) * dy) / (dx * dx + dy * dy),
+        ),
+      );
+      const q: Vec3 = [A[0] + t * dx, A[1] + t * dy, A[2]];
+      const g = d2(p, q);
+      if (!best || g < best.gap) best = { j, a, b, gap: g, q };
+    }
+  }
+  return best;
 }
 
 /**
@@ -485,6 +544,8 @@ export function sectionCrossings(
   P: Vec3[][],
   zs: number[],
   mirror: boolean,
+  /** Rails where the fold test is not made at a station (a shared rail whose side is left out). */
+  skipFold?: (rail: number, s: number) => boolean,
 ): RailCrossing[] {
   const out: RailCrossing[] = [];
   const R = names.length;
@@ -505,6 +566,7 @@ export function sectionCrossings(
       Math.hypot(ring[i][0] - ring[j][0], ring[i][1] - ring[j][1]) < 1e-9;
     for (let k = 0; k < R; k++) {
       if (mirror && (k === 0 || k === R - 1)) continue;
+      if (skipFold?.(k, s)) continue;
       let p = k - 1;
       while (p >= (mirror ? 0 : k - R) && same((p + R) % R, k)) p--;
       let n = k + 1;
@@ -518,14 +580,40 @@ export function sectionCrossings(
       const c =
         (u[0] * v[0] + u[1] * v[1]) /
         (Math.hypot(u[0], u[1]) * Math.hypot(v[0], v[1]));
-      if (c < Math.cos((150 * Math.PI) / 180))
+      if (c < Math.cos((150 * Math.PI) / 180)) {
+        const nw = narrowest(ring, mirror, [pi, k, ni]);
         out.push({
           a: names[k],
           b: names[ni],
           z: zs[s],
           at: ring[k],
           other: ring[ni],
+          ...(nw
+            ? {
+                fold: {
+                  prev: names[pi],
+                  turn: (Math.acos(Math.max(-1, c)) * 180) / Math.PI,
+                  rail: names[nw.j],
+                  side: [names[nw.a], names[nw.b]] as [string, string],
+                  near:
+                    Math.hypot(
+                      ring[nw.a][0] - ring[nw.j][0],
+                      ring[nw.a][1] - ring[nw.j][1],
+                    ) <=
+                    Math.hypot(
+                      ring[nw.b][0] - ring[nw.j][0],
+                      ring[nw.b][1] - ring[nw.j][1],
+                    )
+                      ? names[nw.a]
+                      : names[nw.b],
+                  gap: nw.gap,
+                  p: ring[nw.j],
+                  q: nw.q,
+                },
+              }
+            : {}),
         });
+      }
     }
     // segments of the section in the plane across the body (x, y)
     const segs: [number, number][] = [];
@@ -579,9 +667,17 @@ export function crossingWords(
     const k = `${c.a}|${c.b}`;
     groups.set(k, [...(groups.get(k) ?? []), c]);
   }
+  const pt = (p: Vec3) => `x ${r3(p[0])}, y ${r3(p[1])}`;
+  // a fold whose narrowest place is another rail: that rail and side are the cause, named first
+  const elsewhere = (c: RailCrossing) =>
+    !!c.fold && c.fold.rail !== c.a && c.fold.rail !== c.b;
   const parts = [...groups.values()].slice(0, 3).map((g) => {
     const c = g[0];
     const zs = g.map((x) => r3(x.z));
+    if (c.fold && elsewhere(c))
+      return `at the station${zs.length > 1 ? "s" : ""} z ${zs.join(", ")} the section turns back ${Math.round(c.fold.turn)} deg at ${c.a} (from ${c.fold.prev} to ${c.b}); the pair too close is ${c.fold.rail} and the side ${c.fold.side[0]} to ${c.fold.side[1]}: ${c.fold.rail} lies only ${r3(c.fold.gap)} m from it (at z ${r3(c.z)} ${c.fold.rail} is at ${pt(c.fold.p)}, that side at ${pt(c.fold.q)}), so the section is a sliver that folds there`;
+    if (c.fold)
+      return `rails ${c.a} and ${c.b} cross at the station${zs.length > 1 ? "s" : ""} z ${zs.join(", ")}: at z ${r3(c.z)} ${c.a} is at x ${r3(c.at[0])}, y ${r3(c.at[1])} and ${c.b} at x ${r3(c.other[0])}, y ${r3(c.other[1])}; in section order ${c.a} comes before ${c.b}, so the section folds over itself there (the narrowest place: ${c.fold.rail} ${r3(c.fold.gap)} m from the side ${c.fold.side[0]} to ${c.fold.side[1]})`;
     return c.b === "the centre line"
       ? `rail ${c.a} lies past the centre line at the station${zs.length > 1 ? "s" : ""} z ${zs.join(", ")} (x ${r3(c.at[0])} at z ${r3(c.z)})`
       : `rails ${c.a} and ${c.b} cross at the station${zs.length > 1 ? "s" : ""} z ${zs.join(", ")}: at z ${r3(c.z)} ${c.a} is at x ${r3(c.at[0])}, y ${r3(c.at[1])} and ${c.b} at x ${r3(c.other[0])}, y ${r3(c.other[1])}; in section order ${c.a} comes before ${c.b}, so the section folds over itself there`;
@@ -590,6 +686,14 @@ export function crossingWords(
   const g = groups.get(`${c.a}|${c.b}`)!;
   const z0 = Math.min(...g.map((x) => x.z));
   const z1 = Math.max(...g.map((x) => x.z));
+  if (elsewhere(c)) {
+    const f = c.fold!;
+    return {
+      cause: `rails ${op}: ${parts.join("; ")}${groups.size > 3 ? `; and ${groups.size - 3} more pairs` : ""}`,
+      place: `${op}: rail ${f.rail} at z ${r3(c.z)}`,
+      retry: `keep ${f.rail} at least 0.05 m off the side ${f.side[0]} to ${f.side[1]} at z ${r3(c.z)} (now ${r3(f.gap)} m), close the body before that station, or run it together with ${f.near} there: { "name": "${f.rail}", "with": [{ "rail": "${f.near}", "from": ${r3(z0)}, "to": ${r3(z1)} }] }`,
+    };
+  }
   return {
     cause: `rails ${op}: ${parts.join("; ")}${groups.size > 3 ? `; and ${groups.size - 3} more pairs` : ""}`,
     place: `${op}: rail ${c.a} at z ${r3(c.z)}`,

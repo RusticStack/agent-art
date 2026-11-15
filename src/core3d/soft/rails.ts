@@ -21,6 +21,7 @@ import type { SoftBody } from "./types.ts";
 import {
   distinct,
   earClip,
+  fanCap,
   endOf,
   insetLoop,
   insetSidesLoop,
@@ -41,12 +42,31 @@ import {
   applyForms,
   crossingWords,
   FormError,
+  formStations,
   sectionCrossings,
   withFormStations,
   type FormInfo,
   type RailsForm,
 } from "./rails-forms.ts";
 import { faceAngles } from "../kernel/mesh/face-angles.ts";
+import {
+  arcPoints,
+  clampFacets,
+  endSetback,
+  filletPoints,
+  loopArea,
+  nearestOnSegment,
+  railRoundOf,
+  roundRails,
+  runoutPair,
+  runoutStations,
+  widthAt,
+  type BodyRound,
+  type RailRound,
+  type ShareFillet,
+  type ShareRunout,
+  type WidthAlong,
+} from "./rails-round.ts";
 
 type V2 = [number, number];
 
@@ -101,9 +121,16 @@ export interface RailSpec {
    * export (its edges are kept in `rails.soft`, not in the mesh's hard edges).
    */
   fold?: "sharp" | "soft";
+  /**
+   * The fold at this rail rounded: `{ width, facets }` (metres across the band, 1 to 4 panels), or
+   * along the body `[{ z, width }, ...]` (0 = crisp there, blended between).
+   */
+  round?: RailRound;
 }
 
 export interface RailsSpec extends SectionsSpec {
+  /** Every rail's fold (or the named ones) rounded with one width (a rail's own `round` wins). */
+  round?: BodyRound;
   /**
    * Ordered round the section: the first and last on the centre line when mirrored. With a
    * `section`: only rails that replace a section rail by name (points, views) or add a `with`.
@@ -163,6 +190,10 @@ export interface RailsShare {
   and?: string;
   own?: [string, string];
   blend?: number;
+  /** A hollow (or a rounded lip) across both bodies in place of each shared rail (rails-round.ts). */
+  fillet?: ShareFillet;
+  /** The host's shared edge carried on along this body's side past the stretch's end, rounded off. */
+  runout?: ShareRunout;
 }
 
 /** A body's shares as a list. */
@@ -199,6 +230,7 @@ interface Rail {
   fold: "sharp" | "soft";
   with: { rail: number; from: number; to: number }[];
   words?: string;
+  round?: RailRound;
 }
 
 /** A polyline or closed outline [a, b] crossed by the line a = v: the b values there. */
@@ -451,6 +483,7 @@ function resolveRails(
         to: Math.max(x.from, x.to),
       })),
       ...(w ? { words: w } : {}),
+      ...(s.round ? { round: s.round } : {}),
     };
   });
   // points on other rails: resolved once those rails are known (repeat until settled)
@@ -682,7 +715,14 @@ interface Work {
     from: number;
     to: number;
     blend: number;
+    /** The stretch as stated (from..to above includes the run-outs). */
+    core: [number, number];
+    fillet?: ShareFillet;
+    /** The run-out stations past each end (front: increasing z, rear: decreasing). */
+    runout?: { front: number[]; rear: number[] };
   }[];
+  /** The rails as stated (before blends, fillets, rounds and forms added theirs). */
+  stated?: string[];
   /** A ring mirrored with this mirrored body (it shares with it, or with one that does). */
   mirroredWith?: string;
   /** The rings of the whole body: rear extras, stations, front extras (half rings if mirrored). */
@@ -811,6 +851,170 @@ function fullLoop(w: Pick<Work, "mirror">, ring: Vec3[]): Vec3[] {
   return out;
 }
 
+/** Insert rails into a body after (`after` true) or before rail `at`, in the given order. */
+function insertRails(
+  W: Work,
+  at: number,
+  after: boolean,
+  list: { name: string; q: Vec3[] }[],
+) {
+  const R = W.names.length;
+  // before the first rail of a ring means after its last
+  const pos = after ? at + 1 : at === 0 && !W.mirror ? R : at;
+  list.forEach((r, k) => {
+    W.rails.splice(pos + k, 0, {
+      name: r.name,
+      pts: [],
+      curve: "straight",
+      fold: "sharp",
+      with: [],
+    });
+    W.names.splice(pos + k, 0, r.name);
+    W.P.forEach((ring, s) => ring.splice(pos + k, 0, r.q[s]));
+  });
+}
+
+/**
+ * A fillet across a share: at each station of the stretch the shared rail is replaced by
+ * `facets + 1` points from `width` out on the host's side to `width` out on the sharer's (the band's
+ * chord is `width`), on a quadratic curve with the corner as its control point (the corner's own
+ * shape) or with the control past the chord (the other shape); the host takes the points on its
+ * side as new rails, the shared rail moves to the middle point, the sharer takes the rest. Over
+ * `runout` metres inside each end of the stretch the width runs down to 0; outside the stretch the
+ * new rails run together with the shared one.
+ */
+function applyFillet(
+  w: Work,
+  H: Work,
+  sh: Work["shares"][number],
+  pairs: [string, string][],
+  groupWords: string[],
+) {
+  const fl = sh.fillet!;
+  const n = clampFacets(fl.facets);
+  const m = Math.ceil(n / 2);
+  const [c0, c1] = sh.core;
+  const ru = Math.max(0, fl.runout ?? 0);
+  const ramp = (z: number) => {
+    if (z < c0 - 1e-9 || z > c1 + 1e-9) return 0;
+    if (ru <= 0) return 1;
+    return Math.max(0, Math.min(1, (z - c0) / ru, (c1 - z) / ru));
+  };
+  const rise = fl.rise ?? 0.5;
+  for (const [hr, or] of pairs) {
+    if (fl.rails && !fl.rails.includes(hr)) continue;
+    const other = (W: Work, r: string, o: string): number | null => {
+      const R = W.names.length;
+      const i = W.names.indexOf(r);
+      const j = W.names.indexOf(o);
+      const cand = [i - 1, i + 1]
+        .map((k) => (W.mirror ? k : (k + R) % R))
+        .filter((k) => k >= 0 && k < R && k !== j);
+      return cand.length ? cand[0] : null;
+    };
+    const hn = other(H, hr, hr === sh.hostRail ? sh.hostAnd : sh.hostRail);
+    const wn = other(w, or, or === sh.ownA ? sh.ownB : sh.ownA);
+    if (hn === null || wn === null) {
+      w.words.push(
+        `warning: no fillet at ${H.op}'s ${hr}: it has no side away from the shared stretch`,
+      );
+      continue;
+    }
+    const hi = H.names.indexOf(hr);
+    const wi = w.names.indexOf(or);
+    const RH = H.names.length;
+    const RW = w.names.length;
+    const hNext = hn === hi + 1 || (!H.mirror && hi === RH - 1 && hn === 0);
+    const wNext = wn === wi + 1 || (!w.mirror && wi === RW - 1 && wn === 0);
+    // per station of each body: the fillet's points (or the shared rail's own point)
+    const hostQ: Vec3[][] = Array.from({ length: m }, () => []);
+    const shareQ: Vec3[][] = Array.from({ length: n - m }, () => []);
+    const mids = new Map<number, Vec3>();
+    const shareAt = new Map<number, Vec3[]>();
+    const shapes = new Set<string>();
+    let widest = 0;
+    let clamped = 0;
+    H.zs.forEach((z, s) => {
+      const P0 = H.P[s][hi];
+      const ws = w.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
+      const wd = widthAt(fl.width, z) * ramp(z);
+      if (ws < 0 || wd <= 1e-9) {
+        for (const l of hostQ) l.push([...P0] as Vec3);
+        return;
+      }
+      const h = H.P[s][hn];
+      const sp = w.P[ws][wn];
+      const u = vsub(h, P0);
+      const v = vsub(sp, P0);
+      const lu = vlen(u);
+      const lv = vlen(v);
+      if (lu < 1e-9 || lv < 1e-9) {
+        for (const l of hostQ) l.push([...P0] as Vec3);
+        return;
+      }
+      const cosT =
+        (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / Math.max(1e-18, lu * lv);
+      const theta = Math.acos(Math.max(-1, Math.min(1, cosT)));
+      let d = wd / (2 * Math.max(0.05, Math.sin(theta / 2)));
+      const room = 0.45 * Math.min(lu, lv);
+      if (d > room) ((d = room), clamped++);
+      const hq: Vec3 = [
+        P0[0] + (u[0] / lu) * d,
+        P0[1] + (u[1] / lu) * d,
+        P0[2] + (u[2] / lu) * d,
+      ];
+      const wq: Vec3 = [
+        P0[0] + (v[0] / lv) * d,
+        P0[1] + (v[1] / lv) * d,
+        P0[2] + (v[2] / lv) * d,
+      ];
+      // the corner's own shape: convex (a rounded edge) or re-entrant (a hollow)
+      const area = loopArea(fullLoop(H, H.P[s]));
+      const turn =
+        (P0[0] - h[0]) * (sp[1] - P0[1]) - (P0[1] - h[1]) * (sp[0] - P0[0]);
+      const convex = turn * (hNext ? -1 : 1) * area > 0;
+      const natural = convex ? "bulge" : "hollow";
+      const shape = fl.shape ?? natural;
+      shapes.add(
+        `${shape}${shape === natural ? "" : ` (against the corner's own ${natural})`}`,
+      );
+      const pts = filletPoints(hq, P0, wq, n, shape !== natural, rise);
+      for (let k = 0; k < m; k++) hostQ[k].push(pts[k]);
+      mids.set(s, pts[m]);
+      if (wd > widest) widest = wd;
+      // the sharer's points at its station
+      shareAt.set(ws, pts.slice(m + 1));
+    });
+    w.zs.forEach((_, ws) => {
+      const own = shareAt.get(ws);
+      for (let k = 0; k < n - m; k++)
+        shareQ[k].push(own ? own[k] : ([...w.P[ws][wi]] as Vec3));
+    });
+    // the shared rail moves to the middle point on both
+    for (const [s, p] of mids) {
+      H.P[s][hi] = p;
+      const ws = w.zs.findIndex((q) => Math.abs(q - H.zs[s]) < 1e-9);
+      w.P[ws][wi] = [...p] as Vec3;
+    }
+    // host rails from its neighbour toward the shared rail: points 0..m-1
+    const hostList = hostQ.map((q, k) => ({
+      name: `fillet_${hr}_${k + 1}`,
+      q,
+    }));
+    insertRails(H, hi, hNext, hNext ? [...hostList].reverse() : hostList);
+    // sharer rails from the shared rail toward its neighbour: points m+1..n
+    const wi2 = w.names.indexOf(or);
+    const shareList = shareQ.map((q, k) => ({
+      name: `fillet_${or}_${k + 1}`,
+      q,
+    }));
+    insertRails(w, wi2, wNext, wNext ? shareList : [...shareList].reverse());
+    groupWords.push(
+      `fillet: ${H.op}'s ${hr} with ${w.op}'s ${or}: a ${[...shapes].join(" / ") || "fillet"} ${typeof fl.width === "number" ? `${r3(fl.width)} m` : `up to ${r3(widest)} m`} wide in ${n} facet${n === 1 ? "" : "s"} over z ${r3(c0)} to ${r3(c1)}${ru > 0 ? `, running out to nothing over ${r3(ru)} m at each end` : ""}; rails added: ${[...hostList.map((r) => r.name), ...shareList.map((r) => r.name)].join(", ")}${clamped ? `; narrower than stated at ${clamped} station${clamped === 1 ? "" : "s"} (at most 0.45 of a neighbouring side)` : ""}`,
+    );
+  }
+}
+
 /** Build several rails bodies as one mesh (bodies sharing rails come after the body they share). */
 export function buildRailsGroup(
   items: RailsGroupInput[],
@@ -853,6 +1057,7 @@ export function buildRailsGroup(
       spec,
       rails,
       names: rails.map((r) => r.name),
+      stated: rails.map((r) => r.name),
       mirror,
       zs: st.zs,
       P: [],
@@ -924,8 +1129,42 @@ export function buildRailsGroup(
           w.op,
           `"own": ["${w.names[0]}", "${w.names[1]}"]`,
         );
-      const from = Math.min(sh.from, sh.to);
-      const to = Math.max(sh.from, sh.to);
+      const core: [number, number] = [
+        Math.min(sh.from, sh.to),
+        Math.max(sh.from, sh.to),
+      ];
+      // a run-out carries the stretch on past its end; its stations are added to both bodies
+      const ro = sh.runout;
+      const roAt = ro ? (ro.at ?? "front") : null;
+      if (ro && !(ro.length > 0))
+        throw fail(
+          `rails ${w.op}: its share's run-out needs a length over 0 (metres)`,
+          `${w.op}: shares ${sh.rail}`,
+          '"runout": { "length": 0.4, "facets": 3 }',
+        );
+      const roFront =
+        ro && (roAt === "front" || roAt === "both")
+          ? runoutStations(core[1], 1, ro)
+          : [];
+      const roRear =
+        ro && (roAt === "rear" || roAt === "both")
+          ? runoutStations(core[0], -1, ro)
+          : [];
+      const from = roRear.length ? roRear[roRear.length - 1] : core[0];
+      const to = roFront.length ? roFront[roFront.length - 1] : core[1];
+      if (sh.fillet && sh.blend)
+        throw fail(
+          `rails ${w.op}: its share states both "blend" and "fillet"; a fillet is the blend with its width, facets and shape stated`,
+          `${w.op}: shares ${sh.rail}`,
+          `"fillet": { "width": ${r3(sh.blend)}, "facets": 2 }`,
+        );
+      const flRun = sh.fillet?.runout ?? 0;
+      const flStations =
+        sh.fillet && flRun > 0 && core[1] - core[0] > 2 * flRun + 1e-6
+          ? [core[0] + flRun, core[1] - flRun].map(
+              (z) => Math.round(z * 1e6) / 1e6,
+            )
+          : [];
       const wz0 = w.zs[0];
       const wz1 = w.zs[w.zs.length - 1];
       if (
@@ -935,13 +1174,20 @@ export function buildRailsGroup(
         to > H.zs[H.zs.length - 1] + 1e-9
       )
         throw fail(
-          `rails ${w.op}: the shared stretch z ${r3(from)} to ${r3(to)} runs past ${w.op} (z ${r3(wz0)} to ${r3(wz1)}) or ${sh.of} (z ${r3(H.zs[0])} to ${r3(H.zs[H.zs.length - 1])})`,
+          `rails ${w.op}: the shared stretch z ${r3(from)} to ${r3(to)}${ro ? ` (with its run-out of ${r3(ro.length)} m)` : ""} runs past ${w.op} (z ${r3(wz0)} to ${r3(wz1)}) or ${sh.of} (z ${r3(H.zs[0])} to ${r3(H.zs[H.zs.length - 1])})`,
           w.op,
-          "share a stretch inside both bodies",
+          ro
+            ? `a shorter run-out, or the run-out at the end where ${w.op} goes on past ${sh.of}'s edge ("at": "rear")`
+            : "share a stretch inside both bodies",
         );
       const inS = (z: number) => z >= from - 1e-9 && z <= to + 1e-9;
-      const both = new Set<number>([from, to]);
-      for (const z of [...H.zs, ...w.zs]) if (inS(z)) both.add(z);
+      const both = new Set<number>([from, to, ...core, ...flStations]);
+      for (const z of [...roFront, ...roRear]) both.add(z);
+      // stations of either body inside a run-out are left out (the run-out's own stand there)
+      const inRo = (z: number) =>
+        (roFront.length && z > core[1] + 1e-9 && z <= to + 1e-9) ||
+        (roRear.length && z < core[0] - 1e-9 && z >= from - 1e-9);
+      for (const z of [...H.zs, ...w.zs]) if (inS(z) && !inRo(z)) both.add(z);
       const addTo = (x: Work) => {
         const before = new Set(x.zs);
         const added = [...both].filter(
@@ -966,6 +1212,11 @@ export function buildRailsGroup(
         from,
         to,
         blend,
+        core,
+        ...(sh.fillet ? { fillet: sh.fillet } : {}),
+        ...(roFront.length || roRear.length
+          ? { runout: { front: roFront, rear: roRear } }
+          : {}),
       });
       groupWords.push(
         `shares: ${sh.own ? `${w.op}'s ${own[0]} is ${sh.of}'s ${sh.rail} and its ${own[1]}` : `${w.op}'s first rail is ${sh.of}'s ${sh.rail} and its last`} ${sh.of}'s ${H.names[ai]} over z ${r3(from)} to ${r3(to)} (the same vertices; ${sh.of}'s side between them and ${w.op}'s ${sh.own ? "side between its two" : "closing side"} are left out there)${blend ? `, blended over ${r3(blend)} m on both bodies` : ""}; stations added: ${sh.of} ${addH.length ? `z ${addH.map(r3).join(", ")}` : "none"}, ${w.op} ${addW.length ? `z ${addW.map(r3).join(", ")}` : "none"}`,
@@ -993,6 +1244,47 @@ export function buildRailsGroup(
         [sh.hostRail, sh.ownA],
         [sh.hostAnd, sh.ownB],
       ];
+      // a run-out: past the stretch's end the host's two shared rails carry the shared face on
+      // along z, narrowing on a round profile to one point on the sharer's own side
+      if (sh.runout) {
+        const hA = H.names.indexOf(sh.hostRail);
+        const hB = H.names.indexOf(sh.hostAnd);
+        const oA = w.names.indexOf(sh.ownA);
+        const oB = w.names.indexOf(sh.ownB);
+        for (const [list, endZ] of [
+          [sh.runout.front, sh.core[1]],
+          [sh.runout.rear, sh.core[0]],
+        ] as [number[], number][]) {
+          if (!list.length) continue;
+          const he = H.zs.findIndex((q) => Math.abs(q - endZ) < 1e-9);
+          const lastZ = list[list.length - 1];
+          const we = w.zs.findIndex((q) => Math.abs(q - lastZ) < 1e-9);
+          const top = H.P[he][hA];
+          const bot = H.P[he][hB];
+          const m: Vec3 = [
+            (top[0] + bot[0]) / 2,
+            (top[1] + bot[1]) / 2,
+            (top[2] + bot[2]) / 2,
+          ];
+          const onSide = nearestOnSegment(w.P[we][oA], w.P[we][oB], m);
+          const L = Math.abs(lastZ - endZ);
+          for (const z of list) {
+            const hs = H.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
+            const [a, c] = runoutPair(
+              top,
+              bot,
+              onSide,
+              z,
+              Math.abs(z - endZ) / L,
+            );
+            H.P[hs][hA] = a;
+            H.P[hs][hB] = c;
+          }
+          groupWords.push(
+            `run-out: ${H.op}'s ${sh.hostRail} and ${sh.hostAnd} carried on ${r3(L)} m past z ${r3(endZ)} along ${w.op}'s side in ${list.length} stations (z ${list.map(r3).join(", ")}), narrowing on a round profile to one point at [${onSide.slice(0, 2).map(r3).join(", ")}, ${r3(lastZ)}]`,
+          );
+        }
+      }
       w.zs.forEach((z, s) => {
         if (!inS(z)) return;
         const hs = H.zs.findIndex((q) => Math.abs(q - z) < 1e-9);
@@ -1001,6 +1293,7 @@ export function buildRailsGroup(
             ...H.P[hs][H.names.indexOf(hr)],
           ] as Vec3;
       });
+      if (sh.fillet) applyFillet(w, H, sh, pairs, groupWords);
       if (!sh.blend) continue;
       // a blend: on each body one more rail beside each shared rail, `blend` metres along its
       // neighbouring side (at most 0.45 of that side), and the shared rail moved to the middle of
@@ -1072,14 +1365,111 @@ export function buildRailsGroup(
         );
       }
     }
+  // rounds: a fold replaced by a few facets across a band (a rail's own, or the body's for all)
+  works.forEach((w) => {
+    const rounds = new Map<number, { width: WidthAlong; facets: number }>();
+    const stated = w.stated ?? w.names;
+    // a shared rail is not rounded (the share's fillet rounds that join)
+    const shared = new Map<string, string>();
+    for (const x of works)
+      for (const sh of x.shares) {
+        if (x === w)
+          for (const r of [sh.ownA, sh.ownB]) shared.set(r, works[sh.host].op);
+        if (works[sh.host] === w)
+          for (const r of [sh.hostRail, sh.hostAnd]) shared.set(r, x.op);
+      }
+    const refuseShared = (nm: string) => {
+      if (shared.has(nm))
+        throw fail(
+          `rails ${w.op}: rail ${nm} is shared with ${shared.get(nm)}, so it is not rounded by "round"`,
+          `${w.op}: rail ${nm}`,
+          `round that join with the share's fillet: "shares": { ..., "fillet": { "width": 0.2, "facets": 3 } }`,
+        );
+    };
+    const br = w.spec.round;
+    if (br) {
+      const all = br.rails === undefined || br.rails === "all";
+      const list = all ? stated.filter((nm) => !shared.has(nm)) : br.rails!;
+      if (all && list.length < stated.length)
+        w.words.push(
+          `round: all rails but the shared ones (${stated.filter((nm) => shared.has(nm)).join(", ")}; a share's "fillet" rounds those)`,
+        );
+      for (const nm of list) {
+        if (!all) refuseShared(nm);
+        const i = w.names.indexOf(nm);
+        if (i < 0)
+          throw fail(
+            `rails ${w.op}: "round" names rail "${nm}", which is not one of ${stated.join(", ")}`,
+            `${w.op}: round`,
+            '"round": { "rails": "all", "width": 0.08, "facets": 2 }',
+          );
+        rounds.set(i, { width: br.width, facets: clampFacets(br.facets) });
+      }
+    }
+    w.rails.forEach((r, i) => {
+      if (!r.round) return;
+      refuseShared(r.name);
+      rounds.set(i, railRoundOf(r.round));
+    });
+    if (!rounds.size) return;
+    const r = roundRails(w.op, {
+      names: w.names,
+      P: w.P,
+      zs: w.zs,
+      mirror: w.mirror,
+      rounds,
+    });
+    const old = w.rails;
+    w.rails = r.names.map((nm, k) => ({
+      ...old[r.from[k]],
+      name: nm,
+      with: [],
+    }));
+    w.names = r.names;
+    w.P = r.P;
+    w.words.push(...r.words);
+  });
   // forms: rails added on a band (channel, step, bulge); then every body's section order
   for (const w of works) {
     if (!w.spec.forms?.length) continue;
+    // a band named by two rails that a round has parted (only that round's own rails lie
+    // between them): the band is between the round's rail nearer the other one and that rail
+    const family = (nm: string, of: string) =>
+      nm === of || nm.startsWith(`${of}_r`);
+    const near = (a: string, b: string): [string, string] => {
+      const ia = w.names.indexOf(a);
+      const ib = w.names.indexOf(b);
+      if (ia < 0 || ib < 0 || Math.abs(ia - ib) <= 1) return [a, b];
+      const lo = Math.min(ia, ib);
+      const hi = Math.max(ia, ib);
+      const mid = w.names.slice(lo + 1, hi);
+      const A = w.names[lo];
+      const B = w.names[hi];
+      if (!mid.every((n) => family(n, A) || family(n, B))) return [a, b];
+      const nA = [A, ...mid].filter((n) => family(n, A)).pop()!;
+      const nB = [...mid, B].find((n) => family(n, B))!;
+      return ia < ib ? [nA, nB] : [nB, nA];
+    };
+    const forms = w.spec.forms.map((f) => {
+      if (f.between) {
+        const nb = near(f.between[0], f.between[1]);
+        return nb[0] === f.between[0] && nb[1] === f.between[1]
+          ? f
+          : { ...f, between: nb };
+      }
+      if (f.rail && f.toward) {
+        const nb = near(f.rail, f.toward);
+        return nb[0] === f.rail && nb[1] === f.toward
+          ? f
+          : { ...f, rail: nb[0], toward: nb[1] };
+      }
+      return f;
+    });
     try {
       const r = applyForms(
         w.op,
         { names: w.names, P: w.P, zs: w.zs, mirror: w.mirror },
-        w.spec.forms,
+        forms,
         (pos, name, q, fold) => {
           if (w.names.includes(name))
             throw new FormError(
@@ -1107,8 +1497,32 @@ export function buildRailsGroup(
       throw e;
     }
   }
+  // a shared rail inside a filleted or run-out stretch: its body's side beyond it is left out, so
+  // the body's own section may turn back there (the two bodies' surface does not)
+  const skipOf = (w: Work) => {
+    const list: { rail: string; from: number; to: number }[] = [];
+    for (const x of works)
+      for (const sh of x.shares) {
+        if (!sh.fillet && !sh.runout) continue;
+        if (x === w)
+          for (const r of [sh.ownA, sh.ownB])
+            list.push({ rail: r, from: sh.from, to: sh.to });
+        if (works[sh.host] === w)
+          for (const r of [sh.hostRail, sh.hostAnd])
+            list.push({ rail: r, from: sh.from, to: sh.to });
+      }
+    if (!list.length) return undefined;
+    // the shared rail itself, or a rail lying on it there (a fillet's rails run together with it)
+    return (k: number, s: number) =>
+      list.some((l) => {
+        if (w.zs[s] < l.from - 1e-9 || w.zs[s] > l.to + 1e-9) return false;
+        if (l.rail === w.names[k]) return true;
+        const i = w.names.indexOf(l.rail);
+        return i >= 0 && vlen(vsub(w.P[s][i], w.P[s][k])) < 1e-9;
+      });
+  };
   for (const w of works) {
-    const cr = sectionCrossings(w.names, w.P, w.zs, w.mirror);
+    const cr = sectionCrossings(w.names, w.P, w.zs, w.mirror, skipOf(w));
     if (cr.length) {
       const c = crossingWords(w.op, cr);
       throw fail(c.cause, c.place, c.retry);
@@ -1179,8 +1593,13 @@ export function buildRailsGroup(
           );
       }
       const ring = w.P[s];
-      const loop = fullLoop(w, ring);
+      let loop = fullLoop(w, ring);
       const pl = loopPlane(loop, out);
+      const centreFix = (h: Vec3[]) => {
+        if (w.mirror)
+          for (const k of [0, w.rails.length - 1]) h[k] = [0, h[k][1], h[k][2]];
+        return h;
+      };
       const collapsed = distinct(loop).length < 3 || pl.area < 1e-9;
       if (kind === "point") {
         if (collapsed) {
@@ -1280,6 +1699,53 @@ export function buildRailsGroup(
         w.endWords.push(`${side} closed where the rails meet (no cap)`);
         continue;
       }
+      // the rim rounded over: the end station ring set back along the body, rings out to the face
+      // inset in its plane, on a quadratic curve with the old rim as its control point
+      let eaten = 0;
+      if (e.round && e.round.width > 0 && S >= 1) {
+        const n = clampFacets(e.round.facets);
+        const nbLoop = fullLoop(w, w.P[side === "front" ? S - 1 : 1]);
+        const c: Vec3 = [0, 0, 0];
+        for (const p of loop)
+          for (let k = 0; k < 3; k++) c[k] += p[k] / loop.length;
+        let room = Infinity;
+        loop.forEach((p, k) => {
+          room = Math.min(
+            room,
+            0.45 * vlen(vsub(nbLoop[k], p)),
+            0.45 * Math.hypot(p[0] - c[0], p[1] - c[1]),
+          );
+        });
+        const want = endSetback(e.round.width);
+        const d = Math.max(0, Math.min(want, room));
+        if (d > 1e-6) {
+          const inward = loop.map((p, k) => {
+            const v = vsub(nbLoop[k], p);
+            const l = vlen(v);
+            return l > 1e-12
+              ? ([
+                  p[0] + (v[0] / l) * d,
+                  p[1] + (v[1] / l) * d,
+                  p[2] + (v[2] / l) * d,
+                ] as Vec3)
+              : ([...p] as Vec3);
+          });
+          const ins = insetLoop(loop, d, out);
+          const arcs = loop.map((p, j) => arcPoints(inward[j], p, ins[j], n));
+          const rings: Vec3[][] = [];
+          for (let k = 0; k <= n; k++) rings.push(arcs.map((a) => a[k]));
+          w.P[s] = centreFix(half(rings[0]));
+          for (let k = 1; k <= n; k++) {
+            extra.push(centreFix(half(rings[k])));
+            kinds.push("round");
+          }
+          loop = fullLoop(w, extra[extra.length - 1]);
+          eaten = d;
+          w.endWords.push(
+            `${side} rim rounded over ${r3(d)} m along the body and across the face in ${n} facet${n === 1 ? "" : "s"}${d < want - 1e-6 ? ` (narrower than the stated width ${r3(e.round.width)} m needs: at most 0.45 of the way to the next station or to the ring's middle)` : ""}${e.inset ? `; the inset is measured from the rim as it was, so each of its sides is ${r3(d)} m less on the face (at least half its stated width)` : ""}`,
+          );
+        }
+      }
       const insetOn =
         typeof e.inset === "number"
           ? e.inset > 0
@@ -1310,10 +1776,21 @@ export function buildRailsGroup(
             `${side} lip ${r3(e.lip.proud)} m proud on its ${(e.lip.sides ?? ["top"]).join(", ")}`,
           );
         }
+        // a rounded-over rim: the round has taken its setback off the rim, so the mouth stays
+        // where the stated inset puts it from the end ring as built without the round (but each
+        // side keeps at least half its stated width, so the mouth's wall keeps its thickness)
+        const less = (v: number | undefined) =>
+          v === undefined ? undefined : Math.max(0.5 * v, v - eaten);
         const ins = half(
           typeof e.inset === "number"
-            ? insetLoop(loop, e.inset, out)
-            : insetSidesLoop(loop, e.inset!, out),
+            ? insetLoop(loop, less(e.inset)!, out)
+            : insetSidesLoop(
+                loop,
+                Object.fromEntries(
+                  Object.entries(e.inset!).map(([k, v]) => [k, less(v)]),
+                ) as Exclude<typeof e.inset, number | undefined>,
+                out,
+              ),
         );
         if (w.mirror)
           for (const k of [0, w.rails.length - 1])
@@ -1348,6 +1825,51 @@ export function buildRailsGroup(
               ] as Vec3;
             });
           }
+          // the mouth's lip rounded: the rim's inner edge replaced by rings from the rim's face
+          // into the recess wall (per point at most 0.45 of the rim's width and of the wall)
+          const mouth = e.round?.mouth ?? 0;
+          if (mouth > 0) {
+            const n = clampFacets(e.round!.facets);
+            const I = extra[extra.length - 1];
+            const rimOuter =
+              extra.length >= 2 ? extra[extra.length - 2] : w.P[s];
+            const toward = (p: Vec3, q: Vec3, mm: number): Vec3 => {
+              const v = vsub(q, p);
+              const l = vlen(v);
+              const t = l > 1e-12 ? Math.min(mm, 0.45 * l) / l : 0;
+              return [p[0] + v[0] * t, p[1] + v[1] * t, p[2] + v[2] * t];
+            };
+            // and at most 0.45 of the way to the mouth's next distinct point either side, so a
+            // short side of the mouth (a corner the inset has pinched) is not rounded through
+            const near = I.map((p, k) => {
+              let m = Infinity;
+              for (const st of [-1, 1]) {
+                for (let g = 1; g < I.length; g++) {
+                  let q = k + st * g;
+                  if (w.mirror) {
+                    if (q < 0 || q >= I.length) break;
+                  } else q = (q + I.length) % I.length;
+                  const l = vlen(vsub(I[q], p));
+                  if (l > 1e-9) {
+                    m = Math.min(m, l);
+                    break;
+                  }
+                }
+              }
+              return Math.min(mouth, 0.45 * m);
+            });
+            const a = I.map((p, k) => toward(p, rimOuter[k], near[k]));
+            const bq = I.map((p, k) => toward(p, floor[k], near[k]));
+            extra[extra.length - 1] = centreFix(a);
+            const arcs = I.map((p, j) => arcPoints(a[j], p, bq[j], n));
+            for (let k = 1; k <= n; k++) {
+              extra.push(centreFix(arcs.map((q) => q[k])));
+              kinds.push("recess");
+            }
+            w.endWords.push(
+              `${side} mouth's lip rounded over ${r3(mouth)} m in ${n} facet${n === 1 ? "" : "s"}`,
+            );
+          }
           extra.push(floor);
           kinds.push("recess");
           const zIn = w.zs[side === "front" ? S - 1 : 1];
@@ -1358,6 +1880,25 @@ export function buildRailsGroup(
           w.endWords.push(
             `${side} flat with ${insetText} and a mouth ${r3(e.recess)} m deep inside it (${how === "normal" ? "along the cut's normal" : how === "axis" ? "straight along z" : "along the body"})`,
           );
+          // a form's station inside the mouth (its fade or end): refused, with where to end it
+          const zEnd = w.zs[s];
+          (w.spec.forms ?? []).forEach((f, fi) => {
+            const inMouth = formStations([f]).filter(
+              (z) => dir * (z - reach) > 1e-9 && dir * (zEnd - z) > 1e-9,
+            );
+            if (!inMouth.length) return;
+            const label = f.name ?? `${f.kind}${fi + 1}`;
+            const fade = Math.max(0, f.fade ?? 0.3);
+            const zi = inMouth.reduce((a, b) => (dir * (b - a) < 0 ? b : a));
+            const clear = reach - dir * 0.05;
+            const key = dir > 0 ? "to" : "from";
+            const fix = clear - dir * fade;
+            throw fail(
+              `rails ${w.op}: form ${label} has a station at z ${r3(zi)}, inside the ${side} mouth (its floor reaches z ${r3(reach)}, the end is at z ${r3(zEnd)})`,
+              `${w.op}: form ${label}, ${side} end`,
+              `end the form with its fade clear of the mouth: "${key}": ${r3(fix)} (its fade of ${r3(fade)} m then ends at z ${r3(clear)}), or recess less: "recess": ${r3(Math.max(0, e.recess! - Math.abs(zi - reach) - 0.05))}`,
+            );
+          });
           if (S >= 1 && dir * (reach - zIn) < 0)
             w.words.push(
               `warning: the ${side} mouth's floor reaches z ${r3(reach)}, past the station at z ${r3(zIn)}; if the body is not valid there, recess at most ${r3(e.recess - Math.abs(reach - zIn) - 0.02)} m or move that station`,
@@ -1516,7 +2057,13 @@ export function buildRailsGroup(
       const order = side === "rear" ? [...ids].reverse() : ids;
       const capTris =
         earClip(order, (v) => store.p(v), pl.n) ??
-        earClip(order, (v) => store.p(v), [0, 0, 1]);
+        earClip(order, (v) => store.p(v), [0, 0, 1]) ??
+        fanCap(
+          order,
+          (v) => store.p(v),
+          pl.n,
+          (p) => store.id(p),
+        );
       if (!capTris) {
         w.words.push(
           `warning: the ${side} end could not be capped (its ring crosses itself)`,

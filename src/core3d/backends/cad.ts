@@ -195,6 +195,16 @@ export interface Cad {
     angle: number,
   ): BuiltSolid;
   loft(wires: ShapeRef[], ruled: boolean): BuiltSolid;
+  /**
+   * A closed solid from flat polygon faces (indices into `points`, metres), sewn edge to edge.
+   * Each face must be planar; the faces must close. `merge` joins neighbouring faces that lie
+   * in one plane.
+   */
+  polyhedron(
+    points: Vec3[],
+    faces: number[][],
+    merge: boolean,
+  ): { solid: ShapeRef };
   /** Sweep a face along a wire. */
   pipe(spine: ShapeRef, face: ShapeRef): BuiltSolid;
   /** Hollow with the given wall (metres), removing `open` faces. */
@@ -856,6 +866,94 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         };
       } catch (e) {
         throw new CadError("Revolve failed.", libraryText(e));
+      }
+    },
+    polyhedron(points, faces, merge) {
+      try {
+        const P = points.map((p) => pnt(p));
+        const sew = T(
+          new OC.BRepBuilderAPI_Sewing(1e-7 * S, true, true, true, false),
+        );
+        const made: any[] = [];
+        for (const f of faces) {
+          const w = T(new OC.BRepBuilderAPI_MakeWire());
+          for (let i = 0; i < f.length; i++)
+            w.Add(
+              T(
+                T(
+                  new OC.BRepBuilderAPI_MakeEdge(
+                    P[f[i]!],
+                    P[f[(i + 1) % f.length]!],
+                  ),
+                ).Edge(),
+              ),
+            );
+          const wire = T(w.Wire());
+          let fb = T(new OC.BRepBuilderAPI_MakeFace(wire, true));
+          if (!fb.IsDone()) {
+            // the plane search can miss a flat polygon: state its plane (Newell's normal)
+            const q = f.map((i) => points[i]!);
+            const nn = [0, 0, 0];
+            q.forEach((a, i) => {
+              const b = q[(i + 1) % q.length]!;
+              nn[0] += (a[1] - b[1]) * (a[2] + b[2]);
+              nn[1] += (a[2] - b[2]) * (a[0] + b[0]);
+              nn[2] += (a[0] - b[0]) * (a[1] + b[1]);
+            });
+            const l = Math.hypot(nn[0]!, nn[1]!, nn[2]!);
+            if (l > 0) {
+              const pln = T(
+                new OC.gp_Pln(
+                  pnt(q[0]!),
+                  dirOf([nn[0]! / l, nn[1]! / l, nn[2]! / l]),
+                ),
+              );
+              fb = T(new OC.BRepBuilderAPI_MakeFace(pln, wire, true));
+            }
+          }
+          if (!fb.IsDone()) throw new Error(`face ${made.length} is not flat`);
+          const face = T(fb.Face());
+          made.push(face);
+          sew.Add(face);
+        }
+        sew.Perform(progress());
+        const sewn = T(sew.SewedShape());
+        const shells: any[] = [];
+        const ex = T(
+          new OC.TopExp_Explorer(
+            sewn,
+            OC.TopAbs_ShapeEnum.TopAbs_SHELL,
+            OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+          ),
+        );
+        while (ex.More()) {
+          shells.push(T(OC.TopoDS.Shell(T(ex.Current()))));
+          ex.Next();
+        }
+        if (shells.length !== 1)
+          throw new Error(`the faces sew into ${shells.length} shells`);
+        const ms = T(new OC.BRepBuilderAPI_MakeSolid(shells[0]));
+        const fix = T(new OC.ShapeFix_Solid(T(ms.Solid())));
+        fix.Perform(progress());
+        let solid: any = T(fix.Solid());
+        if (merge) {
+          const u = T(
+            new OC.ShapeUpgrade_UnifySameDomain(solid, true, true, false),
+          );
+          u.Build();
+          solid = T(u.Shape());
+          const sx = T(
+            new OC.TopExp_Explorer(
+              solid,
+              OC.TopAbs_ShapeEnum.TopAbs_SOLID,
+              OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+            ),
+          );
+          if (sx.More()) solid = T(OC.TopoDS.Solid(T(sx.Current())));
+        }
+        return { solid: ref(solid) };
+      } catch (e) {
+        throw new CadError("Polyhedron failed.", libraryText(e));
       }
     },
     loft(wires, ruled) {
