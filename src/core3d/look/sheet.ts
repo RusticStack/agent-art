@@ -372,6 +372,19 @@ export type SheetOptions = {
   assign?: { region: string | string[]; material: MaterialSpec }[];
   /** Strength of the studio's reflections on materials, 0..3 (default 1). */
   reflect?: number;
+  /**
+   * Draw the mesh's surface normal map (`texture.normal`, a baked detail or relief) in a clay,
+   * colours or materials sheet too, and its occlusion (the metallic-roughness map's R) at
+   * `occlusion` strength (0..1, default 0.6). Off by default (clay ignores the texture).
+   */
+  detail?: boolean | { occlusion?: number };
+  /**
+   * Every light and reflection times this (0.05..4, default 1: as before). A glossy light material
+   * that burns out to white reads at 0.6 to 0.8. No tone curve: a face over white still clips.
+   */
+  exposure?: number;
+  /** What surrounds the model in every tile: "studio" (default, the blue-grey or the look's mat) or "dark" (near black, so light parts and highlights read against it). */
+  surround?: "studio" | "dark";
 };
 
 /** The look presets: the flat studio, and one hard key with long hard shadows (a look picture's light). */
@@ -625,6 +638,8 @@ export type Sheet = {
   shading: string | null;
   /** The materials drawn (`materials`, `assign`), with their numbers; null without them. */
   materials: string | null;
+  /** The normal map drawn (and what it cannot do at grazing angles), the exposure and surround when stated; null otherwise. */
+  detail: string | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -1184,6 +1199,64 @@ export class Studio {
       gap: 8,
       columns,
     };
+    // the normal map in a clay, colours or materials sheet; the exposure and the surround
+    const detailParts: string[] = [];
+    const wantDetail = opts.detail !== undefined && opts.detail !== false;
+    const wire = req as unknown as Record<string, unknown>;
+    if (wantDetail) {
+      const tex = mesh.texture;
+      if (!tex?.normal)
+        throw new Error(
+          "look: detail asks for the mesh's normal map, but it has none; give the textured mesh (surface texturedMesh of maps with relief or a baked layer)",
+        );
+      const ao =
+        typeof opts.detail === "object" ? (opts.detail.occlusion ?? 0.6) : 0.6;
+      if (!(ao >= 0 && ao <= 1))
+        throw new Error(`look: detail occlusion ${ao} must be 0 to 1`);
+      if (mode !== "textured")
+        wire.detail = {
+          uv: b64(tex.uv, "f32"),
+          normal: Buffer.from(tex.normal).toString("base64"),
+          metallicRoughness:
+            ao > 0 && tex.metallicRoughness
+              ? Buffer.from(tex.metallicRoughness).toString("base64")
+              : null,
+          occlusion: ao,
+        };
+      detailParts.push(
+        `the normal map drawn in the ${mode} sheet${ao > 0 && tex.metallicRoughness ? `, its occlusion at ${ao}` : ""}`,
+      );
+    }
+    if (opts.exposure !== undefined) {
+      const ex = opts.exposure;
+      if (!(typeof ex === "number" && ex >= 0.05 && ex <= 4))
+        throw new Error(
+          `look: exposure ${String(ex)} must be a number from 0.05 to 4 (default 1)`,
+        );
+      wire.exposure = ex;
+      detailParts.push(
+        `exposure ${ex} (every light and reflection times it; default 1)`,
+      );
+    }
+    if (opts.surround !== undefined) {
+      if (opts.surround !== "studio" && opts.surround !== "dark")
+        throw new Error(
+          `look: surround "${String(opts.surround)}" is not "studio" (default) or "dark"`,
+        );
+      wire.surround = opts.surround;
+      detailParts.push(`surround ${opts.surround} (default studio)`);
+    }
+    const drawsNormal =
+      wantDetail ||
+      (mode === "textured" && !!mesh.texture?.normal && !mesh.glb);
+    if (drawsNormal) {
+      const g = grazingShare(mesh, views);
+      if (g)
+        detailParts.push(
+          `a normal map shades the surface but does not notch the outline: ${g.share} % of the area seen in view ${g.view} is turned over 70 degrees from the camera, where its detail flattens (keep deep detail as geometry)`,
+        );
+    }
+    const detailText = detailParts.length ? detailParts.join("; ") : null;
     let referenceMpp: number | null = null;
     let placedAt: Sheet["placedAt"] = null;
     if (opts.reference) {
@@ -1338,6 +1411,7 @@ export class Studio {
         (out as { probe?: [number, number, number][] | null }).probe ?? null,
       shading: sh.text,
       materials: mats ? materialsText(mats, reflect) : null,
+      detail: detailText,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,
@@ -1425,6 +1499,71 @@ export function originToAt(
   return [origin[0] + ((mirrored ? -1 : 1) * dr) / mpp, origin[1] - du / mpp];
 }
 
+/**
+ * The view where most of the area seen is turned more than 70 degrees from the camera (a normal
+ * map flattens there and the outline shows no detail): its name and that share in %; null when no
+ * view's direction is known.
+ */
+export function grazingShare(
+  mesh: Mesh,
+  views: View[],
+): { view: string; share: number } | null {
+  const P = mesh.positions,
+    I = mesh.indices;
+  const c = [0, 0, 0];
+  for (let i = 0; i < P.length; i += 3)
+    for (let a = 0; a < 3; a++) c[a] += P[i + a] / (P.length / 3);
+  let best: { view: string; share: number } | null = null;
+  for (const v of views) {
+    let d: number[] | null = null;
+    const cam = v.camera;
+    const angles = (az: number, el: number) => {
+      const a = (az * Math.PI) / 180,
+        e = (el * Math.PI) / 180;
+      return [
+        Math.sin(a) * Math.cos(e),
+        Math.sin(e),
+        Math.cos(a) * Math.cos(e),
+      ];
+    };
+    if (cam?.matrix) d = [cam.matrix[8], cam.matrix[9], cam.matrix[10]];
+    else if (cam?.position) {
+      const t = cam.target ?? c;
+      d = [0, 1, 2].map((k) => cam.position![k] - t[k]);
+    } else if (cam && cam.az !== undefined && cam.el !== undefined)
+      d = angles(cam.az, cam.el);
+    else if (v.az !== undefined && v.el !== undefined) d = angles(v.az, v.el);
+    if (!d) continue;
+    const dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    d = d.map((x) => x / dl);
+    let seen = 0,
+      graze = 0;
+    const cos70 = Math.cos((70 * Math.PI) / 180);
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3,
+        b = I[t + 1] * 3,
+        q = I[t + 2] * 3;
+      const e1 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]];
+      const e2 = [P[q] - P[a], P[q + 1] - P[a + 1], P[q + 2] - P[a + 2]];
+      const n = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+      ];
+      const area = Math.hypot(n[0], n[1], n[2]);
+      if (!(area > 0)) continue;
+      const f = (n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / area;
+      if (f <= 0) continue;
+      seen += area;
+      if (f < cos70) graze += area;
+    }
+    if (!(seen > 0)) continue;
+    const share = Math.round((100 * graze) / seen);
+    if (!best || share > best.share) best = { view: v.name, share };
+  }
+  return best;
+}
+
 function mmText(mpp: number): string {
   return `${+(mpp * 1000).toPrecision(3)} mm/px`;
 }
@@ -1454,7 +1593,7 @@ export function sheetLine(sheet: Sheet, out: string): string {
     ? `, close-up of [${sheet.close.min.map((v) => +v.toFixed(4)).join(", ")}]..[${sheet.close.max.map((v) => +v.toFixed(4)).join(", ")}] m`
     : "";
   const closeCam = sheet.closeCamera ? ` (${sheet.closeCamera})` : "";
-  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.materials ? ` | ${sheet.materials}` : ""}${sheet.shading ? ` | ${sheet.shading}` : ""}`;
+  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.materials ? ` | ${sheet.materials}` : ""}${sheet.shading ? ` | ${sheet.shading}` : ""}${sheet.detail ? ` | ${sheet.detail}` : ""}`;
   if (sheet.placedAt)
     line += ` | model box centre at picture (${Math.round(sheet.placedAt.at[0])}, ${Math.round(sheet.placedAt.at[1])}) ${sheet.placedAt.by}`;
   if (sheet.overlay) {
