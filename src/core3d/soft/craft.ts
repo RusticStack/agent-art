@@ -57,6 +57,8 @@ import type { MaterialSpec } from "../surface/materials.ts";
 import { mainMaterial, materialOfRegion, withMaterial } from "./rails-paint.ts";
 import { bodySubmesh } from "../kernel/mesh/submesh.ts";
 import { buildTube, type TubeSpec } from "./tube.ts";
+import { meshLines, type BodyLines } from "./mesh-lines.ts";
+import { LineError } from "./rails-lines.ts";
 import {
   buildRailsGroup,
   sharesOf,
@@ -191,6 +193,12 @@ export interface CraftBody {
    * craft's `materials`); regions already painted keep their own.
    */
   material?: string;
+  /**
+   * Frames, grooves and creases along lines on this body's faces, any kind (soft/mesh-lines.ts;
+   * the same statements as a rails body's `frames`, `grooves`, `creases` along a `line`); cut
+   * after it is built, before `place` moves it.
+   */
+  lines?: BodyLines;
   /**
    * Seat this body into the body it stands on before the join (soft/seat.ts): where its foot stands
    * off that body by under `near` (default 0.01 m) or lies inside it by under `overlap` (default
@@ -967,6 +975,16 @@ export function buildCraft(
         `material: every triangle ${mat} (carried in the region names as ~${mat})`,
       ];
     }
+    if (it.lines) {
+      try {
+        const r = meshLines(it.name, b.mesh, it.lines);
+        b.mesh = r.mesh;
+        b.report = [...b.report, ...r.words];
+      } catch (e) {
+        if (e instanceof LineError) throw fail(e.message, it.name, e.retry);
+        throw e;
+      }
+    }
     return b;
   };
   for (const it of spec.bodies) {
@@ -1095,7 +1113,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths)/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?))/.test(
           l,
         ),
       ))

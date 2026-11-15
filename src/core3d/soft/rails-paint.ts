@@ -57,6 +57,9 @@ export interface RailsPaint {
     | "lip"
     | "lobe"
     | "flush"
+    | "disc"
+    | "disc_rim"
+    | "slats"
     | "all";
 }
 

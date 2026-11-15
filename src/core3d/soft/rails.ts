@@ -80,6 +80,7 @@ import {
   lobeTarget,
   lobeValleys,
 } from "./rails-lobes.ts";
+import { endFaceTris } from "./rails-endface.ts";
 import {
   creaseProfile,
   frameProfile,
@@ -2722,6 +2723,48 @@ export function buildRailsGroup(
       const mouths = (w.ends[side].lobes ?? []).filter(
         (l) => (l.depth ?? 0) > 0,
       );
+      // a disc and slats cut into the face
+      const { disc, slats } = w.ends[side];
+      if (disc || slats) {
+        if (mouths.length)
+          throw fail(
+            `the ${side} end states lobes with mouths and a ${disc ? "disc" : "slats"}`,
+            `rails ${w.op}`,
+            `state one: lobes with "depth", or "disc" / "slats" on the face`,
+          );
+        const ef = ((...a: Parameters<typeof endFaceTris>) => {
+          try {
+            return endFaceTris(...a);
+          } catch (e) {
+            const m = (e as Error).message;
+            const at = m.indexOf(" Fix: ");
+            throw fail(
+              at < 0 ? m : m.slice(0, at),
+              `rails ${w.op}: ends.${side}`,
+              at < 0 ? "a smaller disc or fewer slats" : m.slice(at + 6),
+            );
+          }
+        })(
+          `${w.op} ${side}`,
+          ids.map((v) => store.p(v)),
+          ids,
+          capTris,
+          pl,
+          disc,
+          slats,
+          (part, mat) =>
+            withMaterial(
+              `${w.op}:${side}${part === "cap" ? "" : `.${part}`}`,
+              mat ?? paint({ strip: -1, zs: null, end: side, part }),
+            ),
+          (p) => store.id(p),
+          (v) => store.p(v),
+        );
+        for (const t of ef.tris)
+          own.push({ v: t.v, body: b, region: t.region, cell: cellNo++ });
+        w.words.push(...ef.words);
+        continue;
+      }
       if (mouths.length) {
         const tri = lobeMouthTris(
           ids.map((v) => store.p(v)),
