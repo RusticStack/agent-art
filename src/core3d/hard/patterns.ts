@@ -127,6 +127,8 @@ export interface PatternSpec {
   allow_overlap?: boolean;
   /** The same copies on these faces too (positions scaled by the faces' sizes). */
   copy_to?: string[];
+  /** The layout's points (points, a row's from and to) are world points [x, y, z], taken onto the face. */
+  world?: boolean;
   /** Ribs only: run each rib on round onto these faces, or all round (ribs-wrap.ts). */
   wrap?: true | string[];
   /** Ribs with wrap: the direction word the ribs repeat along. */
@@ -143,6 +145,41 @@ export interface PatternResult {
   copies: string[];
   dropped: { name: string; why: string }[];
   ms: number;
+  /**
+   * Each copy's place (mirror twins too): its name with the side, the point on the face, the
+   * face's normal there, the face's axes (x, y) and the copy's turn on the face, degrees.
+   */
+  sites: { op: string; o: Vec3; n: Vec3; x: Vec3; y: Vec3; turn: number }[];
+}
+
+/** A layout's points given as world points (x, y, z; `world: true`): taken into the face's own (u, v). */
+function worldLayout(
+  l: Layout,
+  F: { origin: Vec3; across: Vec3; up: Vec3 },
+): Layout {
+  const uv = (p: number[]): V2 =>
+    p.length === 3
+      ? [
+          dot(sub(p as Vec3, F.origin), F.across),
+          dot(sub(p as Vec3, F.origin), F.up),
+        ]
+      : (p as V2);
+  if (l.type === "points")
+    return {
+      ...l,
+      points: l.points.map((p) =>
+        p.length === 3 && Array.isArray(p) ? uv(p as number[]) : p,
+      ),
+    };
+  const from = l.type === "row" ? (l.from as number[] | undefined) : undefined;
+  const to = l.type === "row" ? (l.to as number[] | undefined) : undefined;
+  if (l.type === "row" && (from?.length === 3 || to?.length === 3))
+    return {
+      ...l,
+      ...(from ? { from: uv(from) } : {}),
+      ...(to ? { to: uv(to) } : {}),
+    };
+  return l;
 }
 
 const EPS = 1e-4;
@@ -838,7 +875,7 @@ export function applyPattern(
       "",
       `use one of ${PRESETS.join(", ")}`,
     );
-  const items: PatternItem[] = spec.preset
+  let items: PatternItem[] = spec.preset
     ? presetItems(spec)
     : spec.items?.length
       ? spec.items
@@ -866,6 +903,11 @@ export function applyPattern(
   const rays = new Rays(mesh);
   const BIG = rays.diag * 2 + 1;
   const main = hostOf(geo, rays, faceName!, label, wantsRound);
+  if (spec.world)
+    items = items.map((it) => ({
+      ...it,
+      layout: worldLayout(it.layout, main.info.frame),
+    }));
 
   // pattern centre from its relations
   const centreOf = (h: Host, size: V2): V2 => {
@@ -1390,6 +1432,14 @@ export function applyPattern(
     copies: madeOps,
     dropped,
     ms: buildMs,
+    sites: sites.map((s) => ({
+      op: `${s.op}${s.sfx}`,
+      o: s.o,
+      n: s.n,
+      x: s.x,
+      y: s.y,
+      turn: s.turn,
+    })),
   };
 }
 
@@ -1556,6 +1606,7 @@ export function applyBand(
   return {
     text: `band ${id} round ${spec.face} (radius ${fmtM(R.radius)} m, axis ${describeDirection(R.axis)}): ${fmtM(spec.width)} m wide, ${fmtM(spec.height)} m high, centre ${fmtM(at)} m along the axis from the face's middle; one join, ${(buildMs / 1000).toFixed(2)} s; ${meas.closed ? "closed" : "NOT closed"}, ${meas.faces} faces.`,
     names: [...new Set(names)].sort(),
+    sites: [],
     copies: [id],
     dropped: [],
     ms: buildMs,
@@ -1641,6 +1692,7 @@ export function patternKinds(
             copies: [],
             dropped: [],
             ms: 0,
+            sites: [],
           }
         : (s as PatternSpec).preset === "ribs" && (s as PatternSpec).wrap
           ? wrappedRibsResult(cad, p, id, s)
@@ -1671,5 +1723,6 @@ function wrappedRibsResult(
     copies: Array.from({ length: r.ribs }, (_, k) => `${id}.${k}`),
     dropped: r.dropped.map((why, k) => ({ name: `${id}.${k}`, why })),
     ms: performance.now() - t,
+    sites: [],
   };
 }

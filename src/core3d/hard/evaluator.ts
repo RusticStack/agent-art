@@ -1,7 +1,7 @@
 // The hard-surface evaluator: every exact kind in one map, registered in a fixed order so a
 // document that uses forms, features, patterns, placement and finish evaluates in one call.
 // Order (a later kind of the same name wins): the kernel's own kinds, forms (their `mirror`
-// replaces the kernel's), features, patterns, cable and glass, then `finish`. Every kind that yields a part is
+// replaces the kernel's), features, patterns, cable, glass and the hardware kit, then `finish`. Every kind that yields a part is
 // wrapped by `afterFinish`, so a step after a finish that removes finish faces is refused with
 // the moveOp call that puts the finish last. `place` yields placed parts, not a solid, and is
 // added unwrapped.
@@ -31,6 +31,7 @@ import { cableKinds } from "./cable.ts";
 import { afterFinish, renewedFinishKinds } from "./finish.ts";
 import { formKinds } from "./forms.ts";
 import { glassKinds } from "./glass.ts";
+import { kitKinds } from "./kit.ts";
 import { patternKinds } from "./patterns.ts";
 import { roundDetailKinds } from "./round-detail.ts";
 import { surfaceDetailKinds } from "./surface-detail.ts";
@@ -58,6 +59,7 @@ export const KIND_ORDER = [
   "patterns",
   "cable",
   "glass",
+  "kit",
   "place",
   "finish",
 ] as const;
@@ -87,6 +89,7 @@ export function buildEvaluator(
         ...surfaceDetailKinds(cad),
         ...cableKinds(cad),
         ...glassKinds(cad),
+        ...kitKinds(cad),
         // each finish step runs on a new library instance: the build's instance only grows
         ...renewedFinishKinds(cad),
       } as unknown as Parameters<typeof withRefs>[1]),
