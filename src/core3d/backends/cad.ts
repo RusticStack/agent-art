@@ -871,7 +871,9 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
     polyhedron(points, faces, merge) {
       try {
         const P = points.map((p) => pnt(p));
-        const sew = T(new OC.BRepBuilderAPI_Sewing(1e-7 * S, true, true, true, false));
+        const sew = T(
+          new OC.BRepBuilderAPI_Sewing(1e-7 * S, true, true, true, false),
+        );
         const made: any[] = [];
         for (const f of faces) {
           const w = T(new OC.BRepBuilderAPI_MakeWire());
@@ -913,7 +915,9 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         fix.Perform(progress());
         let solid: any = T(fix.Solid());
         if (merge) {
-          const u = T(new OC.ShapeUpgrade_UnifySameDomain(solid, true, true, false));
+          const u = T(
+            new OC.ShapeUpgrade_UnifySameDomain(solid, true, true, false),
+          );
           u.Build();
           solid = T(u.Shape());
           const sx = T(

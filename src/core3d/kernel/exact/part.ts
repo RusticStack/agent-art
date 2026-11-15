@@ -784,20 +784,10 @@ export class Part {
         const role = a.name(cad.faceInfo(face));
         return {
           face,
-          name: role
-            ? ({ op: a.id, role, via: "history" } as FaceName)
-            : null,
+          name: role ? ({ op: a.id, role, via: "history" } as FaceName) : null,
         };
       });
-      return Part.finishNew(
-        cad,
-        a.id,
-        scope,
-        built.solid,
-        names,
-        "extrude",
-        t,
-      );
+      return Part.finishNew(cad, a.id, scope, built.solid, names, "extrude", t);
     });
   }
 

@@ -99,6 +99,27 @@ const SEL_KEYS = new Set([
 
 // ---------- selection ----------
 
+/**
+ * An edge between two facets of a pillowed piece (`shaped.ts`): two pillow facets, a facet and
+ * the middle, or two pieces of the middle. The facets are the shape; "outer" and "inner" leave
+ * them out (a chamfer there would only add faces).
+ */
+export function facetEdge(name: string): boolean {
+  const [a, b] = name
+    .replace(/#\d+$/, "")
+    .split("|")
+    .map((f) => f.replace(/#\d+$/, ""));
+  if (!a || !b) return false;
+  const pil = (f: string) => /:pillow_[a-z]+$/.test(f);
+  const mid = (f: string) => /:side_[a-z]+$/.test(f);
+  const opA = a.split(":")[0];
+  const opB = b.split(":")[0];
+  if (opA !== opB) return false;
+  return (
+    (pil(a) && (pil(b) || mid(b))) || (pil(b) && mid(a)) || (a === b && mid(a))
+  );
+}
+
 class Resolver {
   readonly p: Part;
   readonly all: EdgeItem[];
@@ -124,10 +145,16 @@ class Resolver {
   }
   resolve(s: Selection): Set<string> {
     if (typeof s === "string") {
-      if (s === "outer")
-        return this.query({ convexity: "convex" }, "outer", false);
-      if (s === "inner")
-        return this.query({ convexity: "concave" }, "inner", false);
+      if (s === "outer" || s === "inner")
+        return new Set(
+          [
+            ...this.query(
+              { convexity: s === "outer" ? "convex" : "concave" },
+              s,
+              false,
+            ),
+          ].filter((n) => !facetEdge(n)),
+        );
       if (s === "all") return new Set(this.all.map((e) => e.name));
       const d = dirOf(s);
       if (d) return this.query({ along: d }, `direction ${s}`, false);
