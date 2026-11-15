@@ -1385,6 +1385,19 @@ export function apartByBox(
 /** Face names of body A whose point lies inside body B, by the two input parts (kept across builds). */
 const hiddenCache = new WeakMap<Part, WeakMap<Part, string[]>>();
 
+/** True when `p` lies on a face of `b` (within 1 µm); call inside a library scope. */
+function onFaceOf(b: Part, p: Vec3): boolean {
+  const cad = b.cad;
+  return cad.faces(b.shape).some((face) => {
+    const box = cad.bounds(face);
+    return (
+      [0, 1, 2].every(
+        (k) => p[k]! >= box.min[k]! - 1e-6 && p[k]! <= box.max[k]! + 1e-6,
+      ) && cad.distanceToPoint(face, p) <= 1e-6
+    );
+  });
+}
+
 /** The names of `a`'s faces whose point lies inside `b` (a face hidden inside an overlap). */
 function hiddenIn(a: Part, b: Part, bb: Box): string[] {
   const inBox = (p: Vec3) =>
@@ -1401,18 +1414,8 @@ function hiddenIn(a: Part, b: Part, bb: Box): string[] {
         fs.map((f) => f.point),
       );
       // strictly inside: a point on one of b's faces (a contact) is not hidden
-      const bf = cad
-        .faces(b.shape)
-        .map((face) => ({ face, box: cad.bounds(face) }));
-      const onFace = (p: Vec3) =>
-        bf.some(
-          ({ face, box }) =>
-            [0, 1, 2].every(
-              (k) => p[k]! >= box.min[k]! - 1e-6 && p[k]! <= box.max[k]! + 1e-6,
-            ) && cad.distanceToPoint(face, p) <= 1e-6,
-        );
       fs.forEach((f, k) => {
-        if (ins[k] && !onFace(f.point)) out.push(f.name);
+        if (ins[k] && !onFaceOf(b, f.point)) out.push(f.name);
       });
     });
   } finally {
@@ -1540,6 +1543,7 @@ function separateBodies(
       for (const x of names) hidden[i]!.add(x);
     }
   const buried: string[] = [];
+  const sunk: string[] = [];
   const counts: string[] = [];
   let hiddenAll = 0;
   bodies.forEach((b, i) => {
@@ -1548,8 +1552,46 @@ function separateBodies(
     hiddenAll += h;
     if (h) counts.push(`${ids[b.members[0]!]} ${h}`);
     // one point per face tells hidden faces, not a hidden body (a face can stand out away from
-    // its point): a body with every face's point hidden is named for a look, not refused
-    if (all && h === all) buried.push(ids[b.members[0]!]!);
+    // its point): a body with every face's point hidden is buried when every edge's middle is
+    // inside or on the others too, else named for a look
+    if (all && h === all) {
+      const others = bodies.filter((_, k) => k !== i);
+      const mids = b.part.edges({}).items.map((e) => e.mid);
+      const sc = b.part.cad.scope();
+      let sunkIn = false;
+      try {
+        sunkIn = sc.run(() =>
+          mids.every(
+            (p) =>
+              others.some((o) => o.part.cad.insideAll(o.part.shape, [p])[0]) ||
+              others.some((o) => onFaceOf(o.part, p)),
+          ),
+        );
+      } finally {
+        sc.free();
+      }
+      if (sunkIn)
+        sunk.push(
+          buriedLine(
+            ids[b.members[0]!]!,
+            bb[i]!,
+            bb.reduce(
+              (s, x, k) =>
+                k === i
+                  ? s
+                  : {
+                      min: s.min.map((v, q) => Math.min(v, x.min[q]!)) as Vec3,
+                      max: s.max.map((v, q) => Math.max(v, x.max[q]!)) as Vec3,
+                    },
+              {
+                min: [Infinity, Infinity, Infinity] as Vec3,
+                max: [-Infinity, -Infinity, -Infinity] as Vec3,
+              },
+            ),
+          ),
+        );
+      else buried.push(ids[b.members[0]!]!);
+    }
   });
   const g = Part.group(
     bodies.map((b) => b.part),
@@ -1557,6 +1599,7 @@ function separateBodies(
   );
   for (const p of mine()) p.dispose();
   weldsOf.set(g, welds);
+  for (const l of sunk) addRefLine(g, l);
   counts.sort(
     (x, y) => Number(y.split(" ").pop()) - Number(x.split(" ").pop()),
   );
