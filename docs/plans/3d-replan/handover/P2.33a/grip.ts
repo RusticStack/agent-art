@@ -127,6 +127,7 @@ const lookLayers = (bodies: string[], E: any) => [
   {
     id: "worn",
     kind: "wear",
+    ...(E.wornOn ? { on: { body: E.wornOn } } : {}),
     wear: {
       strength: 0.35,
       scuffs: { width_mm: 1.2, scale_mm: 3 },
@@ -172,7 +173,8 @@ export const st = (p: V2): V2 => {
 // ---------------------------------------------------------------- the statements, round by round
 type GripSpec = {
   /** [s px, depth B mm, half width W mm] */
-  stations: [number, number, number][];
+  /** [s px, depth B mm, half width W mm, the section moved forward of the front edge mm (optional)] */
+  stations: ([number, number, number] | [number, number, number, number])[];
   /** the sides' bulge at mid depth, mm */
   swell: number;
   /** the back round's share of the depth taken by the band (0..1 of r) */
@@ -199,6 +201,7 @@ type GripSpec = {
   /** screws: picture px, X of the face they sit on (mm), head radius mm */
   screws: { name: string; c: V2; X: number; r: number }[];
   knurl: number;
+  knurlDepth: number;
   /** the band seen from the side, mm from the back (0: painted from side_b) */
   bandW: number;
   /** a valley crease along the band's front rail: angle deg, width mm (0: none) */
@@ -212,6 +215,8 @@ type GripSpec = {
   /** the foot's ends: front and rear round out this far (mm; 0: flat caps) */
   footRound: [number, number];
   barMaterial: string;
+  /** the foot's bevel and ledge edges as soft folds */
+  footSoft: boolean;
   edge: any;
   detail: boolean;
 };
@@ -273,6 +278,7 @@ const base: GripSpec = {
     { name: "screw_foot", c: [998, 613], X: 19, r: 2.7 },
   ],
   knurl: 1.4,
+  knurlDepth: 0.2,
   bandW: 0,
   bandStep: [0, 0],
   wearOn: ["handle", "foot"],
@@ -280,6 +286,7 @@ const base: GripSpec = {
   footStep: 0,
   footRound: [0, 0],
   barMaterial: "metal",
+  footSoft: false,
   edge: {},
   detail: false,
 };
@@ -389,6 +396,41 @@ const ROUNDS: Record<string, Partial<GripSpec>> = {
     footRound: [3, 2.5],
     barMaterial: "bright",
     pin: { c: [878, 703], r: 2.1, half: 18.8 },
+  },
+  // r6 (r5's sheet): light square scuffs over the band and panel (the wear layer reaches every
+  // body), where the pictures' band and panel are clean; bright lines on every fold of the foot
+  // where the pictures light only the top bevel's edges: worn edges narrower; the panel's pebbles
+  // read in the pictures at about 2 mm and lighter than the smooth border, the model's knurl is
+  // faint: coarser and deeper.
+  r6: {
+    edge: { line: 0.12, wornOn: ["foot"], curv: [0.75, 1], opacity: 0.5 },
+    knurl: 2,
+    knurlDepth: 0.35,
+  },
+  // r7 (r6's sheet): the handle's front runs straight into the foot where the pictures' front
+  // curves forward into the toe (a flare over the lowest 15 mm, about 4 mm forward at the foot);
+  // the foot still reads as stacked boxes outlined bright where the pictures' shoe has soft
+  // bevels lit only along the top: the bevel and ledge soft, the worn edges fainter.
+  r7: {
+    stations: [
+      [-2, 47, 14.5, 4],
+      [20, 47, 14.4, 1.5],
+      [45, 47.2, 14.2],
+      [80, 47.5, 14],
+      [154, 41.5, 13.6],
+      [220, 35, 13.5],
+      [271, 32, 13.5],
+      [295, 31, 13.5],
+    ],
+    footSoft: true,
+    edge: { line: 0.12, wornOn: ["foot"], curv: [0.75, 1], opacity: 0.3 },
+  },
+  // r8 (r7's sheet): the toe bar hangs as a loose slab below and behind the toe in both
+  // obliques, where the pictures' bar starts at the brass pin and runs back tight under the
+  // sole: the bar raised to the sole line and run 3 mm further back, the pin moved to its front.
+  r8: {
+    bar: { from: [878, 699], to: [950, 664], across: 13, thick: 3.6 },
+    pin: { c: [876, 701], r: 2.1, half: 18.8 },
     foot: {
       F0: [853, 688],
       F1: [1020, 640],
@@ -440,7 +482,7 @@ export function statements(round: string) {
       pattern: {
         type: "knurl",
         scale_mm: g.knurl,
-        depth_mm: 0.2,
+        depth_mm: g.knurlDepth,
         colour2: "#0b0c0d",
         along: { direction: [0, 1, 0] },
       },
@@ -576,10 +618,10 @@ export async function build(g: ReturnType<typeof statements>) {
     kind: "rails",
     spec: {
       rails: [],
-      sections: g.stations.map(([s, B, W]) => ({
+      sections: g.stations.map(([s, B, W, off = 0]) => ({
         at: z(s),
         unit: "m",
-        points: half(B, W, g),
+        points: half(B + off, W, g).map((q) => ({ ...q, y: q.y + off / 1000 })),
       })),
       material: "plate",
       paint: [
@@ -653,11 +695,11 @@ export async function build(g: ReturnType<typeof statements>) {
     return [
       p("top", 0, T),
       p("top_e", W - g.footLean - c, T, "soft"),
-      p("side_t", W - g.footLean, T - c),
+      p("side_t", W - g.footLean, T - c, g.footSoft ? "soft" : undefined),
       ...(g.footStep > 0
         ? [
             p("ledge_i", W - g.footLean, T - c - g.footStep),
-            p("ledge_o", W, T - c - g.footStep - 0.6),
+            p("ledge_o", W, T - c - g.footStep - 0.6, g.footSoft ? "soft" : undefined),
           ]
         : []),
       p("side_b", W, Bt + 1.5),
