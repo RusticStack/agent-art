@@ -346,7 +346,8 @@ if (ROUND >= 3) {
   feat("fb_lobe", "boss", "front_block", {
     face: "left",
     outline: { rounded: [L(46), L(38), L(7)] },
-    at: at(77, 187),
+    // round 4: moved as the refusal advised (round 3: 2.1 mm onto the block's front chamfer)
+    at: ROUND >= 4 ? at(83, 184.5) : at(77, 187),
     height: 0.001,
     slope: 15,
     allow_overlap: true,
@@ -364,10 +365,30 @@ body("muzzle", "profile", {
   width: WM,
   across: { chamfer: 0.0015 },
 });
+// round 4: the side panel the windows are cut through (the side picture draws its bright border,
+// the rear end stepped down and chamfered); a loop outline is placed by `at` at its centre
+if (ROUND >= 4)
+  feat("mz_panel", "boss", "muzzle", {
+    face: "left",
+    // round 5: its top at y 223, so the taller window lies on it whole (round 4: refused, the
+    // window reached over the panel's top edge onto the side)
+    outline: pxLoop([
+      [27, ROUND >= 5 ? 223 : 229],
+      [125, ROUND >= 5 ? 223 : 229],
+      [125, 256],
+      [133, 268],
+      [27, 268],
+    ]),
+    at: at(80, ROUND >= 5 ? 245.5 : 248.5),
+    height: F.panelH ?? 0.0012,
+    slope: 30,
+  });
 for (const [k, n] of ["mz_open_1", "mz_open_2"].entries())
   feat(`mz${k + 1}`, "opening", "muzzle", {
     outline: { ref: n },
     depth: "through",
+    // round 4: through the panel (refused "overlaps feature mz_panel" without it)
+    ...(ROUND >= 4 ? { allow_overlap: true } : {}),
   });
 // round 2: the castellations are notches open at the top (the second oblique looks into them from
 // above): the muzzle's inside cut from the top down to the windows' foot, a wall left each side
@@ -398,8 +419,13 @@ if (ROUND >= 2)
   }
 // round 2: the rail taller and wider (a bright ledge in both obliques), a round lip under the muzzle
 feat("mz_rail", "boss", "muzzle", {
-  face: "left",
-  outline: { slot: ROUND >= 2 ? [L(100), L(7)] : [L(98), L(5)] },
+  face: ROUND >= 4 ? "mz_panel:top.left" : "left",
+  ...(ROUND >= 4 ? { allow_overlap: true } : {}),
+  // round 4: on the panel, as long as the panel's face allows
+  outline: {
+    slot:
+      ROUND >= 4 ? [L(91), L(7)] : ROUND >= 2 ? [L(100), L(7)] : [L(98), L(5)],
+  },
   at: at(76, 260),
   height: ROUND >= 2 ? 0.0022 : 0.0015,
   slope: 20,
@@ -536,15 +562,37 @@ feat("rod_slot", "pocket", "lower", {
 {
   // round 2: the capsule fills its pocket (round 1: a thin rod in a wide pocket)
   const r = F.rodR ?? (ROUND >= 2 ? 0.0046 : 0.0036);
-  rodAt(
-    "rod",
-    [
-      [153, r],
-      [376, r],
-    ],
-    325,
-    ROUND >= 2 ? 0.0142 - 0.0018 : 0.0142 - 0.0006,
-  );
+  const Xr = ROUND >= 2 ? 0.0142 - 0.0018 : 0.0142 - 0.0006;
+  if (ROUND >= 5) {
+    // round 5: a capsule with round ends (the side picture's ends are half circles; round 4 cut
+    // them flat), turned about Z
+    const rm = r * 1000;
+    const h = L(376 - 153) * 500 + rm; // half length, mm
+    turned(
+      "rod",
+      px((153 + 376) / 2, 325, Xr),
+      "z",
+      [
+        [-h, 0],
+        [-h + rm, rm],
+        [h - rm, rm],
+        [h, 0],
+      ],
+      {
+        1: [-h + rm - rm * Math.SQRT1_2, rm * Math.SQRT1_2],
+        3: [h - rm + rm * Math.SQRT1_2, rm * Math.SQRT1_2],
+      },
+    );
+  } else
+    rodAt(
+      "rod",
+      [
+        [153, r],
+        [376, r],
+      ],
+      325,
+      Xr,
+    );
 }
 keep("lower", CX);
 
