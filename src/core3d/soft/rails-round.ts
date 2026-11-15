@@ -334,7 +334,9 @@ export function runoutStations(
 ): number[] {
   const n = clampFacets(ro.facets);
   const out: number[] = [];
-  for (let k = 1; k <= n; k++) out.push(end + (dir * ro.length * k) / n);
+  // to the micrometre, so a station stated at the same z is the same station
+  for (let k = 1; k <= n; k++)
+    out.push(Math.round((end + (dir * ro.length * k) / n) * 1e6) / 1e6);
   return out;
 }
 

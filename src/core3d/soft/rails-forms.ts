@@ -495,10 +495,14 @@ export interface RailCrossing {
   };
 }
 
-/** The rail lying nearest to a side of the section it is not on (rails together skipped). */
+/**
+ * Of the rails `only` (a fold's rail and its two neighbours), the one lying nearest to a side of
+ * the section it is not on (rails together skipped).
+ */
 function narrowest(
   ring: Vec3[],
   mirror: boolean,
+  only: number[],
 ): { j: number; a: number; b: number; gap: number; q: Vec3 } | null {
   const R = ring.length;
   const segs: [number, number][] = [];
@@ -507,7 +511,7 @@ function narrowest(
   const d2 = (p: Vec3, q: Vec3) => Math.hypot(p[0] - q[0], p[1] - q[1]);
   let best: { j: number; a: number; b: number; gap: number; q: Vec3 } | null =
     null;
-  for (let j = 0; j < R; j++) {
+  for (const j of only) {
     const p = ring[j];
     for (const [a, b] of segs) {
       if (a === j || b === j) continue;
@@ -577,7 +581,7 @@ export function sectionCrossings(
         (u[0] * v[0] + u[1] * v[1]) /
         (Math.hypot(u[0], u[1]) * Math.hypot(v[0], v[1]));
       if (c < Math.cos((150 * Math.PI) / 180)) {
-        const nw = narrowest(ring, mirror);
+        const nw = narrowest(ring, mirror, [pi, k, ni]);
         out.push({
           a: names[k],
           b: names[ni],

@@ -277,7 +277,7 @@ export function insetSidesLoop(
       s.inner * val("inner") +
       s.outer * val("outer"),
   );
-  return loop.map((p, i) => {
+  const res = loop.map((p, i) => {
     let a = (i - 1 + N) % N;
     for (let g = 0; g < N && !m[a]; g++) a = (a - 1 + N) % N;
     let b = i;
@@ -305,6 +305,79 @@ export function insetSidesLoop(
     const l = Math.hypot(d[0], d[1], d[2]);
     if (l > most) d = mul(d, most / l);
     return add(p, d);
+  });
+  // a fold: an edge of the inset turned back against its edge on the loop (short edges at a
+  // rounded corner, under a wide side). Then the inset is the loop cut by each edge's moved line,
+  // and each point goes to the nearest place on it, so points in order stay in order and points
+  // together stay together.
+  let folded = false;
+  for (let i = 0; i < N && !folded; i++) {
+    const e = sub(loop[(i + 1) % N], loop[i]);
+    const f = sub(res[(i + 1) % N], res[i]);
+    if (m[i] && dot(e, f) < -1e-12) folded = true;
+  }
+  return folded ? (clippedInset(loop, m, width, out) ?? res) : res;
+}
+
+/** The loop cut in its plane by each edge's line moved in by its width; each point to the nearest place on the cut. */
+function clippedInset(
+  loop: Vec3[],
+  m: (Vec3 | null)[],
+  width: number[],
+  out: Vec3,
+): Vec3[] | null {
+  const { c, n } = loopPlane(loop, out);
+  let ex = norm(cross([0, 1, 0], n));
+  if (Math.hypot(...ex) < 0.5) ex = [1, 0, 0];
+  const ey = cross(n, ex);
+  const to2 = (p: Vec3): [number, number] => {
+    const d = sub(p, c);
+    return [dot(d, ex), dot(d, ey)];
+  };
+  const N = loop.length;
+  let poly = loop.map(to2);
+  for (let i = 0; i < N && poly.length >= 3; i++) {
+    const mi = m[i];
+    if (!mi) continue;
+    const q = to2(add(loop[i], mul(mi, width[i])));
+    const nn: [number, number] = [dot(mi, ex), dot(mi, ey)];
+    const side = (p: [number, number]) =>
+      (p[0] - q[0]) * nn[0] + (p[1] - q[1]) * nn[1];
+    const next: [number, number][] = [];
+    for (let k = 0; k < poly.length; k++) {
+      const a = poly[k];
+      const b = poly[(k + 1) % poly.length];
+      const sa = side(a);
+      const sb = side(b);
+      if (sa >= 0) next.push(a);
+      if (sa >= 0 !== sb >= 0) {
+        const t = sa / (sa - sb);
+        next.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+    poly = next;
+  }
+  if (poly.length < 3) return null;
+  return loop.map((p) => {
+    const [x, y] = to2(p);
+    let best: [number, number] = poly[0];
+    let bd = Infinity;
+    for (let k = 0; k < poly.length; k++) {
+      const a = poly[k];
+      const b = poly[(k + 1) % poly.length];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const l2 = dx * dx + dy * dy;
+      const t =
+        l2 > 1e-18
+          ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / l2))
+          : 0;
+      const s: [number, number] = [a[0] + dx * t, a[1] + dy * t];
+      const d = (s[0] - x) ** 2 + (s[1] - y) ** 2;
+      if (d < bd) ((bd = d), (best = s));
+    }
+    const h = dot(sub(p, c), n);
+    return add(add(c, add(mul(ex, best[0]), mul(ey, best[1]))), mul(n, h));
   });
 }
 
@@ -348,7 +421,7 @@ export function insetLoop(loop: Vec3[], w: number, out: Vec3): Vec3[] {
     if (dot(m, sub(c, mid)) < 0) m = mul(m, -1);
     return m;
   };
-  return loop.map((p, i) => {
+  const res = loop.map((p, i) => {
     // the nearest distinct neighbours on both sides
     let a = (i - 1 + N) % N;
     while (a !== i && same(loop[a], p)) a = (a - 1 + N) % N;
@@ -363,6 +436,23 @@ export function insetLoop(loop: Vec3[], w: number, out: Vec3): Vec3[] {
     const s = Math.min(w / k, 0.8 * far);
     return add(p, mul(d, s));
   });
+  // a fold (short edges at a rounded corner, narrower than the inset): the loop cut by each
+  // edge's moved line instead, as for an inset per side
+  const m = loop.map((p, i) => inward(p, loop[(i + 1) % N]));
+  for (let i = 0; i < N; i++) {
+    const e = sub(loop[(i + 1) % N], loop[i]);
+    const f = sub(res[(i + 1) % N], res[i]);
+    if (m[i] && dot(e, f) < -1e-12)
+      return (
+        clippedInset(
+          loop,
+          m,
+          m.map(() => w),
+          out,
+        ) ?? res
+      );
+  }
+  return res;
 }
 
 /** Each point moved along `n` by `by` metres. */
@@ -384,6 +474,46 @@ export function taperLoop(
  * Ear clipping of a planar loop of vertex ids (no repeats): triangles in the loop's own turning
  * order (so the cap faces the way the loop runs). Null when the loop has no area.
  */
+/**
+ * A cap the ear clip could not make (points nearly in a line along a side, a slight dent): a fan
+ * from the loop's middle, when every point sees the middle (each edge and the middle turn the
+ * loop's way). The middle is a new point, made by `idOf` only when the fan is good.
+ */
+export function fanCap(
+  ids: number[],
+  pos: (v: number) => Vec3,
+  normal: Vec3,
+  idOf: (p: Vec3) => number,
+): number[][] | null {
+  if (ids.length < 3) return null;
+  const n = norm(normal);
+  const ax: Vec3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const u = norm(cross(n, ax));
+  const v = cross(n, u);
+  const P = ids.map(pos);
+  const c: Vec3 = [0, 0, 0];
+  for (const p of P) for (let k = 0; k < 3; k++) c[k] += p[k] / P.length;
+  const to2 = (p: Vec3) => [dot(p, u), dot(p, v)];
+  const q = P.map(to2);
+  const m = to2(c);
+  let area = 0;
+  for (let i = 0; i < q.length; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % q.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  if (Math.abs(area) < 1e-12) return null;
+  const sgn = Math.sign(area);
+  for (let i = 0; i < q.length; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % q.length];
+    const cr = (a[0] - m[0]) * (b[1] - m[1]) - (a[1] - m[1]) * (b[0] - m[0]);
+    if (sgn * cr <= 1e-12) return null;
+  }
+  const mid = idOf(c);
+  return ids.map((id, i) => [mid, id, ids[(i + 1) % ids.length]]);
+}
+
 export function earClip(
   ids: number[],
   pos: (v: number) => Vec3,

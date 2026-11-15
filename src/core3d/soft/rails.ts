@@ -21,6 +21,7 @@ import type { SoftBody } from "./types.ts";
 import {
   distinct,
   earClip,
+  fanCap,
   endOf,
   insetLoop,
   insetSidesLoop,
@@ -1160,7 +1161,9 @@ export function buildRailsGroup(
       const flRun = sh.fillet?.runout ?? 0;
       const flStations =
         sh.fillet && flRun > 0 && core[1] - core[0] > 2 * flRun + 1e-6
-          ? [core[0] + flRun, core[1] - flRun]
+          ? [core[0] + flRun, core[1] - flRun].map(
+              (z) => Math.round(z * 1e6) / 1e6,
+            )
           : [];
       const wz0 = w.zs[0];
       const wz1 = w.zs[w.zs.length - 1];
@@ -1429,11 +1432,44 @@ export function buildRailsGroup(
   // forms: rails added on a band (channel, step, bulge); then every body's section order
   for (const w of works) {
     if (!w.spec.forms?.length) continue;
+    // a band named by two rails that a round has parted (only that round's own rails lie
+    // between them): the band is between the round's rail nearer the other one and that rail
+    const family = (nm: string, of: string) =>
+      nm === of || nm.startsWith(`${of}_r`);
+    const near = (a: string, b: string): [string, string] => {
+      const ia = w.names.indexOf(a);
+      const ib = w.names.indexOf(b);
+      if (ia < 0 || ib < 0 || Math.abs(ia - ib) <= 1) return [a, b];
+      const lo = Math.min(ia, ib);
+      const hi = Math.max(ia, ib);
+      const mid = w.names.slice(lo + 1, hi);
+      const A = w.names[lo];
+      const B = w.names[hi];
+      if (!mid.every((n) => family(n, A) || family(n, B))) return [a, b];
+      const nA = [A, ...mid].filter((n) => family(n, A)).pop()!;
+      const nB = [...mid, B].find((n) => family(n, B))!;
+      return ia < ib ? [nA, nB] : [nB, nA];
+    };
+    const forms = w.spec.forms.map((f) => {
+      if (f.between) {
+        const nb = near(f.between[0], f.between[1]);
+        return nb[0] === f.between[0] && nb[1] === f.between[1]
+          ? f
+          : { ...f, between: nb };
+      }
+      if (f.rail && f.toward) {
+        const nb = near(f.rail, f.toward);
+        return nb[0] === f.rail && nb[1] === f.toward
+          ? f
+          : { ...f, rail: nb[0], toward: nb[1] };
+      }
+      return f;
+    });
     try {
       const r = applyForms(
         w.op,
         { names: w.names, P: w.P, zs: w.zs, mirror: w.mirror },
-        w.spec.forms,
+        forms,
         (pos, name, q, fold) => {
           if (w.names.includes(name))
             throw new FormError(
@@ -1476,13 +1512,14 @@ export function buildRailsGroup(
             list.push({ rail: r, from: sh.from, to: sh.to });
       }
     if (!list.length) return undefined;
+    // the shared rail itself, or a rail lying on it there (a fillet's rails run together with it)
     return (k: number, s: number) =>
-      list.some(
-        (l) =>
-          l.rail === w.names[k] &&
-          w.zs[s] >= l.from - 1e-9 &&
-          w.zs[s] <= l.to + 1e-9,
-      );
+      list.some((l) => {
+        if (w.zs[s] < l.from - 1e-9 || w.zs[s] > l.to + 1e-9) return false;
+        if (l.rail === w.names[k]) return true;
+        const i = w.names.indexOf(l.rail);
+        return i >= 0 && vlen(vsub(w.P[s][i], w.P[s][k])) < 1e-9;
+      });
   };
   for (const w of works) {
     const cr = sectionCrossings(w.names, w.P, w.zs, w.mirror, skipOf(w));
@@ -1664,6 +1701,7 @@ export function buildRailsGroup(
       }
       // the rim rounded over: the end station ring set back along the body, rings out to the face
       // inset in its plane, on a quadratic curve with the old rim as its control point
+      let eaten = 0;
       if (e.round && e.round.width > 0 && S >= 1) {
         const n = clampFacets(e.round.facets);
         const nbLoop = fullLoop(w, w.P[side === "front" ? S - 1 : 1]);
@@ -1702,8 +1740,9 @@ export function buildRailsGroup(
             kinds.push("round");
           }
           loop = fullLoop(w, extra[extra.length - 1]);
+          eaten = d;
           w.endWords.push(
-            `${side} rim rounded over ${r3(d)} m along the body and across the face in ${n} facet${n === 1 ? "" : "s"}${d < want - 1e-6 ? ` (narrower than the stated width ${r3(e.round.width)} m needs: at most 0.45 of the way to the next station or to the ring's middle)` : ""}`,
+            `${side} rim rounded over ${r3(d)} m along the body and across the face in ${n} facet${n === 1 ? "" : "s"}${d < want - 1e-6 ? ` (narrower than the stated width ${r3(e.round.width)} m needs: at most 0.45 of the way to the next station or to the ring's middle)` : ""}${e.inset ? `; the inset is measured from the rim as it was, so each of its sides is ${r3(d)} m less on the face (at least half its stated width)` : ""}`,
           );
         }
       }
@@ -1737,10 +1776,21 @@ export function buildRailsGroup(
             `${side} lip ${r3(e.lip.proud)} m proud on its ${(e.lip.sides ?? ["top"]).join(", ")}`,
           );
         }
+        // a rounded-over rim: the round has taken its setback off the rim, so the mouth stays
+        // where the stated inset puts it from the end ring as built without the round (but each
+        // side keeps at least half its stated width, so the mouth's wall keeps its thickness)
+        const less = (v: number | undefined) =>
+          v === undefined ? undefined : Math.max(0.5 * v, v - eaten);
         const ins = half(
           typeof e.inset === "number"
-            ? insetLoop(loop, e.inset, out)
-            : insetSidesLoop(loop, e.inset!, out),
+            ? insetLoop(loop, less(e.inset)!, out)
+            : insetSidesLoop(
+                loop,
+                Object.fromEntries(
+                  Object.entries(e.inset!).map(([k, v]) => [k, less(v)]),
+                ) as Exclude<typeof e.inset, number | undefined>,
+                out,
+              ),
         );
         if (w.mirror)
           for (const k of [0, w.rails.length - 1])
@@ -1789,8 +1839,27 @@ export function buildRailsGroup(
               const t = l > 1e-12 ? Math.min(mm, 0.45 * l) / l : 0;
               return [p[0] + v[0] * t, p[1] + v[1] * t, p[2] + v[2] * t];
             };
-            const a = I.map((p, k) => toward(p, rimOuter[k], mouth));
-            const bq = I.map((p, k) => toward(p, floor[k], mouth));
+            // and at most 0.45 of the way to the mouth's next distinct point either side, so a
+            // short side of the mouth (a corner the inset has pinched) is not rounded through
+            const near = I.map((p, k) => {
+              let m = Infinity;
+              for (const st of [-1, 1]) {
+                for (let g = 1; g < I.length; g++) {
+                  let q = k + st * g;
+                  if (w.mirror) {
+                    if (q < 0 || q >= I.length) break;
+                  } else q = (q + I.length) % I.length;
+                  const l = vlen(vsub(I[q], p));
+                  if (l > 1e-9) {
+                    m = Math.min(m, l);
+                    break;
+                  }
+                }
+              }
+              return Math.min(mouth, 0.45 * m);
+            });
+            const a = I.map((p, k) => toward(p, rimOuter[k], near[k]));
+            const bq = I.map((p, k) => toward(p, floor[k], near[k]));
             extra[extra.length - 1] = centreFix(a);
             const arcs = I.map((p, j) => arcPoints(a[j], p, bq[j], n));
             for (let k = 1; k <= n; k++) {
@@ -1988,7 +2057,13 @@ export function buildRailsGroup(
       const order = side === "rear" ? [...ids].reverse() : ids;
       const capTris =
         earClip(order, (v) => store.p(v), pl.n) ??
-        earClip(order, (v) => store.p(v), [0, 0, 1]);
+        earClip(order, (v) => store.p(v), [0, 0, 1]) ??
+        fanCap(
+          order,
+          (v) => store.p(v),
+          pl.n,
+          (p) => store.id(p),
+        );
       if (!capTris) {
         w.words.push(
           `warning: the ${side} end could not be capped (its ring crosses itself)`,
