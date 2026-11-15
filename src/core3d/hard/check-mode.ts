@@ -7,7 +7,10 @@
 // measures the gap between a statement's footprint and the footprints of the earlier changes on
 // its body that check mode did not cut: a statement no uncut change comes near is checked as the
 // full build checks it; one that an uncut change comes near (or whose near change's footprint is
-// not known) is a caution ("cannot tell without a build"), never a refusal.
+// not known), or that names a face of one, is checked again on its body as the build makes it
+// (the build runs that body's statements with check mode off, `withoutChecking`), and is a
+// caution ("cannot tell without a build") only when that body cannot be made there (a union in
+// its chain).
 
 type P3 = [number, number, number];
 type P2 = [number, number];
@@ -34,6 +37,20 @@ export const checking = (): boolean => on;
 export async function withChecking<T>(fn: () => Promise<T>): Promise<T> {
   const was = on;
   on = true;
+  try {
+    return await fn();
+  } finally {
+    on = was;
+  }
+}
+
+/**
+ * Runs `fn` with check mode off inside a check build (a body that check mode builds for real so a
+ * statement that stands on it is checked as the build checks it); on again after.
+ */
+export async function withoutChecking<T>(fn: () => Promise<T>): Promise<T> {
+  const was = on;
+  on = false;
   try {
     return await fn();
   } finally {

@@ -165,7 +165,7 @@ export function weldSteps(lastTop = 0.05, finish = true, n = 15): S[] {
       id: "all",
       kind: "union",
       inputs: parts.map((p) => p.id),
-      params: { weld: 0.0008 },
+      params: { weld: 0.0008, union: "all" },
     },
     ...(finish
       ? [

@@ -104,7 +104,12 @@ const steps: S[] = [
       },
     },
   },
-  { id: "all", kind: "union", inputs: ["frame", "grip", "fore"], params: {} },
+  {
+    id: "all",
+    kind: "union",
+    inputs: ["frame", "grip", "fore"],
+    params: { union: "all" },
+  },
   {
     id: "fin",
     kind: "finish",

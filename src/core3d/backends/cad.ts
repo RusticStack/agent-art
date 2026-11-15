@@ -230,6 +230,21 @@ export interface Cad {
   solidCount(shape: ShapeRef): number;
   /** The solids of a shape (the pieces a join left apart), in the library's order. */
   solids(shape: ShapeRef): ShapeRef[];
+  /**
+   * The shapes gathered as one, unchanged (a compound: no join, the same faces and edges; bodies
+   * that overlap stay whole and overlap).
+   */
+  compound(shapes: ShapeRef[]): ShapeRef;
+  /**
+   * Sets the tolerances of the shape's edges and vertices from its geometry (the library's
+   * UpdateTolerances): a vertex looser than its edges need is made as tight as they allow.
+   * Changes the shape in place.
+   */
+  updateTolerances(shape: ShapeRef): void;
+  /** True when `p` lies inside the solid `shape` (on its boundary is not inside). */
+  inside(shape: ShapeRef, p: Vec3): boolean;
+  /** `inside` for many points against one solid (the solid prepared once). */
+  insideAll(shape: ShapeRef, ps: Vec3[]): boolean[];
   /** Unit tangent of an edge at its middle, along its own direction. */
   tangent(edge: ShapeRef): Vec3;
   /** Outward unit normal of a face at the point on it nearest to `p`. */
@@ -1139,6 +1154,61 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         ex.Next();
       }
       return out;
+    },
+    compound(shapes) {
+      const c = T(new OC.TopoDS_Compound());
+      const b = T(new OC.TopoDS_Builder());
+      b.MakeCompound(c);
+      for (const s of shapes) b.Add(c, raw(s));
+      return ref(c);
+    },
+    updateTolerances(shape) {
+      OC.BRepLib.UpdateTolerances(raw(shape), false);
+    },
+    insideAll(shape, ps) {
+      // the library tells inside only against a shape that is itself a solid: each solid of the
+      // shape gets one distance tool, loaded once (its face boxes made once), a vertex per point
+      const solids: any[] = [];
+      const ex = T(
+        new OC.TopExp_Explorer(
+          raw(shape),
+          OC.TopAbs_ShapeEnum.TopAbs_SOLID,
+          OC.TopAbs_ShapeEnum.TopAbs_SHAPE,
+        ),
+      );
+      for (; ex.More(); ex.Next()) solids.push(T(ex.Current()));
+      const tools = solids.map((s) => {
+        const d = new OC.BRepExtrema_DistShapeShape();
+        d.LoadS2(s);
+        return { d, box: this.bounds(s as ShapeRef) };
+      });
+      try {
+        return ps.map((p) => {
+          const mm = toMm(p);
+          let vtx: any = null;
+          for (const { d, box } of tools) {
+            if (
+              [0, 1, 2].some((k) => p[k]! < box.min[k]! || p[k]! > box.max[k]!)
+            )
+              continue;
+            vtx ??= T(
+              new OC.BRepBuilderAPI_MakeVertex(
+                T(new OC.gp_Pnt(mm[0], mm[1], mm[2])),
+              ),
+            ).Vertex();
+            d.LoadS1(vtx);
+            d.Perform(progress());
+            if (d.IsDone() && d.InnerSolution() && d.Value() / S < 1e-9)
+              return true;
+          }
+          return false;
+        });
+      } finally {
+        for (const { d } of tools) d.delete();
+      }
+    },
+    inside(shape, p) {
+      return this.insideAll(shape, [p])[0]!;
     },
     solidCount(shape) {
       const ex = T(

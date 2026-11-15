@@ -99,7 +99,7 @@ const ALL: S[] = [
     },
     ["pk"],
   ],
-  ["all", "union", "features", {}, ["pk", "grip"]],
+  ["all", "union", "features", { union: "all" }, ["pk", "grip"]],
   [
     "fin",
     "finish",

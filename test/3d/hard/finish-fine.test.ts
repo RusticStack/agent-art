@@ -107,7 +107,7 @@ const STEPS: S[] = [
     id: "all",
     kind: "union",
     inputs: ["grip", "kn_a", "kn_b", "gear"],
-    params: {},
+    params: { union: "all" },
   },
   { id: "fin", kind: "finish", inputs: ["all"], params: {} },
 ];

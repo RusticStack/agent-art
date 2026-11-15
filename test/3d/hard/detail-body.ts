@@ -151,7 +151,7 @@ export const DETAIL_STEPS: {
     id: "all",
     kind: "union",
     inputs: ["seam", "grip_tex", "gear", "kn"],
-    params: {},
+    params: { union: "all" },
   },
 ];
 

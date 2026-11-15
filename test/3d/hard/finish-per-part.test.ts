@@ -55,7 +55,7 @@ const steps = (blockTop = 0.06): S[] => [
     id: "all",
     kind: "union",
     inputs: ["base", "b0", "b1", "b2", "b3"],
-    params: {},
+    params: { union: "all" },
   },
   {
     id: "fin",
