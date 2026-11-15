@@ -80,6 +80,8 @@ export interface RailSpec {
   views?: RailFromViews;
   /** Runs together with another rail over a stretch of the length (shares its points there). */
   with?: { rail: string; from: number; to: number }[];
+  /** With a section: a rail of its own added after the named section rail. */
+  after?: string;
   /** Between its points: straight (default) or a smooth curve sampled at the stations. */
   curve?: "straight" | "smooth";
   /**

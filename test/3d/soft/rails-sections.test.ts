@@ -232,3 +232,35 @@ test("a section with auto stations", () => {
   assert.ok(b.mesh.check?.ok, b.mesh.check?.message ?? "");
   assert.equal(b.rails.names.length, 7);
 });
+
+test("a rail of its own added after a section rail (a wing growing out of a flank)", () => {
+  const b = buildRails("hull", {
+    rails: [
+      {
+        name: "wing_top",
+        after: "side_top",
+        points: [
+          [1, 0.1, -4],
+          [1.2, 0.1, 4],
+        ],
+        with: [{ rail: "side_top", from: 3, to: 4 }],
+      },
+    ],
+    section: { preset: "box" },
+    guides: hullGuides,
+    stations: [-4, -2, 0, 2, 3, 4],
+  });
+  assert.ok(b.mesh.check?.ok, b.mesh.check?.message ?? "");
+  const n = b.rails.names;
+  assert.equal(n[n.indexOf("side_top") + 1], "wing_top");
+  assert.match(b.report.join("\n"), /added: wing_top after side_top/);
+  assert.throws(
+    () =>
+      buildRails("hull", {
+        rails: [{ name: "w", after: "nope", points: [[0, 0, 0]] }],
+        section: { preset: "box" },
+        guides: hullGuides,
+      }),
+    /rail "w" goes "after" "nope"/,
+  );
+});

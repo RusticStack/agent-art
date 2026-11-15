@@ -54,6 +54,7 @@ import { seamSlivers } from "./seamslivers.ts";
 import type { SoftBody } from "./types.ts";
 import { redraw, regionFilter } from "./drawn.ts";
 import type { MaterialSpec } from "../surface/materials.ts";
+import { materialOfRegion, withMaterial } from "./rails-paint.ts";
 import {
   buildRailsGroup,
   sharesOf,
@@ -183,6 +184,11 @@ export interface CraftBody {
   /** false: this body builds on the traces as they are, not on their fair versions. */
   fair?: boolean;
   /**
+   * One material for every triangle of this body (a preset name such as "glass", or a name in the
+   * craft's `materials`); regions already painted keep their own.
+   */
+  material?: string;
+  /**
    * Seat this body into the body it stands on before the join (soft/seat.ts): where its foot stands
    * off that body by under `near` (default 0.01 m) or lies inside it by under `overlap` (default
    * 0.02 m), the foot is extended along `dir` (default down) until it is `overlap` inside. A body
@@ -281,6 +287,8 @@ export interface CraftSpec {
    * The numbers are always measured against the traces.
    */
   fair?: boolean | "auto";
+  /** Materials by name for the bodies' `material` and paints, beside the presets. */
+  materials?: Record<string, MaterialSpec>;
 }
 
 export interface CraftResult extends SoftBody {
@@ -788,23 +796,34 @@ export function buildCraft(
               it.name,
               '{ "row": { "rail": "canopy_foot", "from": -2.2, "to": 1.5 }, "fair": { "onto": ["canopy_foot", "spine", "top_centre"], "length": 1 } }',
             );
+          // onto another rails body built before it, or the one it stands on
+          const hostName = cs.fair.body ?? cs.on;
+          const host = cs.fair.body
+            ? (need(cs.fair.body, it.name) as Partial<RailsBody>).rails
+            : railsUnder;
+          if (!host)
+            throw fail(
+              `canopy ${it.name}: "fair" names body ${hostName}, which is not a rails body`,
+              it.name,
+              `name a rails body built before ${it.name}`,
+            );
           const zBack = Math.min(...railRow.map((p) => p[1]));
           const want = zBack - cs.fair.length;
-          const behind = railsUnder.stations.filter((z) => z < zBack - 1e-6);
+          const behind = host.stations.filter((z) => z < zBack - 1e-6);
           if (!behind.length)
             throw fail(
-              `canopy ${it.name}: ${cs.on} has no station behind the canopy's back at z ${zBack}`,
+              `canopy ${it.name}: ${hostName} has no station behind the canopy's back at z ${zBack}`,
               it.name,
-              `start the row at a station of ${cs.on} with one behind it`,
+              `start the row at a station of ${hostName} with one behind it`,
             );
           const zf = behind.reduce((a, z) =>
             Math.abs(z - want) < Math.abs(a - want) ? z : a,
           );
           const pts = cs.fair.onto.map((r) => {
-            const p = railsUnder.at(r, zf);
+            const p = host.at(r, zf);
             if (!p)
               throw fail(
-                `canopy ${it.name}: "fair" names rail "${r}", which ${cs.on} does not have (${railsUnder.names.join(", ")})`,
+                `canopy ${it.name}: "fair" names rail "${r}", which ${hostName} does not have (${host.names.join(", ")})`,
                 it.name,
                 "name the host's rails from the canopy foot's rail to the centre line",
               );
@@ -813,7 +832,7 @@ export function buildCraft(
           fairRing = {
             z: zf,
             pts,
-            words: `${cs.on}'s ${cs.fair.onto.join(", ")} at its station z ${zf} (${Math.round((zBack - zf) * 1000) / 1000} m behind its back${Math.abs(zBack - zf - cs.fair.length) > 1e-6 ? `; ${cs.fair.length} m asked, the nearest station taken` : ""})`,
+            words: `${hostName}'s ${cs.fair.onto.join(", ")} at its station z ${zf} (${Math.round((zBack - zf) * 1000) / 1000} m behind its back${Math.abs(zBack - zf - cs.fair.length) > 1e-6 ? `; ${cs.fair.length} m asked, the nearest station taken` : ""})`,
           };
         }
         const { row: _row, ...csNoRow } = cs as CanopySpec & { row?: unknown };
@@ -851,6 +870,21 @@ export function buildCraft(
           it.name,
           '{ "kind": "from_views" }',
         );
+    }
+    if (it.material) {
+      const mat = it.material;
+      b.mesh = {
+        ...b.mesh,
+        regions: b.mesh.regions.map((r) =>
+          materialOfRegion(r.name)
+            ? r
+            : { ...r, name: withMaterial(r.name, mat) },
+        ),
+      };
+      b.report = [
+        ...b.report,
+        `material: every triangle ${mat} (carried in the region names as ~${mat})`,
+      ];
     }
     return b;
   };
@@ -975,7 +1009,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail )/.test(
           l,
         ),
       ))
@@ -1205,6 +1239,7 @@ export function buildCraft(
     ...[...built.values()].map(
       (b) => (b as Partial<RailsBody>).rails?.materials ?? {},
     ),
+    spec.materials ?? {},
   );
   return Object.assign(base, {
     report,

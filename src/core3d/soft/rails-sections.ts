@@ -392,13 +392,22 @@ export function expandSections(
       `${op}: guides`,
       "give each guide points over the whole length",
     );
-  const own = new Map((spec.rails ?? []).map((r) => [r.name, r]));
+  // rails stated with `after`: added to the section's rails after the named one (a wing growing
+  // out of a flank); the others replace a section rail of the same name
+  const added = (spec.rails ?? []).filter(
+    (r) => r.after !== undefined && !names.includes(r.name),
+  );
+  const own = new Map(
+    (spec.rails ?? [])
+      .filter((r) => !added.includes(r))
+      .map((r) => [r.name, r]),
+  );
   for (const n of own.keys())
     if (!names.includes(n))
       throw fail(
         `rails ${op}: rail "${n}" is stated in "rails" but is not a rail of the section (${names.join(", ")})`,
         `${op}: rail ${n}`,
-        "use a section rail's name to replace it, or add the point to the section",
+        `use a section rail's name to replace it, or add it with "after": "${names[Math.floor(names.length / 2)]}"`,
       );
   const overridden: string[] = [];
   const withAdded: string[] = [];
@@ -426,6 +435,17 @@ export function expandSections(
     withAdded.push(n);
     return { ...gen, ...o, points: gen.points };
   });
+  for (const a of added) {
+    const i = rails.findIndex((r) => r.name === a.after);
+    if (i < 0)
+      throw fail(
+        `rails ${op}: rail "${a.name}" goes "after" "${a.after}", which is not one of ${rails.map((r) => r.name).join(", ")}`,
+        `${op}: rail ${a.name}`,
+        `"after": "${names[0]}"`,
+      );
+    const { after: _after, ...r } = a;
+    rails.splice(i + 1, 0, r);
+  }
   const what = list
     .map((s) =>
       "points" in s && s.points
@@ -435,7 +455,7 @@ export function expandSections(
     .map((w, k) => (list.length > 1 ? `${w} at z ${r3(list[k].at)}` : w));
   const words = [
     `section: ${what.join(", ")}${list.length > 1 ? " (blended between)" : ""}; ${names.length} rails scaled into the guides (${used.join(", ")}) at ${zs.length} z from ${r3(zs[0])} to ${r3(zs[zs.length - 1])}`,
-    `rails from the section: ${names.filter((n) => !overridden.includes(n)).join(", ")}${overridden.length ? `; stated by points instead: ${overridden.join(", ")}` : ""}${withAdded.length ? `; section points with a stated "with": ${withAdded.join(", ")}` : ""}`,
+    `rails from the section: ${names.filter((n) => !overridden.includes(n)).join(", ")}${overridden.length ? `; stated by points instead: ${overridden.join(", ")}` : ""}${withAdded.length ? `; section points with a stated "with": ${withAdded.join(", ")}` : ""}${added.length ? `; added: ${added.map((a) => `${a.name} after ${a.after}`).join(", ")}` : ""}`,
   ];
   return { rails, words };
 }

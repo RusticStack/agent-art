@@ -8,6 +8,7 @@ import { MeshKernel } from "../../../src/core3d/kernel/mesh/index.ts";
 import { createDoc } from "../../../src/core3d/doc/index.ts";
 import { refsOf } from "../../../src/core3d/ref/refset.ts";
 import { hullSpec } from "./railshull.ts";
+import { materialCounts } from "../../../src/core3d/soft/rails-paint.ts";
 
 const craft = (walls?: number) => ({
   bodies: [
@@ -15,6 +16,7 @@ const craft = (walls?: number) => ({
     {
       name: "canopy",
       kind: "canopy" as const,
+      material: "glass",
       spec: {
         on: "hull",
         row: { rail: "shoulder", from: -1, to: 2 },
@@ -48,6 +50,9 @@ test("a canopy's back runs onto the hull's rails behind it: one closed valid pie
   );
   // 4 canopy stations on the row and one more on the hull behind it
   assert.match(text, /canopy canopy: faceted, 5 stations across its length/);
+  // the body's material on every canopy triangle, carried through the join
+  assert.ok((materialCounts(r.mesh).get("glass") ?? 0) > 0);
+  assert.match(text, /canopy: material: every triangle glass/);
 });
 
 test("too steep a canopy is refused with the stations and the angle", async () => {

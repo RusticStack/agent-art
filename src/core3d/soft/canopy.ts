@@ -70,10 +70,11 @@ export interface CanopySpec {
   walls?: number;
   /**
    * Faceted, on a rails body's row (craft): its back does not close but runs over `length` metres
-   * onto the host's rails `onto` (from the foot's rail to the centre line, e.g. a raised spine), its
+   * onto the host's rails `onto` (from the foot's rail to the centre line, e.g. a raised spine; or
+   * those of another rails body built before it, `body`, at the station nearest that far back), its
    * last ring lying on them (`sink` below); the walls limit is judged on the canopy proper only.
    */
-  fair?: { onto: string[]; length: number };
+  fair?: { onto: string[]; length: number; body?: string };
   /** Set by the craft from `fair`: the ring at z its back runs onto, foot to centre (+x side). */
   fairRing?: { z: number; pts: Vec3[]; words: string };
 }
@@ -343,8 +344,8 @@ function facetedCanopy(
     for (let k = -R; k <= R; k++) {
       const p = at(Math.abs(k) / R);
       const x = Math.sign(k) * Math.abs(p[0]);
-      tr.push(add(x, p[1] - lie, fairRing.z));
-      br.push(add(x, p[1] - sink, fairRing.z));
+      tr.push(add(x, p[1] - lie, p[2]));
+      br.push(add(x, p[1] - sink, p[2]));
     }
     top.unshift(tr);
     bot.unshift(br);
