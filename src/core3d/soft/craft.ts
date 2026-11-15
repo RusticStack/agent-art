@@ -1090,7 +1090,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms)/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths)/.test(
           l,
         ),
       ))

@@ -132,4 +132,17 @@ test("lobes with mouths of their own: a round hole per lobe in the end face, pai
     () => buildRails("pod", ring(lobes, { inset: 0.1, recess: 0.1 })),
     /both an inset \(one mouth\) and lobes with mouths/,
   );
+  // two mouths that run into each other: the face is closed and the warning says by how much
+  const close = buildRails(
+    "pod",
+    ring([
+      { centre: [0.5, 0.0], radius: 0.38, depth: 0.2, inset: 0.02 },
+      { centre: [1.1, 0.0], radius: 0.38, depth: 0.2, inset: 0.02 },
+    ]),
+  );
+  assert.ok(close.mesh.check?.ok, close.mesh.check?.message ?? "");
+  assert.match(
+    close.report.join("\n"),
+    /mouths 1 and 2 overlap by 0.12 m \(their centres 0.6 m apart, radii 0.36 and 0.36 m\): a larger "inset" on them parts them/,
+  );
 });

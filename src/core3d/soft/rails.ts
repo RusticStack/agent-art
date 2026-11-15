@@ -68,6 +68,7 @@ import {
   type WidthAlong,
 } from "./rails-round.ts";
 import {
+  type EndLobe,
   lobeMouthTris,
   lobeSplits,
   lobeTarget,
@@ -2604,8 +2605,20 @@ export function buildRailsGroup(
           );
           continue;
         }
+        // two mouths that run into each other, else a mouth that reaches the end ring
+        const mr = (l: EndLobe) => l.radius - (l.inset ?? 0.15 * l.radius);
+        let meet = "";
+        for (let a = 0; a < mouths.length && !meet; a++)
+          for (let c = a + 1; c < mouths.length && !meet; c++) {
+            const d = Math.hypot(
+              mouths[a].centre[0] - mouths[c].centre[0],
+              mouths[a].centre[1] - mouths[c].centre[1],
+            );
+            if (d < mr(mouths[a]) + mr(mouths[c]))
+              meet = `mouths ${a + 1} and ${c + 1} overlap by ${r3(mr(mouths[a]) + mr(mouths[c]) - d)} m (their centres ${r3(d)} m apart, radii ${r3(mr(mouths[a]))} and ${r3(mr(mouths[c]))} m): a larger "inset" on them parts them, or leave "depth" out for one shared face`;
+          }
         w.words.push(
-          `warning: the ${side} lobes' mouths could not be cut into the end face (a hole touches the end ring); the face is closed instead: a smaller "inset" on the lobe moves the hole in`,
+          `warning: the ${side} lobes' mouths could not be cut into the end face (${meet || 'a hole touches the end ring: a larger "inset" on the lobe moves the hole in'}); the face is closed instead`,
         );
       }
       // keep the loop's turning order: the ear clip returns triangles in the order given
