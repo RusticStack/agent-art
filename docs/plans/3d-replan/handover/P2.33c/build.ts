@@ -158,9 +158,10 @@ if (PART === "housing") {
   // from the bottom to the break, a steep ledge, a long bevel to the narrower top.
   // Section numbers (half widths in m, side picture y px), read from the three pictures (note).
   const S = JSON.parse(env.HSEC ?? "{}");
-  const hw = S.hw ?? 0.022; // half width of the upright sides
-  const hl = S.hl ?? 0.0205; // half width at the top of the ledge
-  const ht = S.ht ?? 0.0145; // half width of the top
+  // round 5: a shallower bevel (the obliques foreshorten the bevel band nearly as much as the top)
+  const hw = S.hw ?? (ROUND >= 5 ? 0.023 : 0.022); // half width of the upright sides
+  const hl = S.hl ?? (ROUND >= 5 ? 0.0215 : 0.0205); // half width at the top of the ledge
+  const ht = S.ht ?? (ROUND >= 5 ? 0.0105 : 0.0145); // half width of the top
   const yB = S.yB ?? 103; // the break: top of the upright side (px)
   const yL = S.yL ?? 98; // top of the ledge (px)
   const yT = S.yT ?? 34; // top of the bevel (px)
@@ -257,9 +258,10 @@ if (PART === "housing") {
   if (ROUND >= 3)
     // round 3: the roller as the kit's pin with heads (the rods were dropped as buried in rounds 1, 2)
     feat("hs_roller", "pin", "housing", {
-      from: px(627.5, 122, hw - 0.0005),
-      to: px(627.5, 186, hw - 0.0005),
-      d: 0.0052,
+      from: px(627.5, 122, ROUND >= 4 ? hw + 0.0008 : hw - 0.0005),
+      to: px(627.5, 186, ROUND >= 4 ? hw + 0.0008 : hw - 0.0005),
+      // round 4: thicker and standing proud of the side (round 3 read as a thin line)
+      d: ROUND >= 4 ? 0.0058 : 0.0052,
       ends: "heads",
       head: { d: 0.0062, h: 0.0024 },
     });

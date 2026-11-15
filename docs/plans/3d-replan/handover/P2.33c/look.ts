@@ -214,7 +214,7 @@ const assign = [
         {
           id: "h_metal",
           material: "metal",
-          region: ["hinge", "hcap_a", "hs_roller"],
+          region: ["hinge", "hcap_a", "hs_roller", "hs_tab", "hs_bead"],
         },
         { id: "h_brass", material: "brass", region: ["hcap_b"] },
         { id: "h_rail", material: "metal_dark", region: ["hs_rail"] },
