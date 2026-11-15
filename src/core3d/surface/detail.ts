@@ -181,6 +181,66 @@ export function bakeDetail(
   return r;
 }
 
+/** Distance from a point to triangle t of a mesh (closest point on the triangle), metres. */
+function pointTriangle(m: RegionMesh, t: number, p: number[]): number {
+  const P = m.positions,
+    a = m.triangles[t * 3] * 3,
+    b = m.triangles[t * 3 + 1] * 3,
+    c = m.triangles[t * 3 + 2] * 3;
+  const A = [P[a], P[a + 1], P[a + 2]],
+    B = [P[b], P[b + 1], P[b + 2]],
+    C = [P[c], P[c + 1], P[c + 2]];
+  const sub = (u: number[], v: number[]) => [
+    u[0] - v[0],
+    u[1] - v[1],
+    u[2] - v[2],
+  ];
+  const dot = (u: number[], v: number[]) =>
+    u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const ab = sub(B, A),
+    ac = sub(C, A),
+    ap = sub(p, A);
+  const d1 = dot(ab, ap),
+    d2 = dot(ac, ap);
+  const at = (q: number[]) => Math.hypot(...sub(p, q));
+  if (d1 <= 0 && d2 <= 0) return at(A);
+  const bp = sub(p, B),
+    d3 = dot(ab, bp),
+    d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return at(B);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    return at([A[0] + ab[0] * v, A[1] + ab[1] * v, A[2] + ab[2] * v]);
+  }
+  const cp = sub(p, C),
+    d5 = dot(ab, cp),
+    d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return at(C);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    return at([A[0] + ac[0] * w, A[1] + ac[1] * w, A[2] + ac[2] * w]);
+  }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    return at([
+      B[0] + (C[0] - B[0]) * w,
+      B[1] + (C[1] - B[1]) * w,
+      B[2] + (C[2] - B[2]) * w,
+    ]);
+  }
+  const den = 1 / (va + vb + vc);
+  const v = vb * den,
+    w = vc * den;
+  return at([
+    A[0] + ab[0] * v + ac[0] * w,
+    A[1] + ab[1] * v + ac[1] * w,
+    A[2] + ab[2] * v + ac[2] * w,
+  ]);
+}
+
 function hashUnit(i: number, seed: number): number {
   let h = (i * 374761393 + seed * 668265263) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -248,13 +308,13 @@ function run(
       map: Int32Array.from(l),
     });
   }
-  // pairs: by name, else the nearest low body (by the high body's box centre to the low vertices)
-  const lowVerts = new Map<string, number[]>();
+  // pairs: by name, else the nearest low body (the high body's box centre to the low surface)
+  const lowTris = new Map<string, number[]>();
   for (let t = 0; t < low.triangles.length / 3; t++) {
     const b = lowBody[low.region[t]];
-    let l = lowVerts.get(b);
-    if (!l) lowVerts.set(b, (l = []));
-    l.push(low.triangles[t * 3]);
+    let l = lowTris.get(b);
+    if (!l) lowTris.set(b, (l = []));
+    l.push(t);
   }
   const candidates = new Map<string, string[]>();
   const pairs: DetailBake["pairs"] = [];
@@ -278,13 +338,9 @@ function run(
     const c = lo.map((v, a) => (v + hi[a]) / 2);
     let best = "",
       bd = Infinity;
-    for (const [lb, vs] of lowVerts)
-      for (const v of vs) {
-        const d = Math.hypot(
-          low.positions[v * 3] - c[0],
-          low.positions[v * 3 + 1] - c[1],
-          low.positions[v * 3 + 2] - c[2],
-        );
+    for (const [lb, ts] of lowTris)
+      for (const t of ts) {
+        const d = pointTriangle(low, t, c);
         if (d < bd) {
           bd = d;
           best = lb;
@@ -295,7 +351,7 @@ function run(
     let l = nearestNote.get(best);
     if (!l) nearestNote.set(best, (l = []));
     l.push(
-      `${hb} (no low body of its name; nearest, its centre ${(bd * 1000).toFixed(1)} mm off)`,
+      `${hb} (no low body of its name; nearest, its centre ${(bd * 1000).toFixed(1)} mm from that body's surface)`,
     );
   }
   for (const b of lowBodies) {
