@@ -75,7 +75,7 @@ test("a grid fine at the foot and coarse up the column: one closed surface, no r
     }),
   ]);
   const m = r.mesh;
-  assert.ok(m.check?.ok, m.check?.message);
+  assert.ok(m.check?.ok, m.check?.message ?? "");
   assert.equal(m.check?.pieces ?? 1, 1);
   const head = r.report.join("\n");
   assert.match(
@@ -99,7 +99,7 @@ test("a grid fine at the foot and coarse up the column: one closed surface, no r
 
 test("a skirt drawn in under the ground shows nothing past the footprint at ground level", () => {
   const m = craft([trunk({ ground: { y: 0, depth: 0.3, skirt: "in" } })]).mesh;
-  assert.ok(m.check?.ok, m.check?.message);
+  assert.ok(m.check?.ok, m.check?.message ?? "");
   const atGround = reach(m, 0, 0.05);
   const below = reach(m, -1, -0.02);
   assert.ok(

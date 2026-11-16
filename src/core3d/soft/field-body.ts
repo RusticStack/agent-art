@@ -450,8 +450,12 @@ function strictBody(
     if (!best || score(cand) < score(best) - 1e-9) best = cand;
     if (score(cand) < 0.03) break;
   }
+  // pieces the coarser grid broke off a thin limb (under 2 % of the largest) are left out, stated
+  const off = dropCrumbs(best!.T, best!.P.length / 3, 0.02);
+  if (off.dropped)
+    best!.words += `; ${off.dropped} triangles in small pieces broken off thin parts by the grid left out`;
   const P = best!.P,
-    out = best!.T;
+    out = off.dropped ? off.triangles : best!.T;
   const T = out.length / 3;
   const region = new Uint32Array(T);
   for (let t = 0; t < T; t++) {
