@@ -924,6 +924,44 @@ function formParams(
         const po = ctx.lookup(s.at, `${where} swell`);
         return { ...s, at: po.centre[0] };
       });
+    else if (p.swell && typeof p.swell === "object") {
+      // the object form: stations along u or v; a picture point gives its place on that axis
+      const sw = p.swell as Params;
+      const k = sw.axis === "v" ? 1 : 0;
+      if (Array.isArray(sw.stations))
+        out.swell = {
+          ...sw,
+          stations: (sw.stations as Params[]).map((s) => {
+            if (!isRef(s.at)) return s;
+            const po = ctx.lookup(s.at, `${where} swell`);
+            return { ...s, at: po.centre[k] };
+          }),
+        };
+    }
+    // a panel's region traced on the same view as the outline
+    const panels = p.panel;
+    if (panels && typeof panels === "object") {
+      const want = (out.plane ?? p.plane ?? "left") as string;
+      const one = (q: Params, k: number): Params => {
+        if (!q || typeof q !== "object" || !isRef(q.region)) return q;
+        const { loop, plane } = ctx.loop(
+          q.region,
+          `${where} panel ${k} region`,
+          notes,
+        );
+        if (plane !== want)
+          throw new KernelError(
+            "ref.view",
+            `${where}: panel region "${(q.region as { ref: string }).ref}" is traced in the ${plane} plane, the outline in the ${want} plane.`,
+            "",
+            "use a region traced on the same view as the outline",
+          );
+        return { ...q, region: loop };
+      };
+      out.panel = Array.isArray(panels)
+        ? (panels as Params[]).map(one)
+        : one(panels as Params, 0);
+    }
     return out;
   }
   return p;

@@ -662,11 +662,20 @@ function checkCrossing(loops: Prim[][]): void {
         for (let b = 0; b + 1 < B.pts.length; b++) {
           const hit = segHit(A.pts[a], A.pts[a + 1], B.pts[b], B.pts[b + 1]);
           if (!hit || shared.some((s) => d2(s, hit) < 1e-7)) continue;
+          // the corners in the caller's coordinates (a traced outline's segments are numbers):
+          // each segment's ends, and the corner nearest the crossing
+          const ends = [
+            startOf(A.prim),
+            endOf(A.prim),
+            startOf(B.prim),
+            endOf(B.prim),
+          ];
+          const near = ends.reduce((m, p) => (d2(p, hit) < d2(m, hit) ? p : m));
           throw new KernelError(
             "section.crossing",
             `The section crosses itself: segment "${A.prim.name}" crosses segment "${B.prim.name}".`,
-            `at ${fmtP(hit)} m`,
-            `move the end points of "${A.prim.name}" or "${B.prim.name}" so the outline does not cross`,
+            `at ${fmtP(hit)} m; "${A.prim.name}" runs ${fmtP(ends[0]!)} to ${fmtP(ends[1]!)} m, "${B.prim.name}" ${fmtP(ends[2]!)} to ${fmtP(ends[3]!)} m`,
+            `move the corner at ${fmtP(near)} m (nearest the crossing) so the outline does not cross; an offset outline crosses where a concave corner's radius is under the offset`,
           );
         }
     }
