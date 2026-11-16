@@ -33,6 +33,60 @@ export interface FieldBodyIn {
    * budget is never raised. Default false: the budget rises until the whole surface stays closed.
    */
   strict?: boolean;
+  /**
+   * The grid's step along y as it changes with height: `[[y, step], ...]` (metres, heights
+   * rising), straight between the stops and held beyond them; x and z keep `resolution`. One
+   * grid, one closed surface: a tall body can be fine at its foot and coarse up its column.
+   */
+  yStep?: [number, number][];
+}
+
+/** Height to grid index and back for a grid whose step along y changes with height. */
+export function yWarp(stops: [number, number][], y0: number, y1: number) {
+  const stepAt = (y: number) => {
+    if (y <= stops[0][0]) return stops[0][1];
+    for (let i = 1; i < stops.length; i++)
+      if (y <= stops[i][0]) {
+        const t = (y - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+        return stops[i - 1][1] + (stops[i][1] - stops[i - 1][1]) * t;
+      }
+    return stops[stops.length - 1][1];
+  };
+  // index u(y) = integral of 1 / step, tabled finely (a hundredth of the smallest step)
+  const fine = Math.min(...stops.map((s) => s[1])) / 100;
+  const n = Math.max(2, Math.ceil((y1 - y0) / fine) + 1);
+  const Y = new Float64Array(n),
+    U = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    Y[i] = y0 + ((y1 - y0) * i) / (n - 1);
+    if (i)
+      U[i] =
+        U[i - 1] +
+        (Y[i] - Y[i - 1]) * 0.5 * (1 / stepAt(Y[i]) + 1 / stepAt(Y[i - 1]));
+  }
+  const look = (A: Float64Array, B: Float64Array, v: number) => {
+    if (v <= A[0]) return B[0] + (v - A[0]) * ((B[1] - B[0]) / (A[1] - A[0]));
+    if (v >= A[n - 1])
+      return (
+        B[n - 1] +
+        (v - A[n - 1]) * ((B[n - 1] - B[n - 2]) / (A[n - 1] - A[n - 2]))
+      );
+    let lo = 0,
+      hi = n - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (A[m] <= v) lo = m;
+      else hi = m;
+    }
+    const t = (v - A[lo]) / (A[hi] - A[lo]);
+    return B[lo] + (B[hi] - B[lo]) * t;
+  };
+  return {
+    toU: (y: number) => look(Y, U, y),
+    toY: (u: number) => look(U, Y, u),
+    /** Grid layers between the two heights. */
+    layers: U[n - 1],
+  };
 }
 
 export interface FieldBodyOut {
@@ -77,6 +131,33 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
     const pad = 2 * res;
     const lo = f.lo.map((x) => x - pad) as Vec3;
     const hi = f.hi.map((x) => x + pad) as Vec3;
+    if (f.yStep?.length) {
+      // a grid in index space: x and z in steps of res, y in steps that change with height
+      const k = res / f.resolution;
+      const sc = f.yStep.map(([y, s]) => [y, s * k] as [number, number]);
+      const pad2 = 2 * Math.max(...sc.map((s) => s[1]));
+      const w = yWarp(sc, lo[1] - pad2, hi[1] + pad2);
+      const d = cleanData(
+        lib.data(
+          lib.levelSet(
+            (q) => {
+              const v = f.dist([q[0] * res, w.toY(q[1]), q[2] * res]);
+              return Number.isFinite(v) ? -v : -10;
+            },
+            [lo[0] / res, w.toU(lo[1]), lo[2] / res],
+            [hi[0] / res, w.toU(hi[1]), hi[2] / res],
+            1,
+          ),
+        ),
+      );
+      const P = Float64Array.from(d.positions);
+      for (let i = 0; i < P.length; i += 3) {
+        P[i] *= res;
+        P[i + 1] = w.toY(P[i + 1]);
+        P[i + 2] *= res;
+      }
+      return { ...d, positions: P };
+    }
     return cleanData(
       lib.data(
         lib.levelSet(

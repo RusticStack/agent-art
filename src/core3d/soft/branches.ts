@@ -21,7 +21,7 @@ import {
   type DisplaceSpec,
   type FramePoint,
 } from "./displace.ts";
-import { BoxBins, fieldBody, smin } from "./field-body.ts";
+import { BoxBins, fieldBody, smin, yWarp } from "./field-body.ts";
 import { noise3 } from "../surface/effects.ts";
 import { withMaterial } from "./rails-paint.ts";
 import type { SoftBody } from "./types.ts";
@@ -94,10 +94,20 @@ export interface FlangeSpec {
 
 export interface BranchesSpec {
   branches: BranchSpec[];
-  /** A ground plane: the body ends `depth` metres under it (default 0.3), flat. */
-  ground?: { y: number; depth?: number };
+  /**
+   * A ground plane: the body ends `depth` metres under it (default 0.3), flat. `skirt`: "straight"
+   * (default) carries the body straight down to the cut; "in" draws it in under the ground (a
+   * metre in for a metre down), so no band of it shows past its footprint at ground level.
+   */
+  ground?: { y: number; depth?: number; skirt?: "straight" | "in" };
   /** Grid step, metres (default: two and a half steps across the thinnest wall, 0.02 to 0.25). */
   resolution?: number;
+  /**
+   * A grid whose step along y changes with height, for a tall body (a giant trunk): `steps`
+   * `[[y, step], ...]` metres, heights rising, straight between stops and held beyond them; x and
+   * z keep `resolution`. Fine at the foot, coarse up the column, one closed surface (no seam).
+   */
+  grid?: { steps: [number, number][] };
   /** Facet size, metres (default 0.25), or a triangle count; false keeps the dense surface. */
   facets?: { size?: number; triangles?: number } | false;
   displace?: DisplaceSpec;
@@ -783,6 +793,7 @@ export function buildBranches(
   if (spec.displace) checkDisplace(spec.displace, `${op}: displace`);
   const ground = spec.ground;
   const gDepth = ground ? (ground.depth ?? 0.3) : 0;
+  const skirtIn = ground?.skirt === "in";
   // the grid: two and a half steps across the thinnest wall, within a cell budget
   const lo: V3 = [Infinity, Infinity, Infinity];
   const hi: V3 = [-Infinity, -Infinity, -Infinity];
@@ -796,7 +807,43 @@ export function buildBranches(
   let res = spec.resolution ?? Math.min(0.25, Math.max(0.02, thinnest / 2.5));
   const vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
   const cap = 6e6;
-  if (vol / res ** 3 > cap) {
+  let ySteps = spec.grid?.steps;
+  if (ySteps) {
+    const ok =
+      ySteps.length > 0 &&
+      ySteps.every(
+        (s, i) =>
+          s[1] > 0 &&
+          Number.isFinite(s[0]) &&
+          (i === 0 || s[0] > ySteps![i - 1][0]),
+      );
+    if (!ok)
+      throw new KernelError(
+        "branches.spec",
+        `${op}: grid.steps must be [height, step] pairs with heights rising and steps above 0 m`,
+        op,
+        '"grid": { "steps": [[0, 0.07], [12, 0.07], [30, 0.4], [72, 0.5]] }',
+      );
+    // samples: x and z at the resolution, y layer by layer as the steps say
+    const k0 = res;
+    const layers = (r: number) =>
+      yWarp(
+        ySteps!.map(([y, s]) => [y, (s * r) / k0] as [number, number]),
+        lo[1],
+        hi[1],
+      ).layers;
+    const count = (r: number) =>
+      ((hi[0] - lo[0]) / r) * ((hi[2] - lo[2]) / r) * layers(r);
+    if (count(res) > cap) {
+      let r2 = res;
+      while (count(r2) > cap) r2 *= 1.05;
+      notes.push(
+        `grid coarsened from ${r3(res)} to ${r3(r2)} m (and its steps up the height alike) to stay within ${cap / 1e6} million samples`,
+      );
+      ySteps = ySteps.map(([y, s]) => [y, (s * r2) / res]);
+      res = r2;
+    }
+  } else if (vol / res ** 3 > cap) {
     const r2 = Math.cbrt(vol / cap);
     notes.push(
       `grid coarsened from ${r3(res)} to ${r3(r2)} m to stay within ${cap / 1e6} million samples; walls under ${r3(2 * r2)} m may break: state a smaller body or accept thicker fins`,
@@ -872,7 +919,10 @@ export function buildBranches(
     // to nothing at the reach (dividing by the weight alone left a cliff of the full depth there,
     // which folded the grid's surface into itself)
     if (disp && wSum > 0) total -= oSum / Math.max(wSum, 1);
-    if (ground) total = Math.max(total, ground.y - gDepth - p[1]);
+    if (ground) {
+      if (skirtIn && p[1] < ground.y) total += ground.y - p[1];
+      total = Math.max(total, ground.y - gDepth - p[1]);
+    }
     return total;
   };
   const partAt = (p: V3): number => {
@@ -910,6 +960,7 @@ export function buildBranches(
     hi,
     resolution: res,
     facets: spec.facets === undefined ? { size: 0.25 } : spec.facets,
+    ...(ySteps ? { yStep: ySteps } : {}),
   });
   // root plates: faces near a branch's start that look back along it take their own region
   const plateWords: string[] = [];
@@ -1084,12 +1135,12 @@ export function buildBranches(
       })()
     : [0, 0, 0];
   const report = [
-    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
+    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m${ySteps ? ` across, along y ${ySteps.map(([y, st]) => `${r3(st)} m at ${r3(y)} m`).join(", ")} (one grid, one surface)` : ""}, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
     ...(unjoined.length ? [`not blended: ${unjoined.join("; ")}`] : []),
     ...(joints.length ? [`joints blended: ${joints.join(", ")}`] : []),
     ...(ground
       ? [
-          `ground at y ${ground.y} m: cut flat ${gDepth} m under it${dives.length ? `; ${dives.join("; ")}` : "; no branch runs under it"}`,
+          `ground at y ${ground.y} m: cut flat ${gDepth} m under it${skirtIn ? ", the skirt drawn in under the ground (nothing past the footprint)" : ""}${dives.length ? `; ${dives.join("; ")}` : "; no branch runs under it"}`,
         ]
       : []),
     ...(disp
