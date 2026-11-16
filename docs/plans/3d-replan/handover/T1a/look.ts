@@ -20,7 +20,9 @@ const { texturedMesh } = await import(S("surface/look.ts"));
 const { bodyOf } = await import(S("surface/select.ts"));
 const St = await import(S("surface/statements.ts"));
 const { fromRegionMesh } = await import(S("look/mesh.ts"));
-const { hardDoc } = await import(new URL("test/3d/surface/solids.ts", root).href);
+const { hardDoc } = await import(
+  new URL("test/3d/surface/solids.ts", root).href
+);
 const sharp = createRequire(import.meta.url)("sharp");
 
 const [buildDir, outDir, stage = "clay"] = process.argv.slice(2);
@@ -53,12 +55,12 @@ const VIEWS = ["side", "top", "front", "three_quarter"];
 const materials: Record<string, any> = {
   paint: { colour: "#4b5b5e", roughness: 0.62, metallic: 0.1 },
   raw: { colour: "#6f6c66", roughness: 0.5, metallic: 0.9 },
-  dark: { colour: "#26282a", roughness: 0.62, metallic: 0.8 },
+  dark: { colour: "#1f2022", roughness: 0.66, metallic: 0.6 },
   pipe: { colour: "#5b524a", roughness: 0.8, metallic: 0.45 },
   galv: { colour: "#8e918c", roughness: 0.45, metallic: 0.9 },
-  bright: { colour: "#aaa69d", roughness: 0.3, metallic: 1 },
+  bright: { colour: "#8f8b83", roughness: 0.38, metallic: 1 },
   stainless: { colour: "#c3c6c8", roughness: 0.26, metallic: 1 },
-  olive: { colour: "#46502f", roughness: 0.62, metallic: 0.05 },
+  olive: { colour: "#3e4729", roughness: 0.66, metallic: 0.05 },
   brass: { colour: "#b08a48", roughness: 0.35, metallic: 1 },
   wood: { colour: "#6a4428", roughness: 0.72, metallic: 0 },
   tape: { colour: "#1d1d1c", roughness: 0.55, metallic: 0 },
@@ -72,12 +74,29 @@ const materials: Record<string, any> = {
 const BODIES: Record<string, string[]> = {
   paint: ["receiver", "throat"],
   raw: ["patch", "strap", "guard", "latch"],
-  dark: ["barrel", "rear_post", "front_post", "bridge", "front_sight", "collar"],
+  dark: [
+    "barrel",
+    "rear_post",
+    "front_post",
+    "bridge",
+    "front_sight",
+    "collar",
+  ],
   pipe: ["shroud"],
   galv: ["union", "end_nut", "cscrew0", "cscrew1", "ferrule"],
   bright: ["brake", "trigger", "handle", "end_bolt"],
   stainless: ["clamp0", "clamp1", "cbox0", "cbox1"],
-  olive: ["pan", "rib0", "rib1", "rib2", "rib3", "rib4", "rib5", "rib6", "rib7"],
+  olive: [
+    "pan",
+    "rib0",
+    "rib1",
+    "rib2",
+    "rib3",
+    "rib4",
+    "rib5",
+    "rib6",
+    "rib7",
+  ],
   brass: ["key_stem", "key_wing"],
   wood: ["grip"],
   tape: ["tape"],
@@ -118,7 +137,9 @@ const load = (dir: string) => {
   });
   mesh.region = mesh.region.map((r) => map[r]!);
   mesh.regions = regions;
-  const ops = JSON.parse(fs.readFileSync(path.join(dir, "recipe.json"), "utf8"));
+  const ops = JSON.parse(
+    fs.readFileSync(path.join(dir, "recipe.json"), "utf8"),
+  );
   return { mesh, ops, file: path.join(dir, "weapon.json") };
 };
 const docOf = (ops: any[]) =>
@@ -128,7 +149,9 @@ const docOf = (ops: any[]) =>
   );
 const high = load(path.join(buildDir!, "high"));
 const plainDir = path.join(buildDir!, "plain");
-const plain = fs.existsSync(path.join(plainDir, "weapon.json")) ? load(plainDir) : null;
+const plain = fs.existsSync(path.join(plainDir, "weapon.json"))
+  ? load(plainDir)
+  : null;
 const low = plain ?? high;
 console.log(
   `plain ${low.mesh.region.length} triangles${plain ? `, detailed ${high.mesh.region.length}` : " (no plain build: detailed only)"}`,
@@ -188,7 +211,9 @@ const stack = async (rows: Buffer[][], file: string) => {
     Wd = Math.max(Wd, x);
     y += hmax + 6;
   }
-  await sharp({ create: { width: Wd, height: y, channels: 3, background: "#101010" } })
+  await sharp({
+    create: { width: Wd, height: y, channels: 3, background: "#101010" },
+  })
     .composite(comp)
     .png()
     .toFile(file);
@@ -205,7 +230,9 @@ if (stage === "clay") {
   }
   const f = path.join(out, "clay.png");
   await stack(rows, f);
-  console.log(`${f}: target | clay, rows side, top, front, three-quarter; ${secs(t)} s`);
+  console.log(
+    `${f}: target | clay, rows side, top, front, three-quarter; ${secs(t)} s`,
+  );
   await studio.close();
   process.exit(0);
 }
@@ -230,7 +257,11 @@ const hasName = (pat: string) => {
 const assign: any[] = [
   { id: "a_all", material: "raw", name: ["*"] },
   ...Object.entries(BODIES)
-    .map(([mat, bs]) => ({ id: `a_${mat}`, material: mat, body: bs.filter(has) }))
+    .map(([mat, bs]) => ({
+      id: `a_${mat}`,
+      material: mat,
+      body: bs.filter(has),
+    }))
     .filter((a) => a.body.length),
   // the patch bolts: hex and plug zinc, socket dark, slot brass; seats and sockets dark
   { id: "a_pb", material: "zinc", name: ["pb0*", "pb3*"].filter(hasName) },
@@ -241,11 +272,17 @@ const assign: any[] = [
 
 let doc: any = docOf(high.ops);
 const MAP = Number(env.MAP ?? 2048);
-doc = St.setUnwrap(doc, { size: MAP, maxSize: MAP }, { occlusion: { rays: Number(env.RAYS ?? 12) } }).doc;
+doc = St.setUnwrap(
+  doc,
+  { size: MAP, maxSize: MAP },
+  { occlusion: { rays: Number(env.RAYS ?? 12) } },
+).doc;
 doc = St.assign(doc, assign as never, materials).doc;
 if (plain) {
   doc = St.setDetail(doc, {
-    features: JSON.parse(fs.readFileSync(path.join(buildDir!, "detail.json"), "utf8")),
+    features: JSON.parse(
+      fs.readFileSync(path.join(buildDir!, "detail.json"), "utf8"),
+    ),
     cage_mm: Number(env.CAGE ?? 3),
     occlusion: { rays: Number(env.RAYS ?? 12) },
   }).doc;
@@ -256,13 +293,34 @@ if (plain) {
 const metal = [...bodies].filter(
   (b) => !SOFT.has(b) && !["tape", "cloth", "wood"].includes(b),
 );
-const painted = ["receiver", "throat", "pan", ...[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `rib${k}`)].filter(has);
+const painted = [
+  "receiver",
+  "throat",
+  "pan",
+  ...[0, 1, 2, 3, 4, 5, 6, 7].map((k) => `rib${k}`),
+].filter(has);
 const layers: any[] = [
   // rust gathers in the recesses and on the raw steel: closed-in texels
   {
     id: "rust",
     kind: "fill",
-    on: { body: metal.filter((b) => !["clamp0", "clamp1", "cbox0", "cbox1", "brake", "key_stem", "key_wing", "wire"].includes(b)) },
+    // round 4: not on the pan (round 3: the bridge's shadow on the lid read as a rust band)
+    on: {
+      body: metal.filter(
+        (b) =>
+          ![
+            "clamp0",
+            "clamp1",
+            "cbox0",
+            "cbox1",
+            "brake",
+            "key_stem",
+            "key_wing",
+            "wire",
+            "pan",
+          ].includes(b) && !/^rib/.test(b),
+      ),
+    },
     // round 3: tighter, so only true recesses rust (round 2: a band across the pan lid under the bridge)
     mask: [{ occlusion: [0, 0.45], soft: 0.12 }],
     colour: "#6a3519",
@@ -275,8 +333,22 @@ const layers: any[] = [
   {
     id: "rust_pipe",
     kind: "fill",
-    on: { body: ["shroud", "bead", "w_patch", "w_top", "w_rpost", "strap", "end_nut", "patch"].filter(has) },
-    mask: [{ curvature: [-1, 0.25], soft: 0.2 }, { occlusion: [0, 0.9], soft: 0.2 }],
+    on: {
+      body: [
+        "shroud",
+        "bead",
+        "w_patch",
+        "w_top",
+        "w_rpost",
+        "strap",
+        "end_nut",
+        "patch",
+      ].filter(has),
+    },
+    mask: [
+      { curvature: [-1, 0.25], soft: 0.2 },
+      { occlusion: [0, 0.9], soft: 0.2 },
+    ],
     colour: "#5e3018",
     roughness: 0.95,
     metallic: 0.1,
@@ -300,7 +372,11 @@ const layers: any[] = [
     id: "scratches",
     kind: "wear",
     on: { body: [...painted, "brake", "bridge", "patch"].filter(has) },
-    wear: { strength: 0.6, scuffs: { width_mm: 0.8, scale_mm: 4 }, smudges: { scale_mm: 30 } },
+    wear: {
+      strength: 0.6,
+      scuffs: { width_mm: 0.8, scale_mm: 4 },
+      smudges: { scale_mm: 30 },
+    },
   },
   {
     id: "grime",
@@ -327,7 +403,13 @@ const layers: any[] = [
     colour: "#3e2414",
     roughness: 0.75,
     opacity: 0.7,
-    pattern: { type: "stripes", width_mm: 0.5, gap_mm: 1.3, angle: 90, along: { direction: [0, -0.96, -0.27] } },
+    pattern: {
+      type: "stripes",
+      width_mm: 0.4,
+      gap_mm: 2.6,
+      angle: 90,
+      along: { direction: [0, -0.96, -0.27] },
+    },
   },
   {
     id: "weave",
@@ -335,7 +417,13 @@ const layers: any[] = [
     on: { body: ["cloth"].filter(has) },
     colour: "#7c2e24",
     roughness: 0.95,
-    pattern: { type: "weave", scale_mm: 0.8, depth_mm: 0.15, colour2: "#4a1812", along: { direction: [0, 1, 0] } },
+    pattern: {
+      type: "weave",
+      scale_mm: 0.8,
+      depth_mm: 0.15,
+      colour2: "#4a1812",
+      along: { direction: [0, 1, 0] },
+    },
   },
   {
     id: "tape_ribs",
@@ -343,7 +431,13 @@ const layers: any[] = [
     on: { body: ["tape"].filter(has) },
     colour: "#222221",
     roughness: 0.5,
-    pattern: { type: "ribs", scale_mm: 3, depth_mm: 0.12, colour2: "#141413", along: { direction: [0, 0.27, -0.96] } },
+    pattern: {
+      type: "ribs",
+      scale_mm: 3,
+      depth_mm: 0.12,
+      colour2: "#141413",
+      along: { direction: [0, 0.27, -0.96] },
+    },
   },
   {
     id: "knurl",
@@ -351,7 +445,13 @@ const layers: any[] = [
     on: { body: ["knob"].filter(has) },
     colour: "#232322",
     roughness: 0.6,
-    pattern: { type: "knurl", scale_mm: 1.2, depth_mm: 0.2, colour2: "#0e0e0e", along: { direction: [1, 0, 0] } },
+    pattern: {
+      type: "knurl",
+      scale_mm: 1.2,
+      depth_mm: 0.2,
+      colour2: "#0e0e0e",
+      along: { direction: [1, 0, 0] },
+    },
   },
 ].filter((l) => !l.on?.body || l.on.body.length);
 // invented marks: the maker's stamp on the patch, the pan's stencil
@@ -362,7 +462,14 @@ if (has("patch") && hasName("patch:side_left*"))
     kind: "decal",
     colour: "#2a2826",
     opacity: 0.85,
-    decal: { face: "patch:side_left", text: ["HOLLOW-9", "No 7"], height_mm: 3.2, weight: 0.5, line_gap: 0.6, contrast: "keep" },
+    decal: {
+      face: "patch:side_left",
+      text: ["HOLLOW-9", "No 7"],
+      height_mm: 3.2,
+      weight: 0.5,
+      line_gap: 0.6,
+      contrast: "keep",
+    },
   });
 if (hasName("pan:side.8"))
   decals.push({
@@ -370,10 +477,18 @@ if (hasName("pan:side.8"))
     kind: "decal",
     colour: "#d8d2bc",
     opacity: 0.75,
-    decal: { face: "pan:side.8", at: { point: [0.037, 0.044, -0.034] }, text: ["40 RDS", "9MM"], height_mm: 4.5, stencil: true },
+    decal: {
+      face: "pan:side.8",
+      at: { point: [0.037, 0.044, -0.034] },
+      text: ["40 RDS", "9MM"],
+      height_mm: 4.5,
+      stencil: true,
+    },
   });
 doc = St.addLayers(doc, [...layers, ...decals] as never).doc;
-const cache = new St.SurfaceCache({ disk: path.join(out, "..", "store", "surface") });
+const cache = new St.SurfaceCache({
+  disk: path.join(out, "..", "store", "surface"),
+});
 const tE = now();
 const r = St.evaluateSurface(
   doc,
@@ -402,15 +517,25 @@ const rows: Buffer[][] = [];
 for (const v of VIEWS) {
   const a = await render(tm, v, { mode: "textured", ...LOOK });
   const c = await render(tm, v, { mode: "clay", detail: true });
-  rows.push([await cut(a, a.pic, 520), await cut(a, a.model, 520), await cut(c, c.model, 520)]);
+  rows.push([
+    await cut(a, a.pic, 520),
+    await cut(a, a.model, 520),
+    await cut(c, c.model, 520),
+  ]);
   if (v === "side") console.log(`  sheet: ${a.line.slice(0, 700)}`);
 }
 await stack(rows, path.join(out, "sheet.png"));
 times.sheets = secs(tS);
-console.log(`${path.join(out, "sheet.png")}: target | textured | clay with detail`);
+console.log(
+  `${path.join(out, "sheet.png")}: target | textured | clay with detail`,
+);
 const tT = now();
 {
-  const views = [0, 45, 90, 135, 180, 225, 270, 315].map((az) => ({ az, el: 18, name: `az${az}` }));
+  const views = [0, 45, 90, 135, 180, 225, 270, 315].map((az) => ({
+    az,
+    el: 18,
+    name: `az${az}`,
+  }));
   const s = await studio.sheet(tm, {
     mode: "textured",
     tile: 900,
@@ -441,12 +566,54 @@ if (env.FINAL) {
   console.log(`${path.join(out, "hero.png")}: hero`);
   // close-ups: boxes in metres, a view each
   const crops: [string, [number[], number[]], string][] = [
-    ["brake", [[-0.016, -0.016, 0.118], [0.016, 0.016, 0.166]], "50:15"],
-    ["pan key and lid", [[-0.03, 0.03, -0.07], [0.03, 0.066, 0.0]], "40:40"],
-    ["patch, stamp, bolts", [[0.0, -0.018, -0.08], [0.018, 0.016, -0.018]], "90:5"],
-    ["clamps, shroud holes", [[-0.016, -0.016, 0.034], [0.018, 0.02, 0.104]], "60:25"],
-    ["grip wraps", [[-0.022, -0.115, -0.1], [0.022, -0.02, -0.025]], "70:10"],
-    ["guard, trigger, handle", [[-0.035, -0.052, -0.06], [0.015, -0.002, 0.02]], "-60:-10"],
+    [
+      "brake",
+      [
+        [-0.016, -0.016, 0.118],
+        [0.016, 0.016, 0.166],
+      ],
+      "50:15",
+    ],
+    [
+      "pan key and lid",
+      [
+        [-0.03, 0.03, -0.07],
+        [0.03, 0.066, 0.0],
+      ],
+      "40:40",
+    ],
+    [
+      "patch, stamp, bolts",
+      [
+        [0.0, -0.018, -0.08],
+        [0.018, 0.016, -0.018],
+      ],
+      "90:5",
+    ],
+    [
+      "clamps, shroud holes",
+      [
+        [-0.016, -0.016, 0.034],
+        [0.018, 0.02, 0.104],
+      ],
+      "60:25",
+    ],
+    [
+      "grip wraps",
+      [
+        [-0.022, -0.115, -0.1],
+        [0.022, -0.02, -0.025],
+      ],
+      "70:10",
+    ],
+    [
+      "guard, trigger, handle",
+      [
+        [-0.035, -0.052, -0.06],
+        [0.015, -0.002, 0.02],
+      ],
+      "-60:-10",
+    ],
   ];
   const tiles: Buffer[] = [];
   for (const [name, box, view] of crops) {
@@ -459,9 +626,14 @@ if (env.FINAL) {
       ...LOOK,
     } as never);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="700" height="40"><rect width="700" height="40" fill="#101010"/><text x="10" y="28" font-family="Arial" font-size="22" fill="#e0e0e0">${name}</text></svg>`;
-    const img = await sharp(Buffer.from(s.png)).resize(700, 700, { fit: "cover" }).png().toBuffer();
+    const img = await sharp(Buffer.from(s.png))
+      .resize(700, 700, { fit: "cover" })
+      .png()
+      .toBuffer();
     tiles.push(
-      await sharp({ create: { width: 700, height: 740, channels: 3, background: "#101010" } })
+      await sharp({
+        create: { width: 700, height: 740, channels: 3, background: "#101010" },
+      })
         .composite([
           { input: Buffer.from(svg), left: 0, top: 0 },
           { input: img, left: 0, top: 40 },
@@ -470,12 +642,20 @@ if (env.FINAL) {
         .toBuffer(),
     );
   }
-  await stack([tiles.slice(0, 3), tiles.slice(3, 6)], path.join(out, "closeups.png"));
+  await stack(
+    [tiles.slice(0, 3), tiles.slice(3, 6)],
+    path.join(out, "closeups.png"),
+  );
   console.log(`${path.join(out, "closeups.png")}: six close-ups`);
   // glb: one mesh, one material with the three maps
   const tG = now();
   const glbFile = path.join(out, "pan-pistol.glb");
-  const info = await writeGlb(low.mesh, r.layout.uv as Float32Array, r.maps as any, glbFile);
+  const info = await writeGlb(
+    low.mesh,
+    r.layout.uv as Float32Array,
+    r.maps as any,
+    glbFile,
+  );
   times.glb = secs(tG);
   console.log(`${glbFile}: ${info}`);
   const back = await studio.readMesh(glbFile);
@@ -488,10 +668,16 @@ if (env.FINAL) {
     ...LOOK,
   } as never);
   fs.writeFileSync(path.join(out, "glb-loaded.png"), Buffer.from(s.png));
-  console.log(`${path.join(out, "glb-loaded.png")}: the glb read back and drawn`);
+  console.log(
+    `${path.join(out, "glb-loaded.png")}: the glb read back and drawn`,
+  );
 }
 times.total = secs(T0);
-console.log(`seconds: ${Object.entries(times).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+console.log(
+  `seconds: ${Object.entries(times)
+    .map(([k, v]) => `${k} ${v}`)
+    .join(", ")}`,
+);
 await studio.close();
 process.exit(0);
 
@@ -501,17 +687,27 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
   const nV = mesh.positions.length / 3;
   const perCorner = uv.length === nT * 6;
   if (!perCorner && uv.length !== nV * 2)
-    throw new Error(`uv length ${uv.length} fits neither ${nV} vertices nor ${nT} corners`);
+    throw new Error(
+      `uv length ${uv.length} fits neither ${nV} vertices nor ${nT} corners`,
+    );
   // corners: one vertex per triangle corner, then welded where position, uv and normal agree
   const fn: number[][] = [];
   for (let t = 0; t < nT; t++) {
     const P = [0, 1, 2].map((k) => {
       const v = mesh.triangles[t * 3 + k]! * 3;
-      return [mesh.positions[v]!, mesh.positions[v + 1]!, mesh.positions[v + 2]!];
+      return [
+        mesh.positions[v]!,
+        mesh.positions[v + 1]!,
+        mesh.positions[v + 2]!,
+      ];
     });
     const a = P[1]!.map((x, i) => x - P[0]![i]!),
       b = P[2]!.map((x, i) => x - P[0]![i]!);
-    const n = [a[1]! * b[2]! - a[2]! * b[1]!, a[2]! * b[0]! - a[0]! * b[2]!, a[0]! * b[1]! - a[1]! * b[0]!];
+    const n = [
+      a[1]! * b[2]! - a[2]! * b[1]!,
+      a[2]! * b[0]! - a[0]! * b[2]!,
+      a[0]! * b[1]! - a[1]! * b[0]!,
+    ];
     const l = Math.hypot(n[0]!, n[1]!, n[2]!) || 1;
     fn.push(n.map((x) => x / l));
   }
@@ -547,7 +743,11 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
       if (id === undefined) {
         id = pos.length / 3;
         weld.set(wk, id);
-        pos.push(mesh.positions[v * 3]!, mesh.positions[v * 3 + 1]!, mesh.positions[v * 3 + 2]!);
+        pos.push(
+          mesh.positions[v * 3]!,
+          mesh.positions[v * 3 + 1]!,
+          mesh.positions[v * 3 + 2]!,
+        );
         nrm.push(...nn);
         tex.push(u, w);
       }
@@ -559,7 +759,11 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
     })
       .png()
       .toBuffer()) as Buffer;
-  const images = [await png(maps.baseColor), await png(maps.metallicRoughness), await png(maps.normal)];
+  const images = [
+    await png(maps.baseColor),
+    await png(maps.metallicRoughness),
+    await png(maps.normal),
+  ];
   const bufs: Buffer[] = [];
   let len = 0;
   const views: any[] = [];
@@ -569,19 +773,45 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
       bufs.push(Buffer.alloc(pad));
       len += pad;
     }
-    views.push({ buffer: 0, byteOffset: len, byteLength: b.length, ...(target ? { target } : {}) });
+    views.push({
+      buffer: 0,
+      byteOffset: len,
+      byteLength: b.length,
+      ...(target ? { target } : {}),
+    });
     bufs.push(b);
     len += b.length;
     return views.length - 1;
   };
   const f32 = (a: number[]) => Buffer.from(new Float32Array(a).buffer);
-  const min = [0, 1, 2].map((i) => Math.min(...pos.filter((_, j) => j % 3 === i)));
-  const max = [0, 1, 2].map((i) => Math.max(...pos.filter((_, j) => j % 3 === i)));
+  const min = [0, 1, 2].map((i) =>
+    Math.min(...pos.filter((_, j) => j % 3 === i)),
+  );
+  const max = [0, 1, 2].map((i) =>
+    Math.max(...pos.filter((_, j) => j % 3 === i)),
+  );
   const vc = pos.length / 3;
   const accessors = [
-    { bufferView: addView(f32(pos), 34962), componentType: 5126, count: vc, type: "VEC3", min, max },
-    { bufferView: addView(f32(nrm), 34962), componentType: 5126, count: vc, type: "VEC3" },
-    { bufferView: addView(f32(tex), 34962), componentType: 5126, count: vc, type: "VEC2" },
+    {
+      bufferView: addView(f32(pos), 34962),
+      componentType: 5126,
+      count: vc,
+      type: "VEC3",
+      min,
+      max,
+    },
+    {
+      bufferView: addView(f32(nrm), 34962),
+      componentType: 5126,
+      count: vc,
+      type: "VEC3",
+    },
+    {
+      bufferView: addView(f32(tex), 34962),
+      componentType: 5126,
+      count: vc,
+      type: "VEC2",
+    },
     {
       bufferView: addView(Buffer.from(new Uint32Array(idx).buffer), 34963),
       componentType: 5125,
@@ -596,7 +826,16 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
     scenes: [{ name: "pan pistol", nodes: [0] }],
     nodes: [{ name: "pan_pistol", mesh: 0 }],
     meshes: [
-      { name: "pan_pistol", primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] },
+      {
+        name: "pan_pistol",
+        primitives: [
+          {
+            attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 },
+            indices: 3,
+            material: 0,
+          },
+        ],
+      },
     ],
     materials: [
       {
@@ -611,8 +850,14 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
         normalTexture: { index: 2 },
       },
     ],
-    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }],
-    images: imgViews.map((bv, i) => ({ bufferView: bv, mimeType: "image/png", name: ["base_colour", "occlusion_roughness_metallic", "normal"][i] })),
+    samplers: [
+      { magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 },
+    ],
+    images: imgViews.map((bv, i) => ({
+      bufferView: bv,
+      mimeType: "image/png",
+      name: ["base_colour", "occlusion_roughness_metallic", "normal"][i],
+    })),
     textures: [0, 1, 2].map((i) => ({ sampler: 0, source: i })),
     accessors,
     bufferViews: views,
@@ -633,6 +878,15 @@ async function writeGlb(mesh: RM, uv: Float32Array, maps: any, file: string) {
     b.writeUInt32LE(t, 4);
     return b;
   };
-  fs.writeFileSync(file, Buffer.concat([header, ch(js.length, 0x4e4f534a), js, ch(binPad.length, 0x004e4942), binPad]));
+  fs.writeFileSync(
+    file,
+    Buffer.concat([
+      header,
+      ch(js.length, 0x4e4f534a),
+      js,
+      ch(binPad.length, 0x004e4942),
+      binPad,
+    ]),
+  );
   return `${idx.length / 3} triangles, ${vc} vertices, maps ${maps.size} px (base colour, occlusion-roughness-metallic, normal), ${(fs.statSync(file).size / 1e6).toFixed(1)} MB`;
 }

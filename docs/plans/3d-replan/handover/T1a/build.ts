@@ -12,16 +12,34 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadCad } from "../../../../../src/core3d/backends/cad.ts";
 import { addOps, createDoc } from "../../../../../src/core3d/doc/index.ts";
-import type { AssetDoc, JsonObject, Stage } from "../../../../../src/core3d/doc/index.ts";
-import { HardBuilder, buildReply } from "../../../../../src/core3d/hard/build.ts";
+import type {
+  AssetDoc,
+  JsonObject,
+  Stage,
+} from "../../../../../src/core3d/doc/index.ts";
+import {
+  HardBuilder,
+  buildReply,
+} from "../../../../../src/core3d/hard/build.ts";
 import { featureReply } from "../../../../../src/core3d/hard/features.ts";
-import { finishLine, finishReport } from "../../../../../src/core3d/hard/finish.ts";
+import {
+  finishLine,
+  finishReport,
+} from "../../../../../src/core3d/hard/finish.ts";
 import { faceList } from "../../../../../src/core3d/hard/refs.ts";
 import { Part } from "../../../../../src/core3d/kernel/exact/part.ts";
 import { meshToJSON } from "../../../../../src/core3d/kernel/mesh/types.ts";
 import { meshDocument } from "../../../../../src/core3d/place/index.ts";
 import { plainDoc } from "../../../../../src/core3d/surface/detail-doc.ts";
-import { GRIP, S, gripAt, gripBack, gripFront, gripSide, PAN_PROFILE } from "./design.ts";
+import {
+  GRIP,
+  S,
+  gripAt,
+  gripBack,
+  gripFront,
+  gripSide,
+  PAN_PROFILE,
+} from "./design.ts";
 import type { V3 } from "./design.ts";
 
 const [out = "C:/dev-overflow/claude-tmp/T1a/build/r1"] = process.argv.slice(2);
@@ -34,7 +52,9 @@ const M = (p: V3): [number, number, number] => [m(p[0]), m(p[1]), m(p[2])];
 const uv = ([z, y]: [number, number]) => [m(-z), m(y)];
 const loop = (pts: [number, number][], names: string[] = []) => ({
   start: uv(pts[0]!),
-  segments: pts.slice(1).map((p, k) => ({ to: uv(p), ...(names[k] ? { name: names[k] } : {}) })),
+  segments: pts
+    .slice(1)
+    .map((p, k) => ({ to: uv(p), ...(names[k] ? { name: names[k] } : {}) })),
   close: true,
 });
 const mmLoop = (pts: number[][]) => ({
@@ -43,20 +63,38 @@ const mmLoop = (pts: number[][]) => ({
   close: true,
 });
 
-type Step = { id: string; kind: string; stage: Stage; inputs: string[]; params: unknown; group: string };
+type Step = {
+  id: string;
+  kind: string;
+  stage: Stage;
+  inputs: string[];
+  params: unknown;
+  group: string;
+};
 const steps: Step[] = [];
 const ALL: string[] = [];
 const DETAIL: string[] = []; // shallow detail: dropped in the plain build, baked into the maps
 let G = "rx";
-const add = (id: string, kind: string, stage: Stage, inputs: string[], params: unknown) =>
-  steps.push({ id, kind, stage, inputs, params, group: G });
+const add = (
+  id: string,
+  kind: string,
+  stage: Stage,
+  inputs: string[],
+  params: unknown,
+) => steps.push({ id, kind, stage, inputs, params, group: G });
 const head = new Map<string, string>();
 const part = (n: string) => head.get(n) ?? n;
 const body = (id: string, kind: string, params: unknown) => {
   add(id, kind, "form", [], params);
   ALL.push(id);
 };
-const feat = (id: string, kind: string, host: string, params: unknown, detail = false) => {
+const feat = (
+  id: string,
+  kind: string,
+  host: string,
+  params: unknown,
+  detail = false,
+) => {
   add(id, kind, "features", [part(host)], params);
   head.set(host, id);
   if (detail) DETAIL.push(id);
@@ -75,7 +113,14 @@ const rev = (id: string, at: V3, axis: "x" | "y" | "z", prof: number[][]) =>
     axis: "x",
   });
 /** A turned body along an axis between two points (mm), stations [at mm, d mm]. */
-const turned = (id: string, a: V3, b: V3, st: number[][], segs: unknown[] = [], extra = {}) =>
+const turned = (
+  id: string,
+  a: V3,
+  b: V3,
+  st: number[][],
+  segs: unknown[] = [],
+  extra = {},
+) =>
   body(id, "turned", {
     axis: [M(a), M(b)],
     stations: st.map(([at, d]) => ({ at: m(at!), d: m(d!) })),
@@ -116,8 +161,26 @@ body("receiver", "profile", {
   ...(ROUND >= 2
     ? {
         panel: [
-          { region: { above: [[-0.04, 0.008], [0.11, 0.008]] }, raise: 0.0008, edge: { chamfer: [0.0006, 0.0005] } },
-          { region: { below: [[-0.04, -0.0115], [0.11, -0.0115]] }, raise: 0.0006, edge: { chamfer: [0.0005, 0.0004] } },
+          {
+            region: {
+              above: [
+                [-0.04, 0.008],
+                [0.11, 0.008],
+              ],
+            },
+            raise: 0.0008,
+            edge: { chamfer: [0.0006, 0.0005] },
+          },
+          {
+            region: {
+              below: [
+                [-0.04, -0.0115],
+                [0.11, -0.0115],
+              ],
+            },
+            raise: 0.0006,
+            edge: { chamfer: [0.0005, 0.0004] },
+          },
         ],
       }
     : {}),
@@ -211,14 +274,26 @@ body("latch", "profile", {
   across: { chamfer: 0.0004 },
 });
 // the rear: a big hex nut welded on as the end cap, the buffer bolt's head through it
-turned("end_nut", [0, -1, -84.5], [0, -1, -94], [
-  [0, 20.8],
-  [9.5, 20.8],
-], [{ facets: 6, ends: { chamfer: 0.0012 } }]);
-turned("end_bolt", [0, -1, -93.5], [0, -1, -99], [
-  [0, 9],
-  [5.5, 9],
-], [{ facets: 6, ends: { chamfer_b: 0.0008 } }]);
+turned(
+  "end_nut",
+  [0, -1, -84.5],
+  [0, -1, -94],
+  [
+    [0, 20.8],
+    [9.5, 20.8],
+  ],
+  [{ facets: 6, ends: { chamfer: 0.0012 } }],
+);
+turned(
+  "end_bolt",
+  [0, -1, -93.5],
+  [0, -1, -99],
+  [
+    [0, 9],
+    [5.5, 9],
+  ],
+  [{ facets: 6, ends: { chamfer_b: 0.0008 } }],
+);
 // the bolt handle: a bent rod out of the charging slot, a black knob, knurled
 body("handle", "bar", {
   section: { circle: { center: [0, 0], radius: m(2.4) } },
@@ -248,7 +323,12 @@ bead("w_rpost", [
 
 // ================================================================ pan group
 G = "pan";
-rev("pan", [0, 0, S.pan.centreZ], "y", PAN_PROFILE.map(([y, r]) => [y, -r]));
+rev(
+  "pan",
+  [0, 0, S.pan.centreZ],
+  "y",
+  PAN_PROFILE.map(([y, r]) => [y, -r]),
+);
 // stamped radial ribs on the lid
 for (let k = 0; k < 8; k++) {
   const a = (k / 8) * 2 * Math.PI + Math.PI / 8;
@@ -279,9 +359,15 @@ body("key_wing", "body", {
       start: [m(-5), m(-S.pan.centreZ - 10)],
       segments: [
         { to: [m(-5), m(-S.pan.centreZ + 10)] },
-        { to: [m(5), m(-S.pan.centreZ + 10)], through: [0, m(-S.pan.centreZ + 15)] },
+        {
+          to: [m(5), m(-S.pan.centreZ + 10)],
+          through: [0, m(-S.pan.centreZ + 15)],
+        },
         { to: [m(5), m(-S.pan.centreZ - 10)] },
-        { to: [m(-5), m(-S.pan.centreZ - 10)], through: [0, m(-S.pan.centreZ - 15)] },
+        {
+          to: [m(-5), m(-S.pan.centreZ - 10)],
+          through: [0, m(-S.pan.centreZ - 15)],
+        },
       ],
       close: true,
     },
@@ -290,19 +376,36 @@ body("key_wing", "body", {
 
 // ================================================================ front group
 G = "front";
-turned("barrel", [0, 0, S.barrel.z0], [0, 0, S.barrel.z1], [
-  [0, 14],
-  [S.barrel.z1 - S.barrel.z0, 14],
-], [], { bore: { d: m(9) } });
+turned(
+  "barrel",
+  [0, 0, S.barrel.z0],
+  [0, 0, S.barrel.z1],
+  [
+    [0, 14],
+    [S.barrel.z1 - S.barrel.z0, 14],
+  ],
+  [],
+  { bore: { d: m(9) } },
+);
 // the pipe union: octagonal, its two halves stepped
-turned("union", [0, 0, 22], [0, 0, 34], [
-  [0, 25],
-  [5, 25],
-  [5, 22],
-  [7, 22],
-  [7, 25],
-  [12, 25],
-], [{ facets: 8, ends: { chamfer_a: 0.001 } }, null, { facets: 8, ends: { chamfer_b: 0.001 } }]);
+turned(
+  "union",
+  [0, 0, 22],
+  [0, 0, 34],
+  [
+    [0, 25],
+    [5, 25],
+    [5, 22],
+    [7, 22],
+    [7, 25],
+    [12, 25],
+  ],
+  [
+    { facets: 8, ends: { chamfer_a: 0.001 } },
+    null,
+    { facets: 8, ends: { chamfer_b: 0.001 } },
+  ],
+);
 // round 3: the union welded to the receiver's front plate, a burnt bead round it
 if (ROUND >= 3)
   rev("w_union", [0, 0, 0], "z", [
@@ -313,27 +416,60 @@ if (ROUND >= 3)
     [24.2, -11.5],
   ]);
 // the shroud: perforated exhaust pipe, bored
-turned("shroud", [0, 0, S.shroud.z0], [0, 0, S.shroud.z1], [
-  [0, 24],
-  [S.shroud.z1 - S.shroud.z0, 24],
-], [], { bore: { d: m(21) } });
-[52, 62, 72, 82].forEach((z, k) =>
-  feat(`holes${k}`, "windows", "shroud", {
-    on: "shroud:seg0.round",
-    count: 6,
-    width: m(5),
-    length: m(5),
-    station: m(z - S.shroud.z0),
-    angle: (k % 2) * 30,
-    ends: "round",
-  }),
+turned(
+  "shroud",
+  [0, 0, S.shroud.z0],
+  [0, 0, S.shroud.z1],
+  [
+    [0, 24],
+    [S.shroud.z1 - S.shroud.z0, 24],
+  ],
+  [],
+  { bore: { d: m(21) }, mesh: { tolerance: 0.0003, angle: 0.5 } },
 );
+// round 5: round drilled holes, each a pocket on the round face through the wall (rounds 1 to 4:
+// `windows`, which cut square openings: the shroud read as a cage of square bars)
+[52, 62, 72, 82].forEach((z, k) => {
+  if (ROUND < 5)
+    feat(`holes${k}`, "windows", "shroud", {
+      on: "shroud:seg0.round",
+      count: 6,
+      width: m(5),
+      length: m(5),
+      station: m(z - S.shroud.z0),
+      angle: (k % 2) * 30,
+      ends: "round",
+    });
+  else
+    for (let j = 0; j < 6; j++)
+      feat(
+        `hole${k}_${j}`,
+        "pocket",
+        "shroud",
+        {
+          face: "shroud:seg0.round",
+          outline: { circle: m(5) },
+          at: { angle: j * 60 + (k % 2) * 30, station: m(z - S.shroud.z0) },
+          depth: ROUND >= 6 ? m(1.2) : "through",
+          symmetry: "none",
+        },
+        // round 6: blind and baked (round 5: through holes cut both walls and split the unwrap
+        // into 41561 charts at 1.1 texels per mm); round 7: blind but kept as geometry (round 6:
+        // the bake through a 1.5 mm wall met the bore and drew streaks, no holes)
+        ROUND === 6,
+      );
+});
 // two hose clamps: band, screw housing on top, the worm screw across
 for (const [k, z] of [44, 88].entries()) {
-  turned(`clamp${k}`, [0, 0, z - 4], [0, 0, z + 4], [
-    [0, 25.8],
-    [8, 25.8],
-  ]);
+  turned(
+    `clamp${k}`,
+    [0, 0, z - 4],
+    [0, 0, z + 4],
+    [
+      [0, 25.8],
+      [8, 25.8],
+    ],
+  );
   body(`cbox${k}`, "profile", {
     plane: "left",
     outline: loop([
@@ -345,25 +481,50 @@ for (const [k, z] of [44, 88].entries()) {
     width: m(8),
     across: { round: 0.0012 },
   });
-  turned(`cscrew${k}`, [4, 14.6, z], [7.5, 14.6, z], [
-    [0, 5],
-    [3.5, 5],
-  ], [{ facets: 6 }]);
+  turned(
+    `cscrew${k}`,
+    [4, 14.6, z],
+    [7.5, 14.6, z],
+    [
+      [0, 5],
+      [3.5, 5],
+    ],
+    [{ facets: 6 }],
+  );
 }
 // the collar under the front post, a pinch bolt on its left
-turned("collar", [0, 0, 94], [0, 0, 102], [
-  [0, 27.2],
-  [8, 27.2],
-], [{ ends: { chamfer: 0.0006 } }]);
-turned("collar_bolt", [13, 4, 98], [17.5, 4, 98], [
-  [0, 7],
-  [4.5, 7],
-], [{ facets: 6, ends: { chamfer_b: 0.0006 } }]);
+turned(
+  "collar",
+  [0, 0, 94],
+  [0, 0, 102],
+  [
+    [0, 27.2],
+    [8, 27.2],
+  ],
+  [{ ends: { chamfer: 0.0006 } }],
+);
+turned(
+  "collar_bolt",
+  [13, 4, 98],
+  [17.5, 4, 98],
+  [
+    [0, 7],
+    [4.5, 7],
+  ],
+  [{ facets: 6, ends: { chamfer_b: 0.0006 } }],
+);
 // the brake: a hex coupling nut, bored, two ports a side, welded on with a bead
-turned("brake", [0, 0, S.brake.z0], [0, 0, S.brake.z1], [
-  [0, S.brake.flats],
-  [S.brake.z1 - S.brake.z0, S.brake.flats],
-], [{ facets: 6, turn: 30, ends: { chamfer: 0.0015 } }], { bore: { d: m(11) } });
+turned(
+  "brake",
+  [0, 0, S.brake.z0],
+  [0, 0, S.brake.z1],
+  [
+    [0, S.brake.flats],
+    [S.brake.z1 - S.brake.z0, S.brake.flats],
+  ],
+  [{ facets: 6, turn: 30, ends: { chamfer: 0.0015 } }],
+  { bore: { d: m(11) } },
+);
 for (const [k, z] of [138, 150].entries()) {
   add(`portp${k}`, "profile", "form", [], {
     plane: "left",
@@ -436,7 +597,10 @@ body("front_sight", "profile", {
 // ================================================================ grip group
 G = "grip";
 const spine = { spine: [M(S.grip.top), M(S.grip.bottom)] };
-const gl = Math.hypot(S.grip.bottom[1] - S.grip.top[1], S.grip.bottom[2] - S.grip.top[2]);
+const gl = Math.hypot(
+  S.grip.bottom[1] - S.grip.top[1],
+  S.grip.bottom[2] - S.grip.top[2],
+);
 /** An egg section: half width a across, half depths toward each side of the spine's plane. */
 const egg = (a: number, bp: number, bn: number, n = 16) => ({
   start: [m(a), 0],
@@ -472,24 +636,55 @@ body("grip", "body", {
 body("ferrule", "body", {
   along: spine,
   stations: [
-    { at: 0, name: "a", section: GS > 0 ? egg(13.2, 15.2, 16.2) : egg(13.2, 16.2, 15.2) },
-    { at: m(0.075 * gl), name: "b", section: GS > 0 ? egg(13.9, 15.9, 17.2) : egg(13.9, 17.2, 15.9) },
+    {
+      at: 0,
+      name: "a",
+      section: GS > 0 ? egg(13.2, 15.2, 16.2) : egg(13.2, 16.2, 15.2),
+    },
+    {
+      at: m(0.075 * gl),
+      name: "b",
+      section: GS > 0 ? egg(13.9, 15.9, 17.2) : egg(13.9, 17.2, 15.9),
+    },
   ],
 });
-const wrap = (id: string, t0: number, t1: number, a0: number, f0: number, b0: number, a1: number, f1: number, b1: number) =>
+const wrap = (
+  id: string,
+  t0: number,
+  t1: number,
+  a0: number,
+  f0: number,
+  b0: number,
+  a1: number,
+  f1: number,
+  b1: number,
+) =>
   body(id, "body", {
     along: spine,
     stations: [
-      { at: m(t0 * gl), name: "a", section: GS > 0 ? egg(a0, f0, b0) : egg(a0, b0, f0) },
-      { at: m(t1 * gl), name: "b", section: GS > 0 ? egg(a1, f1, b1) : egg(a1, b1, f1) },
+      {
+        at: m(t0 * gl),
+        name: "a",
+        section: GS > 0 ? egg(a0, f0, b0) : egg(a0, b0, f0),
+      },
+      {
+        at: m(t1 * gl),
+        name: "b",
+        section: GS > 0 ? egg(a1, f1, b1) : egg(a1, b1, f1),
+      },
     ],
   });
 wrap("tape", 0.3, 0.42, 15.0, 16.2, 18.8, 15.4, 17.2, 19.4);
-wrap("cloth", 0.72, 0.86, 15.8, 17.0, 19.2, 15.0, 16.3, 18.4);// the strap down the grip's back
+wrap("cloth", 0.72, 0.86, 15.8, 17.0, 19.2, 15.0, 16.3, 18.4); // the strap down the grip's back
 body("strap", "bar", {
   section: { rect: [m(14), m(3)] },
   path: {
-    points: [M([0, R.y0 + 2, -76]), M(gripBack(0.08, 1.4)), M(gripBack(0.92, 1.4)), M(gripBack(1, 0.2))],
+    points: [
+      M([0, R.y0 + 2, -76]),
+      M(gripBack(0.08, 1.4)),
+      M(gripBack(0.92, 1.4)),
+      M(gripBack(1, 0.2)),
+    ],
     radius: 0.004,
   },
 });
@@ -497,7 +692,13 @@ body("strap", "bar", {
 body("guard", "bar", {
   section: { rect: [m(10), m(4.5)] },
   path: {
-    points: [M([0, R.y0 + 1, 11]), M([0, -42, 9]), M([0, -48, -4]), M([0, -47, -32]), M(gripFront(0.36, -1))],
+    points: [
+      M([0, R.y0 + 1, 11]),
+      M([0, -42, 9]),
+      M([0, -48, -4]),
+      M([0, -47, -32]),
+      M(gripFront(0.36, -1)),
+    ],
     radius: 0.005,
   },
 });
@@ -519,14 +720,26 @@ body("trigger", "profile", {
 for (const [k, t] of [0.36, 0.76].entries()) {
   const c = gripAt(t);
   const half = gripSide(t).at(0)!;
-  turned(`gbolt${k}`, [half - 1.5, c[1], c[2]], [half + 2.4, c[1], c[2]], [
-    [0, 11],
-    [3.9, 11],
-  ], [{ facets: 6, ends: { chamfer_b: 0.0007 } }]);
-  turned(`gnut${k}`, [-half + 1.5, c[1], c[2]], [-half - 2.4, c[1], c[2]], [
-    [0, 10],
-    [3.9, 10],
-  ], [{ facets: 6, ends: { chamfer_b: 0.0007 } }]);
+  turned(
+    `gbolt${k}`,
+    [half - 1.5, c[1], c[2]],
+    [half + 2.4, c[1], c[2]],
+    [
+      [0, 11],
+      [3.9, 11],
+    ],
+    [{ facets: 6, ends: { chamfer_b: 0.0007 } }],
+  );
+  turned(
+    `gnut${k}`,
+    [-half + 1.5, c[1], c[2]],
+    [-half - 2.4, c[1], c[2]],
+    [
+      [0, 10],
+      [3.9, 10],
+    ],
+    [{ facets: 6, ends: { chamfer_b: 0.0007 } }],
+  );
 }
 
 // ================================================================ the union, the finish
@@ -535,14 +748,24 @@ const kept = steps.filter(keepStep);
 const keptIds = new Set(kept.map((s) => s.id));
 const inputs = ALL.filter((id) => keptIds.has(id)).map(part);
 const all: Step[] = [...kept];
-all.push({ id: "gun", kind: "union", stage: "features", inputs, params: { weld: 0.0008 }, group: "" });
+all.push({
+  id: "gun",
+  kind: "union",
+  stage: "features",
+  inputs,
+  params: { weld: 0.0008 },
+  group: "",
+});
 if (!env.NOFIN)
   all.push({
     id: "fin",
     kind: "finish",
     stage: "finish",
     inputs: ["gun"],
-    params: { clamp: true, rules: [{ chamfer: Number(env.FIN ?? 0.0005), edges: "outer" }] },
+    params: {
+      clamp: true,
+      rules: [{ chamfer: Number(env.FIN ?? 0.0005), edges: "outer" }],
+    },
     group: "",
   });
 
@@ -561,13 +784,22 @@ const docOf = (): AssetDoc =>
   ).doc;
 const doc = docOf();
 fs.mkdirSync(out, { recursive: true });
-fs.writeFileSync(path.join(out, "detail.json"), JSON.stringify(DETAIL.filter((id) => all.some((s) => s.id === id))));
+fs.writeFileSync(
+  path.join(out, "detail.json"),
+  JSON.stringify(DETAIL.filter((id) => all.some((s) => s.id === id))),
+);
 const writeRecipe = (d: AssetDoc, dir: string) => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, "recipe.json"),
     JSON.stringify(
-      d.ops.map((o) => ({ id: o.id, kind: o.kind, stage: o.stage, inputs: o.inputs, params: o.params })),
+      d.ops.map((o) => ({
+        id: o.id,
+        kind: o.kind,
+        stage: o.stage,
+        inputs: o.inputs,
+        params: o.params,
+      })),
       null,
       1,
     ),
@@ -585,15 +817,23 @@ const run = async (d: AssetDoc, dir: string) => {
   writeRecipe(d, dir);
   const t = performance.now();
   const r = await b.build(d, {});
-  console.log(`== ${path.basename(dir)}: ${r.ran.length} ran of ${d.ops.length}, ${Math.round(performance.now() - t)} ms`);
+  console.log(
+    `== ${path.basename(dir)}: ${r.ran.length} ran of ${d.ops.length}, ${Math.round(performance.now() - t)} ms`,
+  );
   for (const l of buildReply(r)) console.log(l.slice(0, 1500));
   for (const id of (env.REPLIES ?? "").split(",").filter(Boolean)) {
     const v = r.results.get(id);
-    console.log(`reply ${id}: ${v instanceof Part ? (featureReply(v) ?? "(none)") : "(no part)"}`.slice(0, 1500));
+    console.log(
+      `reply ${id}: ${v instanceof Part ? (featureReply(v) ?? "(none)") : "(no part)"}`.slice(
+        0,
+        1500,
+      ),
+    );
   }
   if (env.FACELIST) {
     const v = r.results.get(env.FACELIST);
-    if (v instanceof Part) for (const l of faceList(cad, v)) console.log(`  ${l}`);
+    if (v instanceof Part)
+      for (const l of faceList(cad, v)) console.log(`  ${l}`);
   }
   const last = r.results.get(r.last!);
   if (last instanceof Part) {
@@ -604,13 +844,21 @@ const run = async (d: AssetDoc, dir: string) => {
       angle: Number(env.MESH_ANG ?? 0.35),
     });
     for (const l of md.lines) console.log(l.slice(0, 1500));
-    fs.writeFileSync(path.join(dir, "weapon.json"), JSON.stringify(meshToJSON(md.mesh)));
-    console.log(`-> ${dir} (model "${r.last}", ${md.mesh.triangles.length / 3} triangles)`);
+    fs.writeFileSync(
+      path.join(dir, "weapon.json"),
+      JSON.stringify(meshToJSON(md.mesh)),
+    );
+    console.log(
+      `-> ${dir} (model "${r.last}", ${md.mesh.triangles.length / 3} triangles)`,
+    );
   }
 };
 await run(doc, path.join(out, "high"));
 if (!env.NOPLAIN && DETAIL.length) {
-  const p = plainDoc(doc, DETAIL.filter((id) => keptIds.has(id)));
+  const p = plainDoc(
+    doc,
+    DETAIL.filter((id) => keptIds.has(id)),
+  );
   console.log(p.text);
   await run(p.doc, path.join(out, "plain"));
 }
