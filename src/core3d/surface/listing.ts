@@ -11,7 +11,14 @@ import type { RegionMesh } from "../kernel/mesh/types.ts";
 import type { V3 } from "./topology.ts";
 import { topology } from "./topology.ts";
 import type { Topology } from "./topology.ts";
-import { bodyOf, kindOf, opOfName, resolve, roleOf } from "./select.ts";
+import {
+  bodyOf,
+  kindOf,
+  nearestNames,
+  opOfName,
+  resolve,
+  roleOf,
+} from "./select.ts";
 import type { Form, Selector } from "./select.ts";
 
 /** Roundness from which an outline counts as round (a square is 0.785, a 24-gon 0.99). */
@@ -226,6 +233,7 @@ export function listSurface(
   const names = mesh.regions.map((g) => g.name);
   const filtered = Object.values(sel).some((v) => v !== undefined);
   let keep: Set<number>;
+  let unmatched: string[] = [];
   if (filtered) {
     const r = resolve(names, sel, ctx);
     if (r.missing.length && !r.regions.size)
@@ -235,6 +243,7 @@ export function listSurface(
         text: `list: nothing matches ${r.missing.join(", ")}`,
       };
     keep = r.regions;
+    unmatched = r.missing;
   } else keep = new Set(names.map((_, i) => i));
   const by =
     byOpt ??
@@ -329,6 +338,11 @@ export function listSurface(
   const lines = [
     `list: ${all.length} ${what}${filterText}, largest first${all.length > limit ? `; ${limit} shown (limit)` : ""}`,
   ];
+  // names of the filter that match nothing (the others are listed)
+  for (const m of unmatched)
+    lines.push(
+      `  ${m} matches nothing (near by spelling: ${nearestNames(names, m.slice(m.indexOf('"') + 1, -1), 3).join(", ")})`,
+    );
   for (const r of shown) {
     if (by === "body")
       lines.push(

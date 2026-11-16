@@ -51,14 +51,18 @@ export interface EdgeInfo {
   at(distance: number): { point: Vec3; tangent: Vec3 };
 }
 
-/** Region mesh of an exact part, one region per named face. */
+/**
+ * Region mesh of an exact part, one region per named face, at one chord tolerance (m) and angle
+ * (rad). For a document's mesh with rules per body use `meshDocument` (`mesh.ts`).
+ */
 export function partMesh(
   _cad: Cad,
   part: Part,
   tolerance = 0.0002,
+  angle = 0.3,
 ): RegionMesh {
   const names = part.names();
-  const c = part.mesh(tolerance, 0.3);
+  const c = part.mesh(tolerance, angle);
   const index = new Map<string, number>();
   const regions: { name: string; op: string }[] = [];
   const faceRegion = names.map((n) => {

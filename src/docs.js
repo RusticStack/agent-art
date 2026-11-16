@@ -421,6 +421,8 @@ Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS);
  * default art_help schema, the index and the server instructions keep their released text.
  */
 export const EXTRA_TOPICS = { hud: HUD_TEXT };
+/** Their sections, kept beside them: TOPIC_SECTIONS holds only the sections of TOPICS (test/hud.test.js checks hud's). */
+export const EXTRA_TOPIC_SECTIONS = { hud: HUD_SECTIONS }; // art_hud (src/hud/help.js)
 
 TOPICS.fp = `FIRST-PERSON VIEWMODELS (art_fp, the fp v2 runtime contract)
 Nothing is baked: arms are animated once per handling class; guns, magazines, attachments and items are sprite sweeps the game turns and snaps at runtime.
@@ -518,14 +520,13 @@ export const TOPIC_SECTIONS = {
   materials: [
     ['editor', 'EDITOR:', 'the material editor, displacement, lights'],
     ['export', 'EXPORT (art_model export)', 'export profiles, ORM packing, lightmaps, probes, bent normals, vertex colours, recipes']],
-  hud: HUD_SECTIONS, // art_hud (src/hud/help.js)
   library: [['weapons', 'RUNTIME WEAPON LAYERS', 'runtime weapon layers (handling classes, weapon, conform, weapon_sheet, batch weapon:"runtime", composite, weapon_check) and gltf export']],
 };
 
 /** {core, sections:[{id, text}]} of a topic (sections empty when it has none). */
 export function topicParts(topic) {
   const text = TOPICS[topic] ?? EXTRA_TOPICS[topic];
-  const spec = TOPIC_SECTIONS[topic];
+  const spec = TOPIC_SECTIONS[topic] ?? EXTRA_TOPIC_SECTIONS[topic];
   if (!spec) return { core: text, sections: [] };
   const lines = text.split('\n');
   const starts = spec.map(([id, pre, about]) => {

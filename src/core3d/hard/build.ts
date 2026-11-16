@@ -69,6 +69,7 @@ import type { RefSpec } from "./refs.ts";
 import { isPicturePoint, isPictureSpan } from "./picture-points.ts";
 import { referencesOf } from "../ref/placed.ts";
 import { turnedAxis } from "./turned.ts";
+import { withoutMeshRules } from "../place/mesh.ts";
 
 /** What check mode cannot foresee: said in its reply. */
 export const CHECK_LIMITS =
@@ -514,7 +515,7 @@ export class HardBuilder {
   }
 
   async build(
-    doc: AssetDoc,
+    stated: AssetDoc,
     o: PartialOptions & {
       check?: boolean;
       stopAtFirst?: boolean;
@@ -522,6 +523,8 @@ export class HardBuilder {
       finish?: "later" | "now";
     } = {},
   ): Promise<BuildReport> {
+    // mesh rules change no statement's result: left out of what is built and cached
+    const doc = withoutMeshRules(stated);
     const check = !!o.check;
     // the union's hidden-face counts of unchanged pairs are kept beside the statements' records
     setHiddenStore(this.store ? this.store.dir : null);

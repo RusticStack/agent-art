@@ -8,7 +8,7 @@
 // keeps no earlier triangulation, so the part is meshed once per setting in use, each face takes
 // its triangles from its own setting's mesh, and where two settings meet the coarser side's edge
 // is split at the finer side's points, so bodies of different settings meet without gaps. A
-// free-form face (a B-spline) is meshed at half its angle, as `Part.mesh` does.
+// part with a free-form face (a B-spline) is meshed at half the angle, as `Part.mesh` does.
 // The reply lists triangles per body and names every pattern that matched nothing, with the
 // nearest body names.
 
@@ -24,6 +24,8 @@ export interface MeshRule {
   tolerance?: number;
   /** Angle between facets, radians. */
   angle?: number;
+  /** The statement that carries the rule, for the reply. */
+  from?: string;
 }
 
 export interface MeshSettings {
@@ -80,7 +82,7 @@ export function meshBodies(
   const bodyOfFace = names.map((n) => bodyOf(n.split(":")[0]!));
   const bodies = [...new Set(bodyOfFace)];
   const lines: string[] = [];
-  // each face's setting: the last rule that matches its body wins
+  // each face's setting: the last rule (in the order given) that matches its body wins
   const setOf = names.map(() => ({ tolerance, angle, rule: -1 }));
   (settings.bodies ?? []).forEach((r, k) => {
     const pats = Array.isArray(r.match) ? r.match : [r.match];
@@ -89,7 +91,7 @@ export function meshBodies(
       const hit = bodies.filter(t);
       if (!hit.length) {
         lines.push(
-          `mesh rule ${k} "${p}" matches no body: nothing set by it; nearest bodies ${nearestNames(p.replace(/\*/g, ""), bodies).join(", ")}`,
+          `mesh rule ${k} "${p}" matches no body: nothing set by it; nearest bodies ${nearestNames(p.replace(/\*/g, ""), bodies).join(", ")}${r.from ? `; stated on "${r.from}"` : ""}`,
         );
         continue;
       }
@@ -180,10 +182,13 @@ function meshBySetting(
   items: { surface?: string }[],
   setOf: { tolerance: number; angle: number }[],
 ): FlatMesh {
+  // as `Part.mesh`: a part with any free-form face is meshed at half the angle everywhere (per
+  // face it would split one body into two meshes, and the seams round a free-form corner patch
+  // do not close)
+  const free = items.some((f) => FREE.has(f.surface ?? ""));
   const key = (i: number) => {
     const s = setOf[i]!;
-    const a = FREE.has(items[i]?.surface ?? "") ? s.angle / 2 : s.angle;
-    return `${s.tolerance}|${a}`;
+    return `${s.tolerance}|${free ? s.angle / 2 : s.angle}`;
   };
   const keys = [...new Set(setOf.map((_, i) => key(i)))];
   const meshes = keys.map((k) => {
@@ -381,7 +386,8 @@ export function bodyOfOps(
 ): (op: string) => string {
   const by = new Map(ops.map((o) => [o.id, o]));
   return (id) => {
-    let o = by.get(id);
+    // a statement that makes several pieces names them "<id>.<n>" (teeth, pattern copies)
+    let o = by.get(id) ?? by.get(id.replace(/\.\d+$/, ""));
     for (
       let g = 0;
       o && o.stage !== "form" && o.inputs?.length && g < 1000;

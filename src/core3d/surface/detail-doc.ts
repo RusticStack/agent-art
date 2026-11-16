@@ -10,6 +10,8 @@
 // true` on a profile detail) read at build time would say the same in place (see the handover).
 
 import type { AssetDoc, JsonObject, Operation } from "../doc/types.ts";
+import { meshRulesOf } from "../place/mesh.ts";
+import type { StatedRule } from "../place/mesh.ts";
 
 export interface DetailSpec {
   /** What is detail: op ids, or "<op id>.<params key>" for a detail inside a statement. */
@@ -31,6 +33,53 @@ export interface PlainDoc {
   orphans: string[];
   text: string;
 }
+
+/**
+ * Mesh rules of dropped statements kept in the plain document, so both builds mesh their shared
+ * bodies alike (`bakeDetail` pairs stay aligned): each dropped statement's rules, with the bodies
+ * they meant in the detailed document, go to the next statement kept (at the front of its own
+ * rules), or to the last one kept when none follows; run order is kept.
+ */
+function carryMeshRules(
+  doc: AssetDoc,
+  ops: Operation[],
+  whole: Set<string>,
+): void {
+  const carries = doc.ops.some(
+    (o) => whole.has(o.id) && !!o.params && "mesh" in o.params,
+  );
+  if (!carries) return;
+  const rules = meshRulesOf(doc.ops);
+  const kept = new Set(ops.map((o) => o.id));
+  const order = doc.ops.map((o) => o.id);
+  const moved = new Map<string, { front: JsonObject[]; back: JsonObject[] }>();
+  for (const [i, id] of order.entries()) {
+    if (!whole.has(id)) continue;
+    const mine = rules.filter((r) => r.from === id);
+    if (!mine.length) continue;
+    const next = order.slice(i + 1).find((x) => kept.has(x));
+    const prev = [...order.slice(0, i)].reverse().find((x) => kept.has(x));
+    const to = next ?? prev;
+    if (!to) continue;
+    const slot = moved.get(to) ?? { front: [], back: [] };
+    moved.set(to, slot);
+    (next ? slot.front : slot.back).push(...mine.map(asJson));
+  }
+  for (const o of ops) {
+    const slot = moved.get(o.id);
+    if (!slot) continue;
+    // the statement's own rules keep meaning its own bodies (resolved as in the detailed document)
+    const own = rules.filter((r) => r.from === o.id).map(asJson);
+    (o.params as JsonObject).mesh = [...slot.front, ...own, ...slot.back];
+  }
+}
+
+const asJson = (r: StatedRule): JsonObject =>
+  ({
+    match: r.match,
+    ...(r.tolerance !== undefined ? { tolerance: r.tolerance } : {}),
+    ...(r.angle !== undefined ? { angle: r.angle } : {}),
+  }) as JsonObject;
 
 /** The plain document: the detailed one with the features named in `features` dropped. */
 export function plainDoc(doc: AssetDoc, features: string[]): PlainDoc {
@@ -86,6 +135,7 @@ export function plainDoc(doc: AssetDoc, features: string[]): PlainDoc {
       `${id} (${o.kind}${to ? `; its takers take ${to}` : "; a body, left out of what took it"})`,
     );
   }
+  carryMeshRules(doc, ops, whole);
   const orphans: string[] = [];
   for (const x of ops) {
     const s = JSON.stringify(x.params);

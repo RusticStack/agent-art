@@ -37,6 +37,7 @@ import type { PictureCamera } from "./guide.ts";
 import { distanceToSegments } from "./layers.ts";
 import type { Topology } from "./topology.ts";
 import type { UVLayout } from "./unwrap.ts";
+import { nearestNames, resolve } from "./select.ts";
 import type { Selector } from "./select.ts";
 import {
   letterStyle,
@@ -2082,7 +2083,22 @@ export function renderDecal(
       : Array.isArray(d.text)
         ? d.text
         : [d.text];
-  const faces = d.faces ?? (d.face ? [d.face] : []);
+  // a list of faces: the faces there are keep the decal; each one that is gone is said
+  const faceNotes: string[] = [];
+  let faces = d.faces ?? (d.face ? [d.face] : []);
+  if (d.faces && d.faces.length > 1) {
+    const there = d.faces.filter(
+      (f) => resolve(names, { face: f }).regions.size > 0,
+    );
+    if (there.length && there.length < d.faces.length) {
+      for (const f of d.faces)
+        if (!there.includes(f))
+          faceNotes.push(
+            `face "${f}" is gone (near by spelling: ${nearestNames(names, f, 3).join(", ")}); placed on the other ${there.length} face(s)`,
+          );
+      faces = there;
+    }
+  }
   if (d.each) {
     if (!d.face)
       throw new Error(`${what}: each needs face (the face the numbers go on)`);
@@ -2387,7 +2403,7 @@ export function renderDecal(
       }
       clipped = `${Math.round((inkMissed / inkAll) * 100)} % of the ink did not land${lost.length ? `: ${lost.join(", ")}` : ""} (off the surface it can reach${d.wrap === false ? " without wrap" : ""}, past a fold over ${fold} degrees, into an inner corner or a hole of the face, or turned over ${TURN} degrees)`;
     }
-    const warnings: string[] = [...early];
+    const warnings: string[] = [...early, ...faceNotes.splice(0)];
     const capTex = content.cap ? content.cap / 1000 / texel : undefined;
     const least = content.least ?? MIN_CAP_TEXELS;
     // (rounded: text stated at the least height is not warned for a last digit)
