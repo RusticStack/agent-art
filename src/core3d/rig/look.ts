@@ -109,43 +109,100 @@ export function combineLooks(
   return { positions, indices, faceColors };
 }
 
+/** Where and how the weight picture lays its copies out. */
+export interface WeightPictureOptions {
+  /** Gap between copies, metres. Default 0.15. */
+  gap?: number;
+  /** Copies per row; rows stack downward. Default: all in one row. */
+  columns?: number;
+  /** Keep only faces whose centre lies in this box [min, max] (a close-up of a joint). */
+  box?: [V3, V3];
+}
+
 /**
- * The weight picture: one copy of the body per named bone, side by side along x with a gap,
- * white to red by the bone's share (blue where it has none); marks name each copy.
+ * The weight picture: one copy of the body (or of the part inside `box`) per named bone, in rows
+ * of `columns` copies with a gap, white to red by the bone's share (blue where it has none);
+ * marks name each copy above it. A plain number is the gap.
  */
 export function weightPicture(
   m: TriMesh,
   sk: Skeleton,
   w: Weights,
   bones: string[],
-  gap = 0.15,
+  options: number | WeightPictureOptions = {},
 ): { look: LookMesh; marks: { name: string; at: V3 }[] } {
+  const o = typeof options === "number" ? { gap: options } : options;
+  const gap = o.gap ?? 0.15;
+  const columns = Math.max(1, o.columns ?? bones.length);
   const P = m.positions;
+  let T = m.triangles;
+  if (o.box) {
+    const [a, b] = o.box;
+    const keep: number[] = [];
+    for (let t = 0; t < T.length; t += 3) {
+      let inside = true;
+      for (let c = 0; c < 3 && inside; c++) {
+        const x =
+          (P[3 * T[t] + c] + P[3 * T[t + 1] + c] + P[3 * T[t + 2] + c]) / 3;
+        inside = x >= a[c] && x <= b[c];
+      }
+      if (inside) keep.push(T[t], T[t + 1], T[t + 2]);
+    }
+    if (!keep.length)
+      throw new Error(
+        `weight picture: the box [${o.box.map((p) => `[${p.join(",")}]`).join(",")}] holds no face of the body`,
+      );
+    T = Uint32Array.from(keep);
+  }
+  // the part keeps only the vertices its faces use (so a sheet frames the part, not the body)
+  const remap = new Int32Array(P.length / 3).fill(-1);
+  const used: number[] = [];
+  for (let i = 0; i < T.length; i++)
+    if (remap[T[i]] < 0) {
+      remap[T[i]] = used.length;
+      used.push(T[i]);
+    }
+  const partP = new Float64Array(used.length * 3);
+  used.forEach((v, i) =>
+    partP.set([P[3 * v], P[3 * v + 1], P[3 * v + 2]], 3 * i),
+  );
+  const part: TriMesh = {
+    positions: partP,
+    triangles: Uint32Array.from(T, (v) => remap[v]),
+  };
   let lo = Infinity,
     hi = -Infinity,
-    top = -Infinity;
-  for (let i = 0; i < P.length; i += 3) {
-    lo = Math.min(lo, P[i]);
-    hi = Math.max(hi, P[i]);
-    top = Math.max(top, P[i + 1]);
+    top = -Infinity,
+    bot = Infinity;
+  for (let i = 0; i < partP.length; i += 3) {
+    lo = Math.min(lo, partP[i]);
+    hi = Math.max(hi, partP[i]);
+    top = Math.max(top, partP[i + 1]);
+    bot = Math.min(bot, partP[i + 1]);
   }
   const width = hi - lo + gap;
+  const height = top - bot + gap * 1.5;
+  const at = (k: number): V3 => [
+    (k % columns) * width,
+    -Math.floor(k / columns) * height,
+    0,
+  ];
   const parts = bones.map((name, k) => {
     const b = boneIndex(sk, name, "weight picture");
     return {
       look: lookOf(
-        m,
-        P,
-        faceColours(m, (v) => heat(shareOf(w, v, b))),
+        part,
+        partP,
+        faceColours(part, (v) => heat(shareOf(w, used[v], b))),
       ),
-      offset: [k * width, 0, 0] as V3,
+      offset: at(k),
     };
   });
   return {
     look: combineLooks(parts),
     marks: bones.map((name, k) => ({
       name,
-      at: [k * width + (lo + hi) / 2, top + 0.04, 0] as V3,
+      at: [at(k)[0] + (lo + hi) / 2, at(k)[1] + top + gap * 0.3, 0] as V3,
     })),
   };
 }

@@ -70,4 +70,6 @@ export {
   lookOf,
   weightPicture,
 } from "./look.ts";
-export type { LookMesh } from "./look.ts";
+export type { LookMesh, WeightPictureOptions } from "./look.ts";
+export { glbRig, poseGlb } from "./glb.ts";
+export type { GlbRigOptions } from "./glb.ts";

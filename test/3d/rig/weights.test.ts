@@ -168,4 +168,25 @@ test("weights: the weight picture is one copy per bone, white to red by share, n
     () => weightPicture(m, sk, r.weights, ["nope"]),
     /weight picture: "nope" is not a bone/,
   );
+  // a close-up of the joint in a grid: only faces in the box, the second copy one row down
+  const near = weightPicture(m, sk, r.weights, ["upper", "lower"], {
+    columns: 1,
+    box: [
+      [0.2, -1, -1],
+      [0.4, 1, 1],
+    ],
+  });
+  assert.ok(near.look.indices.length < pic.look.indices.length / 2);
+  assert.ok(near.marks[1].at[1] < near.marks[0].at[1] - 0.1);
+  assert.equal(near.marks[1].at[0], near.marks[0].at[0]);
+  assert.throws(
+    () =>
+      weightPicture(m, sk, r.weights, ["upper"], {
+        box: [
+          [5, 5, 5],
+          [6, 6, 6],
+        ],
+      }),
+    /holds no face of the body/,
+  );
 });

@@ -441,7 +441,10 @@ export interface SkinOptions {
 
 export interface SkinResult {
   positions: Float64Array;
-  /** Per vertex with a parent-child blend: posed distance to the bones over rest distance (1 = kept). */
+  /**
+   * Mean over vertices blended between a bone and its parent at joints that bend (over 2
+   * degrees): posed distance to the bones over rest distance (1 = kept; 1 when nothing bends).
+   */
   radiusKept: number;
   /** How many vertices the correction moved. */
   corrected: number;
@@ -514,6 +517,12 @@ export function skinPositions(
     cnt = 0,
     corrected = 0;
   const ends = sk.bones.map((_, i) => posedEnds(sk, posed, i));
+  // only joints that bend count (and are corrected): the child turned at least 2 degrees from its parent
+  const bent = sk.bones.map((bn) => {
+    if (bn.parent < 0) return false;
+    const rel = qMul(qConj(posed.skin[bn.parent].q), posed.skin[bn.index].q);
+    return 2 * Math.acos(Math.min(1, Math.abs(rel[3]))) > 2 * DEG;
+  });
   for (let v = 0; v < nv; v++) {
     let a = -1,
       b = -1,
@@ -538,6 +547,7 @@ export function skinPositions(
       sk.bones[a].parent === b ? a : sk.bones[b].parent === a ? b : -1;
     if (child < 0) continue;
     const par = sk.bones[child].parent;
+    if (!bent[child]) continue;
     const p0 = vtx(rest, v);
     const d0 = Math.min(
       segmentPoint(p0, sk.bones[par].head, sk.bones[par].tail).d,
@@ -553,10 +563,16 @@ export function skinPositions(
       // radial restore: push out from the nearer bone toward the rest distance, fully once the
       // second bone's share reaches 0.25
       const blend = Math.max(0, Math.min(1, (wb - 0.05) / 0.2));
-      const moved = add(
-        p,
-        scl(norm(sub(p, near.q)), (d0 - near.d) * k * blend),
+      // fade it out on the inside of the bend, where flesh is pressed together (pushing it out
+      // there folds the crease over itself)
+      const out1 = norm(sub(p, near.q));
+      const inner = sub(
+        norm(sub(ends[child].tail, ends[child].head)),
+        norm(sub(ends[par].tail, ends[par].head)),
       );
+      const il = len(inner);
+      const side = il > 1e-6 ? Math.max(0, dot(out1, scl(inner, 1 / il))) : 0;
+      const moved = add(p, scl(out1, (d0 - near.d) * k * blend * (1 - side)));
       out[v * 3] = moved[0];
       out[v * 3 + 1] = moved[1];
       out[v * 3 + 2] = moved[2];
