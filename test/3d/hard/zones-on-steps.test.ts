@@ -204,3 +204,46 @@ test("a region narrower than twice its edge builds: the edges meet in a ridge", 
   assert.ok(m.closed && m.solids === 1);
   p.dispose();
 });
+
+test("a hard step inside a bordered body is a true step: full widths a hair either side, a step face", () => {
+  for (const sw of [
+    {
+      blend: "linear",
+      stations: [
+        { at: 0, width: 0.03 },
+        { at: 0.06, width: 0.03 },
+        { at: 0.06, width: 0.022 },
+        { at: 0.12, width: 0.022 },
+      ],
+    },
+    STEPPED_V,
+  ]) {
+    const p = make({
+      swell: sw as never,
+      border: { width: 0.003, drop: 0.001 },
+    });
+    const m = p.measure();
+    assert.ok(m.closed && m.solids === 1);
+    if (sw === STEPPED_V) {
+      // 5 micrometres either side of the step at v 0.005 (a ramp is 20 micrometres long)
+      const [a0, a1] = across(p, -0.06, 0.005 - 6e-6, 0.005 - 5e-6);
+      const [b0, b1] = across(p, -0.06, 0.005 + 5e-6, 0.005 + 6e-6);
+      near(a1 - a0, 0.043, 2e-5);
+      near(b1 - b0, 0.048, 2e-5);
+    } else {
+      const [a0, a1] = across(p, -0.06 + 5e-6, -0.01, 0.01);
+      const [b0, b1] = across(p, -0.06 - 5e-6, -0.01, 0.01);
+      near(a1 - a0, 0.03, 2e-5);
+      near(b1 - b0, 0.022, 2e-5);
+    }
+    assert.ok(
+      p.names().some((n) => /^p:swell\.step\d/.test(n)),
+      p.names().join(" "),
+    );
+    assert.ok(
+      refLines(p).some((l) => /is a true step/.test(l)),
+      refLines(p).join("\n"),
+    );
+    p.dispose();
+  }
+});

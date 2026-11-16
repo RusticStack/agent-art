@@ -279,7 +279,7 @@ export function addZone(
       : c.swell?.extraCuts;
     // the closing edge (last point to the first) takes no name: start after an edge on no step
     const j = loop.cut.findIndex((x) => !x);
-    if (j >= 0 && j !== loop.pts.length - 1) {
+    if (loop.cut[loop.pts.length - 1] && j >= 0) {
       const r = j + 1;
       loop = {
         pts: [...loop.pts.slice(r), ...loop.pts.slice(0, r)],

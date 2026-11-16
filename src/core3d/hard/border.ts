@@ -336,6 +336,80 @@ export interface BorderBuild {
   faceName?: (kind: "wall" | "plus" | "minus" | "facet") => string;
   /** Facets split at every cut into flat pieces (a swell with hard steps); else bent there. */
   splitFacets?: boolean;
+  /**
+   * Only the outline between two places along the axis (a run between hard steps): the edges
+   * on those lines stand upright (no border) and take the names given.
+   */
+  clip?: ClipRun;
+}
+
+export interface ClipRun {
+  lo: number;
+  hi: number;
+  loName: string;
+  hiName: string;
+}
+
+type WorkLoop = { pts: V2[]; names: string[]; w: number[] };
+
+/** The loops cut to lo <= x <= hi: one outer piece, holes inside kept; the cut edges upright, named. */
+function clipLoops(work: WorkLoop[], c: ClipRun): WorkLoop[] {
+  const outer = work[0]!;
+  let pieces: V2[][] = [outer.pts];
+  for (const x of [c.lo, c.hi])
+    if (Number.isFinite(x)) pieces = pieces.flatMap((p) => splitByLine(p, x));
+  const mid = (p: V2[]) => p.reduce((s, q) => s + q[0], 0) / p.length;
+  pieces = pieces.filter((p) => {
+    const m = mid(p);
+    return m > c.lo && m < c.hi;
+  });
+  if (pieces.length !== 1)
+    throw new SweepError(
+      `the outline crosses a step line in ${pieces.length} pieces`,
+    );
+  const pts = pieces[0]!;
+  const on = (p: V2, x: number) => Math.abs(p[0] - x) < 1e-9;
+  const names: string[] = [];
+  const w: number[] = [];
+  const n0 = outer.pts.length;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    if (on(a, c.lo) && on(q, c.lo)) {
+      names.push(c.loName);
+      w.push(0);
+      continue;
+    }
+    if (on(a, c.hi) && on(q, c.hi)) {
+      names.push(c.hiName);
+      w.push(0);
+      continue;
+    }
+    // the drawn edge this piece lies on
+    const m: V2 = [(a[0] + q[0]) / 2, (a[1] + q[1]) / 2];
+    let best = 0;
+    let bd = Infinity;
+    for (let j = 0; j < n0; j++) {
+      const s = outer.pts[j]!;
+      const e = sub(outer.pts[(j + 1) % n0]!, s);
+      const t = Math.max(0, Math.min(1, dot2(sub(m, s), e) / dot2(e, e)));
+      const d = len(sub(m, [s[0] + e[0] * t, s[1] + e[1] * t]));
+      if (d < bd) {
+        bd = d;
+        best = j;
+      }
+    }
+    names.push(outer.names[best]!);
+    w.push(outer.w[best]!);
+  }
+  const out: WorkLoop[] = [{ pts, names, w }];
+  for (const h of work.slice(1)) {
+    const xs = h.pts.map((p) => p[0]);
+    if (Math.min(...xs) >= c.lo && Math.max(...xs) <= c.hi) out.push(h);
+    else if (Math.max(...xs) > c.lo && Math.min(...xs) < c.hi)
+      throw new SweepError("an opening crosses a step line");
+  }
+  return out;
 }
 
 export interface BorderInfo {
@@ -389,7 +463,7 @@ function borderBodyAt(
       }))
     : drawn;
   // weights from the drawn edges (before any split), so a split edge keeps one width
-  const work = loops.map((l) => ({
+  let work = loops.map((l) => ({
     pts: l.pts,
     names: l.names,
     w: l.pts.map((p, i) => {
@@ -398,6 +472,7 @@ function borderBodyAt(
       return w;
     }),
   }));
+  if (b.clip) work = clipLoops(work, b.clip);
   // a swell: the thickness as straight pieces between cuts across u, and every edge split at
   // the cuts, so each strip of the middle is one flat face
   let cuts: number[] = [];
@@ -976,24 +1051,40 @@ export function buildBordered(
         `give drop: ${fmt(Math.floor(spec.proud * 0.7 * 1e5) / 1e5)} or less, or proud: ${fmt(border.drop * 1.5)}`,
       );
   }
-  const { part, info } = buildBorderBody(cad, id, {
+  const common = {
     outline: spec.outline,
     holes: spec.holes,
     plane: spec.plane,
     width: spec.width,
     centre: spec.centre ?? 0,
-    widthAt: shape.widthAt,
-    changes: shape.changes,
-    ...(shape.centreAt ? { centreAt: shape.centreAt } : {}),
     ...(shape.along ? { along: shape.along } : {}),
-    ...(shape.extraCuts ? { extraCuts: shape.extraCuts } : {}),
-    weight: (n) => r.weight(n),
+    weight: (n: string) => r.weight(n),
     drop: border.drop,
     scaleDrop: false,
     profile: r.profile,
     facets: r.facets,
     sides: r.sides,
     word: "border",
+  };
+  // hard steps: a body per run between steps, each held to its run's width and its end at a
+  // step upright, joined: a true step (the face swell.step<k>). When that cannot be made (an
+  // opening across a step, an outline that crosses a step line more than twice), each step is
+  // a ramp 0.02 mm long, as before
+  let stepped: Part | null = null;
+  let stepWhy = "";
+  if (shape.steps?.length) {
+    try {
+      stepped = steppedBorder(cad, id, common, shape);
+    } catch (e) {
+      stepWhy = (e as Error).message.split(". Where")[0]!.slice(0, 160);
+    }
+  }
+  const { part, info } = buildBorderBody(cad, id, {
+    ...common,
+    widthAt: shape.widthAt,
+    changes: shape.changes,
+    ...(shape.centreAt ? { centreAt: shape.centreAt } : {}),
+    ...(shape.extraCuts ? { extraCuts: shape.extraCuts } : {}),
   });
   const side =
     r.sides.plus && r.sides.minus
@@ -1003,11 +1094,83 @@ export function buildBordered(
   line += middleLine(info);
   if (spec.proud !== undefined)
     line += `. Stands ${fmt(spec.proud)} m proud: the face behind at ${fmt(spec.width / 2 - spec.proud)} m from the centre, the wall ${fmt(spec.proud - border.drop)} m above it`;
+  if (stepped) {
+    const m = stepped.measure();
+    line += `. Each hard step of the swell (at ${shape.steps!.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a true step, the border round each run; faces ${id}:swell.step<k>; ${m.faces} faces, one closed solid`;
+    part.dispose();
+    addRefLine(stepped, line);
+    return stepped;
+  }
   if (shape.steps?.length)
-    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a ramp 0.02 mm long, not a true step (the border follows it); leave border out for a true step`;
+    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a ramp 0.02 mm long, not a true step (the border follows it${stepWhy ? `; a true step was not made: ${stepWhy}` : ""}); leave border out for a true step`;
   line += `; ${info.faces} faces, one closed solid`;
   addRefLine(part, line);
   return part;
+}
+
+/** A bordered body with hard steps: one body per run between steps (each held to its own run), joined. */
+function steppedBorder(
+  cad: Cad,
+  id: string,
+  common: Omit<BorderBuild, "widthAt" | "changes">,
+  shape: {
+    widthAt: (u: number) => number;
+    changes: [number, number] | null;
+    centreAt?: (x: number) => number;
+    extraCuts?: number[];
+    steps?: number[];
+  },
+): Part {
+  const steps = [...shape.steps!].sort((a, b) => a - b);
+  const bounds = [-Infinity, ...steps, Infinity];
+  let acc: Part | null = null;
+  try {
+    for (let k = 0; k + 1 < bounds.length; k++) {
+      const lo = bounds[k]!;
+      const hi = bounds[k + 1]!;
+      // inside the run: the values just inside its ends hold at the ends themselves
+      const at = (x: number) =>
+        Math.min(
+          Number.isFinite(hi) ? hi - 2e-5 : x,
+          Math.max(Number.isFinite(lo) ? lo + 2e-5 : x, x),
+        );
+      const cuts = (shape.extraCuts ?? []).filter(
+        (x) => x > lo + 3e-5 && x < hi - 3e-5,
+      );
+      const ch = shape.changes
+        ? ([Math.max(shape.changes[0], lo), Math.min(shape.changes[1], hi)] as [
+            number,
+            number,
+          ])
+        : null;
+      const piece = buildBorderBody(cad, id, {
+        ...common,
+        widthAt: (x) => shape.widthAt(at(x)),
+        changes: ch && ch[1] > ch[0] ? ch : null,
+        ...(shape.centreAt
+          ? { centreAt: (x: number) => shape.centreAt!(at(x)) }
+          : {}),
+        ...(cuts.length ? { extraCuts: cuts } : {}),
+        clip: {
+          lo,
+          hi,
+          loName: `swell.step${k}`,
+          hiName: `swell.step${k + 1}`,
+        },
+      }).part;
+      if (!acc) acc = piece;
+      else acc.join(piece);
+    }
+  } catch (e) {
+    acc?.dispose();
+    throw e;
+  }
+  const m = acc!.measure();
+  if (!m.closed || m.solids !== 1) {
+    acc!.dispose();
+    throw new SweepError(`the runs joined into ${m.solids} solid(s)`);
+  }
+  return acc!;
 }
 
 export function middleLine(info: BorderInfo): string {
