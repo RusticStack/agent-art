@@ -312,7 +312,7 @@ export const TORSO_FRONT: Patch = {
     st3_m: { front: [0, 1.15] },
     xiph_m: { front: [0, 1.11] },
     ab1_m: { front: [0, 1.05] },
-    navel_m: { front: [0, 0.97] },
+    navel_m: { front: [0, 0.985] },
     ab2_m: { front: [0, 0.905] },
     ab3_m: { front: [0, 0.845] },
     pubis_m: { front: [0, 0.795] },
