@@ -126,7 +126,7 @@ test("a body across X = 0 keeps its mirrored twin", async () => {
   assert.doesNotMatch(featureReply(p) ?? "", /no mirrored twin/);
 });
 
-test("a bordered body with a hard step of the swell says the step is a short ramp", () => {
+test("a bordered body with a hard step of the swell says the step is a true step (P2.37; was a short ramp)", () => {
   const p = buildProfile(cad, "pl", {
     plane: "left",
     outline: {
@@ -149,7 +149,7 @@ test("a bordered body with a hard step of the swell says the step is a short ram
   const line = refLines(p).find((l) => l.startsWith("border:")) ?? "";
   assert.match(
     line,
-    /NOTE: inside a border each hard step of the swell \(at 0\.06 m along u\) is a ramp 0\.02 mm long, not a true step/,
+    /Each hard step of the swell \(at 0\.06 m along u\) is a true step, the border round each run; faces pl:swell\.step<k>/,
   );
   p.dispose();
 });
