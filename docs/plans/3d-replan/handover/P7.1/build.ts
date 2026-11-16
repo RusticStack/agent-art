@@ -227,11 +227,13 @@ for (const r of RINGS) {
 }
 void mirrorV;
 // finger tips: the farthest point along the last segment
+// finger tips 1 to 5, then toe tips 6 to 10 (the farthest point of the toe along its last bone)
 const tipOf = (f: number, side: "L" | "R") => {
-  const b = `finger${f}-3.${side}`;
+  const toe = f > 5 ? f - 5 : 0;
+  const b = toe ? `toe${toe}-${toe === 1 ? 2 : 3}.${side}` : `finger${f}-3.${side}`;
   const head = J(b);
   const axis = S.norm(S.sub(JT(b), head));
-  const leaf = `${side === "L" ? "left" : "right"}_${FINGERS[f - 1]}_3`;
+  const leaf = toe ? `${side === "L" ? "left" : "right"}_toe_${toe}` : `${side === "L" ? "left" : "right"}_${FINGERS[f - 1]}_3`;
   let best = -1;
   let bd = -Infinity;
   for (let i = 0; i < combos.length; i++) if (label[i] === leaf) {
@@ -241,7 +243,7 @@ const tipOf = (f: number, side: "L" | "R") => {
   return best;
 };
 let tips: number[] = [];
-for (const side of ["L", "R"] as const) for (let f = 1; f <= 5; f++) tips.push(tipOf(f, side));
+for (const side of ["L", "R"] as const) for (let f = 1; f <= 10; f++) tips.push(tipOf(f, side));
 
 // ---------- structure: rings as n-gons, fixed strips between rings, tip fans ----------
 // Built on the dense mesh before faceting, so faceting never touches a limb or finger band:
@@ -376,7 +378,7 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
       }
       if (ch.tip) {
         const N = ringInfo.get(names.at(-1)!)!;
-        const tip = tips[(sideIdx === 0 ? 0 : 5) + ch.tip - 1];
+        const tip = tips[(sideIdx === 0 ? 0 : 10) + ch.tip - 1];
         let cap = null;
         for (const s of [0, 1]) {
           const r = region(N[0], N[1], s);
@@ -1128,7 +1130,7 @@ for (const side of ["L", "R"] as const) {
   FINGERS.forEach((f, k) => {
     const b = k === 0 ? `finger1-2.${side}` : `finger${k + 1}-1.${side}`;
     lm.push([`${s}_knuckle_${f}`, ray(J(b), handBack(side), (l) => own(l) && /hand|palm|thumb|index|middle|ring|little/.test(l))]);
-    lm.push([`${s}_tip_${f}`, tips[(side === "L" ? 0 : 5) + k]]);
+    lm.push([`${s}_tip_${f}`, tips[(side === "L" ? 0 : 10) + k]]);
   });
   for (let k = 1; k <= 5; k++) lm.push([`${s}_toe_${k}_tip`, argmax(byLabel((l) => l === `${s}_toe_${k}`), (p) => p[2])]);
 }

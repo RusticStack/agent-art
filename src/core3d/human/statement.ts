@@ -535,6 +535,27 @@ const fingerRings: RingSpec[] = F.flatMap((f, i) => {
         at("end", b(3), 0.85),
       ];
 });
+/** Toe rings like the fingers: the big toe has two bones, the others three (squared off upward). */
+const toeRings: RingSpec[] = [1, 2, 3, 4, 5].flatMap((k) => {
+  const b = (j: number) => `toe${k}-${j}.L`;
+  const w = [`left_toe_${k}`];
+  const n = k === 1 ? 6 : 5;
+  const at = (name: string, bone: string, t: number, within = w) =>
+    ring(`left_toe${k}_${name}`, bone, t, n, 0, "up", within, 0.025);
+  return k === 1
+    ? [
+        at("base", b(1), 0.35, [...w, "left_foot"]),
+        at("knuckle", b(2), 0.05),
+        at("end", b(2), 0.6),
+      ]
+    : k === 5
+      ? [at("knuckle", b(3), 0, [...w, "left_foot"]), at("end", b(3), 0.5)]
+      : [
+          at("base", b(2), 0.1, [...w, "left_foot"]),
+          at("knuckle", b(3), 0),
+          at("end", b(3), 0.3),
+        ];
+});
 const ARM = ["left_shoulder", "left_upper_arm", "left_forearm"];
 const LEG = ["left_thigh", "left_shin"];
 
@@ -595,9 +616,13 @@ export const RINGS: RingSpec[] = [
     0.1,
   ),
   ...fingerRings,
+  ...toeRings,
 ];
 
-/** Rings joined by fixed strips (left names; right mirrored). A finger chain ends in a tip fan. */
+/**
+ * Rings joined by fixed strips (left names; right mirrored). A finger or toe chain ends in a tip
+ * fan; `tip` counts the fingers 1 to 5 (thumb first), then the toes 6 to 10 (big toe first).
+ */
 export const RING_CHAINS: { rings: string[]; tip?: number }[] = [
   {
     rings: [
@@ -639,6 +664,12 @@ export const RING_CHAINS: { rings: string[]; tip?: number }[] = [
       (r) => `left_${f}_${r}`,
     ),
     tip: i + 2,
+  })),
+  ...[1, 2, 3, 4, 5].map((k) => ({
+    rings: (k === 5 ? ["knuckle", "end"] : ["base", "knuckle", "end"]).map(
+      (r) => `left_toe${k}_${r}`,
+    ),
+    tip: k + 5,
   })),
 ];
 
