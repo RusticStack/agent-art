@@ -5,6 +5,15 @@ import { makeMesh } from "../../../src/core3d/kernel/mesh/types.ts";
 import type { RegionMesh } from "../../../src/core3d/kernel/mesh/types.ts";
 import type { LayerSpec } from "../../../src/core3d/surface/layers.ts";
 import type { Assignment } from "../../../src/core3d/surface/materials.ts";
+import { createDoc } from "../../../src/core3d/doc/index.ts";
+import { setShading } from "../../../src/core3d/look/shading.ts";
+import type { ShadingSpec } from "../../../src/core3d/look/shading.ts";
+import {
+  addLayers,
+  assign,
+  evaluateSurface,
+  SurfaceCache,
+} from "../../../src/core3d/surface/statements.ts";
 import { boxes } from "./glbshapes.ts";
 import type { BoxSpec } from "./glbshapes.ts";
 
@@ -182,3 +191,44 @@ export const SHADED_LAYERS: LayerSpec[] = [
     colour: "#f0e6d0",
   },
 ];
+
+/**
+ * The asset's surface pass: materials, the boss baked onto the plate, a lit mark on the glass,
+ * stripes round the drum; with `shading` stated (default: none, flat facets).
+ */
+export function shadedSurface(
+  o: {
+    size?: number;
+    segments?: number;
+    shading?: ShadingSpec | null;
+    rays?: number;
+  } = {},
+) {
+  const { low, high } = shadedAsset(o.segments ?? 32);
+  let doc = createDoc({
+    name: "kit",
+    solids: [{ name: "w", kind: "exact" }],
+  }).doc;
+  doc = assign(doc, SHADED_ASSIGN).doc;
+  doc = addLayers(doc, SHADED_LAYERS).doc;
+  doc = {
+    ...doc,
+    surface: {
+      ...(doc.surface ?? {}),
+      unwrap: { size: o.size ?? 256 },
+      bake: o.rays ? { occlusion: { rays: o.rays } } : { occlusion: false },
+      detail: {
+        features: [],
+        cage_mm: 2.5,
+        occlusion: o.rays ? { rays: o.rays } : false,
+      },
+    },
+  };
+  if (o.shading) doc = setShading(doc, o.shading).doc;
+  const r = evaluateSurface(doc, low, { high }, new SurfaceCache());
+  return { doc, low, high, r };
+}
+
+export const SMOOTH_DRUM: ShadingSpec = {
+  groups: [{ body: "drum", shading: "smooth" }],
+};

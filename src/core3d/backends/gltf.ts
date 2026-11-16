@@ -1,28 +1,39 @@
 // glTF 2 binary (.glb) out of the 3D toolset, and back in: the export service's file format.
 //
 // `writeGlb` takes what a build and its surface pass give (the plain mesh, its unwrap, the
-// flattened maps, the body owners) and writes one textured file: a primitive per material kind
-// that needs its own (opaque, glass with alpha blend, emissive), one shared atlas of PNG maps (base
-// colour, occlusion-roughness-metallic, normal, emissive) with LINEAR mip samplers, flat facet
-// normals with the bake's own tangents, metres, Y up, front +Z, left +X (the toolset's axes, which
-// are glTF's own: nothing is turned). `readGlb` loads a file back, checks its structure and gives
-// the same numbers, so a round trip can be compared fact for fact.
+// flattened maps, the body owners; one such set or several, each its own maps) and writes one
+// textured file: a primitive per material kind that needs its own (opaque, glass with alpha blend,
+// emissive), PNG maps (base colour, occlusion-roughness-metallic, normal, emissive) with LINEAR mip
+// samplers, normals and the bake's own tangents. `readGlb` loads a file back, checks its structure
+// and gives the same numbers, so a round trip can be compared fact for fact.
 //
-// Why tangents: the normal maps (relief and baked detail) are drawn in each triangle's own UV frame
-// (`surface/normalmap.ts`: X +u, Y toward -v, Z the facet's normal). Writing that frame as TANGENT
-// makes every viewer read the map exactly as it was baked, instead of trusting its own MikkTSpace
-// to agree. Why flat normals: the surface's maps are baked on flat facets and the studio draws the
-// textured model faceted; smooth corner normals would tilt every baked texel.
+// Normals: flat facets by default (the faceted look). With the document's stated shading
+// (`SurfaceResult.shading`, `look/shading.ts`) each corner carries its stated normal, smooth where
+// the document says so, and its tangent from `cornerTangents`: the frame the bake drew the normal
+// map in, so every viewer reads the map as baked (the file's TANGENT is used, MikkTSpace is not
+// assumed). A map baked for other normals is named in a warning: rebake before export.
+//
+// Frame: metres; by default Y up, front +Z, left +X (the toolset's axes, glTF's own: nothing is
+// turned). `axes` turns the asset so its front looks along a stated axis (a game's -Z forward, +Y
+// up) and `origin` moves a stated point (or a named anchor: an empty, a node's pivot, a body's box
+// centre) to the file's origin. Nodes by body or group sit at a stated pivot (default the centre of
+// their box) with an axis and a motion in `extras`, so a drum turns and a bolt slides about the
+// right place; empties are named points (a muzzle, an ejection port).
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { parseColor } from "../../base/color.js";
+import { readImage } from "../../base/image.js";
 import { decodePNG, encodePNG } from "../../base/png.js";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import type { Flattened } from "../surface/layers.ts";
 import type { Colour, Material } from "../surface/materials.ts";
-import { tangentFrame, uvAxes } from "../surface/normalmap.ts";
+import { cornerTangents, tangentFrame, uvAxes } from "../surface/normalmap.ts";
+import { cover } from "../surface/raster.ts";
 import { bodyOf } from "../surface/select.ts";
 import type { UVLayout } from "../surface/unwrap.ts";
+
+type V3 = [number, number, number];
 
 /** What a build and its surface pass give: `evaluateSurface`'s result with the plain mesh. */
 export interface GlbInput {
@@ -34,6 +45,38 @@ export interface GlbInput {
   maps: Flattened;
   /** Body owners (`SurfaceResult.owners`): finish strips go with their body's node. */
   owners?: Map<string, string>;
+  /**
+   * The stated shading (`SurfaceResult.shading`): its corner normals and tangents are written.
+   * Default: flat facet normals, as before.
+   */
+  shading?: { normals: Float32Array; tangents?: Float32Array; key?: string };
+  /** The bake the maps came from (`SurfaceResult.bake`): checks that the maps were baked for these normals. */
+  bake?: { shading?: string };
+  /** The map set's name when several sets are written (default "a", "b", ...). */
+  set?: string;
+}
+
+/** A point in the toolset's frame (metres), or a name: an empty, a node (its pivot) or a body (its box centre). */
+export type GlbPoint = V3 | string;
+
+export type GlbAxis = "+X" | "-X" | "+Y" | "-Y" | "+Z" | "-Z";
+
+export interface GlbNodeGroup {
+  name: string;
+  bodies: string[];
+  /** Where the node's origin sits, so it turns or slides about the right place (default its box centre). */
+  pivot?: GlbPoint;
+  /** The axis it turns about or slides along, in the toolset's frame (written turned, in `extras`). */
+  axis?: V3;
+  /** "turn" or "slide" (written in `extras`). */
+  motion?: "turn" | "slide";
+}
+
+export interface GlbEmpty {
+  name: string;
+  at: GlbPoint;
+  /** A direction for it (a muzzle's line of fire), toolset frame; written turned, in `extras`. */
+  axis?: V3;
 }
 
 export interface GlbOptions {
@@ -41,12 +84,20 @@ export interface GlbOptions {
   name?: string;
   /**
    * "merged" (default): one node, one mesh. "bodies": a node per body, named by the body. Or
-   * groups: `[{ name: "magazine", bodies: ["mag", "mag_lip"] }]`, each a node; bodies in no group
-   * go to a node named after the asset. Separate nodes can be moved and animated later.
+   * groups: `[{ name: "magazine", bodies: ["mag", "mag_lip"], pivot?, axis?, motion? }]`, each a
+   * node; bodies in no group go to a node named after the asset.
    */
-  nodes?: "merged" | "bodies" | { name: string; bodies: string[] }[];
+  nodes?: "merged" | "bodies" | GlbNodeGroup[];
+  /** Named points written as empty nodes (no mesh) under the root. */
+  empties?: GlbEmpty[];
+  /** The point that becomes the file's origin (default the toolset's origin). */
+  origin?: GlbPoint;
+  /** Where the asset's front and up point in the file (default front +Z, up +Y: nothing turned). */
+  axes?: { forward?: GlbAxis; up?: GlbAxis };
   /** Warn when the thinnest chart has fewer texels per mm than this (default 2). */
   texelFloor?: number;
+  /** Largest side of a glass's own map, texels (default 1024). */
+  glassMap?: number;
   /** Also write the file here. */
   file?: string;
 }
@@ -68,12 +119,19 @@ export interface GlbFacts {
     transmission?: number;
     /** Emissive: KHR_materials_emissive_strength (1 when not written). */
     emissiveStrength?: number;
+    /** Glass with its own map (an emissive mark on it stays lit): the map's size. */
+    ownMap?: string;
   }[];
   textures: { name: string; width: number; height: number; bytes: number }[];
   nodes: {
     name: string;
     triangles: number;
+    /** World position of the node's origin (its pivot), metres in the file's frame. */
     translation: [number, number, number];
+    axis?: [number, number, number];
+    motion?: string;
+    /** A named point without a mesh. */
+    empty?: true;
   }[];
   /** Bounding box over every node, mm: min, max, size. */
   box_mm: { min: number[]; max: number[]; size: number[] };
@@ -82,6 +140,12 @@ export interface GlbFacts {
   /** Samplers as written: magnification and minification filter numbers. */
   samplers: { mag: number; min: number }[];
   hasTangents: boolean;
+  /** The file's frame: where the asset's front, up and left point. */
+  axes: { forward: string; up: string; left: string };
+  /** "flat" facet normals or "stated" (the document's shading). */
+  normals: "flat" | "stated";
+  /** The stated origin, as given (absent: the toolset's origin). */
+  origin?: string;
 }
 
 export interface GlbResult {
@@ -94,7 +158,7 @@ export interface GlbResult {
   ms: number;
 }
 
-/** The axes stated in every file and reply. */
+/** The axes stated in every file and reply when nothing is turned. */
 export const GLB_AXES =
   "metres; Y up, front +Z, left +X (the toolset's axes are glTF's own: nothing is turned)";
 
@@ -106,7 +170,48 @@ const MAP_NAMES = {
   orm: "occlusion_roughness_metallic",
   normal: "normal",
   emissive: "emissive",
+  glassBase: "glass_base_colour",
+  glassEmissive: "glass_emissive",
 } as const;
+type MapKey = keyof typeof MAP_NAMES;
+
+const AXIS: Record<GlbAxis, V3> = {
+  "+X": [1, 0, 0],
+  "-X": [-1, 0, 0],
+  "+Y": [0, 1, 0],
+  "-Y": [0, -1, 0],
+  "+Z": [0, 0, 1],
+  "-Z": [0, 0, -1],
+};
+const axisName = (v: number[]): string =>
+  (Object.keys(AXIS) as GlbAxis[]).find(
+    (k) =>
+      AXIS[k][0] === Math.round(v[0]) &&
+      AXIS[k][1] === Math.round(v[1]) &&
+      AXIS[k][2] === Math.round(v[2]),
+  ) ?? `[${v.join(", ")}]`;
+
+/**
+ * Kinds of material that are never metal, and the least roughness each has in life. A material
+ * whose name says one of these and whose maps have metalness over 0.05 or roughness under this is
+ * listed in the reply.
+ */
+export const KIND_FLOORS: Record<string, number> = {
+  wood: 0.4,
+  rubber: 0.6,
+  cloth: 0.7,
+  paint: 0.25,
+  polymer: 0.3,
+  rust: 0.55,
+};
+const KIND_WORDS: [RegExp, string][] = [
+  [/wood|timber/, "wood"],
+  [/rubber/, "rubber"],
+  [/cloth|fabric|rag|canvas|strap_cloth/, "cloth"],
+  [/paint/, "paint"],
+  [/polymer|plastic|nylon/, "polymer"],
+  [/rust/, "rust"],
+];
 
 const srgbToLinear = (c: number) =>
   c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -129,6 +234,7 @@ const hexOf = (c: number[]) =>
     .join("")}`;
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 const mm1 = (v: number) => Math.round(v * 10000) / 10;
+const fmtP = (p: number[]) => `[${p.map((v) => r4(v)).join(", ")}] m`;
 
 /**
  * Glass alpha for alpha blend: 1 - 0.8 x transmission, so a viewer without the transmission
@@ -137,55 +243,247 @@ const mm1 = (v: number) => Math.round(v * 10000) / 10;
 export const glassAlpha = (transmission: number) =>
   r4(Math.max(0.05, Math.min(1, 1 - 0.8 * transmission)));
 
+/** The key of stated normals (the same `shadingNormals` gives and a bake carries). */
+export const normalsKey = (n: Float32Array) =>
+  createHash("sha1")
+    .update(new Uint8Array(n.buffer, n.byteOffset, n.byteLength))
+    .digest("hex")
+    .slice(0, 16);
+
 type Prim = {
+  set: number;
   kind: MaterialKind;
   /** Index into maps.materials for glass and emissive; -1 for opaque. */
   mat: number;
   tris: number[];
 };
 
+type SetData = {
+  input: GlbInput;
+  name: string;
+  T: number;
+  bodyOfTri: string[];
+  skip: Uint8Array;
+  /** Corner normals and tangents (9 and 12 per triangle), toolset frame. */
+  cn: Float32Array;
+  ct: Float32Array;
+  stated: boolean;
+  cov?: ReturnType<typeof cover>;
+};
+
+/** The rotation from the toolset's frame (front +Z, up +Y, left +X) to the stated one. */
+function frameOf(axes: GlbOptions["axes"]) {
+  const fN = axes?.forward ?? "+Z";
+  const uN = axes?.up ?? "+Y";
+  const F = AXIS[fN],
+    U = AXIS[uN];
+  if (!F || !U)
+    throw new Error(
+      `glb: axes take forward and up from +X, -X, +Y, -Y, +Z, -Z (got forward ${String(axes?.forward)}, up ${String(axes?.up)}); e.g. { forward: "-Z", up: "+Y" }`,
+    );
+  if (F[0] * U[0] + F[1] * U[1] + F[2] * U[2] !== 0)
+    throw new Error(
+      `glb: forward ${fN} and up ${uN} must be at right angles; e.g. { forward: "-Z", up: "+Y" }`,
+    );
+  // left = up x forward, so (left, up, front) stays right-handed: a turn, never a mirror
+  const L: V3 = [
+    U[1] * F[2] - U[2] * F[1],
+    U[2] * F[0] - U[0] * F[2],
+    U[0] * F[1] - U[1] * F[0],
+  ];
+  const identity = fN === "+Z" && uN === "+Y";
+  const rot = (v: ArrayLike<number>, o = 0): V3 =>
+    identity
+      ? [v[o], v[o + 1], v[o + 2]]
+      : [
+          L[0] * v[o] + U[0] * v[o + 1] + F[0] * v[o + 2],
+          L[1] * v[o] + U[1] * v[o + 1] + F[1] * v[o + 2],
+          L[2] * v[o] + U[2] * v[o + 1] + F[2] * v[o + 2],
+        ];
+  return {
+    forward: fN as string,
+    up: uN as string,
+    left: axisName(L),
+    identity,
+    rot,
+  };
+}
+
 /** Writes the textured asset as a glTF 2 binary. Throws with the call that works on bad input. */
-export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
+export function writeGlb(
+  input: GlbInput | GlbInput[],
+  opts: GlbOptions = {},
+): GlbResult {
   const t0 = performance.now();
-  const { mesh, layout, maps } = input;
+  const inputs = Array.isArray(input) ? input : [input];
+  if (!inputs.length)
+    throw new Error(
+      "glb: no map set given; pass { mesh, layout, maps } (a SurfaceResult with its mesh) or a list of them",
+    );
   const name = opts.name ?? "asset";
-  const T = mesh.triangles.length / 3;
-  if (!(layout.uv.length === T * 6))
-    throw new Error(
-      `glb: the layout has ${layout.uv.length / 6} triangles of UVs, the mesh ${T}; unwrap this mesh (the plain build the surface ran on) and pass its SurfaceResult`,
-    );
-  if (maps.materialOfRegion.length !== mesh.regions.length)
-    throw new Error(
-      `glb: the maps were composed for ${maps.materialOfRegion.length} regions, the mesh has ${mesh.regions.length}; pass the mesh evaluateSurface ran on`,
-    );
-  const S = maps.size;
   const warnings: string[] = [];
   const notes: string[] = [];
+  const multi = inputs.length > 1;
+  const frame = frameOf(opts.axes);
+
+  // ---- per set: bodies, normals, tangents
+  const sets: SetData[] = inputs.map((inp, si) => {
+    const { mesh, layout, maps } = inp;
+    const setName = inp.set ?? String.fromCharCode(97 + si);
+    const where = multi ? `map set "${setName}": ` : "";
+    const T = mesh.triangles.length / 3;
+    if (!(layout.uv.length === T * 6))
+      throw new Error(
+        `glb: ${where}the layout has ${layout.uv.length / 6} triangles of UVs, the mesh ${T}; unwrap this mesh (the plain build the surface ran on) and pass its SurfaceResult`,
+      );
+    if (maps.materialOfRegion.length !== mesh.regions.length)
+      throw new Error(
+        `glb: ${where}the maps were composed for ${maps.materialOfRegion.length} regions, the mesh has ${mesh.regions.length}; pass the mesh evaluateSurface ran on`,
+      );
+    const bodyOfRegion = mesh.regions.map((r) => bodyOf(r.name, inp.owners));
+    const bodyOfTri = new Array<string>(T);
+    for (let t = 0; t < T; t++) bodyOfTri[t] = bodyOfRegion[mesh.region[t]];
+    const P = mesh.positions,
+      TR = mesh.triangles;
+    const axes = uvAxes(mesh, layout, layout.size);
+    const skip = new Uint8Array(T);
+    const noUv = new Map<string, number>();
+    const triOfBody = new Map<string, number>();
+    const cn = new Float32Array(T * 9);
+    const ct = new Float32Array(T * 12);
+    let degenerate = 0;
+    const st = inp.shading;
+    if (st && st.normals.length !== T * 9)
+      throw new Error(
+        `glb: ${where}the shading normals hold ${st.normals.length / 9} triangles, the mesh ${T}; pass the SurfaceResult.shading of this mesh`,
+      );
+    const stT = st
+      ? (st.tangents ?? cornerTangents(mesh, layout, st.normals))
+      : null;
+    for (let t = 0; t < T; t++) {
+      const a = TR[t * 3],
+        b = TR[t * 3 + 1],
+        c = TR[t * 3 + 2];
+      const e1 = [0, 1, 2].map((k) => P[b * 3 + k] - P[a * 3 + k]);
+      const e2 = [0, 1, 2].map((k) => P[c * 3 + k] - P[a * 3 + k]);
+      const n = [
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+      ];
+      const l = Math.hypot(n[0], n[1], n[2]);
+      const body = bodyOfTri[t];
+      triOfBody.set(body, (triOfBody.get(body) ?? 0) + 1);
+      if (!(l > 1e-14)) {
+        skip[t] = 1;
+        degenerate++;
+        continue;
+      }
+      const A = axes.subarray(t * 9, t * 9 + 9);
+      const hasUv = !(A[6] === 0 && A[8] === 0);
+      if (!hasUv) noUv.set(body, (noUv.get(body) ?? 0) + 1);
+      if (st && stT) {
+        cn.set(st.normals.subarray(t * 9, t * 9 + 9), t * 9);
+        ct.set(stT.subarray(t * 12, t * 12 + 12), t * 12);
+        continue;
+      }
+      const nn = [n[0] / l, n[1] / l, n[2] / l];
+      const fr = hasUv ? tangentFrame(A, nn) : null;
+      let tg: number[];
+      if (!fr) {
+        // any direction at right angles to the normal keeps the file valid
+        const o = Math.abs(nn[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const d = o[0] * nn[0] + o[1] * nn[1] + o[2] * nn[2];
+        const v = [0, 1, 2].map((k) => o[k] - d * nn[k]);
+        const vl = Math.hypot(v[0], v[1], v[2]);
+        tg = [v[0] / vl, v[1] / vl, v[2] / vl, 1];
+      } else {
+        const c3 = [
+          nn[1] * fr.tg[2] - nn[2] * fr.tg[1],
+          nn[2] * fr.tg[0] - nn[0] * fr.tg[2],
+          nn[0] * fr.tg[1] - nn[1] * fr.tg[0],
+        ];
+        const w =
+          c3[0] * fr.bt[0] + c3[1] * fr.bt[1] + c3[2] * fr.bt[2] >= 0 ? 1 : -1;
+        tg = [fr.tg[0], fr.tg[1], fr.tg[2], w];
+      }
+      for (let k = 0; k < 3; k++) {
+        cn.set(nn, t * 9 + k * 3);
+        ct.set(tg, t * 12 + k * 4);
+      }
+    }
+    if (degenerate)
+      notes.push(
+        `${where}${degenerate} triangles with no area left out (no facet normal)`,
+      );
+    for (const [body, n] of noUv) {
+      const all = triOfBody.get(body) ?? n;
+      warnings.push(
+        n >= all
+          ? `body "${body}" has no unwrap: its ${n} triangles have no area in the UV layout (they show one texel); unwrap the mesh with this body in it`
+          : `body "${body}": ${n} of ${all} triangles have no area in the UV layout (they show one texel)`,
+      );
+    }
+    // a map is drawn in the frame it was baked in: flat facets and stated normals do not mix
+    const bakedFor = inp.bake?.shading;
+    const key = st ? (st.key ?? normalsKey(st.normals)) : undefined;
+    if (maps.normal) {
+      if (st && inp.bake && bakedFor !== key)
+        warnings.push(
+          `${where}the normal map was baked for ${bakedFor ? "other stated normals" : "the faces' own normals"}, not the stated smooth normals written here: it would tilt the shading. Rebake: state surface.shading in the document, evaluate again and pass that SurfaceResult (its shading and bake)`,
+        );
+      else if (!st && bakedFor)
+        warnings.push(
+          `${where}the maps were baked for stated smooth normals, but flat facet normals are written: pass the SurfaceResult's shading (writeGlb({ ..., shading: r.shading }))`,
+        );
+      else if (st && !inp.bake)
+        notes.push(
+          `${where}stated normals written; pass the SurfaceResult's bake too, so the export can check the maps were baked for them`,
+        );
+    }
+    return {
+      input: inp,
+      name: setName,
+      T,
+      bodyOfTri,
+      skip,
+      cn,
+      ct,
+      stated: !!st,
+    };
+  });
+  if (multi) {
+    const names = sets.map((s) => s.name);
+    const dup = names.find((n, i) => names.indexOf(n) !== i);
+    if (dup)
+      throw new Error(
+        `glb: two map sets are named "${dup}"; give each set its own name ({ ..., set: "b" })`,
+      );
+  }
 
   // ---- bodies and nodes
-  const bodyOfTri = new Array<string>(T);
-  const bodyOfRegion = mesh.regions.map((r) => bodyOf(r.name, input.owners));
   const bodies: string[] = [];
-  for (let t = 0; t < T; t++) {
-    const b = bodyOfRegion[mesh.region[t]];
-    bodyOfTri[t] = b;
-    if (!bodies.includes(b)) bodies.push(b);
-  }
+  for (const s of sets)
+    for (let t = 0; t < s.T; t++)
+      if (!bodies.includes(s.bodyOfTri[t])) bodies.push(s.bodyOfTri[t]);
   const mode = opts.nodes ?? "merged";
   const nodeNames: string[] = [];
   const nodeOfBody = new Map<string, number>();
+  const groupOf: (GlbNodeGroup | null)[] = [];
   if (mode === "merged") {
     nodeNames.push(name);
+    groupOf.push(null);
     for (const b of bodies) nodeOfBody.set(b, 0);
   } else if (mode === "bodies") {
     for (const b of bodies) {
       nodeOfBody.set(b, nodeNames.length);
       nodeNames.push(b);
+      groupOf.push(null);
     }
   } else {
     if (!Array.isArray(mode) || !mode.length)
       throw new Error(
-        `glb: nodes is "merged", "bodies" or groups [{ name, bodies: [...] }]; bodies here: ${bodies.join(", ")}`,
+        `glb: nodes is "merged", "bodies" or groups [{ name, bodies: [...], pivot?, axis?, motion? }]; bodies here: ${bodies.join(", ")}`,
       );
     for (const g of mode) {
       if (!g.name || !Array.isArray(g.bodies) || !g.bodies.length)
@@ -194,8 +492,17 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
         );
       if (nodeNames.includes(g.name))
         throw new Error(`glb: two node groups are named "${g.name}"`);
+      if (g.motion !== undefined && g.motion !== "turn" && g.motion !== "slide")
+        throw new Error(
+          `glb: node "${g.name}" motion "${String(g.motion)}" must be "turn" or "slide"`,
+        );
+      if (g.axis !== undefined && !unitish(g.axis))
+        throw new Error(
+          `glb: node "${g.name}" axis must be [x, y, z] with a length, e.g. [1, 0, 0]`,
+        );
       const k = nodeNames.length;
       nodeNames.push(g.name);
+      groupOf.push(g);
       for (const b of g.bodies) {
         if (!bodies.includes(b))
           throw new Error(
@@ -214,6 +521,7 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       while (nodeNames.includes(restName)) restName += "_rest";
       const k = nodeNames.length;
       nodeNames.push(restName);
+      groupOf.push(null);
       for (const b of rest) nodeOfBody.set(b, k);
       notes.push(
         `bodies in no group went to node "${restName}": ${rest.join(", ")}`,
@@ -221,118 +529,290 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
     }
   }
 
-  // ---- material kind of each triangle
-  const kindOfMat = (k: number): MaterialKind => {
+  // ---- boxes of bodies and nodes (toolset frame), anchors, the origin
+  const bodyBox = new Map<string, { lo: V3; hi: V3 }>();
+  for (const s of sets) {
+    const P = s.input.mesh.positions,
+      TR = s.input.mesh.triangles;
+    for (let t = 0; t < s.T; t++) {
+      if (s.skip[t]) continue;
+      const b = s.bodyOfTri[t];
+      let bx = bodyBox.get(b);
+      if (!bx)
+        bodyBox.set(
+          b,
+          (bx = {
+            lo: [Infinity, Infinity, Infinity],
+            hi: [-Infinity, -Infinity, -Infinity],
+          }),
+        );
+      for (let k = 0; k < 3; k++) {
+        const v = TR[t * 3 + k] * 3;
+        for (let q = 0; q < 3; q++) {
+          if (P[v + q] < bx.lo[q]) bx.lo[q] = P[v + q];
+          if (P[v + q] > bx.hi[q]) bx.hi[q] = P[v + q];
+        }
+      }
+    }
+  }
+  const centreOf = (bs: string[]): V3 | null => {
+    const lo = [Infinity, Infinity, Infinity],
+      hi = [-Infinity, -Infinity, -Infinity];
+    for (const b of bs) {
+      const bx = bodyBox.get(b);
+      if (!bx) continue;
+      for (let q = 0; q < 3; q++) {
+        lo[q] = Math.min(lo[q], bx.lo[q]);
+        hi[q] = Math.max(hi[q], bx.hi[q]);
+      }
+    }
+    return lo[0] <= hi[0]
+      ? [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2]
+      : null;
+  };
+  const empties = opts.empties ?? [];
+  for (const e of empties) {
+    if (!e || !e.name)
+      throw new Error(
+        `glb: an empty needs a name and a point, e.g. { name: "muzzle", at: [0, 0.05, 0.2] }`,
+      );
+    if (
+      nodeNames.includes(e.name) ||
+      empties.filter((x) => x.name === e.name).length > 1
+    )
+      throw new Error(
+        `glb: the empty "${e.name}" has the name of another node or empty; names are unique`,
+      );
+    if (e.axis !== undefined && !unitish(e.axis))
+      throw new Error(
+        `glb: empty "${e.name}" axis must be [x, y, z] with a length, e.g. [0, 0, 1]`,
+      );
+  }
+  const anchorNames = () =>
+    [
+      ...empties.map((e) => e.name),
+      ...nodeNames,
+      ...bodies.filter((b) => !nodeNames.includes(b)),
+    ].join(", ");
+  const point = (p: GlbPoint, what: string, depth = 0): V3 => {
+    if (Array.isArray(p)) {
+      if (!(p.length === 3 && p.every((v) => Number.isFinite(v))))
+        throw new Error(
+          `glb: ${what} [${p.join(", ")}] must be three numbers in metres, or a name (${anchorNames()})`,
+        );
+      return [p[0], p[1], p[2]];
+    }
+    if (typeof p === "string" && depth < 4) {
+      const e = empties.find((x) => x.name === p);
+      if (e) return point(e.at, `empty "${e.name}" at`, depth + 1);
+      const ni = nodeNames.indexOf(p);
+      if (ni >= 0) {
+        const g = groupOf[ni];
+        if (g?.pivot !== undefined)
+          return point(g.pivot, `node "${g.name}" pivot`, depth + 1);
+        const c = centreOf(bodies.filter((b) => nodeOfBody.get(b) === ni));
+        if (c) return c;
+      }
+      const c = bodyBox.has(p) ? centreOf([p]) : null;
+      if (c) return c;
+    }
+    throw new Error(
+      `glb: ${what} "${String(p)}" is not a point or a name; names: ${anchorNames()}; or give [x, y, z] in metres`,
+    );
+  };
+  const origin: V3 =
+    opts.origin === undefined ? [0, 0, 0] : point(opts.origin, "origin");
+  const turned = !frame.identity;
+  const moved = origin[0] !== 0 || origin[1] !== 0 || origin[2] !== 0;
+  /** A toolset point in the file's frame. */
+  const outP = (v: ArrayLike<number>, o = 0): V3 =>
+    moved
+      ? frame.rot([
+          v[o] - origin[0],
+          v[o + 1] - origin[1],
+          v[o + 2] - origin[2],
+        ])
+      : frame.rot(v, o);
+
+  // ---- material kind of each triangle, primitives per node
+  const kindOf = (s: SetData, k: number): MaterialKind => {
     if (k < 0) return "opaque";
-    const m = maps.materials[k].material;
+    const m = s.input.maps.materials[k].material;
     if (m.glass) return "glass";
     if (m.emissive !== undefined) return "emissive";
     return "opaque";
   };
-  const emissiveAny = maps.emissive.some((v, i) => i % 4 !== 3 && v > 0);
-
-  // ---- per triangle geometry: facet normal, tangent frame, UV area
-  const P = mesh.positions,
-    TR = mesh.triangles,
-    UV = layout.uv;
-  const axes = uvAxes(mesh, layout, layout.size);
-  const fn = new Float64Array(T * 3);
-  const tg = new Float64Array(T * 4);
-  const degenerate: number[] = [];
-  const noUv = new Map<string, number>();
-  const triOfBody = new Map<string, number>();
-  for (let t = 0; t < T; t++) {
-    const a = TR[t * 3],
-      b = TR[t * 3 + 1],
-      c = TR[t * 3 + 2];
-    const e1 = [0, 1, 2].map((k) => P[b * 3 + k] - P[a * 3 + k]);
-    const e2 = [0, 1, 2].map((k) => P[c * 3 + k] - P[a * 3 + k]);
-    const n = [
-      e1[1] * e2[2] - e1[2] * e2[1],
-      e1[2] * e2[0] - e1[0] * e2[2],
-      e1[0] * e2[1] - e1[1] * e2[0],
-    ];
-    const l = Math.hypot(n[0], n[1], n[2]);
-    const body = bodyOfTri[t];
-    triOfBody.set(body, (triOfBody.get(body) ?? 0) + 1);
-    if (!(l > 1e-14)) {
-      degenerate.push(t);
-      continue;
-    }
-    for (let k = 0; k < 3; k++) fn[t * 3 + k] = n[k] / l;
-    const nn = fn.subarray(t * 3, t * 3 + 3);
-    const A = axes.subarray(t * 9, t * 9 + 9);
-    const fr = A[6] === 0 && A[8] === 0 ? null : tangentFrame(A, nn);
-    if (!fr) {
-      noUv.set(body, (noUv.get(body) ?? 0) + 1);
-      // any direction at right angles to the normal keeps the file valid
-      const o = Math.abs(nn[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-      const d = o[0] * nn[0] + o[1] * nn[1] + o[2] * nn[2];
-      const v = [0, 1, 2].map((k) => o[k] - d * nn[k]);
-      const vl = Math.hypot(v[0], v[1], v[2]);
-      tg.set([v[0] / vl, v[1] / vl, v[2] / vl, 1], t * 4);
-      continue;
-    }
-    const c3 = [
-      nn[1] * fr.tg[2] - nn[2] * fr.tg[1],
-      nn[2] * fr.tg[0] - nn[0] * fr.tg[2],
-      nn[0] * fr.tg[1] - nn[1] * fr.tg[0],
-    ];
-    const w =
-      c3[0] * fr.bt[0] + c3[1] * fr.bt[1] + c3[2] * fr.bt[2] >= 0 ? 1 : -1;
-    tg.set([fr.tg[0], fr.tg[1], fr.tg[2], w], t * 4);
-  }
-  if (degenerate.length)
-    notes.push(
-      `${degenerate.length} triangles with no area left out (no facet normal)`,
-    );
-  for (const [body, n] of noUv) {
-    const all = triOfBody.get(body) ?? n;
-    warnings.push(
-      n >= all
-        ? `body "${body}" has no unwrap: its ${n} triangles have no area in the UV layout (they show one texel); unwrap the mesh with this body in it`
-        : `body "${body}": ${n} of ${all} triangles have no area in the UV layout (they show one texel)`,
-    );
-  }
-  const skip = new Uint8Array(T);
-  for (const t of degenerate) skip[t] = 1;
-
-  // ---- primitives per node
   const nodePrims: Prim[][] = nodeNames.map(() => []);
   const primOf = new Map<string, Prim>();
-  for (let t = 0; t < T; t++) {
-    if (skip[t]) continue;
-    const node = nodeOfBody.get(bodyOfTri[t])!;
-    const k = maps.materialOfRegion[mesh.region[t]];
-    const kind = kindOfMat(k);
-    const key = `${node}|${kind}|${kind === "opaque" ? -1 : k}`;
-    let p = primOf.get(key);
-    if (!p) {
-      p = { kind, mat: kind === "opaque" ? -1 : k, tris: [] };
-      primOf.set(key, p);
-      nodePrims[node].push(p);
+  sets.forEach((s, si) => {
+    const { mesh, maps } = s.input;
+    for (let t = 0; t < s.T; t++) {
+      if (s.skip[t]) continue;
+      const node = nodeOfBody.get(s.bodyOfTri[t])!;
+      const k = maps.materialOfRegion[mesh.region[t]];
+      const kind = kindOf(s, k);
+      const key = `${node}|${si}|${kind}|${kind === "opaque" ? -1 : k}`;
+      let p = primOf.get(key);
+      if (!p) {
+        p = { set: si, kind, mat: kind === "opaque" ? -1 : k, tris: [] };
+        primOf.set(key, p);
+        nodePrims[node].push(p);
+      }
+      p.tris.push(t);
     }
-    p.tris.push(t);
-  }
+  });
 
-  // ---- maps as PNG images
-  const images: { key: keyof typeof MAP_NAMES; png: Uint8Array }[] = [];
-  images.push({ key: "base", png: encodePNG(S, S, maps.baseColor) });
-  images.push({ key: "orm", png: encodePNG(S, S, maps.metallicRoughness) });
-  if (maps.normal)
-    images.push({ key: "normal", png: encodePNG(S, S, maps.normal) });
-  else
-    warnings.push(
-      "no normal map: the surface has no relief and no baked detail, so facets shade flat (add a baked layer or relief if detail was meant)",
+  // ---- maps as PNG images, per set
+  const images: {
+    set: number;
+    key: MapKey;
+    mat?: number;
+    png: Uint8Array;
+    w: number;
+    h: number;
+  }[] = [];
+  sets.forEach((s, si) => {
+    const maps = s.input.maps;
+    const S = maps.size;
+    images.push({
+      set: si,
+      key: "base",
+      png: encodePNG(S, S, maps.baseColor),
+      w: S,
+      h: S,
+    });
+    images.push({
+      set: si,
+      key: "orm",
+      png: encodePNG(S, S, maps.metallicRoughness),
+      w: S,
+      h: S,
+    });
+    if (maps.normal)
+      images.push({
+        set: si,
+        key: "normal",
+        png: encodePNG(S, S, maps.normal),
+        w: S,
+        h: S,
+      });
+    else
+      warnings.push(
+        `${multi ? `map set "${s.name}": ` : ""}no normal map: the surface has no relief and no baked detail, so facets shade flat (add a baked layer or relief if detail was meant)`,
+      );
+    if (maps.emissive.some((v, i) => i % 4 !== 3 && v > 0))
+      images.push({
+        set: si,
+        key: "emissive",
+        png: encodePNG(S, S, maps.emissive),
+        w: S,
+        h: S,
+      });
+    if (maps.bakedHeight && !notes.some((n) => n.startsWith("baked height")))
+      notes.push(
+        "baked height not written: glTF 2 has no height map; the normal map carries the detail",
+      );
+  });
+  const texOf = (si: number, key: MapKey, mat?: number) =>
+    images.findIndex(
+      (i) =>
+        i.set === si && i.key === key && (mat === undefined || i.mat === mat),
     );
-  if (emissiveAny)
-    images.push({ key: "emissive", png: encodePNG(S, S, maps.emissive) });
-  const texOf = (key: keyof typeof MAP_NAMES) =>
-    images.findIndex((i) => i.key === key);
-  if (maps.bakedHeight)
-    notes.push(
-      "baked height not written: glTF 2 has no height map; the normal map carries the detail",
-    );
+
+  // ---- glass with a lit mark: its own small map (alpha 1 where it glows), on TEXCOORD_1
+  const coverOf = (s: SetData) => (s.cov ??= cover(s.input.layout));
+  const glassCrop = new Map<
+    string,
+    { x0: number; y0: number; w: number; h: number; alpha: number }
+  >();
+  const maxGlass = Math.max(16, Math.round(opts.glassMap ?? 1024));
+  sets.forEach((s, si) => {
+    const maps = s.input.maps;
+    const glassMats = new Set<number>();
+    for (const ps of nodePrims)
+      for (const p of ps)
+        if (p.set === si && p.kind === "glass") glassMats.add(p.mat);
+    for (const k of glassMats) {
+      const S = maps.size;
+      const cov = coverOf(s);
+      const mesh = s.input.mesh;
+      let lit = 0;
+      let x0 = S,
+        y0 = S,
+        x1 = -1,
+        y1 = -1;
+      for (let i = 0; i < S * S; i++) {
+        const t = cov.tri[i];
+        if (t < 0 || maps.materialOfRegion[mesh.region[t]] !== k) continue;
+        const x = i % S,
+          y = (i - x) / S;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        if (
+          Math.max(
+            maps.emissive[i * 4],
+            maps.emissive[i * 4 + 1],
+            maps.emissive[i * 4 + 2],
+          ) > 8
+        )
+          lit++;
+      }
+      if (!lit || x1 < 0) continue;
+      const pad = 2;
+      x0 = Math.max(0, x0 - pad);
+      y0 = Math.max(0, y0 - pad);
+      x1 = Math.min(S - 1, x1 + pad);
+      y1 = Math.min(S - 1, y1 + pad);
+      const w = x1 - x0 + 1,
+        h = y1 - y0 + 1;
+      const m = maps.materials[k].material;
+      const alpha = glassAlpha(m.glass!.transmission);
+      const base = new Uint8ClampedArray(w * h * 4);
+      const emit = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const i = (y0 + y) * S + (x0 + x),
+            o = (y * w + x) * 4;
+          const e = Math.max(
+            maps.emissive[i * 4],
+            maps.emissive[i * 4 + 1],
+            maps.emissive[i * 4 + 2],
+          );
+          for (let c = 0; c < 3; c++) {
+            base[o + c] = maps.baseColor[i * 4 + c];
+            emit[o + c] = maps.emissive[i * 4 + c];
+          }
+          // a glowing texel is opaque, so blending does not fade its light
+          base[o + 3] = Math.round(
+            255 * (alpha + (1 - alpha) * Math.min(1, e / 64)),
+          );
+          emit[o + 3] = 255;
+        }
+      images.push({
+        set: si,
+        key: "glassBase",
+        mat: k,
+        png: encodePNG(w, h, base),
+        w,
+        h,
+      });
+      images.push({
+        set: si,
+        key: "glassEmissive",
+        mat: k,
+        png: encodePNG(w, h, emit),
+        w,
+        h,
+      });
+      glassCrop.set(`${si}|${k}`, { x0, y0, w, h, alpha });
+      if (Math.max(w, h) > maxGlass)
+        warnings.push(
+          `glass "${maps.materials[k].name}" own map is ${w} x ${h} texels (over ${maxGlass}): its charts lie far apart in the atlas; unwrap the pane as one region (unwrap regions) to keep it small`,
+        );
+    }
+  });
 
   // ---- materials
   const materials: Record<string, unknown>[] = [];
@@ -348,29 +828,33 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
   };
   const extensionsUsed = new Set<string>();
   const clearcoatSkipped: string[] = [];
-  const pbrBase = () => ({
-    baseColorTexture: { index: texOf("base") },
-    metallicRoughnessTexture: { index: texOf("orm") },
+  const pbrBase = (si: number) => ({
+    baseColorTexture: { index: texOf(si, "base") },
+    metallicRoughnessTexture: { index: texOf(si, "orm") },
     metallicFactor: 1,
     roughnessFactor: 1,
   });
-  const common = () => ({
-    occlusionTexture: { index: texOf("orm") },
-    ...(texOf("normal") >= 0
-      ? { normalTexture: { index: texOf("normal") } }
+  const common = (si: number) => ({
+    occlusionTexture: { index: texOf(si, "orm") },
+    ...(texOf(si, "normal") >= 0
+      ? { normalTexture: { index: texOf(si, "normal") } }
       : {}),
   });
+  const setSuffix = (si: number) => (multi ? `_${sets[si].name}` : "");
   const materialFor = (p: Prim): number => {
-    const key = `${p.kind}|${p.mat}`;
+    const key = `${p.set}|${p.kind}|${p.mat}`;
     if (matIndex.has(key)) return matIndex.get(key)!;
+    const s = sets[p.set];
+    const maps = s.input.maps;
+    const si = p.set;
     let json: Record<string, unknown>;
     let fact: GlbFacts["materials"][number];
     if (p.kind === "opaque") {
-      const emit = texOf("emissive");
+      const emit = texOf(si, "emissive");
       json = {
-        name: uniq(name),
-        pbrMetallicRoughness: pbrBase(),
-        ...common(),
+        name: uniq(`${name}${setSuffix(si)}`),
+        pbrMetallicRoughness: pbrBase(si),
+        ...common(si),
         // emissive layers on opaque materials glow at strength 1
         ...(emit >= 0
           ? { emissiveTexture: { index: emit }, emissiveFactor: [1, 1, 1] }
@@ -380,7 +864,7 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       for (const am of maps.materials)
         if (
           am.material.clearcoat &&
-          kindOfMat(maps.materials.indexOf(am)) === "opaque"
+          kindOf(s, maps.materials.indexOf(am)) === "opaque"
         )
           clearcoatSkipped.push(am.name);
     } else {
@@ -403,37 +887,69 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
             thicknessFactor: g.thickness,
             attenuationColor: tintLin,
           };
+        const own = glassCrop.get(`${si}|${p.mat}`);
+        const strength = m.emissiveStrength ?? 1;
+        if (own && strength !== 1)
+          ext.KHR_materials_emissive_strength = { emissiveStrength: strength };
         for (const e of Object.keys(ext)) extensionsUsed.add(e);
-        json = {
-          name: uniq(`${name}_${am.name.replace(/\*$/, "")}`),
-          pbrMetallicRoughness: {
-            ...pbrBase(),
-            baseColorFactor: [...tintLin, alpha],
-          },
-          ...common(),
-          alphaMode: "BLEND",
-          doubleSided: true,
-          extensions: ext,
-        };
+        const gname = uniq(
+          `${name}_${am.name.replace(/\*$/, "")}${setSuffix(si)}`,
+        );
+        json = own
+          ? {
+              name: gname,
+              pbrMetallicRoughness: {
+                ...pbrBase(si),
+                // its own map on TEXCOORD_1: alpha in the texture, 1 where a mark glows
+                baseColorTexture: {
+                  index: texOf(si, "glassBase", p.mat),
+                  texCoord: 1,
+                },
+                baseColorFactor: [...tintLin, 1],
+              },
+              ...common(si),
+              emissiveTexture: {
+                index: texOf(si, "glassEmissive", p.mat),
+                texCoord: 1,
+              },
+              emissiveFactor: [1, 1, 1],
+              alphaMode: "BLEND",
+              doubleSided: true,
+              extensions: ext,
+            }
+          : {
+              name: gname,
+              pbrMetallicRoughness: {
+                ...pbrBase(si),
+                baseColorFactor: [...tintLin, alpha],
+              },
+              ...common(si),
+              alphaMode: "BLEND",
+              doubleSided: true,
+              extensions: ext,
+            };
         fact = {
-          name: json.name as string,
+          name: gname,
           kind: "glass",
           triangles: 0,
           alpha,
           tint: hexOf(tint),
           transmission: g.transmission,
+          ...(own ? { ownMap: `${own.w} x ${own.h}` } : {}),
         };
+        if (own)
+          json.extras = { kind: "glass", alpha, ownMap: `${own.w} x ${own.h}` };
       } else {
         const strength = m.emissiveStrength ?? 1;
-        const emit = texOf("emissive");
+        const emit = texOf(si, "emissive");
         if (emit < 0)
           warnings.push(
             `material "${am.name}" is emissive but the emissive map is black; it exports without glow`,
           );
         json = {
-          name: uniq(`${name}_${am.name.replace(/\*$/, "")}`),
-          pbrMetallicRoughness: pbrBase(),
-          ...common(),
+          name: uniq(`${name}_${am.name.replace(/\*$/, "")}${setSuffix(si)}`),
+          pbrMetallicRoughness: pbrBase(si),
+          ...common(si),
           ...(emit >= 0
             ? { emissiveTexture: { index: emit }, emissiveFactor: [1, 1, 1] }
             : {}),
@@ -458,7 +974,7 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       }
       if (m.clearcoat) clearcoatSkipped.push(am.name);
     }
-    json.extras = { kind: fact.kind };
+    json.extras = { ...((json.extras as object) ?? {}), kind: fact.kind };
     materials.push(json);
     matFacts.push(fact);
     matIndex.set(key, materials.length - 1);
@@ -502,51 +1018,75 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
 
   nodeNames.forEach((nodeName, ni) => {
     const prims = nodePrims[ni];
-    // the node sits at the centre of its box (merged: at the origin), so it turns about itself
-    const lo = [Infinity, Infinity, Infinity],
-      hi = [-Infinity, -Infinity, -Infinity];
-    for (const p of prims)
-      for (const t of p.tris)
-        for (let k = 0; k < 3; k++) {
-          const v = TR[t * 3 + k] * 3;
-          for (let q = 0; q < 3; q++) {
-            if (P[v + q] < lo[q]) lo[q] = P[v + q];
-            if (P[v + q] > hi[q]) hi[q] = P[v + q];
+    const g = groupOf[ni];
+    // the node's origin: its stated pivot, else the centre of its box (merged: the file's origin)
+    let tr: [number, number, number];
+    if (mode === "merged" || !prims.length) tr = [0, 0, 0];
+    else if (g?.pivot !== undefined) {
+      const p = outP(point(g.pivot, `node "${g.name}" pivot`));
+      tr = [Math.fround(p[0]), Math.fround(p[1]), Math.fround(p[2])];
+    } else {
+      const lo = [Infinity, Infinity, Infinity],
+        hi = [-Infinity, -Infinity, -Infinity];
+      for (const p of prims) {
+        const P = sets[p.set].input.mesh.positions,
+          TR = sets[p.set].input.mesh.triangles;
+        for (const t of p.tris)
+          for (let k = 0; k < 3; k++) {
+            const q3 = outP(P, TR[t * 3 + k] * 3);
+            for (let q = 0; q < 3; q++) {
+              if (q3[q] < lo[q]) lo[q] = q3[q];
+              if (q3[q] > hi[q]) hi[q] = q3[q];
+            }
           }
-        }
-    const tr: [number, number, number] =
-      mode === "merged" || !prims.length
-        ? [0, 0, 0]
-        : ([0, 1, 2].map((q) => Math.fround((lo[q] + hi[q]) / 2)) as [
-            number,
-            number,
-            number,
-          ]);
+      }
+      tr = [0, 1, 2].map((q) => Math.fround((lo[q] + hi[q]) / 2)) as [
+        number,
+        number,
+        number,
+      ];
+    }
     let nodeTris = 0;
     const primitives = prims.map((p) => {
+      const s = sets[p.set];
+      const P = s.input.mesh.positions,
+        TR = s.input.mesh.triangles,
+        UV = s.input.layout.uv;
+      const S = s.input.maps.size;
+      const own =
+        p.kind === "glass" ? glassCrop.get(`${p.set}|${p.mat}`) : undefined;
+      const W = own ? 14 : 12;
       const pos: number[] = [],
         nrm: number[] = [],
         tan: number[] = [],
         tex: number[] = [],
+        tex1: number[] = [],
         idx: number[] = [];
       const weld = new Map<string, number>();
-      const f = new Float32Array(12);
+      const f = new Float32Array(W);
       const u = new Uint32Array(f.buffer);
       for (const t of p.tris) {
         for (let k = 0; k < 3; k++) {
           const v = TR[t * 3 + k] * 3;
-          f[0] = P[v] - tr[0];
-          f[1] = P[v + 1] - tr[1];
-          f[2] = P[v + 2] - tr[2];
-          f[3] = fn[t * 3];
-          f[4] = fn[t * 3 + 1];
-          f[5] = fn[t * 3 + 2];
-          f[6] = tg[t * 4];
-          f[7] = tg[t * 4 + 1];
-          f[8] = tg[t * 4 + 2];
-          f[9] = tg[t * 4 + 3];
+          const q = outP(P, v);
+          f[0] = q[0] - tr[0];
+          f[1] = q[1] - tr[1];
+          f[2] = q[2] - tr[2];
+          const n = frame.rot(s.cn, t * 9 + k * 3);
+          f[3] = n[0];
+          f[4] = n[1];
+          f[5] = n[2];
+          const tg = frame.rot(s.ct, t * 12 + k * 4);
+          f[6] = tg[0];
+          f[7] = tg[1];
+          f[8] = tg[2];
+          f[9] = s.ct[t * 12 + k * 4 + 3];
           f[10] = UV[(t * 3 + k) * 2];
           f[11] = UV[(t * 3 + k) * 2 + 1];
+          if (own) {
+            f[12] = (UV[(t * 3 + k) * 2] * S - own.x0) / own.w;
+            f[13] = (UV[(t * 3 + k) * 2 + 1] * S - own.y0) / own.h;
+          }
           const key = u.join(",");
           let id = weld.get(key);
           if (id === undefined) {
@@ -556,6 +1096,7 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
             nrm.push(f[3], f[4], f[5]);
             tan.push(f[6], f[7], f[8], f[9]);
             tex.push(f[10], f[11]);
+            if (own) tex1.push(f[12], f[13]);
           }
           idx.push(id);
         }
@@ -596,6 +1137,9 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       const NORMAL = acc(new Float32Array(nrm), "VEC3", 5126, vc, 34962);
       const TANGENT = acc(new Float32Array(tan), "VEC4", 5126, vc, 34962);
       const TEXCOORD_0 = acc(new Float32Array(tex), "VEC2", 5126, vc, 34962);
+      const TEXCOORD_1 = own
+        ? acc(new Float32Array(tex1), "VEC2", 5126, vc, 34962)
+        : -1;
       const small = vc <= 65535;
       const indices = acc(
         small ? new Uint16Array(idx) : I32,
@@ -610,39 +1154,93 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       triangles += p.tris.length;
       vertices += vc;
       return {
-        attributes: { POSITION, NORMAL, TANGENT, TEXCOORD_0 },
+        attributes: {
+          POSITION,
+          NORMAL,
+          TANGENT,
+          TEXCOORD_0,
+          ...(own ? { TEXCOORD_1 } : {}),
+        },
         indices,
         material,
         mode: 4,
       };
     });
+    const axis = g?.axis ? unit(frame.rot(g.axis)) : undefined;
+    const extras =
+      g && (g.pivot !== undefined || g.axis || g.motion)
+        ? {
+            ...(axis ? { axis } : {}),
+            ...(g.motion ? { motion: g.motion } : {}),
+            ...(g.pivot !== undefined
+              ? { pivot: typeof g.pivot === "string" ? g.pivot : "stated" }
+              : {}),
+          }
+        : undefined;
     meshes.push({ name: nodeName, primitives });
     nodes.push({
       name: nodeName,
       mesh: meshes.length - 1,
       ...(tr.some((v) => v !== 0) ? { translation: tr } : {}),
+      ...(extras ? { extras } : {}),
     });
-    nodeFacts.push({ name: nodeName, triangles: nodeTris, translation: tr });
+    nodeFacts.push({
+      name: nodeName,
+      triangles: nodeTris,
+      translation: tr,
+      ...(axis ? { axis } : {}),
+      ...(g?.motion ? { motion: g.motion } : {}),
+    });
   });
+  // empties: named points, no mesh
+  for (const e of empties) {
+    const p = outP(point(e.at, `empty "${e.name}" at`));
+    const tr: [number, number, number] = [
+      Math.fround(p[0]),
+      Math.fround(p[1]),
+      Math.fround(p[2]),
+    ];
+    const axis = e.axis ? unit(frame.rot(e.axis)) : undefined;
+    nodes.push({
+      name: e.name,
+      ...(tr.some((v) => v !== 0) ? { translation: tr } : {}),
+      extras: { empty: true, ...(axis ? { axis } : {}) },
+    });
+    nodeFacts.push({
+      name: e.name,
+      triangles: 0,
+      translation: tr,
+      ...(axis ? { axis } : {}),
+      empty: true,
+    });
+  }
 
   const imgView = images.map((i) => addView(i.png));
   // a root node holds the parts, so the asset moves as one
   const rootIndex = nodes.length;
-  const sceneNodes = mode === "merged" ? [0] : [rootIndex];
-  if (mode !== "merged")
+  const withRoot = mode !== "merged" || empties.length > 0;
+  const sceneNodes = withRoot ? [rootIndex] : [0];
+  if (withRoot)
     nodes.push({
-      name: uniqNode(name, nodeNames),
+      name: uniqNode(name, [...nodeNames, ...empties.map((e) => e.name)]),
       children: nodes.map((_, i) => i),
     });
+  const stated = sets.some((s) => s.stated);
+  const imageName = (im: (typeof images)[number]) =>
+    `${multi ? `${sets[im.set].name}_` : ""}${MAP_NAMES[im.key]}${im.mat !== undefined ? `_${sets[im.set].input.maps.materials[im.mat].name.replace(/\*$/, "")}` : ""}`;
   const json = {
     asset: {
       version: "2.0",
       generator: "agent-art core3d glb",
       extras: {
         units: "metres",
-        up: "+Y",
-        front: "+Z",
-        left: "+X",
+        up: frame.up,
+        front: frame.forward,
+        left: frame.left,
+        ...(stated ? { normals: "stated" } : {}),
+        ...(opts.origin !== undefined
+          ? { origin: originText(opts.origin, origin) }
+          : {}),
       },
     },
     ...(extensionsUsed.size ? { extensionsUsed: [...extensionsUsed] } : {}),
@@ -660,12 +1258,12 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       },
     ],
     images: images.map((im, i) => ({
-      name: MAP_NAMES[im.key],
+      name: imageName(im),
       bufferView: imgView[i],
       mimeType: "image/png",
     })),
     textures: images.map((im, i) => ({
-      name: MAP_NAMES[im.key],
+      name: imageName(im),
       sampler: 0,
       source: i,
     })),
@@ -686,20 +1284,24 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
       `${openEdges} open edges: the mesh is not closed there (a viewer may show holes or see-through seams)`,
     );
   const floor = opts.texelFloor ?? 2;
-  const lowest = layout.stats.densityRange[0] / 1000;
-  if (lowest > 0 && lowest < floor)
-    warnings.push(
-      `texel density ${lowest.toFixed(2)} texels per mm in the thinnest chart, under the floor of ${floor} (asset ${(layout.density / 1000).toFixed(2)}): raise the unwrap's density or size, or split the maps`,
-    );
+  for (const s of sets) {
+    const layout = s.input.layout;
+    const lowest = layout.stats.densityRange[0] / 1000;
+    if (lowest > 0 && lowest < floor)
+      warnings.push(
+        `${multi ? `map set "${s.name}": ` : ""}texel density ${lowest.toFixed(2)} texels per mm in the thinnest chart, under the floor of ${floor} (asset ${(layout.density / 1000).toFixed(2)}): raise the unwrap's density or size, or split the maps`,
+      );
+    warnings.push(...mapChecks(s, multi, coverOf(s)));
+  }
   const facts: GlbFacts = {
     bytes: glb.byteLength,
     triangles,
     vertices,
     materials: matFacts,
     textures: images.map((im) => ({
-      name: MAP_NAMES[im.key],
-      width: S,
-      height: S,
+      name: imageName(im),
+      width: im.w,
+      height: im.h,
       bytes: im.png.byteLength,
     })),
     nodes: nodeFacts,
@@ -707,6 +1309,11 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
     openEdges,
     samplers: [{ mag: LINEAR, min: LINEAR_MIPMAP_LINEAR }],
     hasTangents: true,
+    axes: { forward: frame.forward, up: frame.up, left: frame.left },
+    normals: stated ? "stated" : "flat",
+    ...(opts.origin !== undefined
+      ? { origin: originText(opts.origin, origin) }
+      : {}),
   };
   const ms = Math.round(performance.now() - t0);
   return {
@@ -714,9 +1321,119 @@ export function writeGlb(input: GlbInput, opts: GlbOptions = {}): GlbResult {
     facts,
     warnings,
     notes,
-    reply: glbReply(facts, warnings, notes, opts.file, ms),
+    reply: glbReply(facts, warnings, notes, opts.file, ms, turned),
     ms,
   };
+}
+
+const unitish = (v: unknown): v is V3 =>
+  Array.isArray(v) &&
+  v.length === 3 &&
+  v.every((x) => Number.isFinite(x)) &&
+  Math.hypot(v[0], v[1], v[2]) > 1e-9;
+const unit = (v: number[]): [number, number, number] => {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [r4(v[0] / l), r4(v[1] / l), r4(v[2] / l)];
+};
+const originText = (o: GlbPoint, p: V3) =>
+  typeof o === "string" ? `${o} (${fmtP(p)} in the toolset's frame)` : fmtP(p);
+
+/**
+ * Checks on the maps a game reads as they are: occlusion that is black over a whole chart or
+ * steps hard inside one, and materials of a kind that is never metal or never glossy with maps
+ * that say otherwise.
+ */
+function mapChecks(
+  s: SetData,
+  multi: boolean,
+  cov: ReturnType<typeof cover>,
+): string[] {
+  const out: string[] = [];
+  const { maps, layout, mesh } = s.input;
+  const S = maps.size;
+  const where = multi ? `map set "${s.name}": ` : "";
+  const mr = maps.metallicRoughness;
+  const chartOf = layout.chartOf;
+  const C = layout.stats.charts;
+  const max = new Uint8Array(C),
+    count = new Int32Array(C),
+    steps = new Int32Array(C);
+  const body = new Array<string>(C);
+  for (let i = 0; i < S * S; i++) {
+    const t = cov.tri[i];
+    if (t < 0) continue;
+    const c = chartOf[t];
+    count[c]++;
+    if (mr[i * 4] > max[c]) max[c] = mr[i * 4];
+    body[c] ??= s.bodyOfTri[t];
+    const x = i % S;
+    // a hard step: next texel right or down in the same chart, a jump over 0.4
+    for (const j of [x < S - 1 ? i + 1 : -1, i + S < S * S ? i + S : -1]) {
+      if (j < 0) continue;
+      const tj = cov.tri[j];
+      if (tj < 0 || chartOf[tj] !== c) continue;
+      if (Math.abs(mr[i * 4] - mr[j * 4]) > 102) steps[c]++;
+    }
+  }
+  const black: number[] = [];
+  const stepped: number[] = [];
+  for (let c = 0; c < C; c++) {
+    if (count[c] < 16) continue;
+    if (max[c] < 13) black.push(c);
+    if (steps[c] >= Math.max(8, count[c] * 0.02)) stepped.push(c);
+  }
+  const list = (cs: number[], f: (c: number) => string) =>
+    cs
+      .sort((a, b) => count[b] - count[a])
+      .slice(0, 5)
+      .map(f)
+      .join(", ");
+  if (black.length) {
+    const tex = black.reduce((a, c) => a + count[c], 0);
+    out.push(
+      `${where}occlusion is under 0.05 on every texel of ${black.length} charts (${tex} texels): ${list(black, (c) => `chart ${c} (${body[c]}, ${count[c]} texels)`)}. Right for faces hidden inside other parts; for a face that is seen, rebake (a part sitting on it, or its own cage, closes it in)`,
+    );
+  }
+  if (stepped.length)
+    out.push(
+      `${where}occlusion steps hard (over 0.4 from one texel to the next) inside ${stepped.length} charts: ${list(stepped, (c) => `chart ${c} (${body[c]}, ${steps[c]} steps)`)}. A game shows that as a dark band: rebake, or smooth the occlusion`,
+    );
+  // material kinds that are never metal, and their least roughness
+  const byMat = new Map<number, { m: number[]; r: number[] }>();
+  for (let i = 0; i < S * S; i++) {
+    const t = cov.tri[i];
+    if (t < 0 || (i & 3) !== 0) continue; // every fourth texel is plenty
+    const k = maps.materialOfRegion[mesh.region[t]];
+    if (k < 0) continue;
+    let e = byMat.get(k);
+    if (!e) byMat.set(k, (e = { m: [], r: [] }));
+    e.r.push(mr[i * 4 + 1] / 255);
+    e.m.push(mr[i * 4 + 2] / 255);
+  }
+  const listed: string[] = [];
+  for (const [k, e] of byMat) {
+    const nm = maps.materials[k].name.toLowerCase();
+    const kind = KIND_WORDS.find(([re]) => re.test(nm))?.[1];
+    if (!kind || e.m.length < 8) continue;
+    const pct = (a: number[], p: number) => {
+      const b = [...a].sort((x, y) => x - y);
+      return b[Math.min(b.length - 1, Math.floor(p * b.length))];
+    };
+    const metal = pct(e.m, 0.9);
+    const rough = pct(e.r, 0.1);
+    const floorR = KIND_FLOORS[kind];
+    const why: string[] = [];
+    if (metal > 0.05) why.push(`metalness ${metal.toFixed(2)} (over 0.05)`);
+    if (rough < floorR)
+      why.push(`roughness ${rough.toFixed(2)} (under ${kind}'s ${floorR})`);
+    if (why.length)
+      listed.push(`"${maps.materials[k].name}" (${kind}): ${why.join(", ")}`);
+  }
+  if (listed.length)
+    out.push(
+      `${where}material kind check: ${listed.join("; ")}. A ${listed.length === 1 ? "material" : "material"} of a non-metal kind reads as metal or glossy plastic in a game: set metallic 0 and roughness at or over the floor`,
+    );
+  return out;
 }
 
 function uniqNode(n: string, taken: string[]) {
@@ -808,17 +1525,25 @@ function openEdgeCount(parts: WorldPart[]): number {
 
 const fmtInt = (n: number) => n.toLocaleString("en-US");
 
+function frameLine(f: GlbFacts, turned: boolean): string {
+  const base = turned
+    ? `metres; front ${f.axes.forward}, up ${f.axes.up}, the asset's left ${f.axes.left} (turned from the toolset's front +Z, up +Y, left +X)`
+    : GLB_AXES;
+  return `${base}${f.origin ? `; origin at ${f.origin}` : ""}`;
+}
+
 function glbReply(
   f: GlbFacts,
   warnings: string[],
   notes: string[],
   file: string | undefined,
   ms: number,
+  turned: boolean,
 ): string {
   const mats = f.materials
     .map((m) =>
       m.kind === "glass"
-        ? `${m.name} (glass: alpha blend ${m.alpha}, tint ${m.tint}, transmission ${m.transmission}; ${fmtInt(m.triangles)} triangles)`
+        ? `${m.name} (glass: alpha blend ${m.alpha}, tint ${m.tint}, transmission ${m.transmission}${m.ownMap ? `, its own ${m.ownMap} map with the lit mark opaque` : ""}; ${fmtInt(m.triangles)} triangles)`
         : m.kind === "emissive"
           ? `${m.name} (emissive: map at strength ${m.emissiveStrength}; ${fmtInt(m.triangles)} triangles)`
           : `${m.name} (opaque; ${fmtInt(m.triangles)} triangles)`,
@@ -828,13 +1553,26 @@ function glbReply(
     .map((t) => `${t.name} ${t.width} x ${t.height}`)
     .join(", ");
   const b = f.box_mm;
+  const meshNodes = f.nodes.filter((n) => !n.empty);
+  const empties = f.nodes.filter((n) => n.empty);
+  const pivots =
+    meshNodes.length > 1 || meshNodes.some((n) => n.axis || n.motion);
   const lines = [
     `glb${file ? ` ${file}` : ""}: ${(f.bytes / 1e6).toFixed(2)} MB, ${fmtInt(f.triangles)} triangles, ${fmtInt(f.vertices)} vertices, ${f.materials.length} materials, ${f.textures.length} textures; ${warnings.length ? `${warnings.length} warning(s)` : "no warnings"}`,
-    `box ${b.size.join(" x ")} mm (x ${b.min[0]} to ${b.max[0]}, y ${b.min[1]} to ${b.max[1]}, z ${b.min[2]} to ${b.max[2]}); ${GLB_AXES}`,
+    `box ${b.size.join(" x ")} mm (x ${b.min[0]} to ${b.max[0]}, y ${b.min[1]} to ${b.max[1]}, z ${b.min[2]} to ${b.max[2]}); ${frameLine(f, turned)}`,
     `materials: ${mats}`,
     `textures (PNG, LINEAR mip samplers, clamped): ${tex}`,
-    `nodes: ${f.nodes.map((n) => `${n.name} ${fmtInt(n.triangles)} triangles`).join(", ")}${f.nodes.length > 1 ? " (each at the centre of its box, under one root)" : ""}`,
-    `flat facet normals; tangents written (the bake's own UV frame, so the normal map reads as baked); open edges ${f.openEdges}`,
+    pivots
+      ? `nodes (each at its pivot, under one root): ${meshNodes.map((n) => `${n.name} ${fmtInt(n.triangles)} triangles, pivot ${fmtP(n.translation)}${n.axis ? `, ${n.motion === "slide" ? "slides along" : "turns about"} [${n.axis.join(", ")}]` : n.motion ? `, ${n.motion}` : ""}`).join("; ")}`
+      : `nodes: ${meshNodes.map((n) => `${n.name} ${fmtInt(n.triangles)} triangles`).join(", ")}`,
+    ...(empties.length
+      ? [
+          `empties: ${empties.map((n) => `${n.name} at ${fmtP(n.translation)}${n.axis ? ` pointing [${n.axis.join(", ")}]` : ""}`).join("; ")}`,
+        ]
+      : []),
+    f.normals === "stated"
+      ? `normals as the document states them (smooth where stated, flat elsewhere); tangents per vertex, the frame the maps were baked in (a viewer reads the file's TANGENT; MikkTSpace not assumed); open edges ${f.openEdges}`
+      : `flat facet normals; tangents written (the bake's own UV frame, so the normal map reads as baked); open edges ${f.openEdges}`,
     ...warnings.map((w) => `WARNING: ${w}`),
     ...notes.map((n) => `note: ${n}`),
     `${ms} ms. Next: read it back with readGlb(bytes) to check it, or look at it with Studio.readMesh(file) in textured mode.`,
@@ -871,7 +1609,8 @@ const WIDTH: Record<string, number> = {
 /**
  * Loads a .glb back and checks its structure: header and chunks, buffer views inside the buffer,
  * accessors inside their views, POSITION bounds equal to the data, indices in range, unit normals
- * and tangents, every image decoding as a PNG. Gives the same facts as `writeGlb`.
+ * and tangents, every image decoding (PNG or JPEG). Gives the same facts as `writeGlb`: nodes with
+ * their pivots, axes and motions, empties, the frame and the origin.
  */
 export function readGlb(bytes: Uint8Array): GlbRead {
   const problems: string[] = [];
@@ -952,7 +1691,7 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     return out;
   };
 
-  // nodes: world translation of each mesh node (translations only; rotation and scale are reported)
+  // nodes: world translation of each node (translations only; rotation and scale are reported)
   const nodes: any[] = json.nodes ?? [];
   const parent = new Map<number, number>();
   nodes.forEach((n, i) => {
@@ -984,7 +1723,20 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     vertices = 0,
     hasTangents = true;
   nodes.forEach((n, ni) => {
-    if (n.mesh === undefined) return;
+    if (n.mesh === undefined) {
+      // a named point: no mesh, no children
+      if (!n.children?.length) {
+        const tr = worldTr(ni);
+        nodeFacts.push({
+          name: n.name ?? `node${ni}`,
+          triangles: 0,
+          translation: [tr[0], tr[1], tr[2]],
+          ...(n.extras?.axis ? { axis: n.extras.axis } : {}),
+          empty: true,
+        });
+      }
+      return;
+    }
     const m = meshesJ[n.mesh];
     if (!m) {
       problems.push(`node ${ni} names a missing mesh ${n.mesh}`);
@@ -1020,11 +1772,13 @@ export function readGlb(bytes: Uint8Array): GlbRead {
               `${what}: POSITION bounds ${posA.min[q]}..${posA.max[q]} on axis ${q} are not the data's ${lo}..${hi}`,
             );
         }
-      for (const [att, wantW] of [
+      const atts: [string, number][] = [
         ["NORMAL", 3],
         ["TANGENT", 4],
         ["TEXCOORD_0", 2],
-      ] as const) {
+      ];
+      if (p.attributes?.TEXCOORD_1 !== undefined) atts.push(["TEXCOORD_1", 2]);
+      for (const [att, wantW] of atts) {
         const ai = p.attributes?.[att];
         if (ai === undefined) {
           if (att === "TANGENT") hasTangents = false;
@@ -1051,7 +1805,7 @@ export function readGlb(bytes: Uint8Array): GlbRead {
           }
           if (bad) problems.push(`${what}: ${bad} ${att} values not unit`);
         } else if (d.some((x) => !Number.isFinite(x)))
-          problems.push(`${what}: TEXCOORD_0 not finite`);
+          problems.push(`${what}: ${att} not finite`);
       }
       let idx: number[];
       if (p.indices === undefined) idx = [...Array(vc).keys()];
@@ -1069,7 +1823,24 @@ export function readGlb(bytes: Uint8Array): GlbRead {
       const nt = Math.floor(idx.length / 3);
       if (p.material === undefined || !materialsJ[p.material])
         problems.push(`${what}: missing material`);
-      else matTris[p.material] += nt;
+      else {
+        matTris[p.material] += nt;
+        const mj = materialsJ[p.material];
+        for (const r of [
+          mj.pbrMetallicRoughness?.baseColorTexture,
+          mj.emissiveTexture,
+          mj.normalTexture,
+          mj.occlusionTexture,
+          mj.pbrMetallicRoughness?.metallicRoughnessTexture,
+        ])
+          if (
+            r?.texCoord &&
+            p.attributes?.[`TEXCOORD_${r.texCoord}`] === undefined
+          )
+            problems.push(
+              `${what}: its material reads TEXCOORD_${r.texCoord}, which it does not have`,
+            );
+      }
       triangles += nt;
       vertices += vc;
       nodeTris += nt;
@@ -1079,10 +1850,12 @@ export function readGlb(bytes: Uint8Array): GlbRead {
       name: n.name ?? `node${ni}`,
       triangles: nodeTris,
       translation: [tr[0], tr[1], tr[2]],
+      ...(n.extras?.axis ? { axis: n.extras.axis } : {}),
+      ...(n.extras?.motion ? { motion: n.extras.motion } : {}),
     });
   });
 
-  // textures and images
+  // textures and images (PNG or JPEG)
   const texFacts: GlbFacts["textures"] = [];
   images.forEach((im, i) => {
     const v = views[im.bufferView];
@@ -1094,10 +1867,11 @@ export function readGlb(bytes: Uint8Array): GlbRead {
       v.byteOffset ?? 0,
       (v.byteOffset ?? 0) + v.byteLength,
     );
-    if (im.mimeType !== "image/png")
-      problems.push(`image ${i}: ${im.mimeType}, not image/png`);
+    if (im.mimeType !== "image/png" && im.mimeType !== "image/jpeg")
+      problems.push(`image ${i}: ${im.mimeType}, not image/png or image/jpeg`);
     try {
-      const png = decodePNG(data);
+      const png =
+        im.mimeType === "image/jpeg" ? readImage(data) : decodePNG(data);
       texFacts.push({
         name: im.name ?? `image${i}`,
         width: png.width,
@@ -1138,10 +1912,11 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     };
     if (kind === "glass") {
       const c = pbr.baseColorFactor ?? [1, 1, 1, 1];
-      f.alpha = c[3];
+      f.alpha = m.extras?.alpha ?? c[3];
       f.tint = hexOf(c.slice(0, 3).map(linearToSrgb));
       f.transmission =
         m.extensions?.KHR_materials_transmission?.transmissionFactor ?? 0;
+      if (m.extras?.ownMap) f.ownMap = m.extras.ownMap;
       if (m.alphaMode !== "BLEND")
         problems.push(`material ${i} is glass but not alpha blend`);
     }
@@ -1155,6 +1930,7 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     mag: s.magFilter,
     min: s.minFilter,
   }));
+  const ex = json.asset?.extras ?? {};
   const facts: GlbFacts = {
     bytes: bytes.byteLength,
     triangles,
@@ -1166,10 +1942,30 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     openEdges: openEdgeCount(world),
     samplers,
     hasTangents,
+    axes: {
+      forward: ex.front ?? "+Z",
+      up: ex.up ?? "+Y",
+      left: ex.left ?? "+X",
+    },
+    normals: ex.normals === "stated" ? "stated" : "flat",
+    ...(ex.origin !== undefined ? { origin: ex.origin } : {}),
   };
+  const meshNodes = nodeFacts.filter((n) => !n.empty);
+  const empties = nodeFacts.filter((n) => n.empty);
   const reply = [
     `glb read: ${problems.length ? `${problems.length} problem(s)` : "sound"}; ${(facts.bytes / 1e6).toFixed(2)} MB, ${fmtInt(triangles)} triangles, ${fmtInt(vertices)} vertices, ${matFacts.length} materials, ${texFacts.length} textures (${texFacts.map((t) => `${t.name} ${t.width} x ${t.height}`).join(", ")})`,
-    `box ${facts.box_mm.size.join(" x ")} mm; nodes ${nodeFacts.map((n) => `${n.name} ${fmtInt(n.triangles)}`).join(", ")}; open edges ${facts.openEdges}`,
+    `box ${facts.box_mm.size.join(" x ")} mm; nodes ${meshNodes.map((n) => `${n.name} ${fmtInt(n.triangles)}`).join(", ")}; open edges ${facts.openEdges}`,
+    ...(meshNodes.length > 1 || meshNodes.some((n) => n.axis)
+      ? [
+          `pivots: ${meshNodes.map((n) => `${n.name} ${fmtP(n.translation)}${n.axis ? ` ${n.motion ?? "axis"} [${n.axis.join(", ")}]` : ""}`).join("; ")}`,
+        ]
+      : []),
+    ...(empties.length
+      ? [
+          `empties: ${empties.map((n) => `${n.name} ${fmtP(n.translation)}`).join("; ")}`,
+        ]
+      : []),
+    `frame: front ${facts.axes.forward}, up ${facts.axes.up}, left ${facts.axes.left}${facts.origin ? `, origin at ${facts.origin}` : ""}; ${facts.normals === "stated" ? "stated normals" : "flat normals"}`,
     ...problems.slice(0, 20).map((p) => `PROBLEM: ${p}`),
   ].join("\n");
   return { facts, problems, json, reply };
@@ -1192,5 +1988,8 @@ export function compareGlbFacts(a: GlbFacts, b: GlbFacts): string[] {
   eq("openEdges", a.openEdges, b.openEdges);
   eq("samplers", a.samplers, b.samplers);
   eq("hasTangents", a.hasTangents, b.hasTangents);
+  eq("axes", a.axes, b.axes);
+  eq("normals", a.normals, b.normals);
+  eq("origin", a.origin, b.origin);
   return out;
 }
