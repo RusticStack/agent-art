@@ -85,6 +85,16 @@ export interface HoldSpec {
   gripTolerance?: number;
   /** The first-person camera's vertical field of view, degrees (default 60), and near plane, metres (default 0.05). */
   camera?: { fov?: number; near?: number };
+  /**
+   * The object's world placement given (rotation, translation): the stance then only says how the
+   * hands hold it, the body is not turned to it and the head does not look (first-person views,
+   * `fpView`).
+   */
+  place?: { q: Quat; t: V3 };
+  /** The body's pose before the arms are placed (default rest). */
+  start?: Pose;
+  /** Cost per metre of an elbow off its stated height (default 200; first-person views hold it harder). */
+  elbowWeight?: number;
 }
 
 /** The first-person camera at the eye: where it looks (the aim), its up, field of view and near plane. */
@@ -291,6 +301,8 @@ interface ArmTarget {
   across: V3;
   /** Elbow height below the shoulder joint, metres. */
   drop: number;
+  /** Cost per metre off that height (default 200). */
+  dropWeight?: number;
   /** The clavicle follows the arm by the girdle's ratios. */
   couple?: boolean;
   /** Turns of the whole target (palm and facing) allowed to free the wrist. */
@@ -515,7 +527,7 @@ function placeArm(
       padMiss * ARM_COST.trigger +
       excess(p.angles[fi], sk.bones[fi].limits) * ARM_COST.arm +
       excess(p.angles[ui], sk.bones[ui].limits) * ARM_COST.arm +
-      Math.abs(elbowY - (shoulder[1] - t.drop)) * 200 +
+      Math.abs(elbowY - (shoulder[1] - t.drop)) * (t.dropWeight ?? 200) +
       r.miss[0].metres * 1000 +
       tu.reduce((s, x) => s + Math.abs(x), 0) * ARM_COST.turn;
     return { phi, fy, turn: tu, cost, p, padMiss };
@@ -767,10 +779,21 @@ export function solveHold(
   const pocketV = rifle ? shoulderPocket(h, F, spec.pocket) : -1;
   const gripTol = spec.gripTolerance ?? 12;
   const sF = F === "R" ? -1 : 1; // the firing side's world X sign
-  let pose = solvePose(sk, { name: spec.name }).pose;
+  let pose = spec.start
+    ? clonePose(spec.start)
+    : solvePose(sk, { name: spec.name }).pose;
+  const given = spec.place;
   const placeFor = (p: Pose) => {
     const P = forward(sk, p);
     const E = eyeAt(P);
+    if (given) {
+      const d = qRot(given.q, boreO);
+      const butt =
+        rifle && fr.butt
+          ? dist(add(qRot(given.q, fr.butt), given.t), skinPoint(h, P, pocketV))
+          : undefined;
+      return { q: given.q, t: given.t, E, butt, d };
+    }
     const aim = spec.aim ?? add(E, [0, 0, 10]);
     let d = norm(sub(aim, E));
     // low ready: the muzzle 30 degrees down and 15 degrees in toward the support side
@@ -808,7 +831,7 @@ export function solveHold(
   // fore-end stays within the support arm's comfortable reach (0.9 of its length). Each variable
   // costs per degree away from its preferred value.
   const girdle: Record<string, { lift: number; swing: number }> = {};
-  if (rifle) {
+  if (rifle && !given) {
     const sgnF = F === "R" ? 1 : -1; // the clavicle's forward sign
     const vars: {
       name: string;
@@ -897,7 +920,7 @@ export function solveHold(
     }
     pose = poseOf(v);
   }
-  if (st !== "shouldered") {
+  if (st !== "shouldered" && !given) {
     // the head looks along the aim
     const P = forward(sk, pose);
     const E = eyeAt(P);
@@ -953,6 +976,7 @@ export function solveHold(
       facing: scl(fixSide, -1),
       across: gAx,
       drop: elb.firing,
+      ...(spec.elbowWeight ? { dropWeight: spec.elbowWeight } : {}),
       couple: !rifle,
       turns: [
         { name: "grip roll", axis: gAx, pivot: gAt, range: gripTol },
@@ -995,6 +1019,7 @@ export function solveHold(
       facing: scl(down, -1),
       across: fAx,
       drop: elb.support,
+      ...(spec.elbowWeight ? { dropWeight: spec.elbowWeight } : {}),
       couple: true,
       turns: [
         { name: "round the fore-end", axis: fAx, pivot: fAt, range: 40 },
@@ -1012,6 +1037,7 @@ export function solveHold(
       facing: scl(fixSide, 1),
       across: norm(add(gFr, scl(gAx, 0.6))),
       drop: elb.support,
+      ...(spec.elbowWeight ? { dropWeight: spec.elbowWeight } : {}),
       couple: true,
       turns: [{ name: "spin", axis: fixSide, pivot: palm, range: 30 }],
     });
@@ -1064,49 +1090,55 @@ export function solveHold(
     pose = c.pose;
     contacts.push(...c.contacts);
   }
-  const ft = closeThumb(h, pose, F, { object: obj });
-  pose = ft.pose;
-  contacts.push(...ft.contacts);
-  if (two) {
-    let target: GripObject = obj;
-    if (!rifle) {
-      // the support fingers close over the firing hand: the pistol joined with that hand's skin
-      const P = skinWithCorrectives(
-        h.mesh,
-        sk,
-        h.w,
-        pose,
-        h.correctives ?? [],
-      ).positions;
-      const own = new Set<number>([
-        boneIndex(sk, `hand.${F}`, "hold"),
-        ...handShape(h, F).fingers.flat(),
-        ...handShape(h, F).thumb,
-      ]);
-      const on = new Uint8Array(vcount(h.mesh));
-      for (let v = 0; v < on.length; v++) {
-        let s = 0;
-        for (let k = 0; k < INFLUENCES; k++)
-          if (own.has(h.w.joints[v * INFLUENCES + k]))
-            s += h.w.shares[v * INFLUENCES + k];
-        on[v] = s >= 0.5 ? 1 : 0;
-      }
-      const T = h.mesh.triangles;
-      const tri: number[] = [];
-      const n0 = Pw.length / 3;
-      for (let i = 0; i < T.length; i += 3)
-        if (on[T[i]] && on[T[i + 1]] && on[T[i + 2]])
-          tri.push(T[i] + n0, T[i + 1] + n0, T[i + 2] + n0);
-      const pos = new Float64Array(Pw.length + P.length);
-      pos.set(Pw);
-      pos.set(P, Pw.length);
-      target = {
-        kind: "mesh",
-        name: `${obj.name} and the firing hand`,
-        positions: pos,
-        triangles: Uint32Array.from([...Array.from(objMesh.triangles), ...tri]),
-      };
+  // the object joined with one hand's skin (a hand closes over the other one)
+  const withHand = (S: "L" | "R", label: string): GripObject => {
+    const P = skinWithCorrectives(
+      h.mesh,
+      sk,
+      h.w,
+      pose,
+      h.correctives ?? [],
+    ).positions;
+    const own = new Set<number>([
+      boneIndex(sk, `hand.${S}`, "hold"),
+      ...handShape(h, S).fingers.flat(),
+      ...handShape(h, S).thumb,
+    ]);
+    const on = new Uint8Array(vcount(h.mesh));
+    for (let v = 0; v < on.length; v++) {
+      let s = 0;
+      for (let k = 0; k < INFLUENCES; k++)
+        if (own.has(h.w.joints[v * INFLUENCES + k]))
+          s += h.w.shares[v * INFLUENCES + k];
+      on[v] = s >= 0.5 ? 1 : 0;
     }
+    const T = h.mesh.triangles;
+    const tri: number[] = [];
+    const n0 = Pw.length / 3;
+    for (let i = 0; i < T.length; i += 3)
+      if (on[T[i]] && on[T[i + 1]] && on[T[i + 2]])
+        tri.push(T[i] + n0, T[i + 1] + n0, T[i + 2] + n0);
+    const pos = new Float64Array(Pw.length + P.length);
+    pos.set(Pw);
+    pos.set(P, Pw.length);
+    return {
+      kind: "mesh",
+      name: `${obj.name} and the ${label} hand`,
+      positions: pos,
+      triangles: Uint32Array.from([...Array.from(objMesh.triangles), ...tri]),
+    };
+  };
+  // a pistol in two hands: the firing thumb closes last, onto the support hand (thumbs side by
+  // side along the frame on the support side), not through it
+  const pistolTwo = two && !rifle;
+  if (!pistolTwo) {
+    const ft = closeThumb(h, pose, F, { object: obj });
+    pose = ft.pose;
+    contacts.push(...ft.contacts);
+  }
+  if (two) {
+    // the support fingers close over the firing hand: the pistol joined with that hand's skin
+    const target: GripObject = rifle ? obj : withHand(F, "firing");
     const sc = closeFingers(h, pose, Sd, {
       fingers: ["index", "middle", "ring", "little"],
       object: target,
@@ -1116,6 +1148,11 @@ export function solveHold(
     const stc = closeThumb(h, pose, Sd, { object: target });
     pose = stc.pose;
     contacts.push(...stc.contacts);
+  }
+  if (pistolTwo) {
+    const ft = closeThumb(h, pose, F, { object: withHand(Sd, "support") });
+    pose = ft.pose;
+    contacts.push(...ft.contacts);
   }
   // report
   const posed = forward(sk, pose);
