@@ -46,7 +46,7 @@ export function rifleGun(): FpGun {
     boxMesh([0, 0.08, 0.4], [0.005, 0.02, 0.008]), // front sight post
   ]);
   const magazine = tiltedBox([0, -0.11, 0.105], [0.026, 0.13, 0.068], 12);
-  const bolt = boxMesh([0, 0.048, -0.088], [0.034, 0.01, 0.016]); // charging handle
+  const bolt = boxMesh([0.034, 0.012, 0.07], [0.022, 0.012, 0.016]); // side charging handle (support side)
   return {
     name: "rifle stand-in",
     body,
@@ -59,7 +59,7 @@ export function rifleGun(): FpGun {
       butt: [0, -0.012, -0.334],
       sight: { rear: [0, 0.084, -0.03], front: [0, 0.084, 0.4] },
       magazine: { at: [0, -0.04, 0.1], out: norm([0, -1, 0.2]) },
-      bolt: { at: [0, 0.048, -0.088], pull: [0, 0, -0.07] },
+      bolt: { at: [0.034, 0.012, 0.07], pull: [0, 0, -0.07] },
       muzzle: [0, 0, 0.625],
     },
   };

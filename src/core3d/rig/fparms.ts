@@ -18,6 +18,7 @@ import {
   cross,
   dist,
   dot,
+  len,
   norm,
   perp,
   qAxis,
@@ -778,6 +779,8 @@ export interface ArmAim {
   /** A previous forearm direction to stay near (clips), and the goal turns used then. */
   prev?: V3;
   prevTurns?: number[];
+  /** How hard the palm keeps to its goal against wrist comfort (default 1; clips hold with 2). */
+  hold?: number;
 }
 
 export interface ArmResult {
@@ -910,6 +913,20 @@ function armFrom(
     : 0;
   const bendEx = Math.max(0, best!.bend - fl[1], fl[0] - best!.bend);
   const bendPref = Math.max(0, 20 - best!.bend, best!.bend - 120);
+  // the forearm stays clear of the camera (it would fill the frame): its nearest point to the eye
+  const seg = sub(E, W);
+  const sAt = Math.max(
+    0,
+    Math.min(1, -dot(W, seg) / Math.max(1e-9, dot(seg, seg))),
+  );
+  const near = len(add(W, scl(seg, sAt)));
+  const seg2 = sub(Sh, E);
+  const s2 = Math.max(
+    0,
+    Math.min(1, -dot(E, seg2) / Math.max(1e-9, dot(seg2, seg2))),
+  );
+  const near2 = len(add(E, scl(seg2, s2)));
+  const nearCost = (Math.max(0, 0.2 - near) + Math.max(0, 0.16 - near2)) * 3000;
   let padMiss = 0;
   if (goal.trigger) {
     const local = qRot(qConj(Hw.q), sub(goal.trigger, Hw.t));
@@ -920,13 +937,14 @@ function armFrom(
   }
   const cost =
     wristEx * 4 +
-    mm * 10 +
-    degrees * 5 +
+    mm * 10 * (aim.hold ?? 1) +
+    degrees * 5 * (aim.hold ?? 1) +
     turned * 0.6 +
     prevT * 2 +
     bendEx * 5 +
     bendPref * 1.5 +
-    padMiss * 2;
+    padMiss * 2 +
+    nearCost;
   return {
     cost,
     r: {
