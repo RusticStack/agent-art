@@ -8,6 +8,8 @@ export interface Piece {
   triangles: number[];
   /** Per triangle: 0 at the root, 1 at the tip (the colour ramp). */
   along: number[];
+  /** Per triangle: a strip id (the facet tone is shared along a strip, root to tip). */
+  strip?: number[];
 }
 
 const empty = (): Piece => ({ positions: [], triangles: [], along: [] });

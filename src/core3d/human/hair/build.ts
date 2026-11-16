@@ -34,6 +34,19 @@ import {
 } from "./parts.ts";
 import { type HairColour, facetColour } from "./colour.ts";
 import {
+  type ClumpPart,
+  type ClumpsPart,
+  type PlaitPart,
+  type Guide,
+  plaitPieces,
+  clumpPieces,
+  clumpsOf,
+  clumpProfile,
+  scalpGround,
+  jawGround,
+} from "./flow.ts";
+export type { ClumpPart, ClumpsPart, PlaitPart } from "./flow.ts";
+import {
   type V3,
   add,
   sub,
@@ -82,8 +95,28 @@ export interface CapPart {
   edge?: number;
   /** v of the cap's edge (default 1, the hairline). */
   reach?: number;
-  /** A parting: a groove at azimuth u from v `from` to `to` (default 0 to 0.9). */
-  parting?: { u: number; from?: number; to?: number };
+  /**
+   * A parting: a valley at azimuth u from v `from` to `to` (default 0 to 0.9), `width` degrees
+   * each side (default 1: a groove; 6 to 10 a real valley), `depth` the share of the thickness
+   * taken out at its floor (default 0.85). Paint it with paintScalp's `parting`.
+   */
+  parting?: {
+    u: number;
+    from?: number;
+    to?: number;
+    width?: number;
+    depth?: number;
+  };
+  /**
+   * A feathered hairline: the thickness runs to nothing over this band in v before the cap's edge
+   * (e.g. 0.12). Replaces `edge` (the hard step). Blend it with paintScalp's `feather`.
+   */
+  feather?: number;
+  /**
+   * Wedge tips past the edge: per azimuth range [from, to] degrees, `count` tips `length` metres
+   * long (thin wedges lying on the skin: forehead, temples, sideburns, nape).
+   */
+  tips?: { u: [number, number]; count: number; length: number }[];
   /** Radial lumps, share of the thickness (default 0.12; curls and coils use more). */
   lumps?: number;
   /** How deep the inner surface sinks under the scalp before the body is cut out, metres (default 0.006). */
@@ -194,10 +227,24 @@ export interface PatchPart {
   mouth?: number;
   /** How deep the inner surface sinks under the skin before the body is cut out, metres (default 0.004). */
   sink?: number;
+  /**
+   * Grows out of the skin: the thickness runs to nothing over this share of the patch at its top
+   * line, bottom line and ends (e.g. 0.35); the paint (paintBeard) carries on past the edge.
+   */
+  feather?: number;
 }
 
 export type HairPart =
-  CapPart | LockPart | LocksPart | MassPart | CurlsPart | BraidPart | PatchPart;
+  | CapPart
+  | LockPart
+  | LocksPart
+  | MassPart
+  | CurlsPart
+  | BraidPart
+  | PatchPart
+  | ClumpPart
+  | ClumpsPart
+  | PlaitPart;
 
 export interface HairStatement {
   name: string;
@@ -269,7 +316,14 @@ export interface Hair {
   /** Per triangle: index into `records`. */
   record: Uint32Array;
   records: HairRecord[];
-  parts: { name: string; kind: string; bones: number; path?: V3[] }[];
+  parts: {
+    name: string;
+    kind: string;
+    bones: number;
+    path?: V3[];
+    /** A clump's guide curve (points, outward directions, length shares). */
+    guide?: Guide;
+  }[];
   /** sRGB per triangle. */
   colour: Float32Array;
   roughness: number;
@@ -282,7 +336,18 @@ export interface Hair {
 
 // ---------------------------------------------------------------- statement checks
 
-const PART_KINDS = ["cap", "lock", "locks", "mass", "curls", "braid", "patch"];
+const PART_KINDS = [
+  "cap",
+  "lock",
+  "locks",
+  "mass",
+  "curls",
+  "braid",
+  "patch",
+  "clump",
+  "clumps",
+  "plait",
+];
 
 function checkStatement(st: HairStatement) {
   if (!st || typeof st.name !== "string" || !Array.isArray(st.parts))
@@ -318,6 +383,41 @@ function expand(parts: HairPart[]): { part: HairPart; side: 1 | -1 }[] {
   for (const p of parts) {
     out.push({ part: p, side: 1 });
     if (p.part === "cap" || p.part === "curls" || p.part === "patch") continue;
+    if (p.part === "clumps") {
+      if (p.mirror === false) continue;
+      const mid =
+        Math.abs(p.from[0]) < 1e-6 &&
+        Math.abs(p.to[0]) < 1e-6 &&
+        p.mirror !== true;
+      if (mid) continue;
+      out.push({
+        part: {
+          ...p,
+          from: [-p.from[0], p.from[1]] as ClumpPart["at"],
+          to: [-p.to[0], p.to[1]] as ClumpPart["at"],
+          flow: mirrorFlow(p.flow as Flow) as ClumpPart["flow"],
+          turn: -(p.turn ?? 0),
+        },
+        side: -1,
+      });
+      continue;
+    }
+    if (p.part === "clump" || p.part === "plait") {
+      const u = p.at[0];
+      const onMid = Math.abs(u) < 1e-6 || Math.abs(Math.abs(u) - 180) < 1e-6;
+      if (p.mirror === false || (onMid && p.mirror !== true)) continue;
+      out.push({
+        part: {
+          ...p,
+          at: [-u, p.at[1]] as ClumpPart["at"],
+          flow: mirrorFlow(p.flow as Flow) as ClumpPart["flow"],
+          turn: -(p.turn ?? 0),
+          ...(p.part === "clump" && p.wave ? { wave: -p.wave } : {}),
+        } as HairPart,
+        side: -1,
+      });
+      continue;
+    }
     if (p.part === "locks") {
       if (p.mirror === false) continue;
       const mid = Math.abs(p.from[0]) < 1e-6 && Math.abs(p.to[0]) < 1e-6;
@@ -366,14 +466,89 @@ export function capThickness(cap: CapPart | undefined, u: number, v: number) {
   const [b0, b1] = cap.blend ?? [0.3, 0.95];
   let t = top + (zone - top) * smooth(b0, b1, v);
   const reach = cap.reach ?? 1;
-  t *= 1 - (1 - (cap.edge ?? 0.55)) * smooth(reach - 0.12, reach, v);
+  if (cap.feather) t *= 1 - 0.97 * smooth(reach - cap.feather, reach + 0.01, v);
+  else t *= 1 - (1 - (cap.edge ?? 0.55)) * smooth(reach - 0.12, reach, v);
   if (cap.parting) {
     const p = cap.parting;
     const du = Math.abs(((((u - p.u + 180) % 360) + 360) % 360) - 180);
-    if (v >= (p.from ?? 0) - 0.05 && v <= (p.to ?? 0.9) + 0.05 && du < 1)
-      t = Math.min(t, 0.0025);
+    const inV = v >= (p.from ?? 0) - 0.05 && v <= (p.to ?? 0.9) + 0.05;
+    if (p.width === undefined) {
+      if (inV && du < 1) t = Math.min(t, 0.0025);
+    } else if (inV) {
+      const ends =
+        smooth((p.from ?? 0) - 0.05, (p.from ?? 0) + 0.05, v) *
+        (1 - smooth((p.to ?? 0.9) - 0.05, (p.to ?? 0.9) + 0.05, v));
+      t *= 1 - (p.depth ?? 0.85) * ends * (1 - smooth(0, p.width, du));
+    }
   }
   return t;
+}
+
+/** Thinnest cap shell, metres: a feathered edge goes thinner than a hard one. */
+const capMin = (cap: CapPart) => (cap.feather ? 0.0005 : 0.0012);
+
+/** The cap's tip ranges with their mirrors (a range on one side is stated once). */
+function tipList(cap: CapPart): NonNullable<CapPart["tips"]> {
+  const out: NonNullable<CapPart["tips"]> = [];
+  for (const tp of cap.tips ?? []) {
+    out.push(tp);
+    const [a, b] = tp.u;
+    if (Math.min(a, b) >= 0 && Math.max(a, b) > 0 && Math.max(a, b) < 180)
+      out.push({ ...tp, u: [-b, -a] });
+  }
+  return out;
+}
+
+/** Extra azimuths a cap needs: the parting's valley and the wedge tips' points and notches. */
+function capColumns(cap: CapPart, us: number[]): number[] {
+  const add1: number[] = [];
+  if (cap.parting?.width) {
+    const { u, width } = cap.parting;
+    for (const k of [-1, -0.5, 0, 0.5, 1]) add1.push(u + k * width);
+  }
+  for (const tp of tipList(cap)) {
+    const [a, b] = tp.u;
+    const n = Math.max(1, Math.round(tp.count));
+    for (let i = 0; i <= 2 * n; i++) add1.push(a + ((b - a) * i) / (2 * n));
+  }
+  const wrap = (x: number) => ((((x + 180) % 360) + 360) % 360) - 180;
+  const all = [...us];
+  for (const x0 of add1) {
+    const x = wrap(x0);
+    // the stated column replaces a near one
+    let k = -1;
+    all.forEach((y, j) => {
+      const d = Math.abs(wrap(y - x));
+      if (d < 2.5 && (k < 0 || d < Math.abs(wrap(all[k] - x)))) k = j;
+    });
+    if (k >= 0 && !add1.some((z) => Math.abs(wrap(z - all[k])) < 1e-9))
+      all[k] = x;
+    else if (k < 0) all.push(x);
+  }
+  return [...new Set(all.map((x) => Math.round(wrap(x) * 1e6) / 1e6))].sort(
+    (a, b) => a - b,
+  );
+}
+
+/** How far past the cap's edge the wedge tips reach at azimuth u, metres (0 between them). */
+function tipReach(cap: CapPart, u: number): number {
+  const wrap = (x: number) => ((((x + 180) % 360) + 360) % 360) - 180;
+  let best = 0;
+  for (const tp of tipList(cap)) {
+    const [a, b] = tp.u;
+    const n = Math.max(1, Math.round(tp.count));
+    const lo = Math.min(a, b),
+      hi = Math.max(a, b);
+    const x = wrap(u);
+    if (x < lo - 1e-6 || x > hi + 1e-6) continue;
+    const s = ((x - lo) / (hi - lo || 1)) * n;
+    const f = s - Math.floor(s);
+    const k = Math.min(n - 1, Math.floor(s));
+    // tips of slightly different lengths
+    const L = tp.length * (0.75 + 0.5 * hash01(7, k, Math.round(lo)));
+    best = Math.max(best, L * (1 - Math.abs(f - 0.5) * 2));
+  }
+  return best;
 }
 
 function buildCap(
@@ -391,9 +566,9 @@ function buildCap(
   );
   let per = 0;
   ring.forEach((p, i) => (per += dist(p, ring[(i + 1) % ring.length])));
-  const N = Math.max(8, Math.round(per / facet / 2) * 2);
-  const us = Array.from({ length: N }, (_, j) => -180 + (360 * j) / N);
-  if (cap.parting) {
+  const N0 = Math.max(8, Math.round(per / facet / 2) * 2);
+  let us = Array.from({ length: N0 }, (_, j) => -180 + (360 * j) / N0);
+  if (cap.parting && cap.parting.width === undefined) {
     const pu = cap.parting.u;
     let k = 0;
     us.forEach((u, j) => {
@@ -401,6 +576,10 @@ function buildCap(
     });
     us[k] = pu;
   }
+  us = capColumns(cap, us);
+  const N = us.length;
+  const minT = capMin(cap);
+  const feathered = !!cap.feather || !!cap.tips?.length;
   // rows by the longest meridian (the back runs further than the front)
   let arc = 0;
   for (const u of [0, 90, 180]) {
@@ -418,29 +597,46 @@ function buildCap(
   const inner: V3[] = [];
   const want: number[] = [];
   const nrm: V3[] = [];
-  const vtx = (u: number, v: number, k: number) => {
+  const vtx = (u: number, v: number, k: number, j = 0, edgeRow = false) => {
     const h = fr.point(u, v);
-    const t =
-      capThickness(cap, u, v) *
-      (1 + lumps * (hash01(seed, k, Math.round(u * 10)) * 2 - 1));
-    outer.push(add(h.at, scl(h.normal, Math.max(0.0012, t))));
+    // a feathered cap's lumps run along the meridians (ridges from the crown out)
+    const r = feathered
+      ? 0.7 * (hash01(seed, j, 3) * 2 - 1) + 0.3 * (hash01(seed, k, j) * 2 - 1)
+      : hash01(seed, k, Math.round(u * 10)) * 2 - 1;
+    const t = edgeRow ? 0 : capThickness(cap, u, v) * (1 + lumps * r);
+    outer.push(add(h.at, scl(h.normal, Math.max(minT, t))));
     // the inner surface sinks under the scalp: the body cut makes it the scalp itself
     inner.push(add(h.at, scl(h.normal, -gap)));
-    want.push(Math.max(0.0012, t));
+    want.push(Math.max(minT, t));
     nrm.push(h.normal);
     return outer.length - 1;
   };
   const pole = vtx(0, 0, 0);
   const rows: number[][] = [];
   for (let k = 1; k <= K; k++)
-    rows.push(us.map((u, j) => vtx(u, (reach * k) / K, k * 1000 + j)));
+    rows.push(us.map((u, j) => vtx(u, (reach * k) / K, k * 1000 + j, j)));
+  // the wedge tips (and a thin lip all round a feathered edge): one row past the edge
+  if (feathered) {
+    rows.push(
+      us.map((u, j) => {
+        const a = fr.point(u, reach).at,
+          b = fr.point(u, reach + 0.05).at;
+        const perV = dist(a, b) / 0.05 || 0.1;
+        const dv = (tipReach(cap, u) + 0.002) / perV;
+        return vtx(u, reach + dv, (K + 1) * 1000 + j, j, true);
+      }),
+    );
+  }
+  const KR = rows.length;
   const tris: [number, number, number][] = [];
   const al: number[] = [];
+  const stripOf: number[] = [];
   for (let j = 0; j < N; j++) {
     tris.push([pole, rows[0][j], rows[0][(j + 1) % N]]);
     al.push(0.1);
+    stripOf.push(j);
   }
-  for (let k = 0; k + 1 < K; k++)
+  for (let k = 0; k + 1 < KR; k++)
     for (let j = 0; j < N; j++) {
       const a = rows[k][j],
         b = rows[k][(j + 1) % N],
@@ -456,9 +652,15 @@ function buildCap(
       if (clear(a, c) >= clear(b, d)) tris.push([a, d, c], [a, c, b]);
       else tris.push([a, d, b], [b, d, c]);
       al.push(t, t);
+      stripOf.push(j, j);
     }
-  liftChords(fr, outer, nrm, want, tris);
-  return sheetShell(outer, inner, tris, al);
+  liftChords(fr, outer, nrm, want, tris, minT);
+  const sh = sheetShell(outer, inner, tris, al);
+  // strips: a sheet triangle i keeps its column; the walls and the inside take column 0
+  const strip: number[] = [];
+  tris.forEach((_, i) => strip.push(stripOf[i], stripOf[i]));
+  while (strip.length < sh.triangles.length / 3) strip.push(0);
+  return { ...sh, strip };
 }
 
 /**
@@ -472,11 +674,12 @@ function liftChords(
   nrm: V3[],
   want: number[],
   tris: [number, number, number][],
+  minT = 0.0012,
 ) {
   for (let pass = 0; pass < 3; pass++) {
     const push = new Float64Array(outer.length);
     for (const [a, b, c] of tris) {
-      const need = Math.max(0.0012, 0.6 * ((want[a] + want[b] + want[c]) / 3));
+      const need = Math.max(minT, 0.6 * ((want[a] + want[b] + want[c]) / 3));
       const probes: V3[] = [
         scl(add(add(outer[a], outer[b]), outer[c]), 1 / 3),
         scl(add(outer[a], outer[b]), 0.5),
@@ -810,6 +1013,38 @@ function braidPieces(
 
 // ---------------------------------------------------------------- beard patches
 
+/** Thickness of a feathered beard patch at a point (its jaw coordinate), metres; 0 outside. */
+export function patchThickness(jf: JawFrame, p: PatchPart, q: V3): number {
+  const d = sub(q, jf.centre);
+  const a = Math.atan2(d[0], d[2]) / DEG;
+  const e = Math.atan2(d[1], Math.hypot(d[0], d[2])) / DEG;
+  const [a0, a1] = p.a ?? [-90, 90];
+  if (a < a0 || a > a1) return 0;
+  const lv = (x: PatchPart["top"]): [number, number] =>
+    Array.isArray(x)
+      ? [jf.level(x[0]), jf.level(x[1])]
+      : [jf.level(x), jf.level(x)];
+  const amax = Math.max(Math.abs(a0), Math.abs(a1)) || 1;
+  const line = (l: [number, number]) =>
+    l[0] + (l[1] - l[0]) * smooth(0, 1, Math.abs(a) / amax);
+  const top = line(lv(p.top)),
+    bot = line(lv(p.bottom));
+  const s = (e - bot) / (top - bot || 1);
+  if (s < 0 || s > 1) return 0;
+  const front = p.front ?? p.thick;
+  let t =
+    p.thick + (front - p.thick) * (1 - smooth(0, 0.6, Math.abs(a) / amax));
+  const fe = p.feather ?? 0;
+  if (fe) {
+    const sa = (a - a0) / (a1 - a0 || 1);
+    t *=
+      smooth(0, fe, s) *
+      smooth(0, fe, 1 - s) *
+      smooth(0, fe, Math.min(sa, 1 - sa) * 2);
+  }
+  return t;
+}
+
 function patchPiece(
   jf: JawFrame,
   p: PatchPart,
@@ -830,7 +1065,8 @@ function patchPiece(
   const span = (a1 - a0) * DEG * 0.075;
   const C = Math.max(2, Math.round(span / facet));
   const midE = (top[0] - bot[0]) * DEG * 0.08;
-  const R = Math.max(1, Math.round(Math.abs(midE) / facet));
+  const fe = p.feather ?? 0;
+  const R = Math.max(fe ? 4 : 1, Math.round(Math.abs(midE) / facet));
   const gap = p.sink ?? 0.004;
   const outer: V3[] = [];
   const inner: V3[] = [];
@@ -845,11 +1081,21 @@ function patchPiece(
       const front = p.front ?? p.thick;
       let t =
         p.thick + (front - p.thick) * (1 - smooth(0, 0.6, Math.abs(a) / amax));
-      // thinner at the top line and the ends
-      if (i === R) t *= 0.45;
-      if (j === 0 || j === C) t *= 0.5;
-      t *= 1 + 0.12 * (hash01(seed, i, j) * 2 - 1);
-      outer.push(add(h.at, scl(h.normal, Math.max(0.001, t))));
+      if (fe) {
+        // grows out of the skin: nothing at the top line, the bottom line and the ends
+        const sa = j / C;
+        t *=
+          smooth(0, fe, s) *
+          smooth(0, fe, 1 - s) *
+          smooth(0, fe, Math.min(sa, 1 - sa) * 2);
+        t *= 1 + 0.12 * (hash01(seed, j, 5) * 2 - 1);
+      } else {
+        // thinner at the top line and the ends
+        if (i === R) t *= 0.45;
+        if (j === 0 || j === C) t *= 0.5;
+        t *= 1 + 0.12 * (hash01(seed, i, j) * 2 - 1);
+      }
+      outer.push(add(h.at, scl(h.normal, Math.max(fe ? 0.0004 : 0.001, t))));
       inner.push(add(h.at, scl(h.normal, -gap)));
       col.push(outer.length - 1);
     }
@@ -857,6 +1103,7 @@ function patchPiece(
   }
   const tris: [number, number, number][] = [];
   const al: number[] = [];
+  const stripOf: number[] = [];
   const mouthE = [jf.level("lip") - 2, jf.level("nose") + 1];
   for (let j = 0; j < C; j++)
     for (let i = 0; i < R; i++) {
@@ -872,12 +1119,17 @@ function patchPiece(
       if ((i + j) % 2) tris.push([A, B, Cc], [A, Cc, D]);
       else tris.push([A, B, D], [B, Cc, D]);
       al.push(1 - s, 1 - s);
+      stripOf.push(j, j);
     }
   if (!tris.length)
     throw new Error(
       "beard patch: no cells left (the mouth hole covers it all); narrow `mouth` or widen the lines",
     );
-  return sheetShell(outer, inner, tris, al);
+  const sh = sheetShell(outer, inner, tris, al);
+  const strip: number[] = [];
+  tris.forEach((_, i) => strip.push(stripOf[i], stripOf[i]));
+  while (strip.length < sh.triangles.length / 3) strip.push(0);
+  return { ...sh, strip };
 }
 
 // ---------------------------------------------------------------- the builder
@@ -890,6 +1142,8 @@ export interface BuildOptions {
 }
 
 const BODY_ID = 0xfffff0;
+/** Hair vertices this near the body stay put in the reduction, metres. */
+const LOCK_NEAR = 0.004;
 
 /**
  * Builds a hair or beard statement on a base body (either sex, any morph) by one call.
@@ -969,6 +1223,59 @@ export async function buildHair(
         jf ??= jawFrame(f, P);
         parts.push({ name, kind: "patch", bones: 0 });
         add1(patchPiece(jf, p, Math.min(facet, 0.024), sd), "patch");
+      } else if (p.part === "clump" || p.part === "clumps") {
+        const list = p.part === "clump" ? [p] : clumpsOf(p, sd);
+        const jaw = p.on === "jaw";
+        if (jaw) jf ??= jawFrame(f, P);
+        const ground = jaw
+          ? jawGround(jf!, fr, (q) => {
+              let t = 0;
+              for (const pp of st.parts)
+                if (pp.part === "patch")
+                  t = Math.max(t, patchThickness(jf!, pp, q));
+              return t;
+            })
+          : scalpGround(fr, (u, v) => capThickness(cap, u, v));
+        list.forEach((c, ci) => {
+          const li = parts.length;
+          const { pieces: ps, guide } = clumpPieces(ground, c, sd + ci * 13, 0);
+          const bones = c.bones ?? 0;
+          parts.push({
+            name: `${name}_${li}`,
+            kind: jaw ? "beard_clump" : "clump",
+            bones,
+            ...(bones > 0 ? { path: guide.pts } : {}),
+            guide,
+          });
+          ps.forEach((q) => add1(q, jaw ? "patch" : "clump", li));
+          if (c.tie !== undefined) {
+            const w = clumpProfile(c, c.tie).w;
+            add1(
+              tieBand(guide.pts, guide.outs, c.tie, w * 0.85, c.thick),
+              "tie",
+              li,
+            );
+          }
+        });
+      } else if (p.part === "plait") {
+        const { pieces: ps, guide } = plaitPieces(
+          scalpGround(fr, (u, v) => capThickness(cap, u, v)),
+          p,
+          sd,
+        );
+        const bones = p.bones ?? 0;
+        parts.push({
+          name,
+          kind: "braid",
+          bones,
+          ...(bones > 0 ? { path: guide.pts } : {}),
+          guide,
+        });
+        ps.forEach((q) => add1(q, "braid"));
+        add1(
+          tieBand(guide.pts, guide.outs, 0.97, p.width * 0.3, p.width * 0.55),
+          "tie",
+        );
       }
     } catch (e) {
       throw new Error(
@@ -989,7 +1296,10 @@ export async function buildHair(
       records.push({
         part,
         along: piece.along[t],
-        facet: records.length,
+        // a strip keeps one tone from root to tip (planes along the flow)
+        facet: piece.strip
+          ? 1_000_000 + pi * 97 + piece.strip[t]
+          : records.length,
         kind,
       });
     }
@@ -1060,7 +1370,16 @@ export async function buildHair(
   const kindCount = (k: string) => parts.filter((p) => p.kind === k).length;
   const reply = [
     `${st.kind ?? "hair"} ${st.name}: ${nt} triangles (budget ${budget[0]} to ${budget[1]}${facts.inBudget ? "" : ": OUTSIDE"}), ${facts.closed ? "closed" : "NOT closed"}, ${facts.pieces} piece(s), ${facts.volume_cm3} cm3; ${ms} ms.`,
-    `parts: ${["cap", "lock", "mass", "curls", "braid", "patch"]
+    `parts: ${[
+      "cap",
+      "clump",
+      "lock",
+      "mass",
+      "curls",
+      "braid",
+      "patch",
+      "beard_clump",
+    ]
       .filter(kindCount)
       .map((k) => `${kindCount(k)} ${k}`)
       .join(
@@ -1112,7 +1431,7 @@ function reduceToBudget(
       for (let k = 0; k < 3; k++) lock[d.triangles[t * 3 + k]] = 1;
   // vertices lying on the body (a lock on the shoulder) stay too, so nothing is pulled into it
   for (let v = 0; v < nv; v++)
-    if (!lock[v] && fr.closest(pt(d.positions, v)).d < 0.004) lock[v] = 1;
+    if (!lock[v] && fr.closest(pt(d.positions, v)).d < LOCK_NEAR) lock[v] = 1;
   const cen = (P: ArrayLike<number>, T: ArrayLike<number>, t: number): V3 => [
     (P[T[t * 3] * 3] + P[T[t * 3 + 1] * 3] + P[T[t * 3 + 2] * 3]) / 3,
     (P[T[t * 3] * 3 + 1] + P[T[t * 3 + 1] * 3 + 1] + P[T[t * 3 + 2] * 3 + 1]) /
@@ -1143,35 +1462,61 @@ function reduceToBudget(
   // the least error that reaches the budget; a fold or an open result tries a lower count, then
   // a larger error
   const tries: [number, number][] = [];
-  for (const err of [0.003, 0.006, 0.01, 0.015, 0.02, 0.03])
+  for (const err of [
+    0.003, 0.006, 0.007, 0.008, 0.009, 0.01, 0.015, 0.02, 0.03,
+  ])
     for (const share of [1, 0.9, 0.8, 0.7]) tries.push([err, share]);
   for (const [err, share] of tries) {
-    const r = lib.simplifyLocked(
-      d.positions,
-      d.triangles,
-      Math.round(target * share),
-      err,
-      lock,
-      {},
-    );
-    const nt = r.triangles.length / 3;
-    if (nt > target * 1.03) continue;
-    // compact the vertices
-    const map = new Int32Array(nv).fill(-1);
-    const pos: number[] = [];
-    const tris = new Uint32Array(r.triangles.length);
-    r.triangles.forEach((v, i) => {
-      if (map[v] < 0) {
-        map[v] = pos.length / 3;
-        pos.push(
-          d.positions[v * 3],
-          d.positions[v * 3 + 1],
-          d.positions[v * 3 + 2],
-        );
+    // a reduction that crosses itself is tried again with the region round each crossing
+    // held (its vertices stay), up to six times
+    const held = Uint8Array.from(lock);
+    let P = new Float64Array(0);
+    let tris = new Uint32Array(0);
+    let nt = 0;
+    let ok = false;
+    for (let pass = 0; pass < 6; pass++) {
+      const r = lib.simplifyLocked(
+        d.positions,
+        d.triangles,
+        Math.round(target * share),
+        err,
+        held,
+        {},
+      );
+      nt = r.triangles.length / 3;
+      if (nt > target * 1.03) break;
+      const map = new Int32Array(nv).fill(-1);
+      const pos: number[] = [];
+      tris = new Uint32Array(r.triangles.length);
+      r.triangles.forEach((v, i) => {
+        if (map[v] < 0) {
+          map[v] = pos.length / 3;
+          pos.push(
+            d.positions[v * 3],
+            d.positions[v * 3 + 1],
+            d.positions[v * 3 + 2],
+          );
+        }
+        tris[i] = map[v];
+      });
+      P = Float64Array.from(pos);
+      const cr = crossings(P, tris);
+      if (cr.count === 0) {
+        ok = true;
+        break;
       }
-      tris[i] = map[v];
-    });
-    const P = Float64Array.from(pos);
+      const spots = [...cr.triangles].map((t) => cen(P, tris, t));
+      for (let v = 0; v < nv; v++) {
+        if (held[v]) continue;
+        const q = pt(d.positions, v);
+        for (const s0 of spots)
+          if (dist(q, s0) < 0.012) {
+            held[v] = 1;
+            break;
+          }
+      }
+    }
+    if (!ok) continue;
     const ids = new Uint32Array(nt);
     for (let t = 0; t < nt; t++) {
       const c = cen(P, tris, t),
@@ -1194,7 +1539,6 @@ function reduceToBudget(
     } catch {
       continue;
     }
-    if (crossings(P, tris).count > 0) continue;
     // nothing may sink into the body (the outer side moved)
     if (lib.volume(lib.boolean(solid, body, "intersection")) > 1e-9) continue;
     return {
