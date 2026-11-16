@@ -243,7 +243,7 @@ function meshBySetting(
     face,
     mask,
     (f) => keys.indexOf(key(f)),
-    Math.max(...setOf.map((s) => s.tolerance)),
+    setOf.reduce((m, s) => Math.max(m, s.tolerance), 0),
   );
   return {
     positions: Float64Array.from(pos),
@@ -272,7 +272,9 @@ function closeSeams(
     for (let t = 0; t < tris.length / 3; t++)
       for (let k = 0; k < 3; k++) {
         const e = ek(tris[t * 3 + k]!, tris[t * 3 + ((k + 1) % 3)]!);
-        use.set(e, [...(use.get(e) ?? []), t]);
+        const u = use.get(e);
+        if (u) u.push(t);
+        else use.set(e, [t]);
       }
     const openV = new Set<number>();
     const open: { t: number; k: number }[] = [];
@@ -296,7 +298,9 @@ function closeSeams(
       `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
     for (const v of openV) {
       const k = gk(pos[v * 3]!, pos[v * 3 + 1]!, pos[v * 3 + 2]!);
-      grid.set(k, [...(grid.get(k) ?? []), v]);
+      const g = grid.get(k);
+      if (g) g.push(v);
+      else grid.set(k, [v]);
     }
     const splits = new Map<number, { k: number; pts: number[] }>();
     for (const { t, k } of open) {
@@ -370,10 +374,11 @@ function closeSeams(
         keepF.push(face[t]!);
       }
     }
-    tris.length = 0;
-    tris.push(...keep);
-    face.length = 0;
-    face.push(...keepF);
+    // copied by a loop: a spread of a mesh-sized list overflows the call stack
+    tris.length = keep.length;
+    for (let i = 0; i < keep.length; i++) tris[i] = keep[i]!;
+    face.length = keepF.length;
+    for (let i = 0; i < keepF.length; i++) face[i] = keepF[i]!;
   }
 }
 
