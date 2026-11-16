@@ -379,7 +379,9 @@ export function applyMacro(f: TileField, m: TileMacro, seed: number): string {
   const ms = m.seed ?? seed * 7 + 5;
   scales.forEach((s, k) => {
     const L = lattice(f.size, s, s, 0);
-    const g = noiseField(f, L, ms + k * 131, 2, 0.45);
+    // a dense coarse grid (24 samples a finest feature): its bilinear read creases the height
+    // between samples, which a strong macro height showed as square facets in the light
+    const g = noiseField(f, L, ms + k * 131, 2, 0.45, 24);
     for (let i = 0; i < n; i++) v[i] += g[i];
   });
   removeTileWaves(v, f.w, f.h);
