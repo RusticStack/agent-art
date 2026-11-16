@@ -216,14 +216,18 @@ function segDist(g: Seg, p: V3): { d: number; f: FramePoint } {
   let d = lw - r;
   const s = g.s0 + hc * g.L;
   const endAt = (kind: number, ax: number) => {
-    // torn: the end plane broken into splinters (seeded noise across the section)
+    // torn: the end plane broken into splinters (seeded noise across the section). Fine and low:
+    // a coarse noise stood up as one or two tall points that the faceting turned into pyramids.
     if (kind === 2)
       ax -=
-        0.9 *
+        0.32 *
         r *
-        Math.max(
-          -0.3,
-          noise3(x / (r * 0.45 + 1e-6), y / (r * 0.45 + 1e-6), 0.5, g.seed),
+        Math.min(
+          1,
+          Math.max(
+            -0.4,
+            noise3(x / (r * 0.2 + 1e-6), y / (r * 0.2 + 1e-6), 0.5, g.seed),
+          ),
         );
     return d > 0 && ax > 0 ? Math.hypot(d, ax) : Math.max(d, ax);
   };
@@ -981,7 +985,8 @@ export function buildBranches(
           : g.a;
       const dir: V3 = key === "end" ? g.d : [-g.d[0], -g.d[1], -g.d[2]];
       const rr = key === "end" ? g.rb : g.ra;
-      const band = kind === "cut" ? Math.max(0.6 * res, 0.03) : 0.9 * rr;
+      // torn: the splinters stand at most 0.32 x radius out and sink as far in
+      const band = kind === "cut" ? Math.max(0.6 * res, 0.03) : 0.45 * rr;
       const m = out.mesh;
       const P = m.positions,
         T = m.triangles;
@@ -997,7 +1002,17 @@ export function buildBranches(
           (P[a + 1] + P[bb + 1] + P[cc + 1]) / 3,
           (P[a + 2] + P[bb + 2] + P[cc + 2]) / 3,
         ];
-        if (dot(sub(c, o), dir) < -band) continue;
+        const along = dot(sub(c, o), dir);
+        if (along < -band) continue;
+        // only on the end itself: a face of another branch beyond the end plane that happens to
+        // face the same way (a trunk under a limb stub) is not this end's grain
+        if (along > 0.5 * rr + res) continue;
+        const off = sub(sub(c, o), [
+          dir[0] * along,
+          dir[1] * along,
+          dir[2] * along,
+        ]);
+        if (len(off) > 1.3 * rr + res) continue;
         const nn = unit(
           cross(
             [P[bb] - P[a], P[bb + 1] - P[a + 1], P[bb + 2] - P[a + 2]],

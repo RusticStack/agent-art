@@ -52,6 +52,8 @@ export function craft(op: string, bodies: object[], join = false) {
   say(`craft ${op} ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   for (const l of r.report as string[])
     if (l.trim()) say(`  ${l.slice(0, 500)}`);
+  // a trial of the statements only (no surface, no file)
+  if (process.env.CRAFT_ONLY) process.exit(0);
   return r;
 }
 
@@ -230,6 +232,7 @@ export function exportKit(
     colour?: object;
     sway?: string[];
     densityClass?: string;
+    tiling?: object;
     lod?: { ratio: number; mapSize?: number };
   },
 ) {
@@ -245,6 +248,7 @@ export function exportKit(
     ...(o.nodes ? { nodes: o.nodes } : {}),
     ...(o.colour ? { colour: o.colour } : {}),
     ...(o.densityClass ? { densityClass: o.densityClass } : {}),
+    ...(o.tiling ? { tiling: o.tiling } : {}),
   };
   const write = (file: string, ins: object[], nm: string) => {
     const out = writeGlb(ins.length === 1 ? ins[0] : ins, {
@@ -387,7 +391,14 @@ function writeDelivery(all: Record<string, any>) {
   const stopsF = path.join(FINAL, "stops.md");
   const stops = fs.existsSync(stopsF) ? fs.readFileSync(stopsF, "utf8") : "";
   const rows = ORDER.map((k) => {
-    const r = all[k] ?? {};
+    const r = { ...(all[k] ?? {}) };
+    // variants (v1..v4) listed in the files column, each with its size and triangles
+    const vs = ["v1", "v2", "v3", "v4"].filter((x) => r[x]).map((x) => r[x]);
+    if (vs.length) {
+      r.files = vs.join("; ");
+      r.mb = "see files";
+      r.tris = "see files";
+    }
     return `| \`${k}\` | ${r.state ?? "missing"} | ${r.files ?? "-"} | ${r.mb ?? "-"} | ${r.tris ?? "-"} | ${r.budget ?? "-"} | ${r.fault ?? "-"} |`;
   });
   const md = [
@@ -406,4 +417,196 @@ function writeDelivery(all: Record<string, any>) {
     "",
   ].join("\n");
   fs.writeFileSync(path.join(FINAL, "delivery.md"), md);
+}
+
+/** Regions moved to another body (op) by name: a node split of one built surface, no vertex moved. */
+export function regroup(m: any, opOf: (region: string) => string) {
+  return {
+    ...m,
+    regions: m.regions.map((g: any) => {
+      const op = opOf(g.name);
+      return {
+        ...g,
+        op,
+        name: `${op}:${g.name.slice(g.name.indexOf(":") + 1)}`,
+      };
+    }),
+  };
+}
+
+/** A look-only file (in work\, not the kit): map sets moved apart along x, for a sheet of variants side by side. */
+export function previewApart(file: string, sets: Set[], gap: number) {
+  const ins = sets.map((x, i) => {
+    const m = x.s.mesh;
+    const P = Float64Array.from(m.positions);
+    for (let k = 0; k < P.length; k += 3)
+      P[k] += (i - (sets.length - 1) / 2) * gap;
+    return {
+      ...x.s,
+      mesh: { ...m, positions: P },
+      material: x.material,
+      set: x.set,
+    };
+  });
+  const out = writeGlb(ins, {
+    name: "preview",
+    axes: { forward: "-Z", up: "+Y" },
+    maps: { base: "jpeg", orm: "jpeg", quality: 85 },
+  });
+  const f = path.join(WORK, file);
+  fs.writeFileSync(f, out.glb);
+  return f;
+}
+
+/**
+ * Several glb files as one (a format conversion for a look-only scene in work\): their scenes'
+ * root nodes placed by a translation and a turn about y, buffers, views, accessors, images,
+ * textures, samplers, materials and meshes appended with their indices moved on.
+ */
+export function mergeGlb(
+  parts: { file: string; at: V3; turn?: number }[],
+  out: string,
+) {
+  const J: any = {
+    asset: { version: "2.0", generator: "n3 merge" },
+    scene: 0,
+    scenes: [{ nodes: [] }],
+    nodes: [],
+    meshes: [],
+    materials: [],
+    textures: [],
+    images: [],
+    samplers: [],
+    accessors: [],
+    bufferViews: [],
+    buffers: [],
+  };
+  const bins: Uint8Array[] = [];
+  let binLen = 0;
+  for (const p of parts) {
+    const g = new Uint8Array(fs.readFileSync(p.file));
+    const dv = new DataView(g.buffer, g.byteOffset, g.byteLength);
+    const jl = dv.getUint32(12, true);
+    const j = JSON.parse(new TextDecoder().decode(g.subarray(20, 20 + jl)));
+    const bin = g.subarray(
+      20 + jl + 8,
+      20 + jl + 8 + dv.getUint32(20 + jl, true),
+    );
+    const pad = (4 - (binLen % 4)) % 4;
+    if (pad) {
+      bins.push(new Uint8Array(pad));
+      binLen += pad;
+    }
+    const base = binLen;
+    bins.push(bin);
+    binLen += bin.length;
+    const o = {
+      n: J.nodes.length,
+      m: J.meshes.length,
+      mat: J.materials.length,
+      t: J.textures.length,
+      i: J.images.length,
+      s: J.samplers.length,
+      a: J.accessors.length,
+      v: J.bufferViews.length,
+    };
+    for (const v of j.bufferViews ?? [])
+      J.bufferViews.push({
+        ...v,
+        buffer: 0,
+        byteOffset: (v.byteOffset ?? 0) + base,
+      });
+    for (const a of j.accessors ?? [])
+      J.accessors.push({ ...a, bufferView: a.bufferView + o.v });
+    for (const im of j.images ?? [])
+      J.images.push({ ...im, bufferView: im.bufferView + o.v });
+    for (const s of j.samplers ?? []) J.samplers.push(s);
+    for (const t of j.textures ?? [])
+      J.textures.push({
+        ...t,
+        source: t.source + o.i,
+        ...(t.sampler !== undefined ? { sampler: t.sampler + o.s } : {}),
+      });
+    const tex = (x: any) => (x ? { ...x, index: x.index + o.t } : x);
+    for (const m of j.materials ?? []) {
+      const pbr = m.pbrMetallicRoughness ?? {};
+      J.materials.push({
+        ...m,
+        pbrMetallicRoughness: {
+          ...pbr,
+          ...(pbr.baseColorTexture
+            ? { baseColorTexture: tex(pbr.baseColorTexture) }
+            : {}),
+          ...(pbr.metallicRoughnessTexture
+            ? { metallicRoughnessTexture: tex(pbr.metallicRoughnessTexture) }
+            : {}),
+        },
+        ...(m.normalTexture ? { normalTexture: tex(m.normalTexture) } : {}),
+        ...(m.occlusionTexture
+          ? { occlusionTexture: tex(m.occlusionTexture) }
+          : {}),
+        ...(m.emissiveTexture
+          ? { emissiveTexture: tex(m.emissiveTexture) }
+          : {}),
+      });
+    }
+    for (const m of j.meshes ?? [])
+      J.meshes.push({
+        ...m,
+        primitives: m.primitives.map((pr: any) => ({
+          ...pr,
+          attributes: Object.fromEntries(
+            Object.entries(pr.attributes).map(([k, v]) => [
+              k,
+              (v as number) + o.a,
+            ]),
+          ),
+          ...(pr.indices !== undefined ? { indices: pr.indices + o.a } : {}),
+          ...(pr.material !== undefined
+            ? { material: pr.material + o.mat }
+            : {}),
+        })),
+      });
+    for (const n of j.nodes ?? [])
+      J.nodes.push({
+        ...n,
+        ...(n.mesh !== undefined ? { mesh: n.mesh + o.m } : {}),
+        ...(n.children
+          ? { children: n.children.map((c: number) => c + o.n) }
+          : {}),
+      });
+    const holder = J.nodes.length;
+    const tr = p.turn ?? 0;
+    J.nodes.push({
+      name: path.basename(p.file),
+      translation: p.at,
+      rotation: [0, Math.sin(tr / 2), 0, Math.cos(tr / 2)],
+      children: j.scenes[j.scene ?? 0].nodes.map((c: number) => c + o.n),
+    });
+    J.scenes[0].nodes.push(holder);
+  }
+  J.buffers = [{ byteLength: binLen }];
+  for (const k of ["textures", "images", "samplers"])
+    if (!J[k].length) delete J[k];
+  const js = new TextEncoder().encode(JSON.stringify(J));
+  const jp = new Uint8Array(Math.ceil(js.length / 4) * 4).fill(0x20);
+  jp.set(js);
+  const bp = Math.ceil(binLen / 4) * 4;
+  const outB = new Uint8Array(12 + 8 + jp.length + 8 + bp);
+  const dv = new DataView(outB.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, outB.length, true);
+  dv.setUint32(12, jp.length, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  outB.set(jp, 20);
+  dv.setUint32(20 + jp.length, bp, true);
+  dv.setUint32(24 + jp.length, 0x004e4942, true);
+  let at = 28 + jp.length;
+  for (const b of bins) {
+    outB.set(b, at);
+    at += b.length;
+  }
+  fs.writeFileSync(out, outB);
+  return out;
 }

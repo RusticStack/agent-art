@@ -246,6 +246,104 @@ test("the root plate stays on the trunk's own end: no plate face on a root stub"
   assert.equal(onStub, 0, `${onStub} plate faces out on the root stubs`);
 });
 
+test("a torn end breaks into low splinters, not a tall point", () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const r = craft([
+      {
+        name: "log",
+        kind: "branches",
+        spec: {
+          branches: [
+            {
+              name: "trunk",
+              path: [
+                [0, 1, 0],
+                [3, 1, 0],
+              ],
+              radius: 0.8,
+              end: "torn",
+            },
+          ],
+          resolution: 0.05,
+          facets: { size: 0.1 },
+          seed,
+        },
+      },
+    ]);
+    const P = r.mesh.positions;
+    let far = -Infinity,
+      near = Infinity;
+    for (let i = 0; i < P.length; i += 3)
+      if (Math.hypot(P[i + 1] - 1, P[i + 2]) < 0.5) {
+        if (P[i] > 2) far = Math.max(far, P[i]);
+      }
+    for (let i = 0; i < P.length; i += 3)
+      if (P[i] > 2.5 && Math.hypot(P[i + 1] - 1, P[i + 2]) < 0.5)
+        near = Math.min(near, P[i]);
+    // the splinters stand at most 0.3 of the radius past the end, the end sinks at most as much
+    assert.ok(
+      far - 3 < 0.24,
+      `seed ${seed}: a point ${(far - 3).toFixed(3)} m past the end`,
+    );
+    assert.ok(
+      near > 2.7,
+      `seed ${seed}: the end sinks to ${near.toFixed(3)} m`,
+    );
+  }
+});
+
+test("a stub's end grain stays on the stub: no trunk face beyond its end plane joins it", () => {
+  const r = craft([
+    {
+      name: "log",
+      kind: "branches",
+      spec: {
+        branches: [
+          {
+            name: "trunk",
+            path: [
+              [-4, 0.4, 0],
+              [4, 0.4, 0],
+            ],
+            radius: 0.42,
+            end: "cut",
+          },
+          {
+            name: "stub",
+            from: "trunk",
+            path: [
+              [-1.5, 0.6, 0.15],
+              [-1.1, 0.95, 0.45],
+            ],
+            radius: [0.12, 0.08],
+            blend: 0.08,
+            end: "torn",
+          },
+        ],
+        facets: { size: 0.1 },
+        material: "bark",
+      },
+    },
+  ]);
+  const m = r.mesh;
+  const end = m.regions.findIndex((g) => g.name.startsWith("log:stub.end"));
+  assert.ok(end >= 0);
+  const P = m.positions;
+  let out = 0;
+  for (let t = 0; t < m.triangles.length / 3; t++) {
+    if (m.region[t] !== end) continue;
+    const c = [0, 1, 2].map(
+      (k) =>
+        (P[m.triangles[t * 3] * 3 + k] +
+          P[m.triangles[t * 3 + 1] * 3 + k] +
+          P[m.triangles[t * 3 + 2] * 3 + k]) /
+        3,
+    );
+    if (Math.hypot(c[0] + 1.1, c[1] - 0.95, c[2] - 0.45) > 0.25) out++;
+  }
+  assert.equal(out, 0, `${out} end-grain faces away from the stub's end`);
+});
+
 test("hollows with a steep wall: deeper right beside each flange", () => {
   const radiusNear = (wall?: number) => {
     const t = tree();
