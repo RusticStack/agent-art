@@ -54,6 +54,12 @@ export interface GlbInput {
   bake?: { shading?: string };
   /** The map set's name when several sets are written (default "a", "b", ...). */
   set?: string;
+  /**
+   * Morph targets (a frozen mesh's morphs): offsets in metres, 3 per mesh vertex, toolset frame.
+   * Written as named glTF morph targets (`extras.targetNames`), weights 0. Every set that has
+   * morphs must have the same names in the same order.
+   */
+  morphs?: { name: string; offsets: ArrayLike<number> }[];
 }
 
 /** A point in the toolset's frame (metres), or a name: an empty, a node (its pivot) or a body (its box centre). */
@@ -146,6 +152,8 @@ export interface GlbFacts {
   normals: "flat" | "stated";
   /** The stated origin, as given (absent: the toolset's origin). */
   origin?: string;
+  /** Named morph targets with their largest offset, mm (absent: none). */
+  morphs?: { name: string; largest_mm: number }[];
 }
 
 export interface GlbResult {
@@ -307,6 +315,49 @@ function frameOf(axes: GlbOptions["axes"]) {
     identity,
     rot,
   };
+}
+
+/** Morph target names of one node's sets; every set there must carry the same names (glTF: one target list per mesh). */
+function morphNames(inputs: GlbInput[]): string[] {
+  const lists = inputs.map((i) => (i.morphs ?? []).map((m) => m.name));
+  const first = lists[0] ?? [];
+  for (const l of lists)
+    if (l.join("|") !== first.join("|"))
+      throw new Error(
+        `glb: the map sets of one node carry different morphs (${first.join(", ") || "none"} / ${l.join(", ") || "none"}); give every set the same morphs, or write them as separate nodes`,
+      );
+  inputs.forEach((i) =>
+    (i.morphs ?? []).forEach((m) => {
+      if (m.offsets.length !== i.mesh.positions.length)
+        throw new Error(
+          `glb: morph "${m.name}" has ${m.offsets.length} numbers; it needs 3 per mesh vertex (${i.mesh.positions.length})`,
+        );
+    }),
+  );
+  return first;
+}
+
+/** The facts of the written morphs: names and largest offset, mm. */
+function morphFacts(inputs: GlbInput[]): Pick<GlbFacts, "morphs"> {
+  const byName = new Map<string, number>();
+  for (const i of inputs)
+    for (const m of i.morphs ?? []) {
+      let l = 0;
+      for (let v = 0; v < m.offsets.length; v += 3)
+        l = Math.max(
+          l,
+          Math.hypot(m.offsets[v], m.offsets[v + 1], m.offsets[v + 2]),
+        );
+      byName.set(m.name, Math.max(byName.get(m.name) ?? 0, l));
+    }
+  return byName.size
+    ? {
+        morphs: [...byName].map(([name, l]) => ({
+          name,
+          largest_mm: Math.round(l * 10000) / 10,
+        })),
+      }
+    : {};
 }
 
 /** Writes the textured asset as a glTF 2 binary. Throws with the call that works on bad input. */
@@ -1107,6 +1158,9 @@ export function writeGlb(
         tex: number[] = [],
         tex1: number[] = [],
         idx: number[] = [];
+      // morph targets: the mesh vertex of each written vertex (never welded across two)
+      const morphs = s.input.morphs ?? [];
+      const src: number[] = [];
       const weld = new Map<string, number>();
       const f = new Float32Array(W);
       const u = new Uint32Array(f.buffer);
@@ -1133,11 +1187,14 @@ export function writeGlb(
             f[12] = (UV[(t * 3 + k) * 2] * S + d[0]) / own.w;
             f[13] = (UV[(t * 3 + k) * 2 + 1] * S + d[1]) / own.h;
           }
-          const key = u.join(",");
+          const key = morphs.length
+            ? `${u.join(",")}|${TR[t * 3 + k]}`
+            : u.join(",");
           let id = weld.get(key);
           if (id === undefined) {
             id = pos.length / 3;
             weld.set(key, id);
+            src.push(TR[t * 3 + k]);
             pos.push(f[0], f[1], f[2]);
             nrm.push(f[3], f[4], f[5]);
             tan.push(f[6], f[7], f[8], f[9]);
@@ -1186,6 +1243,22 @@ export function writeGlb(
       const TEXCOORD_1 = own
         ? acc(new Float32Array(tex1), "VEC2", 5126, vc, 34962)
         : -1;
+      const targets = morphs.map((mo) => {
+        const d = new Float32Array(vc * 3);
+        const lo = [Infinity, Infinity, Infinity],
+          hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < vc; i++) {
+          const r = frame.rot(mo.offsets, src[i] * 3);
+          for (let q = 0; q < 3; q++) {
+            d[i * 3 + q] = r[q];
+            lo[q] = Math.min(lo[q], d[i * 3 + q]);
+            hi[q] = Math.max(hi[q], d[i * 3 + q]);
+          }
+        }
+        return {
+          POSITION: acc(d, "VEC3", 5126, vc, 34962, { min: lo, max: hi }),
+        };
+      });
       const small = vc <= 65535;
       const indices = acc(
         small ? new Uint16Array(idx) : I32,
@@ -1210,8 +1283,10 @@ export function writeGlb(
         indices,
         material,
         mode: 4,
+        ...(targets.length ? { targets } : {}),
       };
     });
+    const names = morphNames(prims.map((p) => sets[p.set].input));
     const axis = g?.axis ? unit(frame.rot(g.axis)) : undefined;
     const extras =
       g && (g.pivot !== undefined || g.axis || g.motion)
@@ -1223,7 +1298,13 @@ export function writeGlb(
               : {}),
           }
         : undefined;
-    meshes.push({ name: nodeName, primitives });
+    meshes.push({
+      name: nodeName,
+      primitives,
+      ...(names.length
+        ? { weights: names.map(() => 0), extras: { targetNames: names } }
+        : {}),
+    });
     nodes.push({
       name: nodeName,
       mesh: meshes.length - 1,
@@ -1360,6 +1441,7 @@ export function writeGlb(
     ...(opts.origin !== undefined
       ? { origin: originText(opts.origin, origin) }
       : {}),
+    ...morphFacts(inputs),
   };
   const ms = Math.round(performance.now() - t0);
   return {
@@ -1768,6 +1850,7 @@ export function readGlb(bytes: Uint8Array): GlbRead {
   let triangles = 0,
     vertices = 0,
     hasTangents = true;
+  const morphLargest = new Map<string, number>();
   nodes.forEach((n, ni) => {
     if (n.mesh === undefined) {
       // a named point: no mesh, no children
@@ -1818,6 +1901,28 @@ export function readGlb(bytes: Uint8Array): GlbRead {
               `${what}: POSITION bounds ${posA.min[q]}..${posA.max[q]} on axis ${q} are not the data's ${lo}..${hi}`,
             );
         }
+      // morph targets: one POSITION per target, as many as the mesh names, same count as POSITION
+      const tg = (p.targets ?? []) as any[];
+      const tnames: string[] = m.extras?.targetNames ?? [];
+      if (tg.length && tnames.length !== tg.length)
+        problems.push(
+          `${what}: ${tg.length} morph targets but ${tnames.length} target names`,
+        );
+      tg.forEach((t, ti) => {
+        const a = accessors[t?.POSITION];
+        const d = readAcc(t?.POSITION);
+        if (!a || !d || a.count !== vc) {
+          problems.push(
+            `${what}: morph target ${ti} POSITION count ${a?.count} is not ${vc}`,
+          );
+          return;
+        }
+        let l = 0;
+        for (let i = 0; i < vc; i++)
+          l = Math.max(l, Math.hypot(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]));
+        const name = tnames[ti] ?? `target${ti}`;
+        morphLargest.set(name, Math.max(morphLargest.get(name) ?? 0, l));
+      });
       const atts: [string, number][] = [
         ["NORMAL", 3],
         ["TANGENT", 4],
@@ -1995,12 +2100,25 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     },
     normals: ex.normals === "stated" ? "stated" : "flat",
     ...(ex.origin !== undefined ? { origin: ex.origin } : {}),
+    ...(morphLargest.size
+      ? {
+          morphs: [...morphLargest].map(([name, l]) => ({
+            name,
+            largest_mm: Math.round(l * 10000) / 10,
+          })),
+        }
+      : {}),
   };
   const meshNodes = nodeFacts.filter((n) => !n.empty);
   const empties = nodeFacts.filter((n) => n.empty);
   const reply = [
     `glb read: ${problems.length ? `${problems.length} problem(s)` : "sound"}; ${(facts.bytes / 1e6).toFixed(2)} MB, ${fmtInt(triangles)} triangles, ${fmtInt(vertices)} vertices, ${matFacts.length} materials, ${texFacts.length} textures (${texFacts.map((t) => `${t.name} ${t.width} x ${t.height}`).join(", ")})`,
     `box ${facts.box_mm.size.join(" x ")} mm; nodes ${meshNodes.map((n) => `${n.name} ${fmtInt(n.triangles)}`).join(", ")}; open edges ${facts.openEdges}`,
+    ...(facts.morphs
+      ? [
+          `morph targets: ${facts.morphs.map((x) => `${x.name} (largest ${x.largest_mm} mm)`).join(", ")}`,
+        ]
+      : []),
     ...(meshNodes.length > 1 || meshNodes.some((n) => n.axis)
       ? [
           `pivots: ${meshNodes.map((n) => `${n.name} ${fmtP(n.translation)}${n.axis ? ` ${n.motion ?? "axis"} [${n.axis.join(", ")}]` : ""}`).join("; ")}`,

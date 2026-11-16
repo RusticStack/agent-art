@@ -330,3 +330,14 @@ export function morphsLine(f: FixedMesh): string {
     })
     .join("; ")}.`;
 }
+
+/** Every morph as world offsets on the current base (3 per vertex id, metres): what the export writes as morph targets. */
+export function morphTargets(
+  f: FixedMesh,
+): { name: string; offsets: Float64Array }[] {
+  const fr = frames(f, f.positions);
+  return f.morphs.map((mo) => ({
+    name: mo.name,
+    offsets: decode(f, mo, f.positions, fr),
+  }));
+}

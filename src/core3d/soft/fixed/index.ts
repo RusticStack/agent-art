@@ -32,7 +32,12 @@ export type { SculptStatement, FixedWhere, Falloff } from "./sculpt.ts";
 export type { HandleStatement } from "./handles.ts";
 export { ringAt } from "./handles.ts";
 export type { MorphStatement } from "./morphs.ts";
-export { posed, decode as morphOffsets, findMorph } from "./morphs.ts";
+export {
+  posed,
+  decode as morphOffsets,
+  findMorph,
+  morphTargets,
+} from "./morphs.ts";
 export type {
   FixedStatement,
   FixedResult,
