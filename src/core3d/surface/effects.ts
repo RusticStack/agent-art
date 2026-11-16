@@ -513,12 +513,33 @@ export interface PatternSpec {
   /** body, radial: the axis (default [0, 1, 0]) and a point on it (default [0, 0, 0]). */
   axis?: V3;
   origin?: V3;
-  /** body: centre lines instead of one axis (a trunk and its roots): each texel follows the nearest. */
-  paths?: V3[][];
+  /**
+   * body: centre lines instead of one axis (a trunk and its roots): each texel follows the nearest.
+   * A line may be `{ path, radius, flange }` (what a branches body hands out as its frame lines,
+   * `craft.frames.<body>`): bark then runs round each branch at its own radius, down each flange
+   * along its crest, and blends where they meet.
+   */
+  paths?: (V3[] | FrameLine)[];
   /** body: the radius the round pitch is measured at, metres (default the texels' mean distance). */
   radius?: number;
   /** bark: furrow length over spacing (default 6). */
   stretch?: number;
+}
+
+/** A centre line for a body-frame pattern, with its radius and an optional flange on it. */
+export interface FrameLine {
+  name?: string;
+  path: V3[];
+  /** Metres, one per path point or one number (the round pitch is measured at it). */
+  radius?: number | number[];
+  /** A wall standing on the line, its crest falling from `top` (world height) to the line at `reach` metres along it. */
+  flange?: {
+    top: number;
+    reach: number;
+    sweep: number;
+    from?: number;
+    y0?: number;
+  };
 }
 
 /** The pattern frame: direction and origin (the edge's start when aligned to an edge). */
@@ -562,6 +583,11 @@ export function patternField(
   const P = (p.scale_mm ?? (camo ? 25 : 2)) / 1000;
   const seed = p.seed ?? 1;
   const nC = camo ? (p.colours?.length ?? 2) + 1 : 0;
+  // bark along centre lines: its own field (round each line at its radius, blended at joints)
+  if (p.type === "bark" && p.frame !== "radial" && p.paths?.length) {
+    barkField(b, p, allow, P, value, height!);
+    return { value, index, height };
+  }
   // a body or radial frame: coordinates from each texel's position, the same across faces
   const bf =
     p.frame === "body" || p.frame === "radial" || p.type === "bark"
@@ -727,6 +753,248 @@ const bunit = (a: BV): BV => {
 };
 
 /**
+ * Bark height 0..1: long plates between furrows that run along the body. `a` is the position
+ * across the furrows in pitches (round a branch: its angle times a whole furrow count, so no seam);
+ * X, Y, Z (pitches; Z along the furrows) drive the wander, so furrows wave, merge and split as
+ * they run. The walls slope (colour darkens gradually into a furrow); plates are broken by short
+ * cracks across.
+ */
+export function barkHeight(
+  a: number,
+  X: number,
+  Y: number,
+  Z: number,
+  stretch: number,
+  seed: number,
+): number {
+  const warp =
+    0.55 * fbm3(X * 0.5, Y * 0.5, Z * 0.7, seed + 3) +
+    0.18 * noise3(X * 1.3, Y * 1.3, Z * 2.2, seed + 4);
+  const f = a + warp;
+  const e = Math.abs(f - Math.round(f)) * 2; // 0 in a furrow, 1 mid-plate
+  const w = 0.5 + 0.18 * noise3(X * 0.9, Y * 0.9, Z * 1.6, seed + 5);
+  const t = Math.min(1, e / w);
+  const plate = Math.pow(t * t * (3 - 2 * t), 0.75);
+  const c = Math.abs(
+    noise3(X * 0.9 + f * 2.1, Y * 0.9, (Z * stretch) / 1.4, seed + 11),
+  );
+  // short cracks across, on some plates only (a crack across every plate reads as a band)
+  const some =
+    Math.max(0, noise3(X * 0.6, Y * 0.6, Z * 1.3, seed + 12) - 0.15) * 2.5;
+  const crack =
+    (1 - Math.min(1, c / 0.05)) * Math.min(1, e * 1.6) * Math.min(1, some);
+  const top = 0.86 + 0.14 * noise3(X * 2.4, Y * 2.4, Z * 1.8, seed + 7);
+  return Math.max(0, Math.min(1, plate * top * (1 - 0.4 * crack)));
+}
+/**
+ * The bark field along stated centre lines: each texel takes the coordinates of every line near
+ * it (round a branch at the branch's radius: a whole furrow count round it, no seam; or up a
+ * flange's wall and along its crest), and the heights blend by the distance to each surface, so
+ * no band shows where a root or a flange meets the trunk.
+ */
+function barkField(
+  b: Bake,
+  p: PatternSpec,
+  allow: Float32Array,
+  P: number,
+  value: Float32Array,
+  height: Float32Array,
+): void {
+  const N = b.size * b.size;
+  const st = p.stretch ?? 6;
+  const seed = p.seed ?? 1;
+  const W = Math.max(0.25, 1.2 * P);
+  interface Run {
+    a: BV;
+    d: BV;
+    L: number;
+    U: BV;
+    V: BV;
+    s0: number;
+    ra: number;
+    rb: number;
+  }
+  const lines = p.paths!.map((l) => {
+    const fl: FrameLine = Array.isArray(l) ? { path: l as V3[] } : l;
+    const pts = fl.path as BV[];
+    const R = Array.isArray(fl.radius)
+      ? fl.radius
+      : pts.map(() => (fl.radius as number | undefined) ?? p.radius ?? 1);
+    const runs: Run[] = [];
+    let U: BV | null = null;
+    let s0 = 0;
+    for (let j = 0; j + 1 < pts.length; j++) {
+      const dv = bsub(pts[j + 1], pts[j]);
+      const L = Math.hypot(...dv);
+      if (L < 1e-9) continue;
+      const d: BV = [dv[0] / L, dv[1] / L, dv[2] / L];
+      if (!U) {
+        U =
+          Math.abs(d[1]) >= 0.9
+            ? bunit([1 - d[0] * d[0], -d[0] * d[1], -d[0] * d[2]])
+            : bunit(bcross([0, 1, 0], d));
+      } else {
+        const k = bdot(U, d);
+        U = bunit([U[0] - d[0] * k, U[1] - d[1] * k, U[2] - d[2] * k]);
+      }
+      runs.push({
+        a: pts[j],
+        d,
+        L,
+        U,
+        V: bcross(d, U),
+        s0,
+        ra: R[j] ?? 1,
+        rb: R[j + 1] ?? 1,
+      });
+      s0 += L;
+    }
+    const pad = Math.max(...R) * 2 + (fl.flange ? fl.flange.top : 0) + 3;
+    const lo = [0, 1, 2].map((k) => Math.min(...pts.map((q) => q[k])) - pad);
+    const hi = [0, 1, 2].map((k) => Math.max(...pts.map((q) => q[k])) + pad);
+    const y0 = pts[0][1];
+    return { runs, flange: fl.flange, lo, hi, y0 };
+  });
+  const cd = new Float64Array(lines.length * 2);
+  const ch = new Float64Array(lines.length * 2);
+  for (let i = 0; i < N; i++) {
+    if (b.face[i] < 0 || !(allow[i] > 0)) continue;
+    const q: BV = [
+      b.position[i * 3],
+      b.position[i * 3 + 1],
+      b.position[i * 3 + 2],
+    ];
+    let dmin = Infinity;
+    let nc = 0;
+    for (const ln of lines) {
+      if (
+        q[0] < ln.lo[0] ||
+        q[1] < ln.lo[1] ||
+        q[2] < ln.lo[2] ||
+        q[0] > ln.hi[0] ||
+        q[1] > ln.hi[1] ||
+        q[2] > ln.hi[2]
+      )
+        continue;
+      // round the line
+      let best = Infinity,
+        bx = 0,
+        by = 0,
+        bs = 0,
+        br = 1;
+      for (const r of ln.runs) {
+        const w0 = bsub(q, r.a);
+        const hh = Math.min(r.L, Math.max(0, bdot(w0, r.d)));
+        const w: BV = [
+          w0[0] - r.d[0] * hh,
+          w0[1] - r.d[1] * hh,
+          w0[2] - r.d[2] * hh,
+        ];
+        const dd = Math.hypot(...w);
+        const rad = r.ra + ((r.rb - r.ra) * hh) / r.L;
+        if (dd - rad < best) {
+          best = dd - rad;
+          bx = bdot(w, r.U);
+          by = bdot(w, r.V);
+          bs = r.s0 + hh;
+          br = rad;
+        }
+      }
+      if (best < Infinity) {
+        const th = Math.atan2(by, bx);
+        // a whole number of pitches round the branch at its radius
+        // (the two whole counts either side blended, so a tapering branch shows no band where
+        // the count steps)
+        const nf = Math.max(3, (2 * Math.PI * br) / P);
+        const n0 = Math.floor(nf);
+        const fr = nf - n0;
+        const at = (n: number) => {
+          const k = n / (2 * Math.PI);
+          return barkHeight(
+            (th / (2 * Math.PI)) * n,
+            Math.cos(th) * k * 0.6,
+            Math.sin(th) * k * 0.6,
+            bs / (P * st),
+            st,
+            seed + n,
+          );
+        };
+        const s = fr * fr * (3 - 2 * fr);
+        cd[nc] = best;
+        ch[nc] =
+          s < 0.02
+            ? at(n0)
+            : s > 0.98
+              ? at(n0 + 1)
+              : at(n0) * (1 - s) + at(n0 + 1) * s;
+        nc++;
+        dmin = Math.min(dmin, best);
+      }
+      if (ln.flange) {
+        // up the flange's wall: across = height share under its crest, along = its run
+        const F = ln.flange;
+        let fb = Infinity,
+          ft = 0,
+          fs = 0,
+          fy = 0;
+        for (const r of ln.runs) {
+          const hx = r.d[0] * r.L,
+            hz = r.d[2] * r.L;
+          const L2 = Math.hypot(hx, hz);
+          if (L2 < 1e-9) continue;
+          const qx = q[0] - r.a[0],
+            qz = q[2] - r.a[2];
+          const hu = (qx * hx + qz * hz) / (L2 * L2);
+          const hc = Math.min(1, Math.max(0, hu));
+          const ta = (qx * hz - qz * hx) / L2;
+          const o = Math.max(0, -hu, hu - 1) * L2;
+          const kk = Math.hypot(ta, o);
+          if (kk < fb) {
+            fb = kk;
+            ft = ta;
+            fs = r.s0 + hc * r.L;
+            fy = r.a[1] + r.d[1] * hc * r.L;
+          }
+        }
+        const y0 = F.y0 ?? ln.y0;
+        const f = Math.max(0, 1 - Math.max(0, fs - (F.from ?? 0)) / F.reach);
+        const H = (F.top - y0) * Math.pow(f, F.sweep);
+        const hgt = q[1] - fy;
+        if (H > 0.05 && hgt > -0.2) {
+          const share = Math.min(1.2, Math.max(0, hgt / H));
+          const dWall = Math.max(Math.abs(ft) - 0.25, hgt - H, 0);
+          const Href = Math.max(0.5, (F.top - y0) * 0.5);
+          cd[nc] = dWall;
+          ch[nc] = barkHeight(
+            (share * Href) / P,
+            ft / P,
+            (share * Href * 0.6) / P,
+            fs / (P * st),
+            st,
+            seed + 1,
+          );
+          nc++;
+          dmin = Math.min(dmin, dWall);
+        }
+      }
+    }
+    if (!nc) continue;
+    let ws = 0,
+      hs = 0;
+    for (let c = 0; c < nc; c++) {
+      const x = (cd[c] - dmin) / W;
+      if (x > 2) continue;
+      const w = Math.exp(-x * x * 2);
+      ws += w;
+      hs += w * ch[c];
+    }
+    const h = hs / ws;
+    height[i] = h;
+    value[i] = h;
+  }
+}
+
+/**
  * Body coordinates per texel from its position: `s` along the nearest centre line (one axis, or
  * the nearest of `paths`), `x`, `y` across it (metres), and the pattern's (u, v): body: u round
  * the body (the angle times a radius chosen so a whole number of pitches goes round: no seam),
@@ -756,7 +1024,7 @@ function bodyCoords(
   // the centre lines as runs with frames carried along without twist
   const lines: BV[][] =
     p.paths && p.paths.length
-      ? p.paths
+      ? p.paths.map((l) => (Array.isArray(l) ? l : l.path) as BV[])
       : (() => {
           const a = bunit((p.axis ?? (p.frame ? [0, 1, 0] : f.dir)) as BV);
           const o = (p.origin ?? (p.frame ? [0, 0, 0] : f.origin)) as BV;

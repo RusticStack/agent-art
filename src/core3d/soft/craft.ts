@@ -18,7 +18,11 @@ import { KernelError } from "../kernel/exact/errors.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
-import { buildBranches, type BranchesSpec } from "./branches.ts";
+import {
+  buildBranches,
+  type BranchesSpec,
+  type BranchLines,
+} from "./branches.ts";
 import { displaceMesh, type DisplaceSpec } from "./displace.ts";
 import { buildFoliage, type FoliageSpec } from "./foliage.ts";
 import { buildSheets, type SheetSpec } from "./sheet.ts";
@@ -329,6 +333,8 @@ export interface CraftResult extends SoftBody {
      * carries its own in its region name as `~<material>` (soft/rails-paint.ts).
      */
     materials: Record<string, MaterialSpec>;
+    /** Each branches body's centre lines (with flanges), ready as a bark pattern's `paths`. */
+    frames?: Record<string, BranchLines[]>;
   };
 }
 
@@ -1145,7 +1151,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?)|branches |not blended: |joints blended: |ground at |displaced?:? |sheet |one sheet |a slab |array: |foliage |grid coarsened|the thinnest wall)/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?)|branches |not blended: |joints blended: |ground at |displaced?:? |sheet |one sheet |a slab |array: |foliage |grid coarsened|the thinnest wall|flanges: |hollows: |shaped: |plate: )/.test(
           l,
         ),
       ))
@@ -1394,6 +1400,12 @@ export function buildCraft(
     landmarks: [],
     report,
   };
+  // branches bodies hand out their centre lines (with flanges): a bark pattern's paths
+  const frames: Record<string, BranchLines[]> = {};
+  for (const [name, b] of built) {
+    const bl = (b as SoftBody & { branchLines?: BranchLines[] }).branchLines;
+    if (bl) frames[name] = bl;
+  }
   const materials: Record<string, MaterialSpec> = Object.assign(
     {},
     ...[...built.values()].map(
@@ -1403,7 +1415,12 @@ export function buildCraft(
   );
   return Object.assign(base, {
     report,
-    craft: { bodies, gaps, materials },
+    craft: {
+      bodies,
+      gaps,
+      materials,
+      ...(Object.keys(frames).length ? { frames } : {}),
+    },
     ...(drawn.length ? { drawn } : {}),
   });
 }
