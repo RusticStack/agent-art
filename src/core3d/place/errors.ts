@@ -5,7 +5,8 @@ export type PlaceCode =
   | "place.fit"
   | "place.contradiction"
   | "place.missing"
-  | "place.relation";
+  | "place.relation"
+  | "place.mesh";
 
 export class PlaceError extends Error {
   readonly code: PlaceCode;

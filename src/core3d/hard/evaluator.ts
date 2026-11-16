@@ -101,7 +101,12 @@ export function buildEvaluator(
   // `library.lost` with its step; the parts of that instance are not read again
   const guarded: Record<string, Kind> = {};
   for (const [k, fn] of Object.entries({ ...solid, place }))
-    guarded[k] = (a) => {
+    guarded[k] = (a0) => {
+      // mesh rules (`place/mesh.ts`) are read when the document is meshed, not by a kind
+      const a =
+        a0.params && typeof a0.params === "object" && "mesh" in a0.params
+          ? withoutMesh(a0)
+          : a0;
       const lost = (e: unknown): never => {
         throw libraryLost(e, `step "${a.op.id}" (${a.op.kind})`);
       };
@@ -123,6 +128,12 @@ export function buildEvaluator(
       }
     },
   };
+}
+
+function withoutMesh(a: EvalArgs<HardValue>): EvalArgs<HardValue> {
+  const { mesh: _m, ...params } = a.params as Record<string, unknown>;
+  const p = params as EvalArgs<HardValue>["params"];
+  return { ...a, params: p, op: { ...a.op, params: p as never } };
 }
 
 /** How a document's hard-surface rebuild runs (`rebuildHard`). */

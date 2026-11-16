@@ -5,3 +5,4 @@ export * from "./errors.ts";
 export * from "./geometry.ts";
 export * from "./relations.ts";
 export * from "./evaluator.ts";
+export * from "./mesh.ts";
