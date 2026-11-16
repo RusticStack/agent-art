@@ -9,6 +9,10 @@ import { renderTex } from "./paint.ts";
 import { loadBase } from "../../../../../src/core3d/human/base.ts";
 import { bodyUVs } from "../../../../../src/core3d/human/uv.ts";
 import { paintSkin, skinGlb } from "../../../../../src/core3d/human/skin.ts";
+import {
+  PEOPLE,
+  withHumanMorphs,
+} from "../../../../../src/core3d/human/morphs.ts";
 import type { SkinSpec } from "../../../../../src/core3d/human/skin.ts";
 import {
   landmarkAt,
@@ -283,6 +287,113 @@ if (only === "all" || only === "extra") {
     const r = skinGlb(bodies[sex], m, { name: `base_${sex}` });
     fs.writeFileSync(path.join(ev, `base-${sex}-${tag}.glb`), r.glb);
     log.push(`glb ${sex}: ${r.glb.length} bytes; ${r.reply.split("\n")[0]}`);
+  }
+}
+if (only === "all" || only === "morphs") {
+  const rows: Tile[][] = [];
+  const labels: string[][] = [];
+  const morphed = {
+    female: withHumanMorphs(bodies.female).fixed,
+    male: withHumanMorphs(bodies.male).fixed,
+  };
+  for (const sex of ["female", "male"] as const) {
+    const f = morphed[sex];
+    const row: Tile[] = [];
+    const lab: string[] = [];
+    for (const [who, w] of [["base", {}], ...Object.entries(PEOPLE[sex])] as [
+      string,
+      Record<string, number>,
+    ][]) {
+      const P = posed(f, w) as Float64Array;
+      const tex = paint(sex, {
+        tone:
+          who === "base"
+            ? 0.45
+            : who === "runner" || who === "lanky"
+              ? 0.75
+              : 0.25,
+      });
+      row.push(
+        renderTex(
+          P,
+          f.triangles,
+          uvOf(f),
+          tex,
+          viewAt(0, 0),
+          300,
+          620,
+          [0, 0.92, 0],
+          320,
+        ),
+      );
+      row.push(
+        renderTex(
+          P,
+          f.triangles,
+          uvOf(f),
+          tex,
+          viewAt(35, 8),
+          300,
+          620,
+          [0, 0.92, 0],
+          320,
+        ),
+      );
+      lab.push(`${sex} ${who} front`, `${sex} ${who} 3/4`);
+    }
+    rows.push(row);
+    labels.push(lab);
+    log.push(
+      `${sex} people: ${Object.entries(PEOPLE[sex])
+        .map(([k, v]) => `${k} ${JSON.stringify(v)}`)
+        .join("; ")}`,
+    );
+  }
+  await save(
+    "people",
+    rows,
+    labels,
+    "two people per base from our morphs (and three tones)",
+  );
+  // expressions on the face
+  const EX: [string, Record<string, number>, boolean][] = [
+    ["neutral", {}, false],
+    ["blink L", { blink_left: 1 }, false],
+    ["blink both + closed texture", { blink_left: 1, blink_right: 1 }, true],
+    ["brow up", { brow_up: 1 }, false],
+    ["brow down", { brow_down: 1 }, false],
+    ["smile", { smile: 1 }, false],
+    ["frown", { frown: 1 }, false],
+    ["jaw open", { jaw_open: 1 }, false],
+    ["lips press", { lips_press: 1 }, false],
+    ["squint L", { squint_left: 1 }, false],
+    ["viseme oo", { viseme_oo: 1 }, false],
+    ["viseme ee", { viseme_ee: 1 }, false],
+  ];
+  for (const sex of ["female", "male"] as const) {
+    const f = morphed[sex];
+    const open = paint(sex, { tone: 0.45 });
+    const shut = paint(sex, { tone: 0.45, eyes: "closed" });
+    const tiles = EX.map(([, w, closed]) => {
+      const P = posed(f, w) as Float64Array;
+      return renderTex(
+        P,
+        f.triangles,
+        uvOf(f),
+        closed ? shut : open,
+        viewAt(15, 3),
+        300,
+        300,
+        faceC(f),
+        300 / 0.2,
+      );
+    });
+    await save(
+      `expressions-${sex}`,
+      [tiles.slice(0, 4), tiles.slice(4, 8), tiles.slice(8)],
+      [0, 4, 8].map((k) => EX.slice(k, k + 4).map(([n]) => `${sex} ${n}`)),
+      `${sex} expressions (morph weight 1)`,
+    );
   }
 }
 fs.writeFileSync(path.join(ev, `skin-${tag}.log`), log.join("\n") + "\n");
