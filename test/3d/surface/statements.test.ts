@@ -90,7 +90,11 @@ test("statements: add, evaluate, cached re-evaluation, geometry change loses onl
     r3.reply,
     /^surface: 2 layers LOST after the geometry change, kept in the document: bossy \(region "bs" in layer "bossy" is gone/,
   );
-  assert.match(r3.reply, /badge \(face "bs:top" in layer "badge" is gone/);
+  // P2.40: a face that is gone and has no face of its body within 5 mm is NOT PLACED, with the reason
+  assert.match(
+    r3.reply,
+    /badge \(layer "badge" is NOT PLACED: face "bs:top" is gone .*no face of "bs" lies within 5 mm of its old place/,
+  );
   assert.deepEqual(r3.maps.applied, ["under", "paint"]);
   assert.doesNotMatch(r3.reply, /unwrap: cached/);
   // removing them clears the warning
