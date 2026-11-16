@@ -53,14 +53,14 @@ const VIEWS = ["side", "top", "front", "three_quarter"];
 const materials: Record<string, any> = {
   paint: { colour: "#4b5b5e", roughness: 0.62, metallic: 0.1 },
   raw: { colour: "#6f6c66", roughness: 0.5, metallic: 0.9 },
-  dark: { colour: "#2f3133", roughness: 0.45, metallic: 0.85 },
-  pipe: { colour: "#6e5d4c", roughness: 0.78, metallic: 0.4 },
+  dark: { colour: "#26282a", roughness: 0.62, metallic: 0.8 },
+  pipe: { colour: "#5b524a", roughness: 0.8, metallic: 0.45 },
   galv: { colour: "#8e918c", roughness: 0.45, metallic: 0.9 },
   bright: { colour: "#aaa69d", roughness: 0.3, metallic: 1 },
   stainless: { colour: "#c3c6c8", roughness: 0.26, metallic: 1 },
-  olive: { colour: "#55603d", roughness: 0.6, metallic: 0.05 },
+  olive: { colour: "#46502f", roughness: 0.62, metallic: 0.05 },
   brass: { colour: "#b08a48", roughness: 0.35, metallic: 1 },
-  wood: { colour: "#7b5332", roughness: 0.72, metallic: 0 },
+  wood: { colour: "#6a4428", roughness: 0.72, metallic: 0 },
   tape: { colour: "#1d1d1c", roughness: 0.55, metallic: 0 },
   cloth: { colour: "#7c2e24", roughness: 0.92, metallic: 0 },
   copper: { colour: "#b46a3c", roughness: 0.35, metallic: 1 },
@@ -74,7 +74,7 @@ const BODIES: Record<string, string[]> = {
   raw: ["patch", "strap", "guard", "latch"],
   dark: ["barrel", "rear_post", "front_post", "bridge", "front_sight", "collar"],
   pipe: ["shroud"],
-  galv: ["union", "end_nut", "cscrew0", "cscrew1"],
+  galv: ["union", "end_nut", "cscrew0", "cscrew1", "ferrule"],
   bright: ["brake", "trigger", "handle", "end_bolt"],
   stainless: ["clamp0", "clamp1", "cbox0", "cbox1"],
   olive: ["pan", "rib0", "rib1", "rib2", "rib3", "rib4", "rib5", "rib6", "rib7"],
@@ -83,7 +83,7 @@ const BODIES: Record<string, string[]> = {
   tape: ["tape"],
   cloth: ["cloth"],
   copper: ["wire"],
-  weld: ["bead", "w_patch", "w_top", "w_rpost"],
+  weld: ["bead", "w_patch", "w_top", "w_rpost", "w_union"],
   knob: ["knob"],
   zinc: ["rear_sight", "gbolt0", "gbolt1", "gnut0", "gnut1", "collar_bolt"],
 };
@@ -137,7 +137,7 @@ console.log(
 // ---------------------------------------------------------------- sheet helpers
 const studio = new Studio();
 const LOOK = {
-  exposure: Number(env.EXPO ?? 1.2),
+  exposure: Number(env.EXPO ?? 1.0),
   environment: env.ENV ?? "bench",
 };
 type Tile = { x: number; y: number; w: number; h: number };
@@ -263,21 +263,24 @@ const layers: any[] = [
     id: "rust",
     kind: "fill",
     on: { body: metal.filter((b) => !["clamp0", "clamp1", "cbox0", "cbox1", "brake", "key_stem", "key_wing", "wire"].includes(b)) },
-    mask: [{ occlusion: [0, 0.62], soft: 0.14 }],
+    // round 3: tighter, so only true recesses rust (round 2: a band across the pan lid under the bridge)
+    mask: [{ occlusion: [0, 0.45], soft: 0.12 }],
     colour: "#6a3519",
     roughness: 0.95,
     metallic: 0.1,
     opacity: 0.75,
   },
-  // rust along the lower runs of the pipe and the welds
+  // round 2: rust as broad flat-and-hollow areas on the pipe, the welds and the raw steel (round 1:
+  // a camo pattern, which read as square checks)
   {
     id: "rust_pipe",
-    kind: "pattern",
-    on: { body: ["shroud", "bead", "w_patch", "w_top", "w_rpost", "strap", "end_nut"].filter(has) },
-    colour: "#7a4020",
+    kind: "fill",
+    on: { body: ["shroud", "bead", "w_patch", "w_top", "w_rpost", "strap", "end_nut", "patch"].filter(has) },
+    mask: [{ curvature: [-1, 0.25], soft: 0.2 }, { occlusion: [0, 0.9], soft: 0.2 }],
+    colour: "#5e3018",
     roughness: 0.95,
-    pattern: { type: "camo", scale_mm: 6, colour2: "#4a2a18" },
-    opacity: 0.55,
+    metallic: 0.1,
+    opacity: 0.42,
   },
   // the paint wears through to bright steel on exposed edges
   {
@@ -321,9 +324,10 @@ const layers: any[] = [
     id: "grain",
     kind: "pattern",
     on: { body: ["grip"].filter(has) },
-    colour: "#6b4529",
+    colour: "#3e2414",
     roughness: 0.75,
-    pattern: { type: "stripes", scale_mm: 1.6, depth_mm: 0.08, colour2: "#8a6038", along: { direction: [0, -0.96, -0.27] } },
+    opacity: 0.7,
+    pattern: { type: "stripes", width_mm: 0.5, gap_mm: 1.3, angle: 90, along: { direction: [0, -0.96, -0.27] } },
   },
   {
     id: "weave",
@@ -358,15 +362,15 @@ if (has("patch") && hasName("patch:side_left*"))
     kind: "decal",
     colour: "#2a2826",
     opacity: 0.85,
-    decal: { face: "patch:side_left", text: ["HOLLOW-9", "No 7"], height_mm: 3.2, weight: 0.5, line_gap: 0.6 },
+    decal: { face: "patch:side_left", text: ["HOLLOW-9", "No 7"], height_mm: 3.2, weight: 0.5, line_gap: 0.6, contrast: "keep" },
   });
-if (env.PAN_FACE)
+if (hasName("pan:side.8"))
   decals.push({
     id: "stencil",
     kind: "decal",
     colour: "#d8d2bc",
     opacity: 0.75,
-    decal: { face: env.PAN_FACE, text: "40 RDS  9MM", height_mm: 6, stencil: true },
+    decal: { face: "pan:side.8", at: { point: [0.037, 0.044, -0.034] }, text: ["40 RDS", "9MM"], height_mm: 4.5, stencil: true },
   });
 doc = St.addLayers(doc, [...layers, ...decals] as never).doc;
 const cache = new St.SurfaceCache({ disk: path.join(out, "..", "store", "surface") });

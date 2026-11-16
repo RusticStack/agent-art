@@ -111,6 +111,16 @@ body("receiver", "profile", {
   ),
   width: m(2 * R.half),
   border: { width: 0.0014, drop: 0.0009 },
+  // round 2: the welded plates read as plates: the top plate stands 0.8 mm proud of the sides, the
+  // bottom plate 0.6 mm, each with a small chamfer (round 1: one plain slab)
+  ...(ROUND >= 2
+    ? {
+        panel: [
+          { region: { above: [[-0.04, 0.008], [0.11, 0.008]] }, raise: 0.0008, edge: { chamfer: [0.0006, 0.0005] } },
+          { region: { below: [[-0.04, -0.0115], [0.11, -0.0115]] }, raise: 0.0006, edge: { chamfer: [0.0005, 0.0004] } },
+        ],
+      }
+    : {}),
 });
 // the right side: ejection port and charging slot
 feat("eject", "pocket", "receiver", {
@@ -158,12 +168,14 @@ patchBolts.forEach(([kind, z, y, d, seat], k) =>
 );
 head.set("patch", "pb3");
 // welds: beads along the patch's top and front edges, along the receiver's top left seam
-const bead = (id: string, pts: V3[], r = 0.9) =>
-  body(id, "bar", {
+const bead = (id: string, pts: V3[], r = 0.9) => {
+  if (ROUND >= 2) DETAIL.push(id);
+  return body(id, "bar", {
     section: { circle: { center: [0, 0], radius: m(r) } },
     path: { points: pts.map(M), ...(pts.length > 2 ? { radius: 0.003 } : {}) },
     mesh: { tolerance: 0.0003, angle: 0.7 },
   });
+};
 bead("w_patch", [
   [R.half + 0.3, 9.3, -70],
   [R.half + 0.3, 10.7, -29],
@@ -240,6 +252,7 @@ rev("pan", [0, 0, S.pan.centreZ], "y", PAN_PROFILE.map(([y, r]) => [y, -r]));
 // stamped radial ribs on the lid
 for (let k = 0; k < 8; k++) {
   const a = (k / 8) * 2 * Math.PI + Math.PI / 8;
+  if (ROUND >= 2) DETAIL.push(`rib${k}`);
   body(`rib${k}`, "bar", {
     section: { circle: { center: [0, 0], radius: m(1.5) } },
     path: {
@@ -290,6 +303,15 @@ turned("union", [0, 0, 22], [0, 0, 34], [
   [7, 25],
   [12, 25],
 ], [{ facets: 8, ends: { chamfer_a: 0.001 } }, null, { facets: 8, ends: { chamfer_b: 0.001 } }]);
+// round 3: the union welded to the receiver's front plate, a burnt bead round it
+if (ROUND >= 3)
+  rev("w_union", [0, 0, 0], "z", [
+    [21.2, -11.5],
+    [21.6, -13.4],
+    [22.6, -14.3],
+    [23.8, -13.6],
+    [24.2, -11.5],
+  ]);
 // the shroud: perforated exhaust pipe, bored
 turned("shroud", [0, 0, S.shroud.z0], [0, 0, S.shroud.z1], [
   [0, 24],
@@ -378,6 +400,7 @@ body("wire", "bar", {
     }),
     radius: 0.0015,
   },
+  mesh: { tolerance: 0.0004, angle: 0.9 },
 });
 
 // ================================================================ top group: the bridge and sights
@@ -414,21 +437,55 @@ body("front_sight", "profile", {
 G = "grip";
 const spine = { spine: [M(S.grip.top), M(S.grip.bottom)] };
 const gl = Math.hypot(S.grip.bottom[1] - S.grip.top[1], S.grip.bottom[2] - S.grip.top[2]);
+/** An egg section: half width a across, half depths toward each side of the spine's plane. */
+const egg = (a: number, bp: number, bn: number, n = 16) => ({
+  start: [m(a), 0],
+  segments: Array.from({ length: n - 1 }, (_, k) => {
+    const q = ((k + 1) / n) * 2 * Math.PI;
+    const s = Math.sin(q);
+    return { to: [m(Math.cos(q) * a), m(s * (s > 0 ? bp : bn))] };
+  }),
+  close: true,
+});
+// round 2: the handle shaped as a whole tool handle: a ferrule at the top, a finger flat in front,
+// a palm swell behind, a flared and rounded butt (round 1: one ellipse scaled along the spine)
+const GS = env.GRIP_FLIP ? -1 : 1;
+const gst: [number, number, number, number][] = [
+  [0, 12, 14, 15],
+  [0.1, 13, 15, 16.5],
+  [0.3, 14, 15.2, 17.8],
+  [0.45, 14.5, 16.4, 18.6],
+  [0.65, 14.8, 16, 18.2],
+  [0.85, 14, 15.3, 17.4],
+  [0.93, 15, 16.6, 18.2],
+  [0.985, 15.4, 17, 18.6],
+  [1, 13.8, 15.4, 17],
+];
 body("grip", "body", {
   along: spine,
-  stations: GRIP.map(([t, a, b], k) => ({ at: m(t * gl), name: `g${k}`, section: ell(a, b) })),
+  stations: gst.map(([t, a, bf, bb], k) => ({
+    at: m(t * gl),
+    name: `g${k}`,
+    section: GS > 0 ? egg(a, bf, bb) : egg(a, bb, bf),
+  })),
 });
-const wrap = (id: string, t0: number, t1: number, a0: number, b0: number, a1: number, b1: number) =>
+body("ferrule", "body", {
+  along: spine,
+  stations: [
+    { at: 0, name: "a", section: GS > 0 ? egg(13.2, 15.2, 16.2) : egg(13.2, 16.2, 15.2) },
+    { at: m(0.075 * gl), name: "b", section: GS > 0 ? egg(13.9, 15.9, 17.2) : egg(13.9, 17.2, 15.9) },
+  ],
+});
+const wrap = (id: string, t0: number, t1: number, a0: number, f0: number, b0: number, a1: number, f1: number, b1: number) =>
   body(id, "body", {
     along: spine,
     stations: [
-      { at: m(t0 * gl), name: "a", section: ell(a0, b0) },
-      { at: m(t1 * gl), name: "b", section: ell(a1, b1) },
+      { at: m(t0 * gl), name: "a", section: GS > 0 ? egg(a0, f0, b0) : egg(a0, b0, f0) },
+      { at: m(t1 * gl), name: "b", section: GS > 0 ? egg(a1, f1, b1) : egg(a1, b1, f1) },
     ],
   });
-wrap("tape", 0.3, 0.42, 15.4, 18.4, 15.9, 18.9);
-wrap("cloth", 0.72, 0.86, 16.0, 19.0, 15.3, 18.3);
-// the strap down the grip's back
+wrap("tape", 0.3, 0.42, 15.0, 16.2, 18.8, 15.4, 17.2, 19.4);
+wrap("cloth", 0.72, 0.86, 15.8, 17.0, 19.2, 15.0, 16.3, 18.4);// the strap down the grip's back
 body("strap", "bar", {
   section: { rect: [m(14), m(3)] },
   path: {
