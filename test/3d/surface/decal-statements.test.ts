@@ -108,7 +108,7 @@ test("decals in the document: kept when their face survives a geometry change, l
   assert.deepEqual(r2.maps.applied, ["plate"]);
   assert.match(
     r2.reply,
-    /^surface: 1 layer LOST after the geometry change, kept in the document: onboss \(face "bs:top" in decal "onboss" is gone/,
+    /^surface: 1 layer LOST after the geometry change, kept in the document: onboss \(decal "onboss" is NOT PLACED: face "bs:top" is gone .*no face of "bs" lies within 5 mm of its old place/,
   );
   // patched like any layer
   doc = patchLayers(doc, [
