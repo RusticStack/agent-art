@@ -387,7 +387,7 @@ for (let t = 0; t < low.mesh.region.length; t++) {
 // the rest by side picture x: front of x 330 the front map, to x 850 the middle, to x 1200 the
 // grip's, behind it the stock's
 const groupOfBody = (b: string): number => {
-  const p = partOf(b.replace(/_hexp(_\d+)?$|p_\d+$/, ""));
+  const p = partOf(b.replace(/_hexp$/, ""));
   if (p in GROUP_OF_PART) return GROUP_OF_PART[p]!;
   const s = zOf.get(b);
   const x = s ? O[0] - s.z / (s.a || 1) / mpp : 600;
@@ -421,7 +421,7 @@ console.log(
 const studio = new Studio();
 if (stage === "tile") {
   const t = now();
-  const s = await materialTile(studio, { materials, tile: 600, columns: 5 });
+  const s = await materialTile(studio, { materials, tile: 700, columns: 5 });
   fs.writeFileSync(path.join(out, "material-tile.png"), Buffer.from(s.png));
   console.log(
     `material tile ${secs(t)} s: ${path.join(out, "material-tile.png")}`,
