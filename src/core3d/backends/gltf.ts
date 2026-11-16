@@ -1967,15 +1967,28 @@ function writeRig(
     });
     // corrective weights: one weights channel on the skinned mesh's node
     const mw = c.morphWeights;
-    const meshNode = nodes.findIndex((n) => n.skin === 0 && n.mesh !== undefined);
+    const meshNode = nodes.findIndex(
+      (n) => n.skin === 0 && n.mesh !== undefined,
+    );
     if (mw && mw.times.length && meshNode >= 0) {
       const wt = new Float32Array(mw.times);
       samplers.push({
-        input: acc(wt, "SCALAR", 5126, wt.length, { min: [wt[0]], max: [wt[wt.length - 1]] }),
-        output: acc(new Float32Array(mw.values.flat()), "SCALAR", 5126, mw.values.flat().length),
+        input: acc(wt, "SCALAR", 5126, wt.length, {
+          min: [wt[0]],
+          max: [wt[wt.length - 1]],
+        }),
+        output: acc(
+          new Float32Array(mw.values.flat()),
+          "SCALAR",
+          5126,
+          mw.values.flat().length,
+        ),
         interpolation: "LINEAR",
       });
-      channels.push({ sampler: samplers.length - 1, target: { node: meshNode, path: "weights" } });
+      channels.push({
+        sampler: samplers.length - 1,
+        target: { node: meshNode, path: "weights" },
+      });
     }
     animations.push({ name: c.name, samplers, channels });
   }
@@ -2463,7 +2476,9 @@ export function readGlb(bytes: Uint8Array): GlbRead {
         ...(() => {
           // a weights channel on the skinned mesh's node: the clip drives its morph targets
           const c = ((a.channels ?? []) as any[]).find(
-            (x) => x.target?.path === "weights" && nodes[x.target?.node]?.skin !== undefined,
+            (x) =>
+              x.target?.path === "weights" &&
+              nodes[x.target?.node]?.skin !== undefined,
           );
           const s = c ? a.samplers?.[c.sampler] : null;
           const times = s ? readAcc(s.input) : null;
@@ -2523,9 +2538,13 @@ export function readGlb(bytes: Uint8Array): GlbRead {
         ? {
             targets: [...skinnedTargets].map(([name, offsets]) => ({
               name,
-              offsets: offsets.length < skinned.pos.length
-                ? [...offsets, ...new Array(skinned.pos.length - offsets.length).fill(0)]
-                : offsets,
+              offsets:
+                offsets.length < skinned.pos.length
+                  ? [
+                      ...offsets,
+                      ...new Array(skinned.pos.length - offsets.length).fill(0),
+                    ]
+                  : offsets,
             })),
           }
         : {}),
