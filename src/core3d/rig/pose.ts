@@ -36,6 +36,8 @@ import type { Axis, Skeleton } from "./skeleton.ts";
 import { boneIndex, isLeft, segmentPoint } from "./skeleton.ts";
 import type { Weights } from "./weights.ts";
 import { INFLUENCES } from "./weights.ts";
+// girdle.ts imports this module too; its functions are only called at run time
+import { coupleGirdle } from "./girdle.ts";
 
 export interface BoneAngles {
   x?: number;
@@ -149,7 +151,7 @@ export function posedEnds(
 }
 
 /** Local angles that give bone i the world rotation qw, its parent posed as it is. */
-function anglesForWorld(
+export function anglesForWorld(
   sk: Skeleton,
   posed: Posed,
   i: number,
@@ -280,6 +282,16 @@ export function solvePose(sk: Skeleton, spec: PoseSpec): PoseResult {
   clampAngles(sk, angles, held, stated);
   const root: V3 = spec.root ? ([...spec.root] as V3) : [0, 0, 0];
   const pose: Pose = { name: spec.name, angles, root };
+  // the girdle: clavicles the statement leaves free follow their arms
+  const free = (["L", "R"] as const).filter((S) => {
+    const c = sk.byName.get(`shoulder.${S}`);
+    return c !== undefined && !stated.has(c);
+  });
+  const girdle = () => {
+    if (sk.spec.girdle && free.length)
+      coupleGirdle(sk, pose, free, sk.spec.girdle);
+  };
+  girdle();
   let posed = forward(sk, pose);
   const miss: { bone: string; metres: number }[] = [];
   for (const r of spec.reach ?? []) {
@@ -301,6 +313,13 @@ export function solvePose(sk: Skeleton, spec: PoseSpec): PoseResult {
       );
     solveTwoBone(sk, pose, upper, lower, e, r.target, r.pole);
     clampAngles(sk, angles, held, new Set([upper, lower]));
+    if (sk.spec.girdle && free.length)
+      // the clavicle followed the arm and moved the shoulder: reach again from there
+      for (let k = 0; k < 2; k++) {
+        girdle();
+        solveTwoBone(sk, pose, upper, lower, e, r.target, r.pole);
+        clampAngles(sk, angles, held, new Set([upper, lower]));
+      }
     posed = forward(sk, pose);
     const got = posed.world[e].t;
     const m = dist(got, r.target);
