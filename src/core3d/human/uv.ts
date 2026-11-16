@@ -790,7 +790,6 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
     return back;
   };
   const uv = new Float32Array(nf * 6);
-  const reports: ChartReport[] = [];
   // flatten the centre charts and the left charts; components of a chart are charts of their own
   interface Piece {
     spec: number;
