@@ -572,6 +572,8 @@ export function baseRig(
       }
       correctives.push(r.corrective);
       lines.push(r.reply);
+      // a bone on the midline (the neck) has one corrective for both sides
+      if (!r.corrective.driver.bone.endsWith(".L")) continue;
       const right = mirrorCorrective(
         r.corrective,
         f.mirror,

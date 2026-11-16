@@ -15,12 +15,20 @@ import { clipTimes, forward, nodeRotations, sampleClip } from "./pose.ts";
 import type { Skeleton } from "./skeleton.ts";
 import type { Weights } from "./weights.ts";
 import { INFLUENCES } from "./weights.ts";
+import type { Corrective } from "./corrective.ts";
+import { correctiveWeights } from "./corrective.ts";
 
 export interface GlbRigOptions {
   clips?: Clip[];
   /** How this body is skinned in the toolset (a file always plays linear blend). */
   method?: SkinMethod;
   keepVolume?: number;
+  /**
+   * The mesh's morph target names in the order written (face morphs, then correctives) and the
+   * correctives among them: each clip then drives the correctives' weights by its poses, baked at
+   * the clip's fps, so a player shows the toolset's correctives.
+   */
+  morphs?: { names: string[]; correctives: Corrective[] };
 }
 
 /** The rig as `writeGlb`'s `rig` option: bones parents first, weights re-indexed to match. */
@@ -50,9 +58,40 @@ export function glbRig(
     const rots = poses.map((p) => nodeRotations(sk, p));
     const moves = poses.map((p) => forward(sk, p).world);
     const moved = poses.some((p) => p.root.some((x) => Math.abs(x) > 1e-9));
+    const mo = opts.morphs;
+    let morphWeights: { times: number[]; values: number[][] } | undefined;
+    if (mo && mo.correctives.length) {
+      const slotOf = mo.correctives.map((k) => mo.names.indexOf(k.name));
+      const missing = mo.correctives.filter((_, j) => slotOf[j] < 0);
+      if (missing.length)
+        throw new Error(
+          `glb rig: corrective ${missing[0].name} is not among the morph names (${mo.names.slice(0, 6).join(", ")} ...); write the correctives as morphs too`,
+        );
+      const t0 = c.times[0],
+        t1 = c.times[c.times.length - 1];
+      const n = Math.max(1, Math.round((t1 - t0) * c.fps));
+      const wt = Array.from(
+        { length: n + 1 },
+        (_, k) => t0 + ((t1 - t0) * k) / n,
+      );
+      morphWeights = {
+        times: wt,
+        values: wt.map((t) => {
+          const row = mo.names.map(() => 0);
+          const cw = correctiveWeights(
+            sk,
+            sampleClip(sk, c, t),
+            mo.correctives,
+          );
+          cw.forEach((x, j) => (row[slotOf[j]] = x));
+          return row;
+        }),
+      };
+    }
     return {
       name: c.name,
       times,
+      ...(morphWeights ? { morphWeights } : {}),
       rotations: order.map((i) =>
         rots.map((r) => [...r[i]] as [number, number, number, number]),
       ),
@@ -154,12 +193,30 @@ export function poseGlb(
   r.bones.forEach((_, i) => resolve(i));
   const nv = r.positions.length / 3;
   const out = new Float64Array(nv * 3);
+  // the clip's morph weights at t, applied before the skin (as a player does)
+  const base = Float64Array.from(r.positions);
+  const mw =
+    clip !== undefined
+      ? r.clips.find((x) => x.name === clip)?.morphWeights
+      : undefined;
+  if (mw && r.targets?.length) {
+    const T = mw.times,
+      n = r.targets.length;
+    let k = 0;
+    while (k < T.length - 2 && T[k + 1] < t) k++;
+    const s =
+      T.length < 2
+        ? 0
+        : Math.max(0, Math.min(1, (t - T[k]) / (T[k + 1] - T[k])));
+    r.targets.forEach((tg, j) => {
+      const a = mw.values[k * n + j],
+        b = T.length < 2 ? a : mw.values[(k + 1) * n + j];
+      const x = a + (b - a) * s;
+      if (x) for (let i = 0; i < base.length; i++) base[i] += tg.offsets[i] * x;
+    });
+  }
   for (let v = 0; v < nv; v++) {
-    const p = [
-      r.positions[3 * v],
-      r.positions[3 * v + 1],
-      r.positions[3 * v + 2],
-    ];
+    const p = [base[3 * v], base[3 * v + 1], base[3 * v + 2]];
     let x = 0,
       y = 0,
       z = 0;
