@@ -10,7 +10,8 @@
 // is split at the finer side's points, so bodies of different settings meet without gaps. A
 // part with a free-form face (a B-spline) is meshed at half the angle, as `Part.mesh` does.
 // The reply lists triangles per body and names every pattern that matched nothing, with the
-// nearest body names.
+// nearest body names. Chamfer and round strips (`<step>:chamfer.<edge>`, `<step>:fillet.<edge>`)
+// are entries of their own, `<body>/chamfer` and `<body>/round`, by the body of the edge.
 
 import type { Cad } from "../backends/cad.ts";
 import { nearestNames } from "../kernel/exact/errors.ts";
@@ -79,7 +80,7 @@ export function meshBodies(
     );
   const names = part.names();
   const items = part.faces({}).items;
-  const bodyOfFace = names.map((n) => bodyOf(n.split(":")[0]!));
+  const bodyOfFace = stripBodies(part, names, bodyOf);
   const bodies = [...new Set(bodyOfFace)];
   const lines: string[] = [];
   // each face's setting: the last rule (in the order given) that matches its body wins
@@ -163,6 +164,64 @@ export function meshBodies(
 
 const fmtMm = (m: number) => `${+(m * 1000).toFixed(3)} mm`;
 
+/** A chamfer or round strip's face (`<step>:chamfer.<edge>`, `<step>:fillet.<edge>`): its kind. */
+function stripKind(name: string): "chamfer" | "round" | null {
+  const role = name.slice(name.indexOf(":") + 1);
+  return role.startsWith("chamfer.")
+    ? "chamfer"
+    : role.startsWith("fillet.")
+      ? "round"
+      : null;
+}
+
+/**
+ * The body each face belongs to. A chamfer or round strip (a finish's, or any step's) belongs to
+ * `<body>/chamfer` or `<body>/round`, the body being the one of the faces its edge ran between
+ * (`chamfer.<face a>|<face b>`); a corner patch (`chamfer.corner#k`) takes the body of a strip
+ * or face it meets. Every other face: `bodyOf` of its statement.
+ */
+function stripBodies(
+  part: Part,
+  names: string[],
+  bodyOf: (op: string) => string,
+): string[] {
+  const opOf = (n: string) => n.split(":")[0]!;
+  const out = names.map((n) => {
+    const k = stripKind(n);
+    if (!k) return bodyOf(opOf(n));
+    const edge = n.slice(n.indexOf(".") + 1);
+    if (!edge.includes("|")) return "";
+    return `${bodyOf(opOf(edge.split("|")[0]!))}/${k}`;
+  });
+  if (!out.includes("")) return out;
+  // corner patches: by the faces they meet (a strip first)
+  const byName = new Map<string, string>();
+  names.forEach((n, i) => {
+    if (out[i]) byName.set(n, out[i]!);
+  });
+  const meets = new Map<string, string[]>();
+  for (const e of part.edges({}).items) {
+    const [a, b] = e.faces;
+    if (a === undefined || b === undefined || a === b) continue;
+    meets.set(a, [...(meets.get(a) ?? []), b]);
+    meets.set(b, [...(meets.get(b) ?? []), a]);
+  }
+  return out.map((b, i) => {
+    if (b) return b;
+    const n = names[i]!;
+    const k = stripKind(n)!;
+    const near = (meets.get(n) ?? [])
+      .map((m) => byName.get(m))
+      .filter((x): x is string => !!x);
+    const strip = near.find((x) => x.endsWith(`/${k}`));
+    if (strip) return strip;
+    const any = near[0];
+    return any
+      ? `${any.replace(/\/(chamfer|round)$/, "")}/${k}`
+      : `${bodyOf(opOf(n))}/${k}`;
+  });
+}
+
 interface FlatMesh {
   positions: Float64Array;
   triangles: Uint32Array;
@@ -243,7 +302,7 @@ function meshBySetting(
     face,
     mask,
     (f) => keys.indexOf(key(f)),
-    setOf.reduce((m, s) => Math.max(m, s.tolerance), 0),
+    keys.map((k) => Number(k.split("|")[0])),
   );
   return {
     positions: Float64Array.from(pos),
@@ -254,8 +313,10 @@ function meshBySetting(
 
 /**
  * Open edges (used by one triangle) cut at the open-edge points of another setting that lie on
- * them (within `tol` of the segment, strictly between its ends): the triangle is split into a fan
- * from its third corner. Repeated until no edge takes a point.
+ * them (within twice the coarser of the two settings' chords of the segment, strictly between its
+ * ends, and nearer the edge than a third of the triangle's height over it, so a point across a
+ * narrow strip is not taken): the triangle is split into a fan from its third corner. Repeated
+ * until no edge takes a point.
  */
 function closeSeams(
   pos: number[],
@@ -263,9 +324,16 @@ function closeSeams(
   face: number[],
   mask: number[],
   gOf: (face: number) => number,
-  tol: number,
+  tols: number[],
 ): void {
-  const reach = 2 * tol + 1e-7;
+  const reach = 2 * Math.max(...tols) + 1e-7;
+  // the coarsest chord among the settings whose mesh holds a point
+  const tolOf = (v: number) => {
+    let t = 0;
+    for (let g = 0; g < tols.length; g++)
+      if ((mask[v]! & (1 << g)) !== 0) t = Math.max(t, tols[g]!);
+    return t;
+  };
   for (let round = 0; round < 4; round++) {
     const use = new Map<string, number[]>();
     const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
@@ -312,6 +380,20 @@ function closeSeams(
       const d = [B[0]! - A[0]!, B[1]! - A[1]!, B[2]! - A[2]!];
       const L2 = d[0]! ** 2 + d[1]! ** 2 + d[2]! ** 2;
       if (L2 < 1e-24) continue;
+      // the triangle's height over this edge, and this edge's setting's chord
+      const c = tris[t * 3 + ((k + 2) % 3)]!;
+      const C = [
+        pos[c * 3]! - A[0]!,
+        pos[c * 3 + 1]! - A[1]!,
+        pos[c * 3 + 2]! - A[2]!,
+      ];
+      const sc = (C[0]! * d[0]! + C[1]! * d[1]! + C[2]! * d[2]!) / L2;
+      const height = Math.hypot(
+        C[0]! - d[0]! * sc,
+        C[1]! - d[1]! * sc,
+        C[2]! - d[2]! * sc,
+      );
+      const tolE = tols[gOf(face[t]!)] ?? 0;
       const lo = [0, 1, 2].map((i) => Math.min(A[i]!, B[i]!) - reach);
       const hi = [0, 1, 2].map((i) => Math.max(A[i]!, B[i]!) + reach);
       const found: [number, number][] = [];
@@ -345,7 +427,12 @@ function closeSeams(
                 P[1]! - d[1]! * s,
                 P[2]! - d[2]! * s,
               ];
-              if (Math.hypot(q[0]!, q[1]!, q[2]!) > reach) continue;
+              const off = Math.hypot(q[0]!, q[1]!, q[2]!);
+              if (
+                off > 2 * Math.max(tolE, tolOf(v)) + 1e-7 ||
+                (off > 1e-7 && off > height / 3)
+              )
+                continue;
               found.push([s, v]);
             }
       if (found.length)
