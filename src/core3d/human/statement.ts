@@ -117,7 +117,13 @@ export const FACE_BOXES: {
  * becomes one stated patch with `corners` outline points, an upper lid plane, a lid line and a lower
  * lid plane; no seeds inside.
  */
-export const EYE = { centre: [0.033, 1.485] as [number, number], rx: 0.022, up: 0.013, down: 0.014, corners: 8 };
+export const EYE = {
+  centre: [0.033, 1.485] as [number, number],
+  rx: 0.022,
+  up: 0.013,
+  down: 0.014,
+  corners: 8,
+};
 
 /**
  * Torso planes (left side, mirrored; x = 0 is on the midline): the only corners of the torso
@@ -125,30 +131,62 @@ export const EYE = { centre: [0.033, 1.485] as [number, number], rx: 0.022, up: 
  * by their (x, y) in the statement frame. Their size follows the target pictures: chest plates either
  * side of the sternum, rib-cage sides, an abdomen block, shoulder blades, a spine groove, buttocks.
  */
-export const TORSO: ({ front: [number, number] } | { back: [number, number] })[] = [
+export const TORSO: (
+  { front: [number, number] } | { back: [number, number] }
+)[] = [
   // sternum and clavicle line
-  { front: [0, 1.335] }, { front: [0, 1.2] }, { front: [0, 1.1] },
-  { front: [0.05, 1.33] }, { front: [0.11, 1.32] },
+  { front: [0, 1.335] },
+  { front: [0, 1.2] },
+  { front: [0, 1.1] },
+  { front: [0.05, 1.33] },
+  { front: [0.11, 1.32] },
   // pectoral or breast: top, outer, apex, under-fold, inner
-  { front: [0.07, 1.26] }, { front: [0.135, 1.21] }, { front: [0.098, 1.167] }, { front: [0.08, 1.1] }, { front: [0.025, 1.165] },
+  { front: [0.07, 1.26] },
+  { front: [0.135, 1.21] },
+  { front: [0.098, 1.167] },
+  { front: [0.08, 1.1] },
+  { front: [0.025, 1.165] },
   // rib-cage side, waist and flank
-  { front: [0.125, 1.08] }, { front: [0.1, 0.99] }, { front: [0.125, 0.94] },
+  { front: [0.125, 1.08] },
+  { front: [0.1, 0.99] },
+  { front: [0.125, 0.94] },
   // abdomen block and navel
-  { front: [0.045, 1.05] }, { front: [0, 0.986] }, { front: [0.05, 0.96] }, { front: [0.045, 0.885] }, { front: [0, 0.88] },
+  { front: [0.045, 1.05] },
+  { front: [0, 0.986] },
+  { front: [0.05, 0.96] },
+  { front: [0.045, 0.885] },
+  { front: [0, 0.88] },
   // iliac crest, groin, pubis
-  { front: [0.115, 0.89] }, { front: [0.075, 0.81] }, { front: [0, 0.8] },
+  { front: [0.115, 0.89] },
+  { front: [0.075, 0.81] },
+  { front: [0, 0.8] },
   // spine groove
-  { back: [0, 1.34] }, { back: [0, 1.24] }, { back: [0, 1.12] }, { back: [0, 1.0] }, { back: [0, 0.9] },
+  { back: [0, 1.34] },
+  { back: [0, 1.24] },
+  { back: [0, 1.12] },
+  { back: [0, 1.0] },
+  { back: [0, 0.9] },
   // shoulder blade: top inner, top outer, outer, lower tip, inner
-  { back: [0.05, 1.3] }, { back: [0.12, 1.29] }, { back: [0.14, 1.2] }, { back: [0.085, 1.1] }, { back: [0.045, 1.18] },
+  { back: [0.05, 1.3] },
+  { back: [0.12, 1.29] },
+  { back: [0.14, 1.2] },
+  { back: [0.085, 1.1] },
+  { back: [0.045, 1.18] },
   // back side and lower back
-  { back: [0.125, 1.04] }, { back: [0.055, 1.02] }, { back: [0.105, 0.95] }, { back: [0.135, 0.93] },
+  { back: [0.125, 1.04] },
+  { back: [0.055, 1.02] },
+  { back: [0.105, 0.95] },
+  { back: [0.135, 0.93] },
   // buttock: top, outer, centre, cleft top
-  { back: [0.07, 0.885] }, { back: [0.15, 0.83] }, { back: [0.085, 0.8] }, { back: [0.02, 0.84] },
+  { back: [0.07, 0.885] },
+  { back: [0.15, 0.83] },
+  { back: [0.085, 0.8] },
+  { back: [0.02, 0.84] },
 ];
 
 /** Torso leaves that get no seeds (their corners are the TORSO points and the rings). */
-export const TORSO_LEAVES = /^(chest|upper_back|belly|lower_back|pelvis|(left|right)_(breast|buttock))$/;
+export const TORSO_LEAVES =
+  /^(chest|upper_back|belly|lower_back|pelvis|(left|right)_(breast|buttock))$/;
 
 /** Crease lines of the face (left side; mirrored). */
 export const FACE_LINES: Pt[][] = [
@@ -229,21 +267,55 @@ export interface RingSpec {
 }
 
 const F = ["thumb", "index", "middle", "ring", "little"];
-const HAND = ["left_palm", "left_hand_back", ...F.flatMap((f) => [1, 2, 3].map((k) => `left_${f}_${k}`))];
-const ring = (name: string, bone: string, t: number, n: number, offset: number, ref: RingSpec["ref"], within: string[], radius: number): RingSpec => ({ name, bone, t, n, offset, ref, within, radius });
+const HAND = [
+  "left_palm",
+  "left_hand_back",
+  ...F.flatMap((f) => [1, 2, 3].map((k) => `left_${f}_${k}`)),
+];
+const ring = (
+  name: string,
+  bone: string,
+  t: number,
+  n: number,
+  offset: number,
+  ref: RingSpec["ref"],
+  within: string[],
+  radius: number,
+): RingSpec => ({ name, bone, t, n, offset, ref, within, radius });
 const fingerRings: RingSpec[] = F.flatMap((f, i) => {
   const b = (k: number) => `finger${i + 1}-${k}.L`;
   const w = [1, 2, 3].map((k) => `left_${f}_${k}`);
-  const at = (name: string, bone: string, t: number, within = w) => ring(`left_${f}_${name}`, bone, t, 6, 30, "hand_back", within, 0.03);
+  const at = (name: string, bone: string, t: number, within = w) =>
+    ring(`left_${f}_${name}`, bone, t, 6, 30, "hand_back", within, 0.03);
   return i === 0
-    ? [at("base", b(2), 0.5, [...w, "left_palm", "left_hand_back"]), at("knuckle_2", b(3), 0), at("nail", b(3), 0.5), at("end", b(3), 0.85)]
-    : [at("base", b(1), 0.5, [...w, "left_palm", "left_hand_back"]), at("knuckle_2", b(2), 0), at("knuckle_3", b(3), 0), at("nail", b(3), 0.5), at("end", b(3), 0.85)];
+    ? [
+        at("base", b(2), 0.5, [...w, "left_palm", "left_hand_back"]),
+        at("knuckle_2", b(3), 0),
+        at("nail", b(3), 0.5),
+        at("end", b(3), 0.85),
+      ]
+    : [
+        at("base", b(1), 0.5, [...w, "left_palm", "left_hand_back"]),
+        at("knuckle_2", b(2), 0),
+        at("knuckle_3", b(3), 0),
+        at("nail", b(3), 0.5),
+        at("end", b(3), 0.85),
+      ];
 });
 const ARM = ["left_shoulder", "left_upper_arm", "left_forearm"];
 const LEG = ["left_thigh", "left_shin"];
 
 export const RINGS: RingSpec[] = [
-  ring("neck", "neck01", 0.5, 10, 0, "front", ["neck", "jaw", "scalp", "chest", "upper_back"], 0.12),
+  ring(
+    "neck",
+    "neck01",
+    0.5,
+    10,
+    0,
+    "front",
+    ["neck", "jaw", "scalp", "chest", "upper_back"],
+    0.12,
+  ),
   ring("left_shoulder", "upperarm01.L", 0.35, 6, 30, "hand_back", ARM, 0.12),
   ring("left_upper_arm_1", "upperarm02.L", 0.25, 6, 30, "hand_back", ARM, 0.1),
   ring("left_upper_arm_2", "upperarm02.L", 0.65, 6, 30, "hand_back", ARM, 0.1),
@@ -251,9 +323,27 @@ export const RINGS: RingSpec[] = [
   ring("left_forearm_1", "lowerarm01.L", 0.5, 6, 30, "hand_back", ARM, 0.09),
   ring("left_forearm_2", "lowerarm02.L", 0, 6, 30, "hand_back", ARM, 0.09),
   ring("left_forearm_3", "lowerarm02.L", 0.5, 6, 30, "hand_back", ARM, 0.09),
-  ring("left_wrist", "wrist.L", 0, 6, 30, "hand_back", ["left_forearm", "left_palm", "left_hand_back"], 0.08),
+  ring(
+    "left_wrist",
+    "wrist.L",
+    0,
+    6,
+    30,
+    "hand_back",
+    ["left_forearm", "left_palm", "left_hand_back"],
+    0.08,
+  ),
   ring("left_palm_mid", "metacarpal3.L", 0.4, 6, 30, "hand_back", HAND, 0.08),
-  ring("left_hip", "upperleg02.L", 0.1, 8, 22.5, "front", ["left_thigh", "left_hip", "left_buttock", "pelvis"], 0.15),
+  ring(
+    "left_hip",
+    "upperleg02.L",
+    0.1,
+    8,
+    22.5,
+    "front",
+    ["left_thigh", "left_hip", "left_buttock", "pelvis"],
+    0.15,
+  ),
   ring("left_thigh_1", "upperleg02.L", 0.45, 8, 22.5, "front", LEG, 0.13),
   ring("left_thigh_2", "upperleg02.L", 0.8, 8, 22.5, "front", LEG, 0.12),
   ring("left_knee", "lowerleg01.L", 0, 8, 22.5, "front", LEG, 0.12),
@@ -261,16 +351,62 @@ export const RINGS: RingSpec[] = [
   ring("left_shin_2", "lowerleg02.L", 0, 8, 22.5, "front", LEG, 0.1),
   ring("left_shin_3", "lowerleg02.L", 0.3, 8, 22.5, "front", LEG, 0.1),
   ring("left_shin_4", "lowerleg02.L", 0.6, 8, 22.5, "front", LEG, 0.1),
-  ring("left_ankle", "lowerleg02.L", 0.88, 8, 22.5, "front", ["left_shin", "left_foot"], 0.1),
+  ring(
+    "left_ankle",
+    "lowerleg02.L",
+    0.88,
+    8,
+    22.5,
+    "front",
+    ["left_shin", "left_foot"],
+    0.1,
+  ),
   ...fingerRings,
 ];
 
 /** Rings joined by fixed strips (left names; right mirrored). A finger chain ends in a tip fan. */
 export const RING_CHAINS: { rings: string[]; tip?: number }[] = [
-  { rings: ["left_shoulder", "left_upper_arm_1", "left_upper_arm_2", "left_elbow", "left_forearm_1", "left_forearm_2", "left_forearm_3", "left_wrist", "left_palm_mid"] },
-  { rings: ["left_hip", "left_thigh_1", "left_thigh_2", "left_knee", "left_shin_1", "left_shin_2", "left_shin_3", "left_shin_4", "left_ankle"] },
-  { rings: ["left_thumb_base", "left_thumb_knuckle_2", "left_thumb_nail", "left_thumb_end"], tip: 1 },
-  ...F.slice(1).map((f, i) => ({ rings: ["base", "knuckle_2", "knuckle_3", "nail", "end"].map((r) => `left_${f}_${r}`), tip: i + 2 })),
+  {
+    rings: [
+      "left_shoulder",
+      "left_upper_arm_1",
+      "left_upper_arm_2",
+      "left_elbow",
+      "left_forearm_1",
+      "left_forearm_2",
+      "left_forearm_3",
+      "left_wrist",
+      "left_palm_mid",
+    ],
+  },
+  {
+    rings: [
+      "left_hip",
+      "left_thigh_1",
+      "left_thigh_2",
+      "left_knee",
+      "left_shin_1",
+      "left_shin_2",
+      "left_shin_3",
+      "left_shin_4",
+      "left_ankle",
+    ],
+  },
+  {
+    rings: [
+      "left_thumb_base",
+      "left_thumb_knuckle_2",
+      "left_thumb_nail",
+      "left_thumb_end",
+    ],
+    tip: 1,
+  },
+  ...F.slice(1).map((f, i) => ({
+    rings: ["base", "knuckle_2", "knuckle_3", "nail", "end"].map(
+      (r) => `left_${f}_${r}`,
+    ),
+    tip: i + 2,
+  })),
 ];
 
 /** Leaves that get no seeds: their corners come from the rings and the stated hand points only. */
