@@ -394,7 +394,13 @@ export const BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
     joint: "forearm.L",
     pose: {
       name: "elbow 140",
-      bones: { "upper_arm.L": { x: 30, z: 60 }, "forearm.L": { x: 140 } },
+      // the upper arm out, back and turned so the folded forearm lays the hand
+      // beside the shoulder, clear of the chest and head
+      bones: {
+        "upper_arm.L": { x: -28, y: 51, z: 71 },
+        "forearm.L": { x: 140 },
+        "hand.L": { x: -60 },
+      },
     },
   },
   {
@@ -457,6 +463,35 @@ export const BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
     // is closed to contact by `handPose`)
     pose: { name: `${fi} curl`, curl: { [`${fi}.L`]: 0.75 } } as PoseSpec,
   })),
+];
+
+/**
+ * The deep bends every default is held to (crossings 0 to 2, thickness 0.95 to 1.05, as a file
+ * plays them): elbow 90, 120, 140, knee 90, 120, 150, hip 90, 110 (left; the right mirrors it).
+ */
+export const DEEP_BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
+  ...["elbow 90"].map((n) => BENDS.find((b) => b.name === n)!),
+  {
+    name: "elbow 120",
+    joint: "forearm.L",
+    pose: {
+      name: "elbow 120",
+      bones: {
+        "upper_arm.L": { x: -28, y: 51, z: 71 },
+        "forearm.L": { x: 120 },
+        "hand.L": { x: -60 },
+      },
+    },
+  },
+  ...["elbow 140"].map((n) => BENDS.find((b) => b.name === n)!),
+  {
+    name: "knee 90",
+    joint: "lower_leg.L",
+    pose: { name: "knee 90", bones: { "lower_leg.L": { x: 90 } } },
+  },
+  ...["knee 120", "knee 150", "hip 90", "hip 110"].map((n) =>
+    BENDS.find((b) => b.name === n)!,
+  ),
 ];
 
 /** Joint smoothing statements: a few passes in a sphere round each limb joint (both sides). */
@@ -547,9 +582,15 @@ export function baseWeights(
  * crossings; "fold" at the elbows, neck and fingers, where the volume target measured thinner or
  * crossed more (H4 bends proof). A `target` given to `baseRig` applies to every joint.
  */
-export const DEFAULTS: { smoothing: boolean; volumeJoints: string[] } = {
+export const DEFAULTS: {
+  smoothing: boolean;
+  volumeJoints: string[];
+  keepJoints: string[];
+} = {
   smoothing: true,
   volumeJoints: ["upper_arm", "upper_leg", "lower_leg", "hand"],
+  // the deep-bend joints whose ring keeps its thickness (H6)
+  keepJoints: ["forearm", "lower_leg", "upper_leg"],
 };
 
 /** The corrective target the base rig uses at a joint by default. */
@@ -606,6 +647,10 @@ export const CORRECTIVE_KEYS: CorrectiveKey[] = [
     ...BENDS.filter(
       (b) => !b.name.endsWith("curl") && b.name !== "wrist twist 90",
     ).map((b) => ({ joint: b.joint, pose: b.pose }) as CorrectiveKey),
+    // the deep bends between the measured keys (a ring kept at 120 would swell a 90 bend)
+    ...DEEP_BENDS.filter((d) => !BENDS.includes(d)).map(
+      (b) => ({ joint: b.joint, pose: b.pose }) as CorrectiveKey,
+    ),
     ...EXTRA_KEYS,
   ].map((k) => ({
     ...k,
@@ -638,6 +683,11 @@ export function baseRig(
     correctives?: boolean;
     smoothing?: boolean;
     target?: "fold" | "volume";
+    /**
+     * Thickness kept at the deep-bend joints (DEFAULTS.keepJoints); default on, off when one
+     * `target` is stated for every joint (the H3 / H4 results).
+     */
+    keep?: boolean;
   } = {},
 ): BaseRig {
   const t0 = performance.now();
@@ -662,6 +712,10 @@ export function baseRig(
         joint: k.joint,
         pose: k.pose,
         target: opts.target ?? defaultTarget(k.joint),
+        ...((opts.keep ?? opts.target === undefined) &&
+        DEFAULTS.keepJoints.includes(k.joint.replace(/\.[LR]$/, ""))
+          ? { keep: 1 }
+          : {}),
         ...(acc ? { with: acc } : {}),
         ...(k.swing ? { swing: true } : {}),
       });
