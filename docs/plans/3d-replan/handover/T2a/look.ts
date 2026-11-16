@@ -65,7 +65,7 @@ const materials: Record<string, any> = {
   dark: { colour: "#232426", roughness: 0.6, metallic: 0.65 },
   pipe: { colour: "#4e4640", roughness: 0.8, metallic: 0.5 },
   galv: { colour: "#8a8d88", roughness: 0.5, metallic: 0.9 },
-  bright: { colour: "#7d7970", roughness: 0.45, metallic: 1 },
+  bright: { colour: "#6c6964", roughness: 0.5, metallic: 1 },
   stainless: { colour: "#b6b9bb", roughness: 0.3, metallic: 1 },
   olive: { colour: "#3c4528", roughness: 0.66, metallic: 0.05 },
   brass: { colour: "#a8823f", roughness: 0.38, metallic: 1 },
@@ -700,6 +700,17 @@ if (!env.NOPAINT) {
       "throat",
     ].filter(has),
     cloth: BODIES.cloth!.filter(has),
+    soot: [
+      ...[138, 150].flatMap((z) =>
+        [1, -1].map((sx) => ({
+          body: "brake",
+          at: [sx * 12, 0, z] as [number, number, number],
+          r: 9,
+        })),
+      ),
+      { body: "brake", at: [0, 0, 160], r: 11 },
+      { body: "bead", at: [0, 0, 127], r: 5 },
+    ].filter((s) => has(s.body)),
   });
   times.paint = secs(tP);
   for (const l of lines) console.log(`  ${l}`);

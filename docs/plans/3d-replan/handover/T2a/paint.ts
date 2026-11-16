@@ -47,6 +47,8 @@ export type PaintInput = {
   rusty: string[];
   scratched: string[];
   cloth: string[];
+  /** Soot sources: body, centre mm, reach mm. */
+  soot?: { body: string; at: V3; r: number }[];
 };
 
 const hex = (h: string): V3 => [
@@ -119,9 +121,10 @@ export function paint(p: PaintInput): string[] {
     A[2] + (B[2] - A[2]) * t + gf[2] * fwd,
   ];
   const knots = [
-    { c: at(0.52, 14.6, -4), r: 2.6 },
-    { c: at(0.14, -14, 3), r: 1.8 },
-    { c: at(0.86, 6, -16.5), r: 1.5 },
+    // T2a r4: off the wraps (r3: the largest knot lay under the tape)
+    { c: at(0.655, 14.4, -5), r: 3.4 },
+    { c: at(0.15, -14.4, 3), r: 2.6 },
+    { c: at(0.93, 8, -18.5), r: 2.4 },
   ];
   const early = hex("#7e5534"),
     late = hex("#4a2c17"),
@@ -151,11 +154,15 @@ export function paint(p: PaintInput): string[] {
     for (const k of knots) {
       const d = Math.hypot(x - k.c[0], y - k.c[1], z - k.c[2]);
       r += 5 * Math.exp(-((d / (k.r * 2.6)) ** 2));
-      core = Math.max(core, 1 - sstep(k.r * 0.55, k.r, d));
+      core = Math.max(
+        core,
+        1 - sstep(k.r * 0.55, k.r, d),
+        0.6 * Math.exp(-(((d - k.r * 1.25) / (k.r * 0.18)) ** 2)),
+      );
     }
     // a ring: early wood fading into late wood, then a sharp boundary (T2a r2: r1 drew even dark
     // lines like contour lines)
-    const ring = (r / 1.25) % 1;
+    const ring = (r / 1.9) % 1;
     const lw = ring ** 2.2 * (1 - sstep(0.94, 1, ring));
     // fine streaks of open pores along the grain
     const t = (s - 0) / gl;
@@ -164,7 +171,7 @@ export function paint(p: PaintInput): string[] {
     const c: V3 = [0, 1, 2].map(
       (q) =>
         (early[q]! +
-          (late[q]! - early[q]!) * Math.min(1, lw * 0.6 + pores * 0.25)) *
+          (late[q]! - early[q]!) * Math.min(1, lw * 0.85 + pores * 0.25)) *
         tint,
     ) as V3;
     for (let q = 0; q < 3; q++) C[i * 4 + q] = c[q]!;
@@ -202,8 +209,8 @@ export function paint(p: PaintInput): string[] {
       rough -= 0.15 * thumb;
     }
     // knot cores
-    if (core > 0) {
-      set(i, hex("#2e1b0e"), core * 0.9);
+    if (core > 0.02) {
+      set(i, hex("#2a170b"), core * 0.95);
       h -= core * 0.00008;
       hit("knot");
     }
@@ -315,6 +322,38 @@ export function paint(p: PaintInput): string[] {
         set(i, hex("#24120a"), pit * 0.5);
         H[i] -= pit * 0.00009;
         hit("pits");
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ soot round the ports and muzzle
+  // (T2a r3: the paint dabs of the layer stack left the brake clean at this light)
+  if (p.soot?.length) {
+    const sootB = bodyIdx(p.soot.map((s) => s.body));
+    const black = hex("#0f0d0c"),
+      blue = hex("#3a3a52");
+    for (let i = 0; i < N; i++) {
+      if (!b.filled[i] || !sootB.has(b.region[i]!)) continue;
+      const x = b.position[i * 3]! * 1000,
+        y = b.position[i * 3 + 1]! * 1000,
+        z = b.position[i * 3 + 2]! * 1000;
+      let v = 0;
+      for (const s of p.soot) {
+        // stretched forward: gas leaves the ports and the muzzle toward +z
+        const dz = z - s.at[2];
+        const d = Math.hypot(
+          x - s.at[0],
+          y - s.at[1],
+          dz > 0 ? dz * 0.55 : dz * 1.4,
+        );
+        v = Math.max(v, Math.exp(-((d / s.r) ** 2)));
+      }
+      v *= 0.75 + 0.25 * fbm3(x / 1.5, y / 1.5, z / 1.5, 107);
+      if (v > 0.03) {
+        set(i, blue, clamp01(v * 1.6) * 0.35);
+        set(i, black, Math.min(1, v * 1.3));
+        setRM(i, 0.92, 0.2, v);
+        hit("soot");
       }
     }
   }

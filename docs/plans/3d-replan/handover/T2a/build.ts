@@ -821,10 +821,11 @@ body("tape_tail", "bar", {
   section: { rect: [m(6.5), m(0.4)] },
   path: {
     points: [
-      gSurf(TAPE_T(3) + 0.005, 80, 1.3),
-      gSurf(TAPE_T(3) + 0.012, 45, 1.3),
-      gSurf(TAPE_T(3) + 0.02, 15, 1.35),
-      gSurf(TAPE_T(3) + 0.028, -8, 1.9),
+      gSurf(TAPE_T(3) + 0.004, 85, 1.3),
+      gSurf(TAPE_T(3) + 0.012, 50, 1.3),
+      gSurf(TAPE_T(3) + 0.022, 18, 1.35),
+      gSurf(TAPE_T(3) + 0.034, -12, 1.6),
+      gSurf(TAPE_T(3) + 0.044, -30, 2.8),
     ].map(M),
     radius: 0.003,
   },
@@ -834,15 +835,18 @@ const RAG_T = (k: number) => 0.705 + (k * 6.5) / gl;
 [0, 1, 2].forEach((k) => turn(`rag${k}`, RAG_T(k), 8.5, 0.6 + 0.4 * k, -5));
 const KNOT_T = 0.76;
 const knotAt = gSurf(KNOT_T, 38, 3.6);
-rev("rag_knot", knotAt, "x", [
-  [-4.5, 0],
-  [-4.5, -1.5],
-  [-3.2, -3.8],
-  [0, -4.6],
-  [3.2, -3.8],
-  [4.5, -1.5],
-  [4.5, 0],
-]);
+// T2a r3: the knot a flattened bun pressed on the rag (r2: a round ball that read as a pin head)
+body("rag_knot", "body", {
+  along: {
+    spine: [M(gSurf(KNOT_T, 38, 1.2)), M(gSurf(KNOT_T, 38, 5.6))],
+  },
+  smooth: true,
+  stations: [
+    { at: 0, name: "a", section: ell(5.2, 3.6, 16) },
+    { at: 0.0022, name: "b", section: ell(5.6, 4.1, 16) },
+    { at: 0.0044, name: "c", section: ell(3.4, 2.4, 16) },
+  ],
+});
 body("rag_end0", "bar", {
   section: { rect: [m(5.5), m(1.1)] },
   path: {
