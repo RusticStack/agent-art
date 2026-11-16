@@ -1,0 +1,343 @@
+// T1b use run (not product code): the NK-9 street SMG built from its own design (shape.ts), every
+// outline the target sheet's side view in millimetres. One process builds the detailed document
+// and, with PLAIN=<ids>, the plain one (`plainDoc`) for the detail bake.
+//
+//   node docs/plans/3d-replan/handover/T1b/build.ts <out>
+//
+// Writes <out>/high/{weapon,recipe}.json and, with PLAIN, <out>/plain/{weapon,recipe}.json.
+// Env: ROUND (statements per round, commented where stated), PLAIN, DISK (build store), NOFIN,
+// FIN (chamfer m), ONLY=a,b (build only these bodies, for short part rounds), REPLIES=a,b,
+// FACELIST=<step id>, MESH_TOL, MESH_ANG.
+import fs from "node:fs";
+import path from "node:path";
+import { loadCad } from "../../../../../src/core3d/backends/cad.ts";
+import { addOps, createDoc } from "../../../../../src/core3d/doc/index.ts";
+import type {
+  AssetDoc,
+  JsonObject,
+  Stage,
+} from "../../../../../src/core3d/doc/index.ts";
+import {
+  HardBuilder,
+  buildReply,
+} from "../../../../../src/core3d/hard/build.ts";
+import { featureReply } from "../../../../../src/core3d/hard/features.ts";
+import {
+  finishLine,
+  finishReport,
+} from "../../../../../src/core3d/hard/finish.ts";
+import { faceList } from "../../../../../src/core3d/hard/refs.ts";
+import { Part } from "../../../../../src/core3d/kernel/exact/part.ts";
+import { meshToJSON } from "../../../../../src/core3d/kernel/mesh/types.ts";
+import { meshDocument } from "../../../../../src/core3d/place/index.ts";
+import { plainDoc } from "../../../../../src/core3d/surface/detail-doc.ts";
+import { DRUM, F, O, SUP } from "./shape.ts";
+import type { P2 } from "./shape.ts";
+
+const out = process.argv[2] ?? "C:/dev-overflow/claude-tmp/T1b/m/r1";
+const env = process.env;
+const ROUND = Number(env.ROUND ?? 1);
+const ONLY = env.ONLY ? new Set(env.ONLY.split(",")) : null;
+
+const m = (v: number) => v / 1000;
+/** Side-plane point (u along toward the butt, v up, x across; mm) to world metres. */
+const W = (u: number, v: number, x = 0): [number, number, number] => [
+  m(x),
+  m(v),
+  -m(u),
+];
+/** A closed loop in the side ("left") plane from [u, v] mm (arcs: segment index -> through). */
+const sideLoop = (pts: P2[], arcs: Record<number, P2> = {}) => ({
+  start: [m(pts[0]![0]), m(pts[0]![1])],
+  segments: pts.slice(1).map((p, k) => ({
+    to: [m(p[0]), m(p[1])],
+    ...(arcs[k + 1] ? { through: [m(arcs[k + 1]![0]), m(arcs[k + 1]![1])] } : {}),
+  })),
+  close: true,
+});
+/** A loop in the front plane from [x, v] mm. */
+const frontLoop = sideLoop;
+
+type Step = {
+  id: string;
+  kind: string;
+  stage: Stage;
+  inputs: string[];
+  params: unknown;
+};
+const steps: Step[] = [];
+const ALL: string[] = [];
+const add = (id: string, kind: string, stage: Stage, inputs: string[], params: unknown) =>
+  steps.push({ id, kind, stage, inputs, params });
+const head = new Map<string, string>();
+const part = (n: string) => head.get(n) ?? n;
+const want = (id: string) => !ONLY || ONLY.has(id);
+/** A body step; it joins the union. */
+const body = (id: string, kind: string, params: unknown) => {
+  if (!want(id)) return;
+  add(id, kind, "form", [], params);
+  ALL.push(id);
+};
+/** A feature step on a body; the body's head moves to it. */
+const feat = (id: string, kind: string, host: string, params: unknown) => {
+  if (!want(host)) return;
+  add(id, kind, "features", [part(host)], params);
+  head.set(host, id);
+};
+/** A side-plane profile body. */
+const side = (id: string, outline: P2[], width: number, extra: object = {}) =>
+  body(id, "profile", {
+    outline: sideLoop(outline),
+    plane: "left",
+    width: m(width),
+    ...extra,
+  });
+/** A turned body between two world points (mm in the side frame), stations [at mm from A, r mm]. */
+const turned = (
+  id: string,
+  a: [number, number, number],
+  b: [number, number, number],
+  st: [number, number][],
+  extra: object = {},
+) =>
+  body(id, "turned", {
+    axis: [a, b],
+    stations: st.map(([at, r]) => ({ at: m(at), r: m(r) })),
+    ...extra,
+  });
+
+// ---------------------------------------------------------------- suppressor and barrel
+{
+  // stations from the rear collar (u -8) toward the muzzle (u -184), [mm along, radius mm]
+  const st: [number, number][] = [
+    [0, 13.5],
+    [6, 13.5],
+    [6, 21],
+    [8, 22],
+    [28, 22],
+    [28, 22.7], // the accent ring (its own segment: the look paints it)
+    [36, 22.7],
+    [36, 22],
+  ];
+  // grip rings: grooves 4 mm wide, 1.6 mm deep, 8 mm pitch
+  let a = 110;
+  st.push([a, 22]);
+  for (let k = 0; k < 6; k++) {
+    st.push([a, 20.4], [a + 4, 20.4], [a + 4, 22], [a + 8, 22]);
+    a += 8;
+  }
+  st.push([168, 22], [170, 20.5], [170, 18], [176, 18]);
+  turned("sup", W(-8, 0), W(-184, 0), st, {
+    segments: [{ ends: { chamfer_a: 0.0008 } }],
+  });
+
+}
+turned("barrel", W(-9, 0), W(110, 0), [
+  [0, 7],
+  [119, 7],
+]);
+
+// ---------------------------------------------------------------- shells
+side("handguard", O.handguard, 38, {
+  border: { width: m(4), drop: m(2), profile: "chamfer" },
+});
+feat("hg_win", "opening", "handguard", {
+  face: "handguard:side_left",
+  outline: sideLoop(O.hgWindow),
+  depth: "through",
+});
+side("receiver", O.receiver, 30, { across: { chamfer: m(1.5) } });
+feat("rx_win", "opening", "receiver", {
+  face: "receiver:side_left",
+  outline: sideLoop(O.plateWindow),
+  depth: "through",
+});
+side("bolt", [
+  [146, -1],
+  [226, -1],
+  [226, 11],
+  [146, 11],
+], 26, { across: { round: m(3) } });
+side("plate", O.plate, 34, {
+  border: { width: m(3), drop: m(1.5), profile: "chamfer" },
+});
+feat("pl_win", "opening", "plate", {
+  face: "plate:side_left",
+  outline: sideLoop(O.plateWindow),
+  depth: "through",
+});
+{
+  // the rail: its top notched across (slots 5 mm wide, 2.5 mm deep, 10.5 mm pitch)
+  const pts: P2[] = [
+    [14, 20],
+    [250, 20],
+    [250, 28],
+  ];
+  for (let k = 21; k >= 0; k--) {
+    const u0 = 20 + k * 10.5;
+    pts.push([u0 + 5, 28], [u0 + 5, 25.5], [u0, 25.5], [u0, 28]);
+  }
+  pts.push([14, 28]);
+  side("rail", pts, 21, { across: { chamfer: m(1) } });
+}
+side("lower", O.lower, 34, { across: { round: m(3) } });
+side("guard", O.guardOuter, 14, {
+  loop: { inner: sideLoop(O.guardInner), section: { round: m(3) } },
+});
+side("trigger", O.trigger, 7, { across: { round: m(2) } });
+side("grip", O.grip, 32, {
+  across: { pillow: { edge: m(22), reach: m(7) } },
+});
+side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
+
+// ---------------------------------------------------------------- drum
+{
+  const hw = DRUM.w / 2;
+  turned("drum", W(DRUM.u, DRUM.v, -hw), W(DRUM.u, DRUM.v, hw), [
+    [0, DRUM.r],
+    [DRUM.w, DRUM.r],
+  ], { segments: [{ ends: { chamfer: m(2) } }] });
+  turned("drum_bezel", W(DRUM.u, DRUM.v, hw - 0.5), W(DRUM.u, DRUM.v, hw + 2), [
+    [0, DRUM.r - 1],
+    [2.5, DRUM.r - 1],
+  ], { bore: { r: m(DRUM.r - 8) } });
+  turned("drum_hub", W(DRUM.u, DRUM.v, hw - 0.5), W(DRUM.u, DRUM.v, hw + 6), [
+    [0, 15],
+    [6.5, 15],
+  ], { segments: [{ ends: { chamfer_b: m(1.5) } }] });
+  side("drum_key", [
+    [DRUM.u - 3, DRUM.v - 13],
+    [DRUM.u + 3, DRUM.v - 13],
+    [DRUM.u + 3, DRUM.v + 13],
+    [DRUM.u - 3, DRUM.v + 13],
+  ], 4, { centre: m(hw + 8), across: { round: m(1.2) } });
+}
+
+// ---------------------------------------------------------------- stock
+side("stock", O.stock, 24, {
+  loop: { inner: sideLoop(O.stockHole), section: { round: m(4) } },
+});
+side("cheek", O.cheek, 28, { across: { round: m(4) } });
+side("buttpad", O.buttpad, 30, { across: { round: m(4) } });
+side("hinge", O.hinge, 26, { across: { chamfer: m(1.5) } });
+turned("hinge_pin", W(256, -5, -14.5), W(256, -5, 14.5), [
+  [0, 4],
+  [29, 4],
+], { segments: [{ ends: { chamfer: m(0.8) } }] });
+
+// ---------------------------------------------------------------- controls (left side)
+side("charging", O.charging, 8, { centre: m(21), across: { chamfer: m(1) } });
+side("selector", O.selector, 2.5, { centre: m(18.25) });
+turned("magrel", W(100, -36, 16.5), W(100, -36, 19.5), [
+  [0, 4.5],
+  [3, 4.5],
+], { segments: [{ ends: { chamfer_b: m(0.8) } }] });
+
+// ---------------------------------------------------------------- holo sight
+side("sight_base", O.sightBase, 26, { across: { chamfer: m(1.5) } });
+side("sight_rear", O.sightRear, 30, { across: { chamfer: m(2) } });
+side("sight_spine", O.sightSpine, 8, { across: { chamfer: m(1) } });
+body("sight_frame", "profile", {
+  outline: frontLoop(F.frameOuter),
+  plane: "front",
+  width: m(8),
+  centre: -m(144),
+  across: { chamfer: m(1) },
+});
+feat("sight_win", "opening", "sight_frame", {
+  face: "sight_frame:side_front",
+  outline: frontLoop(F.frameInner),
+  depth: "through",
+});
+if (want("sight_frame"))
+  add("sight_glass", "glass", "features", [part("sight_frame")], {
+    opening: "sight_win",
+    face: "sight_frame:side_front",
+    thickness: m(1.5),
+    inset: m(3),
+  });
+if (want("sight_frame")) head.set("sight_frame", "sight_glass");
+turned("sight_led", W(190, 48, 14.6), W(190, 48, 16), [
+  [0, 3],
+  [1.4, 3],
+]);
+
+// ---------------------------------------------------------------- union, finish
+const inputs = ALL.map(part);
+add("gun", "union", "features", inputs, { weld: 0.0008 });
+if (!env.NOFIN)
+  add("fin", "finish", "finish", ["gun"], {
+    clamp: true,
+    rules: [{ chamfer: Number(env.FIN ?? 0.0006), edges: "outer" }],
+  });
+
+const cad = await loadCad();
+const docOf = (): AssetDoc =>
+  addOps(
+    createDoc({ name: "weapon", solids: [{ name: "w", kind: "exact" }] }).doc,
+    steps.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      solid: "w",
+      stage: s.stage,
+      params: s.params as JsonObject,
+      inputs: s.inputs,
+      names: [],
+    })),
+  ).doc;
+const b = new HardBuilder(cad, { ...(env.DISK ? { disk: env.DISK } : {}) });
+const T0 = performance.now();
+const run = async (doc: AssetDoc, dir: string) => {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "recipe.json"),
+    JSON.stringify(
+      doc.ops.map((o) => ({
+        id: o.id,
+        kind: o.kind,
+        stage: o.stage,
+        inputs: o.inputs,
+        params: o.params,
+      })),
+      null,
+      1,
+    ),
+  );
+  const t = performance.now();
+  const r = await b.build(doc, {});
+  console.log(
+    `== ${path.basename(dir)}: ${r.ran.length} ran of ${doc.ops.length}, ${Math.round(performance.now() - t)} ms`,
+  );
+  for (const l of buildReply(r)) console.log(l.slice(0, 1500));
+  for (const id of (env.REPLIES ?? "").split(",").filter(Boolean)) {
+    const v = r.results.get(id);
+    console.log(
+      `reply ${id}: ${v instanceof Part ? (featureReply(v) ?? "(none)") : "(no part)"}`.slice(0, 1500),
+    );
+  }
+  if (env.FACELIST) {
+    const v = r.results.get(env.FACELIST);
+    if (v instanceof Part) for (const l of faceList(cad, v)) console.log(`  ${l}`);
+  }
+  const last = r.results.get(r.last!);
+  if (last instanceof Part) {
+    const rep = finishReport(last);
+    if (rep) console.log(finishLine(rep));
+    const md = meshDocument(cad, last, doc, {
+      tolerance: Number(env.MESH_TOL ?? 0.0003),
+      angle: Number(env.MESH_ANG ?? 0.5),
+    });
+    for (const l of md.lines) console.log(l.slice(0, 1500));
+    fs.writeFileSync(path.join(dir, "weapon.json"), JSON.stringify(meshToJSON(md.mesh)));
+    console.log(`-> ${dir} (model "${r.last}", ${md.mesh.triangles.length / 3} triangles)`);
+  }
+};
+const doc = docOf();
+await run(doc, path.join(out, "high"));
+if (env.PLAIN) {
+  const p = plainDoc(doc, env.PLAIN.split(","));
+  console.log(p.text);
+  await run(p.doc, path.join(out, "plain"));
+}
+console.log(`build total ${((performance.now() - T0) / 1000).toFixed(1)} s`);
+process.exit(0);

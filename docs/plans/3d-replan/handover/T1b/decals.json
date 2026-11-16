@@ -1,0 +1,140 @@
+[
+  {
+    "id": "d_hg_warn",
+    "kind": "decal",
+    "colour": "#141414",
+    "decal": {
+      "face": "handguard:side_left",
+      "text": "CAUTION HOT",
+      "height_mm": 3.2,
+      "box": { "colour": "#f2c21b", "padding_mm": 1.2 },
+      "at": { "point": [0.019, 0.0135, -0.076] }
+    }
+  },
+  {
+    "id": "d_hg_stripe",
+    "kind": "decal",
+    "colour": "#ff5418",
+    "decal": {
+      "face": "handguard:side_left",
+      "symbol": "bar",
+      "size_mm": [78, 3],
+      "at": { "point": [0.019, -0.0155, -0.068] }
+    }
+  },
+  {
+    "id": "d_hg_model",
+    "kind": "decal",
+    "colour": "#26272a",
+    "decal": {
+      "face": "handguard:side_left",
+      "text": "NK-9",
+      "height_mm": 6,
+      "weight": 0.8,
+      "at": { "point": [0.019, -0.009, -0.016] }
+    }
+  },
+  {
+    "id": "d_maker",
+    "kind": "decal",
+    "colour": "#2a2b2e",
+    "decal": {
+      "face": "plate:side_left",
+      "text": "NEMURA KINETIC",
+      "height_mm": 2.8,
+      "at": { "point": [0.017, 0.0145, -0.186] }
+    }
+  },
+  {
+    "id": "d_cal",
+    "kind": "decal",
+    "colour": "#141414",
+    "decal": {
+      "face": "plate:side_left",
+      "text": ["9X19", "AUTO"],
+      "height_mm": 2.6,
+      "box": { "colour": "#f2c21b", "padding_mm": 1 },
+      "at": { "point": [0.017, -0.004, -0.135] }
+    }
+  },
+  {
+    "id": "d_drum_rnd",
+    "kind": "decal",
+    "colour": "#e8e2d2",
+    "decal": {
+      "face": "drum:seg0.end_b",
+      "text": "50 RND",
+      "height_mm": 4.5,
+      "at": { "point": [0.022, -0.126, -0.069] }
+    }
+  },
+  {
+    "id": "d_drum_count",
+    "kind": "decal",
+    "colour": "#16e0d0",
+    "decal": {
+      "face": "drum:seg0.end_b",
+      "symbol": "bars",
+      "size_mm": [22, 5],
+      "rotate": 28,
+      "effect": "emissive",
+      "at": { "point": [0.022, -0.064, -0.05] }
+    }
+  },
+  {
+    "id": "d_stock_haz",
+    "kind": "decal",
+    "colour": "#f2c21b",
+    "decal": {
+      "face": "stock:side_left",
+      "stripes": { "stripe_mm": 4, "angle": 45, "colour2": "#151515" },
+      "size_mm": [12, 52],
+      "at": { "point": [0.012, -0.036, -0.448] }
+    }
+  },
+  {
+    "id": "d_cheek",
+    "kind": "decal",
+    "colour": "#2a2b2e",
+    "decal": {
+      "face": "cheek:side_left",
+      "text": "STREETWIRE",
+      "height_mm": 4,
+      "at": { "point": [0.014, 0.019, -0.36] }
+    }
+  },
+  {
+    "id": "d_fire",
+    "kind": "decal",
+    "colour": "#e8e2d2",
+    "decal": {
+      "face": "lower:side_left",
+      "text": "S  A",
+      "height_mm": 2.6,
+      "at": { "point": [0.017, -0.022, -0.197] }
+    }
+  },
+  {
+    "id": "d_sup",
+    "kind": "decal",
+    "colour": "#c9c9c9",
+    "decal": {
+      "face": "sup:seg4.round",
+      "text": "NK SUP-9  DO NOT FIRE DRY",
+      "height_mm": 3,
+      "at": { "point": [0.022, 0.0, 0.08] }
+    }
+  },
+  {
+    "id": "d_reticle",
+    "kind": "decal",
+    "colour": "#22ffe8",
+    "decal": {
+      "face": "sight_glass:pane",
+      "symbol": "ring",
+      "size_mm": [12, 12],
+      "effect": "emissive",
+      "at": { "point": [0, 0.057, -0.1435] }
+    }
+  }
+]
