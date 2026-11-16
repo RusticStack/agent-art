@@ -57,6 +57,12 @@ export interface SkeletonSpec {
   sockets?: SocketSpec[];
   /** "left": every bone named .L / _l / Left that has no partner gets one mirrored across x = 0. */
   mirror?: "left" | "none";
+  /**
+   * The shoulder girdle: each clavicle (shoulder.L / shoulder.R) follows its upper arm when a pose
+   * does not state it, lifting by `lift.share` of the arm's raise and swinging forward by
+   * `swing.share` of its forward swing (see rig/girdle.ts). Absent: the clavicles stay as stated.
+   */
+  girdle?: { lift: { share: number }; swing: { share: number } };
 }
 
 export interface Bone {
