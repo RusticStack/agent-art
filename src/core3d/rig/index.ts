@@ -1,0 +1,75 @@
+// The rig layer: skeleton, automatic weights, weight edit, weight transfer, posing, skinning,
+// clips. Takes any triangle mesh in metres (a RegionMesh, or the frozen base body with stable
+// vertex ids); weights are per vertex in the mesh's own order.
+export type * from "./math.ts";
+export {
+  buildSkeleton,
+  boneFrame,
+  boneIndex,
+  sideSwap,
+  skeletonStatement,
+} from "./skeleton.ts";
+export type {
+  Bone,
+  BoneSpec,
+  Limits,
+  Skeleton,
+  SkeletonSpec,
+  Socket,
+  SocketSpec,
+} from "./skeleton.ts";
+export { humanoidSkeleton, HUMANOID_LANDMARKS } from "./humanoid.ts";
+export type { HumanoidOptions } from "./humanoid.ts";
+export {
+  autoWeights,
+  checkWeights,
+  denseOf,
+  ownerOf,
+  packWeights,
+  shareOf,
+  INFLUENCES,
+} from "./weights.ts";
+export type {
+  AutoWeightsOptions,
+  AutoWeightsResult,
+  Weights,
+} from "./weights.ts";
+export { editWeights, placeMask } from "./edit.ts";
+export type { WeightEdit, WeightPlace } from "./edit.ts";
+export { transferWeights } from "./transfer.ts";
+export type { TransferOptions, TransferResult } from "./transfer.ts";
+export {
+  buildClip,
+  clipTimes,
+  forward,
+  nodeRotations,
+  posedEnds,
+  restPose,
+  sampleClip,
+  skinPositions,
+  solvePose,
+} from "./pose.ts";
+export type {
+  BoneAngles,
+  Clip,
+  ClipSpec,
+  Pose,
+  PoseResult,
+  PoseSpec,
+  Posed,
+  ReachSpec,
+  SkinMethod,
+  SkinOptions,
+} from "./pose.ts";
+export {
+  boneColour,
+  boneColours,
+  combineLooks,
+  faceColours,
+  heat,
+  lookOf,
+  weightPicture,
+} from "./look.ts";
+export type { LookMesh, WeightPictureOptions } from "./look.ts";
+export { glbRig, poseGlb } from "./glb.ts";
+export type { GlbRigOptions } from "./glb.ts";
