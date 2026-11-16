@@ -73,3 +73,50 @@ export {
 export type { LookMesh, WeightPictureOptions } from "./look.ts";
 export { glbRig, poseGlb } from "./glb.ts";
 export type { GlbRigOptions } from "./glb.ts";
+export { bandPoint, carriedWeights, namedShares } from "./carried.ts";
+export type { BoneNameMap, CarriedWeights } from "./carried.ts";
+export {
+  bendMeasure,
+  crossings,
+  measureLine,
+  meshVolume,
+  resolveContacts,
+} from "./measure.ts";
+export type { Crossings } from "./measure.ts";
+export {
+  correctiveWeights,
+  makeCorrective,
+  mirrorCorrective,
+  skinLinear,
+  skinWithCorrectives,
+  withCorrectives,
+} from "./corrective.ts";
+export type {
+  Corrective,
+  CorrectiveDriver,
+  MakeCorrectiveOptions,
+} from "./corrective.ts";
+export {
+  FINGER_NAMES,
+  boxMesh,
+  closeFingers,
+  cylinderMesh,
+  fingerBones,
+  handPose,
+  joinMeshes,
+  objectDepth,
+  openForGrip,
+  pistolGripMesh,
+  placeHands,
+  seatObject,
+} from "./grip.ts";
+export type {
+  Contact,
+  FingerName,
+  GripObject,
+  HandBody,
+  HandPoseName,
+  HandTarget,
+} from "./grip.ts";
+export { cutOffsets, cutPart, cutWeights } from "./cut.ts";
+export type { CutPart } from "./cut.ts";

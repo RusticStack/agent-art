@@ -35,7 +35,9 @@ test("female and male share one topology and differ only by positions", () => {
     [...female.positions.slice(0, 30)],
     [...male.positions.slice(0, 30)],
   );
-  assert.ok(female.triangles.length / 3 > 3000);
+  // P7.1c: stated face and torso patches and toe rings replaced crumpled ear, toe and torso
+  // facets (the old count was 3,906); the floor guards against a collapsed body
+  assert.ok(female.triangles.length / 3 > 2400);
   assert.match(
     baseFacts(female, "female"),
     /^base female [0-9a-f]{16}: 1\.6[56]\d m tall/,
