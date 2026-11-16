@@ -54,6 +54,12 @@ export interface GlbInput {
   bake?: { shading?: string };
   /** The map set's name when several sets are written (default "a", "b", ...). */
   set?: string;
+  /**
+   * Morph targets (a frozen mesh's morphs): offsets in metres, 3 per mesh vertex, toolset frame.
+   * Written as named glTF morph targets (`extras.targetNames`), weights 0. Every set that has
+   * morphs must have the same names in the same order.
+   */
+  morphs?: { name: string; offsets: ArrayLike<number> }[];
 }
 
 /** A point in the toolset's frame (metres), or a name: an empty, a node (its pivot) or a body (its box centre). */
@@ -100,6 +106,35 @@ export interface GlbOptions {
   glassMap?: number;
   /** Also write the file here. */
   file?: string;
+  /**
+   * A skeleton, skin weights and clips (rig/ `glbRig` builds this): written as joint nodes, a
+   * skin with inverse bind matrices, JOINTS_0 and WEIGHTS_0, and rotation channels. One map set,
+   * merged nodes, nothing turned.
+   */
+  rig?: GlbRig;
+}
+
+/** A rig as plain data, in the toolset's frame. */
+export interface GlbRig {
+  /** In order, parents first: name, parent index (-1: a root), rest head and rest rotation (world, [x, y, z, w]). */
+  bones: {
+    name: string;
+    parent: number;
+    head: V3;
+    rotation: [number, number, number, number];
+  }[];
+  /** Per vertex of the mesh: four bone indices (-1: none) and four shares. */
+  joints: ArrayLike<number>;
+  shares: ArrayLike<number>;
+  /** Clips: key times (s) and per bone one local rotation per key; roots may move. */
+  clips?: {
+    name: string;
+    times: number[];
+    rotations: [number, number, number, number][][];
+    rootMoves?: V3[][];
+  }[];
+  /** Said as a warning (a body skinned in the toolset by a method a file cannot carry). */
+  warning?: string;
 }
 
 export type MaterialKind = "opaque" | "glass" | "emissive";
@@ -146,6 +181,10 @@ export interface GlbFacts {
   normals: "flat" | "stated";
   /** The stated origin, as given (absent: the toolset's origin). */
   origin?: string;
+  /** Named morph targets with their largest offset, mm (absent: none). */
+  morphs?: { name: string; largest_mm: number }[];
+  /** A skinned file: joints, the largest bone count on one vertex, clip names. */
+  rig?: { joints: number; influences: number; clips: string[] };
 }
 
 export interface GlbResult {
@@ -307,6 +346,49 @@ function frameOf(axes: GlbOptions["axes"]) {
     identity,
     rot,
   };
+}
+
+/** Morph target names of one node's sets; every set there must carry the same names (glTF: one target list per mesh). */
+function morphNames(inputs: GlbInput[]): string[] {
+  const lists = inputs.map((i) => (i.morphs ?? []).map((m) => m.name));
+  const first = lists[0] ?? [];
+  for (const l of lists)
+    if (l.join("|") !== first.join("|"))
+      throw new Error(
+        `glb: the map sets of one node carry different morphs (${first.join(", ") || "none"} / ${l.join(", ") || "none"}); give every set the same morphs, or write them as separate nodes`,
+      );
+  inputs.forEach((i) =>
+    (i.morphs ?? []).forEach((m) => {
+      if (m.offsets.length !== i.mesh.positions.length)
+        throw new Error(
+          `glb: morph "${m.name}" has ${m.offsets.length} numbers; it needs 3 per mesh vertex (${i.mesh.positions.length})`,
+        );
+    }),
+  );
+  return first;
+}
+
+/** The facts of the written morphs: names and largest offset, mm. */
+function morphFacts(inputs: GlbInput[]): Pick<GlbFacts, "morphs"> {
+  const byName = new Map<string, number>();
+  for (const i of inputs)
+    for (const m of i.morphs ?? []) {
+      let l = 0;
+      for (let v = 0; v < m.offsets.length; v += 3)
+        l = Math.max(
+          l,
+          Math.hypot(m.offsets[v], m.offsets[v + 1], m.offsets[v + 2]),
+        );
+      byName.set(m.name, Math.max(byName.get(m.name) ?? 0, l));
+    }
+  return byName.size
+    ? {
+        morphs: [...byName].map(([name, l]) => ({
+          name,
+          largest_mm: Math.round(l * 10000) / 10,
+        })),
+      }
+    : {};
 }
 
 /** Writes the textured asset as a glTF 2 binary. Throws with the call that works on bad input. */
@@ -633,6 +715,33 @@ export function writeGlb(
           v[o + 2] - origin[2],
         ])
       : frame.rot(v, o);
+  const rig = opts.rig;
+  if (rig) {
+    const nv = sets[0].input.mesh.positions.length / 3;
+    const why =
+      mode !== "merged"
+        ? `nodes "${typeof mode === "string" ? mode : "groups"}" (a skinned body is one mesh: leave nodes merged)`
+        : multi
+          ? "several map sets (pass one)"
+          : turned
+            ? "turned axes (keep the toolset's axes for a skinned file)"
+            : !rig.bones.length
+              ? "no bones"
+              : rig.joints.length !== nv * 4 || rig.shares.length !== nv * 4
+                ? `${rig.joints.length / 4} vertices of weights for a mesh of ${nv}`
+                : "";
+    if (why)
+      throw new Error(
+        `glb: a rig is written with one map set, merged nodes and the toolset's axes; here: ${why}`,
+      );
+    rig.bones.forEach((b, i) => {
+      if (b.parent >= i)
+        throw new Error(
+          `glb: rig bone "${b.name}" comes before its parent; list parents first`,
+        );
+    });
+    if (rig.warning) warnings.push(rig.warning);
+  }
 
   // ---- material kind of each triangle, primitives per node
   const kindOf = (s: SetData, k: number): MaterialKind => {
@@ -1100,13 +1209,19 @@ export function writeGlb(
       const S = s.input.maps.size;
       const own =
         p.kind === "glass" ? glassCrop.get(`${p.set}|${p.mat}`) : undefined;
+      // a rig gets four joints and four weights per vertex
       const W = own ? 14 : 12;
+      const jnt: number[] = [],
+        wgt: number[] = [];
       const pos: number[] = [],
         nrm: number[] = [],
         tan: number[] = [],
         tex: number[] = [],
         tex1: number[] = [],
         idx: number[] = [];
+      // morph targets: the mesh vertex of each written vertex (never welded across two)
+      const morphs = s.input.morphs ?? [];
+      const src: number[] = [];
       const weld = new Map<string, number>();
       const f = new Float32Array(W);
       const u = new Uint32Array(f.buffer);
@@ -1133,16 +1248,34 @@ export function writeGlb(
             f[12] = (UV[(t * 3 + k) * 2] * S + d[0]) / own.w;
             f[13] = (UV[(t * 3 + k) * 2 + 1] * S + d[1]) / own.h;
           }
-          const key = u.join(",");
+          // morphs and a rig weld by mesh vertex too (one vertex, one offset, one set of weights)
+          const key =
+            morphs.length || rig
+              ? `${u.join(",")}|${TR[t * 3 + k]}`
+              : u.join(",");
           let id = weld.get(key);
           if (id === undefined) {
             id = pos.length / 3;
             weld.set(key, id);
+            src.push(TR[t * 3 + k]);
             pos.push(f[0], f[1], f[2]);
             nrm.push(f[3], f[4], f[5]);
             tan.push(f[6], f[7], f[8], f[9]);
             tex.push(f[10], f[11]);
             if (own) tex1.push(f[12], f[13]);
+            if (rig) {
+              let sum = 0;
+              for (let j = 0; j < 4; j++)
+                if (rig.joints[(v / 3) * 4 + j] >= 0)
+                  sum += rig.shares[(v / 3) * 4 + j];
+              for (let j = 0; j < 4; j++) {
+                const b = rig.joints[(v / 3) * 4 + j];
+                jnt.push(b >= 0 ? b : 0);
+                wgt.push(
+                  b >= 0 && sum > 0 ? rig.shares[(v / 3) * 4 + j] / sum : 0,
+                );
+              }
+            }
           }
           idx.push(id);
         }
@@ -1186,6 +1319,28 @@ export function writeGlb(
       const TEXCOORD_1 = own
         ? acc(new Float32Array(tex1), "VEC2", 5126, vc, 34962)
         : -1;
+      const JOINTS_0 = rig
+        ? acc(new Uint16Array(jnt), "VEC4", 5123, vc, 34962)
+        : -1;
+      const WEIGHTS_0 = rig
+        ? acc(new Float32Array(wgt), "VEC4", 5126, vc, 34962)
+        : -1;
+      const targets = morphs.map((mo) => {
+        const d = new Float32Array(vc * 3);
+        const lo = [Infinity, Infinity, Infinity],
+          hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < vc; i++) {
+          const r = frame.rot(mo.offsets, src[i] * 3);
+          for (let q = 0; q < 3; q++) {
+            d[i * 3 + q] = r[q];
+            lo[q] = Math.min(lo[q], d[i * 3 + q]);
+            hi[q] = Math.max(hi[q], d[i * 3 + q]);
+          }
+        }
+        return {
+          POSITION: acc(d, "VEC3", 5126, vc, 34962, { min: lo, max: hi }),
+        };
+      });
       const small = vc <= 65535;
       const indices = acc(
         small ? new Uint16Array(idx) : I32,
@@ -1206,12 +1361,15 @@ export function writeGlb(
           TANGENT,
           TEXCOORD_0,
           ...(own ? { TEXCOORD_1 } : {}),
+          ...(rig ? { JOINTS_0, WEIGHTS_0 } : {}),
         },
         indices,
         material,
         mode: 4,
+        ...(targets.length ? { targets } : {}),
       };
     });
+    const names = morphNames(prims.map((p) => sets[p.set].input));
     const axis = g?.axis ? unit(frame.rot(g.axis)) : undefined;
     const extras =
       g && (g.pivot !== undefined || g.axis || g.motion)
@@ -1223,12 +1381,19 @@ export function writeGlb(
               : {}),
           }
         : undefined;
-    meshes.push({ name: nodeName, primitives });
+    meshes.push({
+      name: nodeName,
+      primitives,
+      ...(names.length
+        ? { weights: names.map(() => 0), extras: { targetNames: names } }
+        : {}),
+    });
     nodes.push({
       name: nodeName,
       mesh: meshes.length - 1,
       ...(tr.some((v) => v !== 0) ? { translation: tr } : {}),
       ...(extras ? { extras } : {}),
+      ...(rig ? { skin: 0 } : {}),
     });
     nodeFacts.push({
       name: nodeName,
@@ -1264,13 +1429,38 @@ export function writeGlb(
   const imgView = images.map((i) => addView(i.png));
   // a root node holds the parts, so the asset moves as one
   const rootIndex = nodes.length;
-  const withRoot = mode !== "merged" || empties.length > 0;
+  const withRoot = mode !== "merged" || empties.length > 0 || !!rig;
   const sceneNodes = withRoot ? [rootIndex] : [0];
   if (withRoot)
     nodes.push({
-      name: uniqNode(name, [...nodeNames, ...empties.map((e) => e.name)]),
+      name: uniqNode(name, [
+        ...nodeNames,
+        ...empties.map((e) => e.name),
+        ...(rig?.bones.map((b) => b.name) ?? []),
+      ]),
       children: nodes.map((_, i) => i),
     });
+  const skins: Record<string, unknown>[] = [];
+  const animations: Record<string, unknown>[] = [];
+  if (rig)
+    writeRig(
+      rig,
+      outP,
+      nodes,
+      rootIndex,
+      skins,
+      animations,
+      (d, type, ct, n, extra) => {
+        accessors.push({
+          bufferView: addView(bytesOf(d)),
+          componentType: ct,
+          count: n,
+          type,
+          ...extra,
+        });
+        return accessors.length - 1;
+      },
+    );
   const stated = sets.some((s) => s.stated);
   const imageName = (im: (typeof images)[number]) =>
     `${multi ? `${sets[im.set].name}_` : ""}${MAP_NAMES[im.key]}${im.mat !== undefined ? `_${sets[im.set].input.maps.materials[im.mat].name.replace(/\*$/, "")}` : ""}`;
@@ -1294,6 +1484,8 @@ export function writeGlb(
     scenes: [{ name, nodes: sceneNodes }],
     nodes,
     meshes,
+    ...(skins.length ? { skins } : {}),
+    ...(animations.length ? { animations } : {}),
     materials,
     samplers: [
       {
@@ -1360,6 +1552,8 @@ export function writeGlb(
     ...(opts.origin !== undefined
       ? { origin: originText(opts.origin, origin) }
       : {}),
+    ...morphFacts(inputs),
+    ...(rig ? { rig: rigFacts(rig) } : {}),
   };
   const ms = Math.round(performance.now() - t0);
   return {
@@ -1616,6 +1810,11 @@ function glbReply(
           `empties: ${empties.map((n) => `${n.name} at ${fmtP(n.translation)}${n.axis ? ` pointing [${n.axis.join(", ")}]` : ""}`).join("; ")}`,
         ]
       : []),
+    ...(f.rig
+      ? [
+          `skin: ${f.rig.joints} joints (rest pose as bind pose), up to ${f.rig.influences} bones per vertex (JOINTS_0, WEIGHTS_0), linear blend in any player; clips: ${f.rig.clips.length ? f.rig.clips.join(", ") : "none"}`,
+        ]
+      : []),
     f.normals === "stated"
       ? `normals as the document states them (smooth where stated, flat elsewhere); tangents per vertex, the frame the maps were baked in (a viewer reads the file's TANGENT; MikkTSpace not assumed); open edges ${f.openEdges}`
       : `flat facet normals; tangents written (the bake's own UV frame, so the normal map reads as baked); open edges ${f.openEdges}`,
@@ -1626,9 +1825,180 @@ function glbReply(
   return lines.join("\n");
 }
 
+// ------------------------------------------------------------------ rig (skin, joints, clips)
+
+type Q4 = [number, number, number, number];
+const qmul = (a: Q4, b: Q4): Q4 => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+const qconj = (q: Q4): Q4 => [-q[0], -q[1], -q[2], q[3]];
+const qrot = (q: Q4, v: number[]): V3 => {
+  const r = qmul(qmul(q, [v[0], v[1], v[2], 0]), qconj(q));
+  return [r[0], r[1], r[2]];
+};
+/** Column-major 4x4 of rotation q then translation t. */
+function mat4Of(q: Q4, t: number[]): number[] {
+  const x = qrot(q, [1, 0, 0]),
+    y = qrot(q, [0, 1, 0]),
+    z = qrot(q, [0, 0, 1]);
+  return [...x, 0, ...y, 0, ...z, 0, t[0], t[1], t[2], 1];
+}
+
+function rigFacts(rig: GlbRig): NonNullable<GlbFacts["rig"]> {
+  let influences = 0;
+  for (let v = 0; v < rig.joints.length / 4; v++) {
+    let n = 0;
+    for (let j = 0; j < 4; j++)
+      if (rig.joints[v * 4 + j] >= 0 && rig.shares[v * 4 + j] > 0) n++;
+    influences = Math.max(influences, n);
+  }
+  return {
+    joints: rig.bones.length,
+    influences,
+    clips: (rig.clips ?? []).map((c) => c.name),
+  };
+}
+
+/** Joint nodes under the root, the skin with inverse bind matrices, and clips as rotation channels. */
+function writeRig(
+  rig: GlbRig,
+  outP: (v: ArrayLike<number>) => V3,
+  nodes: Record<string, unknown>[],
+  rootIndex: number,
+  skins: Record<string, unknown>[],
+  animations: Record<string, unknown>[],
+  acc: (
+    d: ArrayBufferView,
+    type: string,
+    ct: number,
+    n: number,
+    extra?: object,
+  ) => number,
+): void {
+  const first = nodes.length;
+  const heads = rig.bones.map((b) => outP(b.head));
+  const f3 = (v: number[]) => v.map((x) => Math.fround(x));
+  const local = (i: number): { t: V3; q: Q4 } => {
+    const b = rig.bones[i];
+    if (b.parent < 0) return { t: heads[i], q: b.rotation };
+    const p = rig.bones[b.parent];
+    const d = [0, 1, 2].map((k) => heads[i][k] - heads[b.parent][k]);
+    return {
+      t: qrot(qconj(p.rotation), d),
+      q: qmul(qconj(p.rotation), b.rotation),
+    };
+  };
+  rig.bones.forEach((b, i) => {
+    const l = local(i);
+    const children = rig.bones
+      .map((c, k) => (c.parent === i ? first + k : -1))
+      .filter((k) => k >= 0);
+    nodes.push({
+      name: b.name,
+      translation: f3(l.t),
+      rotation: f3(l.q),
+      ...(children.length ? { children } : {}),
+    });
+    if (b.parent < 0) (nodes[rootIndex].children as number[]).push(first + i);
+  });
+  // inverse bind: the rest world frame of each joint, inverted (the mesh sits at the file origin)
+  const ibm = new Float32Array(rig.bones.length * 16);
+  rig.bones.forEach((b, i) => {
+    const qi = qconj(b.rotation);
+    const t = qrot(qi, heads[i]).map((x) => -x);
+    ibm.set(mat4Of(qi, t), i * 16);
+  });
+  const roots = rig.bones.flatMap((b, i) => (b.parent < 0 ? [first + i] : []));
+  skins.push({
+    name: "skin",
+    joints: rig.bones.map((_, i) => first + i),
+    inverseBindMatrices: acc(ibm, "MAT4", 5126, rig.bones.length),
+    ...(roots.length === 1 ? { skeleton: roots[0] } : {}),
+  });
+  for (const c of rig.clips ?? []) {
+    if (c.rotations.length !== rig.bones.length)
+      throw new Error(
+        `glb: clip "${c.name}" has rotations for ${c.rotations.length} bones, the rig ${rig.bones.length}`,
+      );
+    const times = new Float32Array(c.times);
+    const input = acc(times, "SCALAR", 5126, times.length, {
+      min: [times[0]],
+      max: [times[times.length - 1]],
+    });
+    const samplers: Record<string, unknown>[] = [];
+    const channels: Record<string, unknown>[] = [];
+    rig.bones.forEach((_, i) => {
+      const r = c.rotations[i];
+      if (r.length !== times.length)
+        throw new Error(
+          `glb: clip "${c.name}" bone ${rig.bones[i].name}: ${r.length} rotations for ${times.length} keys`,
+        );
+      samplers.push({
+        input,
+        output: acc(new Float32Array(r.flat()), "VEC4", 5126, r.length),
+        interpolation: "LINEAR",
+      });
+      channels.push({
+        sampler: samplers.length - 1,
+        target: { node: first + i, path: "rotation" },
+      });
+      const mv = c.rootMoves?.[i];
+      if (rig.bones[i].parent < 0 && mv) {
+        samplers.push({
+          input,
+          output: acc(
+            new Float32Array(mv.flatMap((p) => outP(p))),
+            "VEC3",
+            5126,
+            mv.length,
+          ),
+          interpolation: "LINEAR",
+        });
+        channels.push({
+          sampler: samplers.length - 1,
+          target: { node: first + i, path: "translation" },
+        });
+      }
+    });
+    animations.push({ name: c.name, samplers, channels });
+  }
+}
+
 // ------------------------------------------------------------------ reader
 
+/** A skinned file's rig as read: enough to pose the loaded mesh (rig/ `poseGlb`). */
+export interface GlbRigRead {
+  /** Joints in skin order: name, parent joint (-1: under no joint), local rest translation and rotation. */
+  bones: {
+    name: string;
+    parent: number;
+    translation: [number, number, number];
+    rotation: [number, number, number, number];
+  }[];
+  /** Column-major 4x4 per joint. */
+  inverseBind: number[];
+  /** The skinned mesh, welded as in the file: positions, triangle indices, four joints and weights per vertex. */
+  positions: number[];
+  indices: number[];
+  joints: number[];
+  weights: number[];
+  clips: {
+    name: string;
+    channels: {
+      bone: number;
+      path: "rotation" | "translation";
+      times: number[];
+      values: number[];
+    }[];
+  }[];
+}
+
 export interface GlbRead {
+  /** Present when the file has a skin. */
+  rig?: GlbRigRead;
   facts: GlbFacts;
   /** Structural faults found; empty when the file is sound. */
   problems: string[];
@@ -1740,12 +2110,20 @@ export function readGlb(bytes: Uint8Array): GlbRead {
   // nodes: world translation of each node (translations only; rotation and scale are reported)
   const nodes: any[] = json.nodes ?? [];
   const parent = new Map<number, number>();
+  // joints of a skin may turn (their rotations are the rig's); other nodes carry translations only
+  const skinJ: number[] = json.skins?.[0]?.joints ?? [];
+  const jointSet = new Set<number>(skinJ);
+  if ((json.skins?.length ?? 0) > 1)
+    problems.push(`${json.skins.length} skins; the reader reads the first`);
   nodes.forEach((n, i) => {
     for (const c of n.children ?? []) {
       if (!nodes[c]) problems.push(`node ${i} has a missing child ${c}`);
       parent.set(c, i);
     }
-    if (n.rotation || n.scale || n.matrix)
+    if (jointSet.has(i)) {
+      if (n.scale || n.matrix)
+        problems.push(`joint ${i} "${n.name}" has a scale or matrix`);
+    } else if (n.rotation || n.scale || n.matrix)
       problems.push(
         `node ${i} "${n.name}" has a rotation, scale or matrix (the reader adds translations only)`,
       );
@@ -1768,10 +2146,17 @@ export function readGlb(bytes: Uint8Array): GlbRead {
   let triangles = 0,
     vertices = 0,
     hasTangents = true;
+  const skinned: {
+    pos: number[];
+    idx: number[];
+    joints: number[];
+    weights: number[];
+  } = { pos: [], idx: [], joints: [], weights: [] };
+  const morphLargest = new Map<string, number>();
   nodes.forEach((n, ni) => {
     if (n.mesh === undefined) {
-      // a named point: no mesh, no children
-      if (!n.children?.length) {
+      // a named point: no mesh, no children (a joint is not one)
+      if (!n.children?.length && !jointSet.has(ni)) {
         const tr = worldTr(ni);
         nodeFacts.push({
           name: n.name ?? `node${ni}`,
@@ -1818,6 +2203,28 @@ export function readGlb(bytes: Uint8Array): GlbRead {
               `${what}: POSITION bounds ${posA.min[q]}..${posA.max[q]} on axis ${q} are not the data's ${lo}..${hi}`,
             );
         }
+      // morph targets: one POSITION per target, as many as the mesh names, same count as POSITION
+      const tg = (p.targets ?? []) as any[];
+      const tnames: string[] = m.extras?.targetNames ?? [];
+      if (tg.length && tnames.length !== tg.length)
+        problems.push(
+          `${what}: ${tg.length} morph targets but ${tnames.length} target names`,
+        );
+      tg.forEach((t, ti) => {
+        const a = accessors[t?.POSITION];
+        const d = readAcc(t?.POSITION);
+        if (!a || !d || a.count !== vc) {
+          problems.push(
+            `${what}: morph target ${ti} POSITION count ${a?.count} is not ${vc}`,
+          );
+          return;
+        }
+        let l = 0;
+        for (let i = 0; i < vc; i++)
+          l = Math.max(l, Math.hypot(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]));
+        const name = tnames[ti] ?? `target${ti}`;
+        morphLargest.set(name, Math.max(morphLargest.get(name) ?? 0, l));
+      });
       const atts: [string, number][] = [
         ["NORMAL", 3],
         ["TANGENT", 4],
@@ -1886,6 +2293,41 @@ export function readGlb(bytes: Uint8Array): GlbRead {
             problems.push(
               `${what}: its material reads TEXCOORD_${r.texCoord}, which it does not have`,
             );
+      }
+      if (n.skin !== undefined) {
+        // a skinned primitive: four joints and four weights per vertex, weights summing to 1
+        const ja = p.attributes?.JOINTS_0,
+          wa = p.attributes?.WEIGHTS_0;
+        const jd = ja === undefined ? null : readAcc(ja),
+          wd = wa === undefined ? null : readAcc(wa);
+        if (!jd || !wd || jd.length !== vc * 4 || wd.length !== vc * 4)
+          problems.push(
+            `${what}: skinned without JOINTS_0 and WEIGHTS_0 for each vertex`,
+          );
+        else {
+          let badSum = 0,
+            badJoint = 0;
+          for (let i = 0; i < vc; i++) {
+            const s = wd[i * 4] + wd[i * 4 + 1] + wd[i * 4 + 2] + wd[i * 4 + 3];
+            if (Math.abs(s - 1) > 2e-3) badSum++;
+            for (let j = 0; j < 4; j++)
+              if (wd[i * 4 + j] > 0 && jd[i * 4 + j] >= skinJ.length)
+                badJoint++;
+          }
+          if (badSum)
+            problems.push(
+              `${what}: ${badSum} vertices with weights not summing to 1`,
+            );
+          if (badJoint)
+            problems.push(
+              `${what}: ${badJoint} weights name a joint the skin does not have`,
+            );
+          const base = skinned.pos.length / 3;
+          for (const x of pos) skinned.pos.push(x);
+          for (const i of idx) skinned.idx.push(i + base);
+          for (const x of jd) skinned.joints.push(x);
+          for (const x of wd) skinned.weights.push(x);
+        }
       }
       triangles += nt;
       vertices += vc;
@@ -1976,6 +2418,64 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     mag: s.magFilter,
     min: s.minFilter,
   }));
+  // the skin: joints, inverse bind matrices, clips
+  let rig: GlbRigRead | undefined;
+  if (skinJ.length) {
+    const slot = new Map<number, number>(skinJ.map((nj, i) => [nj, i]));
+    const ib =
+      json.skins[0].inverseBindMatrices === undefined
+        ? null
+        : readAcc(json.skins[0].inverseBindMatrices);
+    if (!ib || ib.length !== skinJ.length * 16)
+      problems.push("the skin has no inverse bind matrix for each joint");
+    if (!skinned.pos.length) problems.push("a skin, but no skinned mesh");
+    const clips: GlbRigRead["clips"] = ((json.animations ?? []) as any[]).map(
+      (a, ai) => ({
+        name: a.name ?? `clip${ai}`,
+        channels: ((a.channels ?? []) as any[]).flatMap((c) => {
+          const s = a.samplers?.[c.sampler];
+          const bone = slot.get(c.target?.node);
+          const path = c.target?.path;
+          if (
+            !s ||
+            bone === undefined ||
+            (path !== "rotation" && path !== "translation")
+          ) {
+            problems.push(
+              `clip "${a.name}": a channel on node ${c.target?.node} (${path}) the reader does not play`,
+            );
+            return [];
+          }
+          const times = readAcc(s.input),
+            values = readAcc(s.output);
+          if (!times || !values) return [];
+          if (values.length !== times.length * (path === "rotation" ? 4 : 3))
+            problems.push(
+              `clip "${a.name}": ${path} of ${nodes[c.target.node].name} has ${values.length} values for ${times.length} keys`,
+            );
+          return [{ bone, path, times, values }];
+        }),
+      }),
+    );
+    rig = {
+      bones: skinJ.map((nj) => {
+        const n = nodes[nj] ?? {};
+        const p = parent.get(nj);
+        return {
+          name: n.name ?? `joint${nj}`,
+          parent: p !== undefined && slot.has(p) ? slot.get(p)! : -1,
+          translation: n.translation ?? [0, 0, 0],
+          rotation: n.rotation ?? [0, 0, 0, 1],
+        };
+      }),
+      inverseBind: ib ?? [],
+      positions: skinned.pos,
+      indices: skinned.idx,
+      joints: skinned.joints,
+      weights: skinned.weights,
+      clips,
+    };
+  }
   const ex = json.asset?.extras ?? {};
   const facts: GlbFacts = {
     bytes: bytes.byteLength,
@@ -1995,12 +2495,42 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     },
     normals: ex.normals === "stated" ? "stated" : "flat",
     ...(ex.origin !== undefined ? { origin: ex.origin } : {}),
+    ...(morphLargest.size
+      ? {
+          morphs: [...morphLargest].map(([name, l]) => ({
+            name,
+            largest_mm: Math.round(l * 10000) / 10,
+          })),
+        }
+      : {}),
+    ...(rig
+      ? {
+          rig: {
+            joints: rig.bones.length,
+            influences: (() => {
+              let most = 0;
+              for (let v = 0; v < rig.weights.length / 4; v++) {
+                let k = 0;
+                for (let j = 0; j < 4; j++) if (rig.weights[v * 4 + j] > 0) k++;
+                most = Math.max(most, k);
+              }
+              return most;
+            })(),
+            clips: rig.clips.map((c) => c.name),
+          },
+        }
+      : {}),
   };
   const meshNodes = nodeFacts.filter((n) => !n.empty);
   const empties = nodeFacts.filter((n) => n.empty);
   const reply = [
     `glb read: ${problems.length ? `${problems.length} problem(s)` : "sound"}; ${(facts.bytes / 1e6).toFixed(2)} MB, ${fmtInt(triangles)} triangles, ${fmtInt(vertices)} vertices, ${matFacts.length} materials, ${texFacts.length} textures (${texFacts.map((t) => `${t.name} ${t.width} x ${t.height}`).join(", ")})`,
     `box ${facts.box_mm.size.join(" x ")} mm; nodes ${meshNodes.map((n) => `${n.name} ${fmtInt(n.triangles)}`).join(", ")}; open edges ${facts.openEdges}`,
+    ...(facts.morphs
+      ? [
+          `morph targets: ${facts.morphs.map((x) => `${x.name} (largest ${x.largest_mm} mm)`).join(", ")}`,
+        ]
+      : []),
     ...(meshNodes.length > 1 || meshNodes.some((n) => n.axis)
       ? [
           `pivots: ${meshNodes.map((n) => `${n.name} ${fmtP(n.translation)}${n.axis ? ` ${n.motion ?? "axis"} [${n.axis.join(", ")}]` : ""}`).join("; ")}`,
@@ -2011,10 +2541,15 @@ export function readGlb(bytes: Uint8Array): GlbRead {
           `empties: ${empties.map((n) => `${n.name} ${fmtP(n.translation)}`).join("; ")}`,
         ]
       : []),
+    ...(facts.rig
+      ? [
+          `skin: ${facts.rig.joints} joints, up to ${facts.rig.influences} bones per vertex; clips: ${facts.rig.clips.length ? facts.rig.clips.join(", ") : "none"}`,
+        ]
+      : []),
     `frame: front ${facts.axes.forward}, up ${facts.axes.up}, left ${facts.axes.left}${facts.origin ? `, origin at ${facts.origin}` : ""}; ${facts.normals === "stated" ? "stated normals" : "flat normals"}`,
     ...problems.slice(0, 20).map((p) => `PROBLEM: ${p}`),
   ].join("\n");
-  return { facts, problems, json, reply };
+  return { ...(rig ? { rig } : {}), facts, problems, json, reply };
 }
 
 /** Differences between two fact sets (a write and its read back); empty when they agree. */
@@ -2037,5 +2572,6 @@ export function compareGlbFacts(a: GlbFacts, b: GlbFacts): string[] {
   eq("axes", a.axes, b.axes);
   eq("normals", a.normals, b.normals);
   eq("origin", a.origin, b.origin);
+  eq("rig", a.rig, b.rig);
   return out;
 }
