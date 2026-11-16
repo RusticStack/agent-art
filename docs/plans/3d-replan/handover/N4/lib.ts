@@ -16,6 +16,7 @@ const { createDoc } = await import(S("doc/index.ts"));
 const { refsOf } = await import(S("ref/refset.ts"));
 const { writeGlb, readGlb } = await import(S("backends/gltf.ts"));
 const { lodCopy } = await import(S("backends/lod.ts"));
+export const { trunkUVs } = await import(S("surface/trunk-uv.ts"));
 
 export type V3 = [number, number, number];
 export const sharp = K3.sharp;
@@ -51,7 +52,10 @@ export function craft(op: string, bodies: object[], join = false) {
   );
   say(`craft ${op} ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   for (const l of r.report as string[])
-    if (l.trim()) say(`  ${l.length > 900 ? `${l.slice(0, 300)} ... ${l.slice(-600)}` : l}`);
+    if (l.trim())
+      say(
+        `  ${l.length > 900 ? `${l.slice(0, 300)} ... ${l.slice(-600)}` : l}`,
+      );
   // a trial of the statements only (no surface, no file)
   if (process.env.CRAFT_ONLY) process.exit(0);
   return r;
@@ -179,6 +183,8 @@ export function exportKit(
     densityClass?: string;
     tiling?: object;
     lod?: { ratio: number; mapSize?: number };
+    /** lod1 from the same tools at a lower budget (a lace stays a lace), instead of reducing. */
+    lodSets?: Set[];
   },
 ) {
   const inputs = sets.map((x) => ({
@@ -215,7 +221,18 @@ export function exportKit(
   say(`${name}: ${full.mb.toFixed(2)} MB, ${full.tris} triangles`);
   let lod: { mb: number; tris: number } | null = null;
   let lodFile: string | null = null;
-  if (o.lod) {
+  if (o.lodSets) {
+    const li = o.lodSets.map((x) => ({
+      ...x.s,
+      material: x.material,
+      set: x.set,
+    }));
+    lodFile = path.join(KIT, `${name}_lod1.glb`);
+    lod = write(lodFile, li, `${name}_lod1`);
+    say(
+      `${name}_lod1 (built again at a lower budget): ${lod.mb.toFixed(2)} MB, ${lod.tris} triangles`,
+    );
+  } else if (o.lod) {
     const li = inputs.map((inp) => {
       const r = lodCopy(kernel.lib, inp, o.lod);
       say(`  ${r.words}`);
@@ -235,7 +252,12 @@ export async function sheet(
   file: string,
   views: { az?: number; el?: number; name: string; camera?: object }[],
   closes: { name: string; box: [V3, V3]; az: number; el: number }[],
-  o: { lodFile?: string | null; before?: string; cols?: number } = {},
+  o: {
+    lodFile?: string | null;
+    before?: string;
+    cols?: number;
+    target?: string;
+  } = {},
 ) {
   const studio = K3.getStudio();
   const m = await studio.readMesh(file);
@@ -281,6 +303,18 @@ export async function sheet(
     parts.push({ input: lk, left: 0, top: a.height + 12 });
     h += kb.height + 12;
   }
+  // the owner's target picture beside it (private: such a sheet stays out of the repository's evidence)
+  if (o.target) {
+    const tp = path.join(
+      "C:\\dev-overflow\\claude-tmp\\forest-target\\private",
+      o.target,
+    );
+    const k = await sharp(tp).resize({ width: a.width }).png().toBuffer();
+    const lk = await K3.label(k, "target look (private, not to copy)");
+    const kb = await sharp(lk).metadata();
+    parts.push({ input: lk, left: 0, top: h + 12 });
+    h += kb.height + 12;
+  }
   const out = path.join(SHEETS, `${name}-${round}.png`);
   await sharp({
     create: { width: a.width, height: h, channels: 3, background: "#202226" },
@@ -295,7 +329,8 @@ export async function sheet(
     .png()
     .toFile(small);
   for (const f of [out, small]) {
-    fs.copyFileSync(f, new URL(path.basename(f), LOCAL));
+    if (!o.target || f === small)
+      fs.copyFileSync(f, new URL(path.basename(f), LOCAL));
     fs.mkdirSync(path.join(OUT, "evidence"), { recursive: true });
     fs.copyFileSync(f, path.join(OUT, "evidence", path.basename(f)));
   }
@@ -315,7 +350,10 @@ export function deliver(slot: string, row: Record<string, unknown>) {
 }
 const ORDER = [
   "giant_crown",
+  "giant_crown_full",
   "giant_trunk",
+  "medium_conifer",
+  "pole",
   "shrub",
   "understory_tree",
   "rock",
@@ -344,6 +382,8 @@ function writeDelivery(all: Record<string, any>) {
   });
   const md = [
     "# N4 nature kit: delivery list",
+    "",
+    "For N5 first: the giant trunk's foot is 2.75 m in radius at the ground (2.4 m at 3 m, 2.2 m at 9 m); 5 to 7 buttress flanges, tops 5 to 7.2 m up, reaching 3.4 to 5.2 m from the axis, 0.44 m thick with rounded 0.2 m edges; the skirt is drawn in under the ground (nothing past the footprint at y 0). The giant trunk has a second UV set (TEXCOORD_1) in metres for a tiling bark (one tile a metre; the seam matched, in a hollow); the baked map on TEXCOORD_0 carries moss, damp, dirt and occlusion. Bark albedo #5e3a2a (muted red-brown), needles #24432c with #2f5a35, #3a5228 and lit tips #7a9a3c.",
     "",
     "Files in `kit\\` laid out as the game's `public/world/kit/` (copy the folder over). Sheets in `sheets\\`: each slot's views and close-ups on top, the N3 sheet of the same slot below. Same file names as N3 (drops in over it).",
     "Every glb: metres, +Y up, front -Z, origin on the ground at the footprint centre; materials named after the kit's material slots, JPEG base colour and ORM, PNG normals; the sway weight is the vertex attribute `_SWAY` (one float a vertex, 0 rooted to 1 free) on foliage and fronds only; no COLOR_0, so no viewer darkens the base colour. The game's loader reads `geometry.attributes._sway` (three.js lower-cases custom attribute names) instead of the vertex colour's red.",
@@ -550,4 +590,153 @@ export function mergeGlb(
   }
   fs.writeFileSync(out, outB);
   return out;
+}
+
+/**
+ * A look-only copy of a glb with a shared tiling material laid on one material slot (a format
+ * step for the sheets): the slot's base colour and normal maps replaced by the tiling material's
+ * (from `dir`, `<slot>_c.png` and `_n.png`) on the tiling UVs (TEXCOORD_1); the slot's own
+ * occlusion (its baked ORM) kept on TEXCOORD_0.
+ */
+export function layTiling(
+  file: string,
+  out: string,
+  slot: string,
+  dir: string,
+  texSlot = slot,
+) {
+  const g = new Uint8Array(fs.readFileSync(file));
+  const dv = new DataView(g.buffer, g.byteOffset, g.byteLength);
+  const jl = dv.getUint32(12, true);
+  const J: any = JSON.parse(new TextDecoder().decode(g.subarray(20, 20 + jl)));
+  const binLen = dv.getUint32(20 + jl, true);
+  let bin = Buffer.from(g.subarray(20 + jl + 8, 20 + jl + 8 + binLen));
+  const addImage = (png: string) => {
+    const data = fs.readFileSync(png);
+    const pad = (4 - (bin.length % 4)) % 4;
+    bin = Buffer.concat([bin, Buffer.alloc(pad)]);
+    J.bufferViews.push({
+      buffer: 0,
+      byteOffset: bin.length,
+      byteLength: data.length,
+    });
+    bin = Buffer.concat([bin, data]);
+    J.images = J.images ?? [];
+    J.images.push({
+      bufferView: J.bufferViews.length - 1,
+      mimeType: "image/png",
+    });
+    J.samplers = J.samplers ?? [];
+    J.samplers.push({
+      wrapS: 10497,
+      wrapT: 10497,
+      magFilter: 9729,
+      minFilter: 9987,
+    });
+    J.textures = J.textures ?? [];
+    J.textures.push({
+      source: J.images.length - 1,
+      sampler: J.samplers.length - 1,
+    });
+    return J.textures.length - 1;
+  };
+  const c = addImage(path.join(dir, `${texSlot}_c.png`));
+  const n = addImage(path.join(dir, `${texSlot}_n.png`));
+  let hit = 0;
+  for (const m of J.materials ?? []) {
+    if (m.name !== slot) continue;
+    hit++;
+    m.pbrMetallicRoughness = {
+      ...(m.pbrMetallicRoughness ?? {}),
+      baseColorTexture: { index: c, texCoord: 1 },
+      baseColorFactor: [1, 1, 1, 1],
+    };
+    m.normalTexture = { index: n, texCoord: 1 };
+    if (m.pbrMetallicRoughness.metallicRoughnessTexture && !m.occlusionTexture)
+      m.occlusionTexture = {
+        index: m.pbrMetallicRoughness.metallicRoughnessTexture.index,
+        texCoord: 0,
+      };
+  }
+  if (!hit) throw new Error(`layTiling: no material named ${slot} in ${file}`);
+  J.buffers[0].byteLength = bin.length;
+  const js = Buffer.from(JSON.stringify(J));
+  const jpad = Buffer.alloc((4 - (js.length % 4)) % 4, 0x20);
+  const bpad = Buffer.alloc((4 - (bin.length % 4)) % 4);
+  const jsonChunk = Buffer.concat([js, jpad]);
+  const binChunk = Buffer.concat([bin, bpad]);
+  const head = Buffer.alloc(12);
+  head.writeUInt32LE(0x46546c67, 0);
+  head.writeUInt32LE(2, 4);
+  head.writeUInt32LE(12 + 8 + jsonChunk.length + 8 + binChunk.length, 8);
+  const ch = (b: Buffer, type: number) => {
+    const h = Buffer.alloc(8);
+    h.writeUInt32LE(b.length, 0);
+    h.writeUInt32LE(type, 4);
+    return Buffer.concat([h, b]);
+  };
+  fs.writeFileSync(
+    out,
+    Buffer.concat([head, ch(jsonChunk, 0x4e4f534a), ch(binChunk, 0x004e4942)]),
+  );
+  return out;
+}
+
+export const M2MAT = "C:\\dev-overflow\\claude-tmp\\M2\\final\\kit\\mat";
+
+/** A ground disc (forest floor laid from the shared tiling material) for look-only scenes. */
+let groundFile: string | null = null;
+export function groundDisc(radius = 30) {
+  if (groundFile) return groundFile;
+  const r = craft("ground", [
+    {
+      name: "ground",
+      kind: "branches",
+      spec: {
+        branches: [
+          {
+            name: "disc",
+            path: [
+              [0, -0.5, 0],
+              [0, -0.01, 0],
+            ],
+            radius: [radius, radius],
+            end: "cut",
+            start: "cut",
+          },
+        ],
+        ground: { y: 0, depth: 0.6 },
+        facets: { size: 3 },
+        material: "forest_floor",
+      },
+    },
+  ]);
+  const s = surface("ground", {
+    mesh: r.mesh,
+    materials: {
+      forest_floor: { colour: "#6a4a34", roughness: 0.95, metallic: 0 },
+    },
+    assign: [{ id: "g", material: "forest_floor", body: ["ground"] }],
+    layers: [],
+    size: 256,
+    rays: 0,
+  });
+  const out = writeGlb(
+    { ...s, material: "forest_floor", set: "g" },
+    {
+      name: "ground",
+      axes: { forward: "-Z", up: "+Y" },
+      maps: { base: "jpeg", orm: "jpeg", quality: 85 },
+      tiling: { metres: 2 },
+    },
+  );
+  const f = path.join(WORK, "ground-plain.glb");
+  fs.writeFileSync(f, out.glb);
+  groundFile = layTiling(
+    f,
+    path.join(WORK, "ground.glb"),
+    "forest_floor",
+    M2MAT,
+  );
+  return groundFile;
 }

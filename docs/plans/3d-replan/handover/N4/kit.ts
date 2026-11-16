@@ -114,6 +114,91 @@ const ringLayers = (
     : [];
 };
 const names = (m: any) => m.regions.map((g: any) => g.name) as string[];
+/** Bark albedo for a shaded forest: muted red-brown (linear-ish sRGB #5e3a2a, about 0.37 0.23 0.16). */
+const BARK_MUTED = { colour: "#5e3a2a", roughness: 0.9, metallic: 0 };
+/** Bark that sits on the ground: moss on one side and at the foot, a damp dirt band up the first metre, occlusion. */
+const groundedBark = () => [
+  {
+    id: "moss_side",
+    kind: "fill",
+    colour: "#4a5e2a",
+    opacity: 0.8,
+    roughness: 0.95,
+    mask: {
+      all: [
+        {
+          facing: {
+            direction: [0.8, 0.2, 0.55],
+            from_deg: 20,
+            to_deg: 70,
+            noise: { degrees: 15, scale_mm: 900, seed: 41 },
+          },
+        },
+        { noise: { scale_mm: 1500, from: -0.05, to: 0.35, seed: 43 } },
+      ],
+      breakup: { scale_mm: 300, amount: 0.3, seed: 45, sharp: false },
+    },
+  },
+  {
+    id: "foot_dirt",
+    kind: "fill",
+    colour: "#3a2a1e",
+    opacity: 0.75,
+    mask: { height: { axis: "y", from: -1, to: 0.9 } },
+  },
+  {
+    id: "foot_moss",
+    kind: "fill",
+    colour: "#3f5426",
+    opacity: 0.6,
+    mask: {
+      all: [
+        { height: { axis: "y", from: -1, to: 0.5 } },
+        { noise: { scale_mm: 600, from: 0, to: 0.4, seed: 47 } },
+      ],
+    },
+  },
+  {
+    id: "deep",
+    kind: "fill",
+    colour: "#1e130c",
+    opacity: 0.6,
+    mask: { occlusion: [0, 0.45] },
+  },
+];
+/** Needles: deep green base. */
+const NEEDLES = { colour: "#24432c", roughness: 0.8, metallic: 0 };
+/** Needle sprays: deep inside, lit yellow-green tips (the `sheet.tip` regions), varied spray to spray. */
+const needleLayers = (tips: string[]) => [
+  {
+    id: "varied",
+    kind: "fill",
+    colour: "#2f5a35",
+    opacity: 0.7,
+    mask: { noise: { scale_mm: 2500, from: 0.0, to: 0.5, seed: 31 } },
+  },
+  {
+    id: "olive",
+    kind: "fill",
+    colour: "#3a5228",
+    opacity: 0.5,
+    mask: { noise: { scale_mm: 1700, from: 0.2, to: 0.6, seed: 37 } },
+  },
+  {
+    id: "tips",
+    kind: "fill",
+    on: { region: tips },
+    colour: "#7a9a3c",
+    opacity: 0.75,
+  },
+  {
+    id: "deep",
+    kind: "fill",
+    colour: "#14261a",
+    opacity: 0.55,
+    mask: { occlusion: [0, 0.5] },
+  },
+];
 
 // ---------------------------------------------------------------- giant_fern
 if (which === "giant_fern" || which === "small_fern") {
@@ -358,11 +443,11 @@ if (which.startsWith("giant_trunk")) {
       wander: { amplitude: 0.4, wavelength: 2.8, seed: 10 + i + v * 20 },
       flange: {
         top: 5 + rnd() * 2.2,
-        thickness: 0.36,
-        edge: 0.15,
+        thickness: 0.44,
+        edge: 0.2,
         reach: 3.4 + rnd() * 1.8,
         sweep: 2.2,
-        wave: 0.1,
+        wave: 0.06,
       },
     };
   });
@@ -395,9 +480,11 @@ if (which.startsWith("giant_trunk")) {
       wander: { amplitude: 0.2, wavelength: 1.5, seed: 30 + j + v * 20 },
     };
   });
+  // one body from below the ground to the top: a grid fine at the foot (flanges, hollows) and
+  // coarse up the column, so there is one closed surface and no ring where foot and column met
   const r = L.craft(which, [
     {
-      name: "foot",
+      name: "tree",
       kind: "branches",
       spec: {
         branches: [
@@ -408,69 +495,82 @@ if (which.startsWith("giant_trunk")) {
               [0, 3, 0],
               [0, 6, 0],
               [0, 9, 0],
-            ],
-            radius: [2.75, 2.4, 2.27, 2.2],
-            flutes: { count: 13, depth: 0.04 },
-            hollows: { depth: 0.36, to: 6.5, wall: 0.4 },
-            end: "cut",
-          },
-          ...roots,
-          ...forks,
-        ],
-        ground: { y: 0, depth: 0.2 },
-        resolution: 0.068,
-        displace: {
-          kind: "furrows",
-          depth: 0.08,
-          wavelength: 0.8,
-          stretch: 8,
-          seed: 2 + v,
-        },
-        facets: { size: 0.32 },
-        seed: 3 + v,
-        material: "giant_bark",
-      },
-    },
-    {
-      name: "column",
-      kind: "branches",
-      spec: {
-        branches: [
-          {
-            name: "column",
-            path: [
-              [0, 8.4, 0],
               [0, 25, 0],
               [0, 45, 0],
               [0, 60, 0],
               [0, 72, 0],
             ],
-            radius: [2.2, 1.85, 1.45, 1.12, 0.82],
+            radius: [2.75, 2.4, 2.27, 2.2, 1.85, 1.45, 1.12, 0.82],
             flutes: { count: 13, depth: 0.04 },
+            hollows: { depth: 0.36, to: 6.5, wall: 0.4 },
             lean,
-            start: "cut",
             end: "cut",
           },
+          ...roots,
+          ...forks,
         ],
+        ground: { y: 0, depth: 0.25, skirt: "in" },
+        resolution: 0.085,
+        grid: {
+          steps: [
+            [0, 0.085],
+            [9, 0.085],
+            [16, 0.3],
+            [26, 0.6],
+            [72, 0.7],
+          ],
+        },
+        // deep vertical fibrous furrows as relief (the fine bark comes from the tiling slot)
         displace: {
           kind: "furrows",
-          depth: 0.08,
-          wavelength: 0.8,
-          stretch: 8,
+          depth: 0.11,
+          wavelength: 1.3,
+          stretch: 14,
           seed: 2 + v,
         },
-        facets: { size: 0.75 },
+        facets: { triangles: 8200 },
+        seed: 3 + v,
         material: "giant_bark",
       },
     },
   ]);
-  // nodes: `roots` (roots, forks and their flanges), `trunk` (the trunk's foot and the column)
+  // nodes: `roots` (roots, forks and their flanges), `trunk` (the rest)
   const mesh = L.regroup(r.mesh, (n) =>
     /:(root|fork)\d/.test(n) ? "roots" : "trunk",
   );
   const regs = names(mesh);
-  const frames = [...r.craft.frames.foot, ...r.craft.frames.column];
+  const frames = r.craft.frames.tree;
   const rootRegs = regs.filter((n) => n.startsWith("roots:"));
+  // the unique map carries tone only (bark base, moss, root tone, occlusion): the bark's pattern
+  // comes from the tiling slot `giant_bark` laid on the metre UVs (TEXCOORD_1)
+  const mossOf = (regions: string[], top: number, seed: number) => ({
+    id: `moss${seed}`,
+    kind: "fill",
+    on: { region: regions.filter((n) => !/\.(end|start|plate)~/.test(n)) },
+    colour: "#4f6b26",
+    opacity: 0.9,
+    roughness: 0.95,
+    mask: {
+      all: [
+        {
+          any: [
+            {
+              facing: {
+                direction: [0, 1, 0],
+                from_deg: 10,
+                to_deg: 50,
+                noise: { degrees: 14, scale_mm: 800, seed },
+              },
+            },
+            { occlusion: [0, 0.62] },
+          ],
+        },
+        { noise: { scale_mm: 2400, from: -0.2, to: 0.2, seed: seed + 2 } },
+        { height: { axis: "y", from: -1, to: top } },
+      ],
+      breakup: { scale_mm: 600, amount: 0.3, seed: seed + 4, sharp: false },
+    },
+  });
   const s = L.surface(which, {
     mesh,
     materials: {
@@ -478,46 +578,36 @@ if (which.startsWith("giant_trunk")) {
     },
     assign: [{ id: "bark", material: "giant_bark", body: ["trunk", "roots"] }],
     layers: [
-      ...barkLayers(
-        frames,
+      // long vertical tone streaks (metres wide): the trunk is not one flat brown
+      {
+        id: "streaks",
+        kind: "fill",
+        colour: "#5a3322",
+        opacity: 0.4,
+        mask: { noise: { scale_mm: 4000, from: 0.0, to: 0.5, seed: 31 } },
+      },
+      {
+        id: "root_tone",
+        kind: "fill",
+        on: { region: rootRegs },
+        colour: "#7a4a30",
+        opacity: 0.6,
+      },
+      mossOf(
         regs.filter((n) => n.startsWith("trunk:")),
-        { mossTop: 3.5 },
+        3.5,
+        4,
       ),
-      // roots: the bark runs in long strands along each root, moss in soft patches on top
-      ...barkLayers(frames, rootRegs, {
-        scale: 200,
-        depth: 18,
-        mossTop: 2,
-      }).map((l: any) =>
-        l.id === "bark"
-          ? { ...l, id: "root_bark", pattern: { ...l.pattern, stretch: 12 } }
-          : {
-              ...l,
-              id: "root_moss",
-              mask: {
-                all: [
-                  {
-                    facing: {
-                      direction: [0, 1, 0],
-                      from_deg: 10,
-                      to_deg: 50,
-                      noise: { degrees: 12, scale_mm: 900, seed: 14 },
-                    },
-                  },
-                  { noise: { scale_mm: 1800, from: -0.1, to: 0.25, seed: 16 } },
-                ],
-                breakup: {
-                  scale_mm: 600,
-                  amount: 0.25,
-                  seed: 18,
-                  sharp: false,
-                },
-              },
-            },
-      ),
-      // rings only on the column's top; the foot's top and the column's start are hidden inside
+      mossOf(rootRegs, 2, 14),
+      {
+        id: "deep",
+        kind: "fill",
+        colour: "#2a160d",
+        opacity: 0.65,
+        mask: { occlusion: [0, 0.4] },
+      },
       ...ringLayers(
-        regs.filter((n) => n.includes("column.end")),
+        regs.filter((n) => n.includes(".end")),
         [lean[0], 72, lean[1]],
         [0, 1, 0],
       ),
@@ -531,7 +621,35 @@ if (which.startsWith("giant_trunk")) {
       { name: "roots", bodies: ["roots"] },
     ],
     densityClass: "large_nature",
-    tiling: { metres: 3, lines: frames, texels: 1024 },
+    tiling: {
+      metres: 1,
+      texels: 2048,
+      uvOf: (mm: any) =>
+        L.trunkUVs(mm, {
+          metres: 1,
+          seamDeg: 200,
+          charts: {
+            axis: {
+              path: [
+                [0, -0.4, 0],
+                [0, 3, 0],
+                [0, 6, 0],
+                [0, 9, 0],
+                [0, 25, 0],
+                [0, 45, 0],
+                [lean[0] * 0.5, 60, lean[1] * 0.5],
+                [lean[0], 72, lean[1]],
+              ],
+              radius: [2.75, 2.4, 2.27, 2.2, 1.85, 1.45, 1.12, 0.82],
+            },
+            fins: (n: string) => /flange/.test(n),
+          },
+          tubes: {
+            regions: (n: string) => /^roots:/.test(n) && !/flange/.test(n),
+            lines: frames.filter((fr: any) => /root|fork/.test(fr.name ?? "")),
+          },
+        }),
+    },
     lod: { ratio: 0.25, mapSize: 512 },
   });
   const b = L.box(mesh);
@@ -543,7 +661,10 @@ if (which.startsWith("giant_trunk")) {
     [
       EYE(30, "whole, az30"),
       EYE(150, "whole, az150"),
-      { az: 30, el: 60, name: "foot from above" },
+      {
+        name: "from the ground (1.7 m, 7 m out), looking up",
+        camera: { fov: 75, position: [7, 1.7, 3], target: [0, 40, 0] },
+      },
     ],
     [
       {
@@ -592,10 +713,10 @@ if (which.startsWith("giant_trunk")) {
         el: 35,
       },
       {
-        name: "column 25 to 45 m",
+        name: "6 to 14 m, where foot and column met (N3 ring)",
         box: [
-          [-2.5, 25, -2.5],
-          [2.5, 45, 2.5],
+          [-3, 6, -3],
+          [3, 14, 3],
         ],
         az: 30,
         el: 0,
@@ -603,8 +724,48 @@ if (which.startsWith("giant_trunk")) {
     ],
     {
       lodFile: e.lodFile,
-      before: v === 0 ? "giant_trunk-r3-own.png" : `giant_trunk_${v + 1}-r3-own.png`,
+      before:
+        v === 0 ? "giant_trunk-r3-own.png" : `giant_trunk_${v + 1}-r3-own.png`,
     },
+  );
+  // in the game's place: on the forest floor, the shared tiling bark laid on the metre UVs
+  const tiled = L.layTiling(
+    e.file,
+    `${L.WORK}\\${name}-tiled.glb`,
+    "giant_bark",
+    L.M2MAT,
+  );
+  const sc = L.mergeGlb(
+    [
+      { file: L.groundDisc(), at: [0, 0, 0] },
+      { file: tiled, at: [0, 0, 0] },
+    ],
+    `${L.WORK}\\${name}-scene.glb`,
+  );
+  await L.sheet(
+    `${name}-ground`,
+    round,
+    sc,
+    [
+      {
+        name: "bark at 0.5 m (tiling bark)",
+        camera: { fov: 60, position: [0.4, 1.6, 3.3], target: [0, 1.5, 0] },
+      },
+      {
+        name: "bark at 2 m",
+        camera: { fov: 60, position: [0.6, 1.7, 4.9], target: [0, 1.7, 0] },
+      },
+      {
+        name: "eye height, 9 m out",
+        camera: { fov: 70, position: [7, 1.7, 6], target: [0, 5, 0] },
+      },
+      {
+        name: "from the ground, looking up",
+        camera: { fov: 75, position: [4.5, 1.7, 3], target: [0, 40, 0] },
+      },
+    ],
+    [],
+    { cols: 2, target: "target-forest-2.jpeg" },
   );
   // the four variants share one row: each run fills its own part
   L.deliver("giant_trunk", {
@@ -647,69 +808,80 @@ if (which === "giant_crown" || which === "giant_crown_full") {
       end: "torn",
     };
   });
-  // live limbs in tiers (whorls of four): long and drooping low down, shorter and rising higher up;
-  // heavy at the stem, tapering, the longer ones forking once
+  // live limbs placed one by one up the stem (no whorls): random heights and directions, lengths
+  // from an old crown's ragged envelope, each with its own curve (sag then lift, or straight out),
+  // its own wander, and 0 to 3 forks at random places; now and then a short broken one
   const limbs: object[] = [];
   const forks: object[] = [];
-  const TIERS = 9;
-  for (let k = 0; k < TIERS; k++) {
-    const y0 = 4.5 + k * 3.4 + rnd() * 0.6;
-    const h = (y0 - 4.5) / 29;
-    // six limbs a whorl low down, four near the top
-    const per = h < 0.45 ? 6 : h < 0.75 ? 5 : 4;
-    for (let j = 0; j < per; j++) {
-      const a = k * 0.7 + (j * 2 * Math.PI) / per + (rnd() - 0.5) * 0.5;
-      const c = Math.cos(a),
-        s = Math.sin(a);
-      // lengths vary a lot (an old crown, not a cone); now and then a limb is missing (a gap)
-      const R = (13.2 - h * 9) * (0.7 + 0.6 * rnd());
-      if (rnd() < 0.12) continue;
-      // low limbs rise a little and sag at the tip; high limbs rise
-      const mid = 0.9 + h * 1.5;
-      const tip = -2.4 + h * 4.8;
-      const r0 = 0.62 - h * 0.32;
-      const name = `limb${k + 1}_${j + 1}`;
-      const P: V3[] = [
-        [c * 0.6, y0, s * 0.6],
-        [c * R * 0.3, y0 + mid * 0.8, s * R * 0.3],
-        [c * R * 0.62, y0 + mid, s * R * 0.62],
-        [c * R, y0 + tip, s * R],
-      ];
-      limbs.push({
-        name,
-        from: "stem",
-        path: P,
-        radius: [r0, r0 * 0.62, r0 * 0.4, 0.15],
-        blend: 0.55,
+  const N = full ? 64 : 52;
+  let az = rnd() * 6.28;
+  for (let k = 0; k < N; k++) {
+    const y0 = 4 + (30 * (k + rnd() * 0.9)) / N;
+    const h = (y0 - 4) / 30;
+    az += 2.39996 + (rnd() - 0.5) * 1.6;
+    const c = Math.cos(az),
+      s = Math.sin(az);
+    const env = 12.5 * Math.pow(1 - h, 0.8) + 2.5;
+    const broken = rnd() < 0.1;
+    const R = env * (0.55 + 0.6 * rnd()) * (broken ? 0.35 : 1);
+    // a curve of its own: low limbs sag then lift at the tip, some run straight, high ones rise
+    const sag = (1 - h) * (0.6 + 2.2 * rnd());
+    const lift = rnd() < 0.6 ? 0.4 + rnd() * 1.6 : -0.5 * rnd();
+    const rise = 0.3 + h * 2.2 + (rnd() - 0.5) * 1.2;
+    const r0 = (0.36 - h * 0.18) * (0.75 + 0.5 * rnd());
+    const name = `limb${k + 1}`;
+    const bend = (rnd() - 0.5) * 0.5; // sideways sweep
+    const pt = (t: number): V3 => {
+      const a = az + bend * t;
+      const y =
+        y0 +
+        rise * t -
+        sag * Math.sin(Math.PI * Math.min(1, t * 1.1)) +
+        lift * t * t * t;
+      return [Math.cos(a) * (0.5 + R * t), y, Math.sin(a) * (0.5 + R * t)];
+    };
+    const P: V3[] = [0, 0.3, 0.6, 0.85, 1].map(pt);
+    limbs.push({
+      name,
+      from: "stem",
+      path: P,
+      radius: [r0, r0 * 0.66, r0 * 0.45, r0 * 0.32, 0.1],
+      blend: 0.4,
+      end: broken ? "torn" : "taper",
+      wander: {
+        amplitude: 0.25 + rnd() * 0.5,
+        wavelength: 2 + rnd() * 3,
+        seed: 50 + k,
+      },
+    });
+    if (broken) continue;
+    const nf =
+      R > 5 ? Math.floor(rnd() * 3.2) : R > 3 ? Math.floor(rnd() * 1.6) : 0;
+    for (let f = 0; f < nf; f++) {
+      const t = 0.3 + rnd() * 0.45;
+      const m = pt(t);
+      const sg = rnd() < 0.5 ? -1 : 1;
+      const b = az + bend * t + sg * (0.5 + rnd() * 0.6);
+      const fl = R * (1 - t) * (0.6 + 0.6 * rnd());
+      const fd = (rnd() - 0.6) * 1.2;
+      forks.push({
+        name: `fork${k + 1}_${f + 1}`,
+        from: name,
+        path: [
+          m,
+          [
+            m[0] + Math.cos(b) * fl * 0.5,
+            m[1] + 0.2 + fd * 0.3,
+            m[2] + Math.sin(b) * fl * 0.5,
+          ],
+          [m[0] + Math.cos(b) * fl, m[1] + fd, m[2] + Math.sin(b) * fl],
+        ] as V3[],
+        radius: [r0 * 0.4, r0 * 0.28, 0.08],
+        blend: 0.25,
         end: "taper",
-        wander: { amplitude: 0.45, wavelength: 3.5, seed: 50 + k * 4 + j },
       });
-      if (R > 6) {
-        // a fork leaving at about half the limb's length, off to one side
-        const sg = rnd() < 0.5 ? -1 : 1;
-        const b = a + sg * (0.55 + rnd() * 0.25);
-        const m = P[2];
-        const fl = R * 0.45;
-        forks.push({
-          name: `fork${k + 1}_${j + 1}`,
-          from: name,
-          path: [
-            [m[0] * 0.92, m[1] - 0.05, m[2] * 0.92],
-            [
-              m[0] + Math.cos(b) * fl * 0.5,
-              m[1] + 0.3,
-              m[2] + Math.sin(b) * fl * 0.5,
-            ],
-            [m[0] + Math.cos(b) * fl, m[1] - 0.6 + h * 1.5, m[2] + Math.sin(b) * fl],
-          ] as V3[],
-          radius: [r0 * 0.38, r0 * 0.28, 0.15],
-          blend: 0.3,
-          end: "taper",
-        });
-      }
     }
-  }
-  // the top: three short limbs rising out of the stem's end
+  } // the top: three short limbs rising out of the stem's end
   const tops = [0, 1, 2].map((k) => {
     const a = k * 2.1 + 0.5;
     return {
@@ -726,157 +898,102 @@ if (which === "giant_crown" || which === "giant_crown_full") {
     };
   });
   const leafy = [...limbs, ...forks, ...tops].map((b: any) => b.name);
-  const r = L.craft(which, [
-    {
-      name: "limbs",
-      kind: "branches",
-      spec: {
-        branches: [
-          {
-            name: "stem",
-            path: stem,
-            radius: [1.35, 1.05, 0.78, 0.55],
-            start: "cut",
-            end: "cut",
+  // the same statements twice: the file, and its far copy built again at a lower budget (larger,
+  // fewer pieces) so the lace stays a lace instead of being reduced away
+  const build = (lod: boolean) => {
+    const tag = lod ? `${which}_lod1` : which;
+    const r = L.craft(tag, [
+      {
+        name: "limbs",
+        kind: "branches",
+        spec: {
+          branches: [
+            {
+              name: "stem",
+              path: stem,
+              radius: [1.35, 1.05, 0.78, 0.55],
+              start: "cut",
+              end: "cut",
+            },
+            ...stubs,
+            ...limbs,
+            ...forks,
+            ...tops,
+          ],
+          displace: {
+            kind: "furrows",
+            depth: 0.04,
+            wavelength: 0.45,
+            stretch: 7,
           },
-          ...stubs,
-          ...limbs,
-          ...forks,
-          ...tops,
-        ],
-        displace: {
-          kind: "furrows",
-          depth: 0.04,
-          wavelength: 0.45,
-          stretch: 7,
-        },
-        facets: { triangles: full ? 4000 : 2000 },
-        material: "giant_bark",
-      },
-    },
-    {
-      name: "foliage",
-      kind: "foliage",
-      spec: {
-        on: "limbs",
-        branches: leafy,
-        clump: {
-          shape: "mass",
-          size: 2.6,
-          thickness: 0.42,
-          droop: 1.1,
-          lift: 0.3,
-          tiers: 1,
-          merge: 1.0,
-          taper: 0.55,
-          from: 0.22,
-          raggedness: 0.14,
-          gaps: 0.2,
-        },
-        seed: 9,
-        facets: { triangles: full ? 14000 : 4500 },
-        material: "canopy_leaves",
-      },
-    },
-  ]);
-  const m = r.mesh;
-  const bark = L.pick(m, (n) => !n.startsWith("foliage:"));
-  const leaves = L.pick(m, (n) => n.startsWith("foliage:"));
-  const sb = L.surface(`${which}_limbs`, {
-    mesh: bark,
-    materials: {
-      giant_bark: { colour: "#6e3f2a", roughness: 0.88, metallic: 0 },
-    },
-    assign: [{ id: "bark", material: "giant_bark", body: ["limbs"] }],
-    layers: [
-      ...barkLayers(r.craft.frames.limbs, names(bark), {
-        scale: 170,
-        depth: 10,
-        moss: false,
-      }),
-      {
-        id: "moss_top",
-        kind: "fill",
-        colour: "#556f2a",
-        opacity: 0.85,
-        mask: {
-          all: [
-            {
-              facing: {
-                direction: [0, 1, 0],
-                from_deg: 10,
-                to_deg: 40,
-                noise: { degrees: 12, scale_mm: 900 },
-              },
-            },
-            { noise: { scale_mm: 3000, from: -0.1, to: 0.3, seed: 3 } },
-          ],
-        },
-      },
-      ...ringLayers(names(bark), [0, 0, 0], [0, 1, 0], "#9a6a44"),
-    ],
-    size: 1024,
-  });
-  // needles as plain tone with painted clusters at a scale that survives the mips (no fine pattern):
-  // lit tops, dark undersides, lighter tips of the sprays
-  const sl = L.surface(`${which}_leaves`, {
-    mesh: leaves,
-    materials: {
-      canopy_leaves: { colour: "#2b5236", roughness: 0.82, metallic: 0 },
-    },
-    assign: [{ id: "leaves", material: "canopy_leaves", body: ["foliage"] }],
-    layers: [
-      {
-        id: "lit",
-        kind: "fill",
-        colour: "#5d8c4c",
-        opacity: 0.85,
-        mask: {
-          all: [
-            {
-              facing: {
-                direction: [0, 1, 0],
-                from_deg: 10,
-                to_deg: 55,
-                noise: { degrees: 14, scale_mm: 2200 },
-              },
-            },
-            { noise: { scale_mm: 1800, from: -0.35, to: 0.25, seed: 23 } },
-          ],
+          facets: { triangles: lod ? 1000 : full ? 4000 : 1700 },
+          material: "giant_bark",
         },
       },
       {
-        id: "under",
-        kind: "fill",
-        colour: "#1a3322",
-        opacity: 0.6,
-        mask: { facing: { direction: [0, -1, 0], from_deg: 5, to_deg: 60 } },
+        name: "foliage",
+        kind: "foliage",
+        spec: {
+          on: "limbs",
+          branches: leafy,
+          // a lace of separate sprays on real twigs, each twig with secondary twigs (no closed mass)
+          clump: {
+            shape: "spray",
+            size: 2.4,
+            forks: lod ? 0 : full ? 3 : 1,
+            leaves: lod ? 4 : full ? 10 : 5,
+            leaf: lod ? 2.4 : full ? 0.75 : 1.3,
+            width: lod ? 0.5 : 0.36,
+            roll: 2.6,
+            spacing: lod ? 2.6 : full ? 1.7 : 2.0,
+            angle: 65,
+            droop: 1.0,
+            tiers: 2,
+            taper: 0.6,
+            from: 0.2,
+            gaps: 0.22,
+          },
+          seed: 9,
+          facets: {
+            triangles: lod ? (full ? 3600 : 1800) : full ? 60000 : 5250,
+          },
+          material: "canopy_leaves",
+        },
       },
-      // painted clusters over everything (also the undersides): two tones at a size that holds
-      {
-        id: "clusters",
-        kind: "fill",
-        colour: "#21432c",
-        opacity: 0.6,
-        mask: { noise: { scale_mm: 1400, from: 0.05, to: 0.4, seed: 21 } },
-      },
-      {
-        id: "sprays",
-        kind: "fill",
-        colour: "#3d6b45",
-        opacity: 0.5,
-        mask: { noise: { scale_mm: 1100, from: 0.3, to: 0.6, seed: 27 } },
-      },
-      {
-        id: "deep",
-        kind: "fill",
-        colour: "#10241a",
-        opacity: 0.6,
-        mask: { occlusion: [0, 0.45] },
-      },
-    ],
-    size: 1024,
-  });
+    ]);
+    const m = r.mesh;
+    const bark = L.pick(m, (n) => !n.startsWith("foliage:"));
+    const leaves = L.pick(m, (n) => n.startsWith("foliage:"));
+    const sb = L.surface(`${tag}_limbs`, {
+      mesh: bark,
+      materials: { giant_bark: BARK_MUTED },
+      assign: [{ id: "bark", material: "giant_bark", body: ["limbs"] }],
+      layers: [
+        ...barkLayers(r.craft.frames.limbs, names(bark), {
+          scale: 170,
+          depth: 10,
+          moss: false,
+          colour: "#5e3a2a",
+          colour2: "#2a1a12",
+        }),
+        ...ringLayers(names(bark), [0, 0, 0], [0, 1, 0], "#7a5a40"),
+      ],
+      size: lod ? 512 : 1024,
+    });
+    const sl = L.surface(`${tag}_leaves`, {
+      mesh: leaves,
+      materials: { canopy_leaves: NEEDLES },
+      assign: [{ id: "leaves", material: "canopy_leaves", body: ["foliage"] }],
+      layers: needleLayers(
+        names(leaves).filter((n) => n.includes("sheet.tip")),
+      ),
+      size: lod ? 512 : 2048,
+      rays: 8,
+    });
+    return { r, m, sb, sl };
+  };
+  const { m, sb, sl } = build(false);
+  const lo = build(true);
   const e = L.exportKit(
     which,
     [
@@ -891,8 +1008,10 @@ if (which === "giant_crown" || which === "giant_crown_full") {
       colour: { from: [0, 20, 0], radius: [2, 14] },
       sway: ["canopy_leaves"],
       densityClass: "large_nature",
-      // the copy stops at chart borders (about 55 % of the asked cut): asked low to land near a quarter
-      lod: { ratio: 0.1, mapSize: 256 },
+      lodSets: [
+        { s: lo.sb, material: "giant_bark", set: "limbs" },
+        { s: lo.sl, material: "canopy_leaves", set: "leaves" },
+      ],
     },
   );
   const b = L.box(m);
@@ -952,6 +1071,324 @@ if (which === "giant_crown" || which === "giant_crown_full") {
   L.say(`time ${secs()} s`);
 }
 
+// ---------------------------------------------------------------- conifers: medium family and poles
+// A whole tree in one craft: a straight trunk with a slight lean, short dead stubs and thin
+// drooping dead branches low down, live limbs placed one by one in the upper part (no whorls),
+// each with forks, carrying sprays of separate pieces; built twice (the file and its far copy).
+if (/^(medium_conifer|pole)_\d$/.test(which)) {
+  const pole = which.startsWith("pole");
+  const v = Number(which.slice(-1)) - 1;
+  const rnd = L.rng((pole ? 900 : 300) + v * 41);
+  const H = pole ? [9, 13, 17][v] : [34, 42, 48][v];
+  const R0 = pole ? [0.075, 0.1, 0.14][v] : [0.27, 0.38, 0.48][v];
+  const crown = pole ? 0.35 : 0.45; // share of the height where live foliage starts
+  const W = pole ? [1.4, 1.9, 2.3][v] : [4.2, 5.2, 6][v]; // longest limb, metres
+  const lean: [number, number] = [
+    (rnd() - 0.5) * 0.02 * H,
+    (rnd() - 0.5) * 0.02 * H,
+  ];
+  const trunk = {
+    name: "trunk",
+    path: [
+      [0, -0.3, 0],
+      [0, 1, 0],
+      [0, H * 0.3, 0],
+      [0, H * 0.7, 0],
+      [0, H, 0],
+    ] as V3[],
+    radius: [
+      R0 * 1.4,
+      R0 * 1.05,
+      R0 * 0.85,
+      R0 * 0.6,
+      Math.max(0.04, R0 * 0.15),
+    ],
+    lean,
+    end: "taper",
+  };
+  const rOf = (y: number) => R0 * (1.05 - 0.9 * (y / H));
+  const limbs: any[] = [];
+  const forks: any[] = [];
+  const dead: any[] = [];
+  let az = rnd() * 6.28;
+  // dead: short stubs, then thin drooping dead branches up to the crown
+  const nDead = pole ? 6 : 16;
+  for (let k = 0; k < nDead; k++) {
+    const y = H * (0.12 + ((crown - 0.12) * (k + rnd())) / nDead);
+    az += 2.39996 + (rnd() - 0.5) * 1.4;
+    const stub = rnd() < 0.5;
+    const l = stub ? 0.2 + rnd() * 0.4 : W * (0.3 + 0.4 * rnd());
+    const c = Math.cos(az),
+      s = Math.sin(az);
+    const r = rOf(y);
+    dead.push({
+      name: `dead${k + 1}`,
+      from: "trunk",
+      path: stub
+        ? [
+            [c * r * 0.6, y, s * r * 0.6],
+            [c * (r + l), y + 0.05, s * (r + l)],
+          ]
+        : [
+            [c * r * 0.6, y, s * r * 0.6],
+            [c * (r + l * 0.5), y - l * 0.08, s * (r + l * 0.5)],
+            [c * (r + l), y - l * 0.35, s * (r + l)],
+          ],
+      radius: stub
+        ? [Math.max(0.03, r * 0.22), Math.max(0.025, r * 0.16)]
+        : [
+            Math.max(pole ? 0.02 : 0.05, r * 0.14),
+            Math.max(pole ? 0.016 : 0.042, r * 0.1),
+            pole ? 0.012 : 0.035,
+          ],
+      blend: Math.max(0.03, r * 0.5),
+      end: stub ? "torn" : "taper",
+    });
+  }
+  const N = pole ? 22 : 40;
+  for (let k = 0; k < N; k++) {
+    const y0 = H * (crown + ((0.97 - crown) * (k + rnd() * 0.9)) / N);
+    const h = (y0 - H * crown) / (H * (1 - crown));
+    az += 2.39996 + (rnd() - 0.5) * 1.6;
+    const len = W * (0.25 + 0.75 * Math.pow(1 - h, 0.9)) * (0.6 + 0.6 * rnd());
+    const sag = len * (0.12 + 0.25 * rnd()) * (1 - h);
+    const rise = len * (0.05 + 0.3 * h + (rnd() - 0.5) * 0.15);
+    const lift = rnd() < 0.5 ? len * 0.15 * rnd() : 0;
+    const bend = (rnd() - 0.5) * 0.5;
+    const r = rOf(y0);
+    const pt = (t: number): V3 => {
+      const a = az + bend * t;
+      const yy =
+        y0 +
+        rise * t -
+        sag * Math.sin(Math.PI * Math.min(1, t * 1.1)) +
+        lift * t * t * t;
+      return [
+        Math.cos(a) * (r * 0.15 + len * t),
+        yy,
+        Math.sin(a) * (r * 0.15 + len * t),
+      ];
+    };
+    const name = `limb${k + 1}`;
+    const r0 = Math.max(pole ? 0.03 : 0.07, r * (0.35 - 0.15 * h));
+    limbs.push({
+      name,
+      from: "trunk",
+      path: [0, 0.35, 0.7, 1].map(pt),
+      radius: [
+        r0,
+        r0 * 0.7,
+        Math.max(pole ? 0.018 : 0.045, r0 * 0.45),
+        pole ? 0.014 : 0.035,
+      ],
+      blend: Math.max(0.04, r * 0.6),
+      end: "taper",
+      wander: {
+        amplitude: len * 0.06,
+        wavelength: len * 0.4 + 0.3,
+        seed: 70 + k,
+      },
+    });
+    const nf =
+      len > W * 0.5
+        ? Math.floor(rnd() * 3)
+        : len > W * 0.3
+          ? Math.floor(rnd() * 2)
+          : 0;
+    for (let f = 0; f < nf; f++) {
+      const t = 0.3 + rnd() * 0.4;
+      const m = pt(t);
+      const b = az + bend * t + (rnd() < 0.5 ? -1 : 1) * (0.5 + rnd() * 0.5);
+      const fl = len * (1 - t) * (0.6 + 0.5 * rnd());
+      forks.push({
+        name: `fork${k + 1}_${f + 1}`,
+        from: name,
+        path: [
+          m,
+          [
+            m[0] + Math.cos(b) * fl,
+            m[1] - fl * 0.15 * rnd(),
+            m[2] + Math.sin(b) * fl,
+          ],
+        ] as V3[],
+        radius: [
+          Math.max(pole ? 0.014 : 0.035, r0 * 0.45),
+          pole ? 0.01 : 0.025,
+        ],
+        blend: 0.05,
+        end: "taper",
+      });
+    }
+  }
+  const leafy = [...limbs, ...forks].map((b: any) => b.name);
+  const build = (lod: boolean) => {
+    const tag = lod ? `${which}_lod1` : which;
+    const r = L.craft(tag, [
+      {
+        name: "wood",
+        kind: "branches",
+        spec: {
+          branches: [trunk, ...dead, ...limbs, ...forks],
+          ground: { y: 0, depth: 0.2, skirt: "in" },
+          resolution: pole ? 0.025 : 0.06,
+          grid: {
+            steps: pole
+              ? [
+                  [0, 0.025],
+                  [H, 0.06],
+                ]
+              : [
+                  [0, 0.06],
+                  [3, 0.06],
+                  [H * crown, 0.25],
+                  [H, 0.12],
+                ],
+          },
+          displace: {
+            kind: "furrows",
+            depth: pole ? 0.004 : 0.03,
+            wavelength: pole ? 0.08 : 0.3,
+            stretch: 12,
+            seed: 4 + v,
+          },
+          facets: {
+            triangles: lod ? (pole ? 1300 : 2000) : pole ? 3200 : 8000,
+          },
+          strict: true,
+          material: "bark",
+        },
+      },
+      {
+        name: "foliage",
+        kind: "foliage",
+        spec: {
+          on: "wood",
+          branches: leafy,
+          clump: {
+            shape: "spray",
+            size: pole ? 0.8 : 1.3,
+            forks: lod ? 0 : 1,
+            leaves: lod ? 3 : 7,
+            leaf: lod ? (pole ? 0.5 : 1.1) : pole ? 0.16 : 0.36,
+            width: lod ? 0.5 : 0.32,
+            roll: 2.6,
+            spacing: lod ? (pole ? 0.6 : 1.4) : pole ? 0.3 : 1.0,
+            angle: 60,
+            droop: pole ? 0.15 : 0.45,
+            tiers: 2,
+            taper: 0.6,
+            from: 0.15,
+            gaps: 0.22,
+          },
+          seed: 11 + v,
+          facets: {
+            triangles: lod ? (pole ? 900 : 2400) : pole ? 6000 : 20000,
+          },
+          material: "canopy_leaves",
+        },
+      },
+    ]);
+    const m = r.mesh;
+    const wood = L.pick(m, (n) => !n.startsWith("foliage:"));
+    const leaves = L.pick(m, (n) => n.startsWith("foliage:"));
+    const sb = L.surface(`${tag}_wood`, {
+      mesh: wood,
+      materials: { bark: BARK_MUTED },
+      assign: [{ id: "bark", material: "bark", body: ["wood"] }],
+      layers: groundedBark(),
+      size: lod ? 512 : 1024,
+    });
+    const sl = L.surface(`${tag}_leaves`, {
+      mesh: leaves,
+      materials: { canopy_leaves: NEEDLES },
+      assign: [{ id: "leaves", material: "canopy_leaves", body: ["foliage"] }],
+      layers: needleLayers(
+        names(leaves).filter((n) => n.includes("sheet.tip")),
+      ),
+      size: lod ? 512 : 1024,
+      rays: 8,
+    });
+    return { r, sb, sl };
+  };
+  const full = build(false);
+  const lo = build(true);
+  const e = L.exportKit(
+    which,
+    [
+      { s: full.sb, material: "bark", set: "wood" },
+      { s: full.sl, material: "canopy_leaves", set: "leaves" },
+    ],
+    {
+      nodes: [
+        { name: "wood", bodies: ["wood"] },
+        { name: "foliage", bodies: ["foliage"] },
+      ],
+      colour: { from: [0, H * crown, 0], radius: [R0, W] },
+      sway: ["canopy_leaves"],
+      densityClass: "large_nature",
+      tiling: { metres: 1, lines: full.r.craft.frames.wood, texels: 1024 },
+      lodSets: [
+        { s: lo.sb, material: "bark", set: "wood" },
+        { s: lo.sl, material: "canopy_leaves", set: "leaves" },
+      ],
+    },
+  );
+  const tiled = L.layTiling(
+    e.file,
+    `${L.WORK}\\${which}-tiled.glb`,
+    "bark",
+    L.M2MAT,
+    "giant_bark",
+  );
+  const sc = L.mergeGlb(
+    [
+      { file: L.groundDisc(), at: [0, 0, 0] },
+      { file: tiled, at: [0, 0, 0] },
+    ],
+    `${L.WORK}\\${which}-scene.glb`,
+  );
+  await L.sheet(
+    which,
+    round,
+    sc,
+    [
+      {
+        name: `from 20 m to the side, eye height (${H} m tall, ${Math.round(R0 * 200) / 100} m thick)`,
+        camera: {
+          fov: 70,
+          position: [pole ? 9 : 22, 1.7, pole ? 4 : 8],
+          target: [0, H * 0.45, 0],
+        },
+      },
+      {
+        name: "from 1.7 m, 4 m out, looking up about 50 deg",
+        camera: {
+          fov: 75,
+          position: [pole ? 2 : 4, 1.7, 1],
+          target: [0, H * 0.7, 0],
+        },
+      },
+      {
+        name: "straight up from the foot",
+        camera: { fov: 80, position: [R0 + 0.6, 1.7, 0.3], target: [0, H, 0] },
+      },
+      {
+        name: "trunk foot at 2 m",
+        camera: { fov: 60, position: [R0 + 2, 1.5, 0.5], target: [0, 0.8, 0] },
+      },
+    ],
+    [],
+    { cols: 2, target: "target-forest-1.jpeg" },
+  );
+  L.deliver(pole ? "pole" : "medium_conifer", {
+    state: "done",
+    budget: pole
+      ? "own: 9200 + lod1 2200 (no contract slot yet)"
+      : "own: 28000 + lod1 4400 (no contract slot yet)",
+    [`v${v + 1}`]: `${which}.glb ${e.full.mb.toFixed(2)} MB ${e.full.tris} (lod1 ${e.lod!.mb.toFixed(2)} MB ${e.lod!.tris}), ${H} m tall, ${Math.round(R0 * 200) / 100} m thick`,
+  });
+  L.say(`time ${secs()} s`);
+}
 // ---------------------------------------------------------------- one-craft props
 /** One craft, one surface per material set, export, sheet, delivery row. */
 async function prop(o: {
@@ -1421,28 +1858,59 @@ if (which === "fallen_log") {
 
 // ---------------------------------------------------------------- rock (four shapes as nodes)
 if (which === "rock") {
+  // four stated forms: a boulder, a slab, a shard, a split boulder; flat cuts and chips by the tool
+  const FORMS = ["boulder", "slab", "shard", "split"] as const;
+  const SHAPE: { path: V3[]; radius: number[]; disp: string }[] = [
+    {
+      path: [
+        [-0.35, 0.3, -0.05],
+        [0.35, 0.36, 0.1],
+      ],
+      radius: [0.5, 0.44],
+      disp: "noise",
+    },
+    {
+      path: [
+        [-0.6, 0.12, -0.1],
+        [0.55, 0.14, 0.2],
+      ],
+      radius: [0.55, 0.5],
+      disp: "strata",
+    },
+    {
+      path: [
+        [0.05, 0.1, 0],
+        [-0.1, 0.95, 0.08],
+      ],
+      radius: [0.42, 0.28],
+      disp: "strata",
+    },
+    {
+      path: [
+        [-0.4, 0.35, 0],
+        [0.45, 0.4, -0.12],
+      ],
+      radius: [0.58, 0.5],
+      disp: "noise",
+    },
+  ];
   const rock = (i: number) => ({
     name: `rock_${i + 1}`,
     kind: "branches",
     spec: {
       branches: [
-        {
-          name: "body",
-          path: [
-            [-0.45 + 0.05 * i, 0.15 + 0.05 * (i % 2), -0.1],
-            [0.4 - 0.05 * i, 0.25, 0.12 * (i - 1.5)],
-          ],
-          radius: [0.48 - 0.04 * i, 0.38 + 0.03 * i],
-        },
+        { name: "body", path: SHAPE[i].path, radius: SHAPE[i].radius },
       ],
-      ground: { y: 0, depth: 0.12 },
+      ground: { y: 0, depth: 0.12, skirt: "wall" },
+      rock: { form: FORMS[i], seed: 5 + i },
       displace: {
-        kind: i % 2 ? "strata" : "noise",
-        depth: 0.12,
-        wavelength: 0.5,
+        kind: SHAPE[i].disp,
+        depth: 0.04,
+        wavelength: 0.4,
         seed: 3 + i,
       },
-      facets: { size: 0.24 },
+      resolution: 0.025,
+      facets: { triangles: 560 },
       material: "stone",
     },
   });
@@ -1568,26 +2036,55 @@ const leafLayers = () => [
 // ---------------------------------------------------------------- understory_tree
 if (which === "understory_tree") {
   const rnd = L.rng(55);
-  const limbs = Array.from({ length: 8 }, (_, i) => {
-    const y0 = 4.2 + i * 0.95;
-    const a = i * 2.39996;
+  // a branching crown: limbs leave the trunk from 3.5 m up, rise and fork once or twice; the
+  // foliage sits as masses along the outer two thirds of every limb and fork (no discs)
+  const limbs: any[] = [];
+  const forks: any[] = [];
+  for (let i = 0; i < 7; i++) {
+    const y0 = 3.4 + i * 0.85 + rnd() * 0.3;
+    const a = i * 2.39996 + rnd() * 0.4;
     const c = Math.cos(a),
       s = Math.sin(a);
-    const R = (2.6 - i * 0.2) * (0.8 + 0.4 * rnd());
-    return {
-      name: `limb${i + 1}`,
+    const R = (4.3 - i * 0.4) * (0.8 + 0.4 * rnd());
+    const rise = 1.0 + rnd() * 0.8;
+    const name = `limb${i + 1}`;
+    const P: V3[] = [
+      [c * 0.05, y0, s * 0.05],
+      [c * R * 0.35, y0 + rise * 0.55, s * R * 0.35],
+      [c * R * 0.7, y0 + rise * 0.9, s * R * 0.7],
+      [c * R, y0 + rise, s * R],
+    ];
+    limbs.push({
+      name,
       from: "trunk",
-      path: [
-        [c * 0.05, y0, s * 0.05],
-        [c * R * 0.5, y0 + 0.5, s * R * 0.5],
-        [c * R, y0 + 0.75, s * R],
-      ] as V3[],
-      radius: [0.09, 0.07, 0.055],
+      path: P,
+      radius: [0.11, 0.08, 0.06, 0.04],
       blend: 0.08,
       end: "taper",
-      wander: { amplitude: 0.15, wavelength: 1.4, seed: 60 + i },
-    };
-  });
+      wander: { amplitude: 0.18, wavelength: 1.3, seed: 60 + i },
+    });
+    for (const sg of i < 5 ? [-1, 1] : [1]) {
+      const b = a + sg * (0.6 + rnd() * 0.3);
+      const m = P[1 + (sg > 0 ? 1 : 0)];
+      const fl = R * (0.45 + rnd() * 0.2);
+      forks.push({
+        name: `fork${i + 1}${sg > 0 ? "a" : "b"}`,
+        from: name,
+        path: [
+          [m[0], m[1], m[2]],
+          [
+            m[0] + Math.cos(b) * fl * 0.55,
+            m[1] + 0.45,
+            m[2] + Math.sin(b) * fl * 0.55,
+          ],
+          [m[0] + Math.cos(b) * fl, m[1] + 0.6, m[2] + Math.sin(b) * fl],
+        ] as V3[],
+        radius: [0.05, 0.04, 0.03],
+        blend: 0.05,
+        end: "taper",
+      });
+    }
+  }
   await prop({
     bodies: [
       {
@@ -1600,18 +2097,19 @@ if (which === "understory_tree") {
               path: [
                 [0, -0.1, 0],
                 [0.1, 4, 0.05],
-                [-0.05, 9, 0.1],
-                [0.05, 12.6, 0],
+                [-0.05, 8, 0.1],
+                [0.05, 10.2, 0],
               ],
               radius: [0.24, 0.17, 0.11, 0.06],
               end: "taper",
               wander: { amplitude: 0.12, wavelength: 4, seed: 3 },
             },
             ...limbs,
+            ...forks,
           ],
           ground: { y: 0, depth: 0.08 },
-          resolution: 0.04,
-          facets: { size: 0.16 },
+          resolution: 0.03,
+          facets: { triangles: 650 },
           material: "bark",
         },
       },
@@ -1620,16 +2118,21 @@ if (which === "understory_tree") {
         kind: "foliage",
         spec: {
           on: "tree",
+          branches: [...limbs, ...forks].map((b) => b.name),
           clump: {
-            shape: "pad",
-            size: 0.85,
-            thickness: 0.38,
-            overlap: 0.15,
-            from: 0.35,
-            taper: 0.6,
-            raggedness: 0.1,
+            shape: "mass",
+            size: 1.15,
+            thickness: 0.6,
+            droop: 0.3,
+            tiers: 1,
+            merge: 0.7,
+            from: 0.3,
+            taper: 0.75,
+            raggedness: 0.42,
+            gaps: 0.12,
           },
           seed: 4,
+          facets: { triangles: 1750 },
           material: "understory_leaves",
         },
       },
@@ -1672,7 +2175,7 @@ if (which === "understory_tree") {
     ],
     closes: [
       {
-        name: "pads on a limb",
+        name: "masses on the limbs",
         box: [
           [-3, 4, -3],
           [3, 8, 3],
@@ -1697,15 +2200,15 @@ if (which === "understory_tree") {
 
 // ---------------------------------------------------------------- shrub
 if (which === "shrub") {
-  const stems = Array.from({ length: 5 }, (_, i) => {
-    const a = i * 1.26 + 0.3;
+  const stems = Array.from({ length: 4 }, (_, i) => {
+    const a = i * 1.57 + 0.3;
     return {
       name: `stem${i + 1}`,
       from: "base",
       path: [
         [0, 0.05, 0],
         [Math.cos(a) * 0.25, 0.4, Math.sin(a) * 0.25],
-        [Math.cos(a) * 0.5, 0.8, Math.sin(a) * 0.5],
+        [Math.cos(a) * 0.45, 0.62, Math.sin(a) * 0.45],
       ] as V3[],
       radius: [0.045, 0.035, 0.028],
       blend: 0.04,
@@ -1731,7 +2234,7 @@ if (which === "shrub") {
           ],
           ground: { y: 0, depth: 0.06 },
           resolution: 0.02,
-          facets: { triangles: 220 },
+          facets: { triangles: 140 },
           material: "bark",
         },
       },
@@ -1742,16 +2245,15 @@ if (which === "shrub") {
           on: "bush",
           branches: stems.map((s) => s.name),
           clump: {
-            size: 0.26,
-            raggedness: 0.35,
-            gaps: 0.25,
-            from: 0.1,
-            spread: 0.14,
-            lift: 0.04,
+            shape: "dome",
+            size: 0.28,
+            merge: 0.06,
+            open: 0.03,
+            raggedness: 0.5,
+            gaps: 0,
           },
           seed: 6,
-          resolution: 0.07,
-          facets: { size: 0.17 },
+          facets: { triangles: 600 },
           material: "understory_leaves",
         },
       },
@@ -1773,7 +2275,7 @@ if (which === "shrub") {
       },
       {
         material: "understory_leaves",
-        def: { colour: "#3f7a34", roughness: 0.35, metallic: 0 },
+        def: { colour: "#356b2e", roughness: 0.5, metallic: 0 },
         keep: (n) => n.startsWith("leaves:"),
         size: 512,
         layers: leafLayers,
@@ -1820,7 +2322,7 @@ if (which === "moss_mound") {
               radius: [1.2, 1.12],
             },
           ],
-          ground: { y: 0, depth: 0.04 },
+          ground: { y: 0, depth: 0.06, skirt: "wall" },
           displace: { kind: "lumps", depth: 0.04, wavelength: 0.3, seed: 4 },
           facets: { size: 0.2 },
           material: "moss",
@@ -1898,7 +2400,7 @@ if (which === "stepping_stone") {
               radius: [0.75, 0.72],
             },
           ],
-          ground: { y: -0.1, depth: 0.05 },
+          ground: { y: -0.1, depth: 0.06, skirt: "wall" },
           displace: { kind: "noise", depth: 0.02, wavelength: 0.35, seed: 2 },
           facets: { size: 0.17 },
           material: "stone",
