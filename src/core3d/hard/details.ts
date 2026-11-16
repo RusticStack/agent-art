@@ -1004,6 +1004,8 @@ function addFaceRidges(
   const sides = sidesOf(id, r.on, plus, minus);
   const tools: Part[] = [];
   const grooves: Part[] = [];
+  let firstAt: V2 = [0, 0];
+  let lastAt: V2 = [0, 0];
   const band = r.band;
   if (band && !(band.width > 0 && band.height > 0))
     bad(
@@ -1043,7 +1045,11 @@ function addFaceRidges(
           m[1] * Math.cos(lean) + t[1] * Math.sin(lean),
         ];
         const Lk = Math.max(lengthOf(k), r.width + 1e-4);
-        const q0: V2 = [q[0] + m[0] * inset, q[1] + m[1] * inset];
+        // a groove opens on the edge it is cut into: inset moves only bars in off the edge
+        const off = r.cut ? 0 : inset;
+        const q0: V2 = [q[0] + m[0] * off, q[1] + m[1] * off];
+        if (k === 0) firstAt = q0;
+        lastAt = q0;
         const w2 = r.width / 2;
         const bb: V2 = [-a[1], a[0]];
         const corners: V2[] = [
@@ -1123,7 +1129,8 @@ function addFaceRidges(
     ).length;
   const L0 = Math.min(...Array.from({ length: count }, (_, k) => lengthOf(k)));
   const L1 = Math.max(...Array.from({ length: count }, (_, k) => lengthOf(k)));
+  const where = `, the first at (${fmt(firstAt[0])}, ${fmt(firstAt[1])}) m and the last at (${fmt(lastAt[0])}, ${fmt(lastAt[1])}) m in the ${c.plane} plane (${fmt(margin)} m along from the stretch's start)`;
   if (r.cut)
-    return `ridges (grooves): ${count} groove(s) ${fmt(r.width)} m wide cut into ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m deep from the edge, ${fmt(r.height)} m in from ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`}, ${fmt(pitch)} m pitch, leaning ${fmt(r.lean ?? 0)} deg, ${ends} inner ends${band ? `, through a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}; ${faces} groove faces (${id}:groove_wall, ${id}:groove_floor); volume ${fmt((body.measure().volume - v0) * 1e6)} cm3`;
-  return `ridges: ${count} ${section} bar(s) ${fmt(r.width)} m wide, ${fmt(r.height)} m high, lying on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`} along ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(pitch)} m pitch, ${fmt(inset)} m in from the edge, ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m long, leaning ${fmt(r.lean ?? 0)} deg, ${ends} ends${band ? `, on a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}; ${faces} ridge faces (${id}:ridge_top, ${id}:ridge_foot${band ? `, ${id}:band_top, ${id}:band_side` : ""}); volume +${fmt((body.measure().volume - v0) * 1e6)} cm3`;
+    return `ridges (grooves): ${count} groove(s) ${fmt(r.width)} m wide cut into ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m deep from the edge, ${fmt(r.height)} m in from ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`}, ${fmt(pitch)} m pitch, leaning ${fmt(r.lean ?? 0)} deg, ${ends} inner ends${band ? `, through a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}${where}${inset > 0 ? `; inset ${fmt(inset)} m left out: a groove opens on the edge (margin moves them along it)` : ""}; ${faces} groove faces (${id}:groove_wall, ${id}:groove_floor); volume ${fmt((body.measure().volume - v0) * 1e6)} cm3`;
+  return `ridges: ${count} ${section} bar(s) ${fmt(r.width)} m wide, ${fmt(r.height)} m high, lying on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`} along ${st.names[0]}${st.names.length > 1 ? ` to ${st.names[st.names.length - 1]}` : ""} (${fmt(total)} m), ${fmt(pitch)} m pitch, ${fmt(inset)} m in from the edge, ${fmt(L0)}${L1 > L0 + 1e-9 ? ` to ${fmt(L1)}` : ""} m long, leaning ${fmt(r.lean ?? 0)} deg, ${ends} ends${band ? `, on a band ${fmt(band.width)} m wide ${fmt(band.height)} m high` : ""}${where}; ${faces} ridge faces (${id}:ridge_top, ${id}:ridge_foot${band ? `, ${id}:band_top, ${id}:band_side` : ""}); volume +${fmt((body.measure().volume - v0) * 1e6)} cm3`;
 }

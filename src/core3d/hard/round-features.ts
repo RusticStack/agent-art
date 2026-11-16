@@ -207,18 +207,11 @@ function radialTool(
   const origin = addk(addk(F.R.centre, F.R.axis, s), n, top);
   const h = length / 2;
   const w = width / 2;
-  const round = ends === "round" && length > width;
-  const loop: LoopSpec = round
+  // round ends: a slot along the axis (length over width), a round hole (the two equal), or a
+  // slot round the axis (width over length: its ends round it are the round ones)
+  const round = ends === "round";
+  const loop: LoopSpec = !round
     ? {
-        start: [-h + w, -w],
-        segments: [
-          { to: [h - w, -w], name: "wall" },
-          { to: [h - w, w], through: [h, 0], name: "end" },
-          { to: [-h + w, w], name: "wall" },
-          { to: [-h + w, -w], through: [-h, 0], name: "end" },
-        ],
-      }
-    : {
         start: [-h, -w],
         segments: [
           { to: [h, -w], name: "wall" },
@@ -226,7 +219,34 @@ function radialTool(
           { to: [-h, w], name: "wall" },
           { to: [-h, -w], name: "end" },
         ],
-      };
+      }
+    : Math.abs(length - width) < 1e-9
+      ? {
+          start: [-h, 0],
+          segments: [
+            { to: [h, 0], through: [0, -w], name: "wall" },
+            { to: [-h, 0], through: [0, w], name: "wall" },
+          ],
+        }
+      : length < width
+        ? {
+            start: [h, -w + h],
+            segments: [
+              { to: [h, w - h], name: "wall" },
+              { to: [-h, w - h], through: [0, w], name: "end" },
+              { to: [-h, -w + h], name: "wall" },
+              { to: [h, -w + h], through: [0, -w], name: "end" },
+            ],
+          }
+        : {
+            start: [-h + w, -w],
+            segments: [
+              { to: [h - w, -w], name: "wall" },
+              { to: [h - w, w], through: [h, 0], name: "end" },
+              { to: [-h + w, w], name: "wall" },
+              { to: [-h + w, -w], through: [-h, 0], name: "end" },
+            ],
+          };
   const tmp = `${op}__tool`;
   const t = Part.extrude(cad, {
     id: tmp,
@@ -244,6 +264,13 @@ function radialTool(
     };
   });
   return t;
+}
+
+/** What a tool's outline is, for the reply. */
+function shapeWord(ends: "square" | "round", length: number, width: number) {
+  if (ends === "square") return "square ends";
+  if (Math.abs(length - width) < 1e-9) return "round holes";
+  return length > width ? "round ends" : "round ends (round the axis)";
 }
 
 /** Cuts each tool in turn (tools round an axis may overlap near it, which a compound refuses). */
@@ -337,7 +364,7 @@ export function applyFlutes(
     throw e;
   }
   if (!checking()) cutTools(body, tools);
-  const line = `${count} flutes on "${p.on}" (radius ${mm(r)}), ${fmt(360 / count)} degrees apart from angle ${fmt(angle)}: ${mm(width)} wide, ${mm(depth)} deep, ${mm(length)} long, ${ends} ends; faces ${id}.<i>:floor, :wall, :end`;
+  const line = `${count} flutes on "${p.on}" (radius ${mm(r)}), ${fmt(360 / count)} degrees apart from angle ${fmt(angle)}: ${mm(width)} wide, ${mm(depth)} deep, ${mm(length)} long, ${shapeWord(ends, length, width)}; faces ${id}.<i>:floor, :wall, :end`;
   addRefLine(body, line);
   return line;
 }
@@ -407,6 +434,13 @@ export function applyWindows(
   const width = num(p.width, "width", label);
   const length = num(p.length, "length", label);
   const ends = p.ends ?? "square";
+  if (ends !== "round" && ends !== "square")
+    bad(
+      "round.size",
+      `${label}: ends "${ends}" is not "round" or "square".`,
+      "",
+      'give ends: "round" (round holes when width equals length) or "square"',
+    );
   const { angle, s, how } = placeFrom(F, p, label);
   const r = Math.min(
     radiusAt(F.R, s - length / 2),
@@ -508,7 +542,7 @@ export function applyWindows(
     );
   }
   if (!checking()) cutTools(body, tools);
-  const line = `${count} windows on "${p.on}" (radius ${mm(r)}${bore ? `, wall ${mm(wall)}` : ""}), ${fmt(360 / count)} degrees apart from angle ${fmt(Math.round(angle * 10) / 10)} (placed by ${how}; angle 0 points ${dirWord(F.up)}, 90 points ${dirWord(F.side)}): ${mm(width)} round x ${mm(length)} along, ${through ? (bore ? "through the wall" : "through") : `${mm(p.depth as number)} deep`}, ${ends} ends; faces ${id}.<i>:wall, :end${through && bore ? "" : ", :floor"}`;
+  const line = `${count} windows on "${p.on}" (radius ${mm(r)}${bore ? `, wall ${mm(wall)}` : ""}), ${fmt(360 / count)} degrees apart from angle ${fmt(Math.round(angle * 10) / 10)} (placed by ${how}; angle 0 points ${dirWord(F.up)}, 90 points ${dirWord(F.side)}): ${mm(width)} round x ${mm(length)} along, ${through ? (bore ? "through the wall" : "through") : `${mm(p.depth as number)} deep`}, ${shapeWord(ends, length, width)}; faces ${id}.<i>:wall, :end${through && bore ? "" : ", :floor"}`;
   addRefLine(body, line);
   return line;
 }
@@ -542,4 +576,4 @@ export function roundFeatureKinds(cad: Cad) {
 }
 
 export const ROUND_FEATURES_HELP =
-  'flutes { on: "<id>:seg<k>.round", count: 6, depth: 0.001, width: 0.003, length?, at? | station?, angle?, ends?: "round" | "square" }: grooves along the axis. windows { on, count: 3, width: 0.012, length: 0.03, at? | station? | at: { point, view, on }, angle?, depth?: "through" | m, ends? }: openings through a bored sleeve; a cut that would split the body is refused with the depth and width that would not. Angle 0 points up; station is metres along a turned body\'s axis. boss and pocket on a round face take at: { angle, station } or { angle, along } (along: metres from the face\'s middle).';
+  'flutes { on: "<id>:seg<k>.round", count: 6, depth: 0.001, width: 0.003, length?, at? | station?, angle?, ends?: "round" | "square" }: grooves along the axis. windows { on, count: 3, width: 0.012, length: 0.03, at? | station? | at: { point, view, on }, angle?, depth?: "through" | m, ends?: "square" | "round" }: openings through a bored sleeve (ends "round" with width equal to length cuts round holes); a cut that would split the body is refused with the depth and width that would not. Angle 0 points up; station is metres along a turned body\'s axis. boss and pocket on a round face take at: { angle, station } or { angle, along } (along: metres from the face\'s middle).';

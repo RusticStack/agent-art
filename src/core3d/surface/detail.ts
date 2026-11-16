@@ -31,6 +31,13 @@ export interface DetailOptions {
   layout: UVLayout;
   /** How far outside and inside the low surface a ray looks for the high one, mm (default 3). */
   cage_mm?: number;
+  /**
+   * The cage kept within the low body's own room (default "measure"): inward no deeper than the
+   * wall (the low mesh's other side along the ray), outward no further than the free gap to the
+   * low mesh's next surface, so a ray in a thin hollow body (a bored tube, a shell) never bakes
+   * the far wall through a hole. A number states the wall, mm; false: the plain cage.
+   */
+  wall_mm?: number | "measure" | false;
   /** Occlusion from the high surface: rays per texel (default 16), reach in metres (default a tenth of the high mesh's diagonal), smoothing in texels over one id (default 1). false: none. */
   occlusion?: { rays?: number; distance?: number; smooth?: number } | false;
   /** Detail deeper (or higher) than this is listed as "keep as geometry" (default 1.5 mm; or `texels`). */
@@ -137,6 +144,7 @@ export function detailKey(
       s: o.layout.size,
       d: o.layout.density,
       c: o.cage_mm,
+      ...(o.wall_mm !== undefined ? { w: o.wall_mm } : {}),
       oc: o.occlusion,
       k: o.keep,
       f: o.feature_mm,
@@ -273,6 +281,15 @@ function run(
       ? o.keep.texels * texel_mm
       : (o.keep?.mm ?? 1.5);
   const featureM = (o.feature_mm ?? 0.05) / 1000;
+  const wallOpt = o.wall_mm ?? "measure";
+  if (typeof wallOpt === "number" && !(wallOpt > 0))
+    throw new Error(
+      `bakeDetail: wall_mm ${wallOpt} must be mm above 0, "measure" (the default) or false`,
+    );
+  const lowTree =
+    wallOpt === "measure" ? new Bvh(low.positions, low.triangles) : null;
+  let roomIn = 0,
+    roomOut = 0;
 
   // the low surface at each texel: position, smooth normal, its triangle
   const cov = cover(layout);
@@ -418,9 +435,52 @@ function run(
     }
     // from the cage's outside along -n, the first high surface that faces the ray's start; a ray
     // along a shared edge of two high triangles can slip between them: tried again a hair aside
-    let ox = p[0] + n[0] * cage,
-      oy = p[1] + n[1] * cage,
-      oz = p[2] + n[2] * cage;
+    // the cage within the low body's room: inward to its other side, outward to the next surface
+    let inn = cage,
+      out = cage;
+    if (typeof wallOpt === "number") inn = Math.min(cage, wallOpt / 1000);
+    else if (lowTree) {
+      // the nearest plain surface each way; a ray along a shared edge can slip between two
+      // triangles, so three rays a hair apart, the nearest kept
+      const e = 1e-6,
+        j = (texel_mm / 1000) * 0.02;
+      const ax = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const u = [
+        n[1] * ax[2] - n[2] * ax[1],
+        n[2] * ax[0] - n[0] * ax[2],
+        n[0] * ax[1] - n[1] * ax[0],
+      ];
+      const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+      const reach = (sg: number) => {
+        let best = Infinity;
+        for (const k of [0, 1, -1]) {
+          const h = lowTree.firstHit(
+            p[0] + sg * n[0] * e + (u[0] / ul) * j * k,
+            p[1] + sg * n[1] * e + (u[1] / ul) * j * k,
+            p[2] + sg * n[2] * e + (u[2] / ul) * j * k,
+            sg * n[0],
+            sg * n[1],
+            sg * n[2],
+            cage,
+          );
+          if (h.tri >= 0) best = Math.min(best, h.s + e);
+        }
+        return best;
+      };
+      const w = reach(-1);
+      if (w < cage) {
+        inn = w;
+        roomIn++;
+      }
+      const g = reach(1);
+      if (g < cage) {
+        out = g;
+        roomOut++;
+      }
+    }
+    let ox = p[0] + n[0] * out,
+      oy = p[1] + n[1] * out,
+      oz = p[2] + n[2] * out;
     let bestS = Infinity,
       bestT = -1;
     for (let aside = 0; aside < 3 && bestT < 0; aside++) {
@@ -446,7 +506,7 @@ function run(
             -n[0],
             -n[1],
             -n[2],
-            2 * cage - s0,
+            out + inn - s0,
           );
           if (h.tri < 0) break;
           const gt = tr.map[h.tri];
@@ -472,7 +532,7 @@ function run(
     const hx = ox - n[0] * bestS,
       hy = oy - n[1] * bestS,
       hz = oz - n[2] * bestS;
-    const h = cage - bestS;
+    const h = out - bestS;
     height[i] = h;
     if (Math.abs(h) > largest) largest = Math.abs(h);
     id[i] = high.region[bestT];
@@ -772,6 +832,14 @@ function run(
   if (noHit > nCovered * 0.01)
     lines.push(
       `${noHit} texels (${((100 * noHit) / Math.max(1, nCovered)).toFixed(1)} %) found no high surface: raise cage_mm above ${cage_mm} if the detail stands further off the plain body`,
+    );
+  if (typeof wallOpt === "number")
+    lines.push(
+      `cage inward kept to the stated wall of ${wallOpt} mm (a ray never bakes past the plain body's other side)`,
+    );
+  else if (roomIn || roomOut)
+    lines.push(
+      `cage kept within the plain body's room (wall_mm "measure", the default): ${roomIn} texels reach inward only to the wall's other side (thinner than ${cage_mm} mm), ${roomOut} outward only to the next plain surface; so a hollow body is not baked through its holes onto the far wall (wall_mm: false for the plain cage)`,
     );
   lines.push(
     `pairs: ${pairs.map((p) => `${p.low} <- ${p.high.join(", ") || "nothing"} (${p.how})`).join("; ")}`,

@@ -115,21 +115,21 @@ test("lettering: raised and engraved write the height map; the look draws it as 
   assert.ok(diff > 100, "the relief does not show");
 });
 
-test("lettering: a dark ink on a dark face is lightened and said; keep leaves it", async () => {
-  const auto = await run({}, "#3a3a3a");
+test("lettering: a dark ink on a dark face keeps its colour by default and says so; auto lightens it and says COLOUR CHANGED", async () => {
+  const auto = await run({ contrast: "auto" }, "#3a3a3a");
   const line = auto.f.effects.find((s) => s.startsWith('lettering "word"'))!;
   assert.match(
     line,
-    /contrast 1\.\d of ink #3a3a3a against the face #2a2c30 is under 3: a lighter ink #[0-9a-f]{6} chosen \(contrast [3-9]\.\d\)/,
+    /contrast 1\.\d of ink #3a3a3a against the face #2a2c30 is under 3: COLOUR CHANGED, a lighter ink #[0-9a-f]{6} chosen \(contrast [3-9]\.\d\) because contrast: "auto" was asked/,
   );
   const chosen = line.match(/a lighter ink (#[0-9a-f]{6})/)![1];
   const rgb = [1, 3, 5].map((k) => parseInt(chosen.slice(k, k + 2), 16));
   assert.ok(contrastRatio(rgb, [42, 44, 48]) >= 3);
   assert.ok(inked(auto.f, auto.b, 75) > 500, "no lighter letters drawn");
-  const keep = await run({ contrast: "keep" }, "#3a3a3a");
+  const keep = await run({}, "#3a3a3a");
   assert.match(
     keep.f.effects.find((s) => s.startsWith('lettering "word"'))!,
-    /kept \(contrast: "keep"\)/,
+    /contrast 1\.\d of ink #3a3a3a against the face #2a2c30, kept as stated \(contrast: "keep", the default/,
   );
   assert.equal(inked(keep.f, keep.b, 75), 0);
   const fine = await run({});

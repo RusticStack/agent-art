@@ -11,7 +11,9 @@
 // would overlap the chart waits for another chart. So flat faces come out undistorted, a round
 // band (a cylinder, a cone, a fillet) unrolls into one strip cut once along its length, and a
 // doubly curved skin splits into patches whose corners agree within 2 %. An arc (an unrolled
-// cone wall) is straightened into a band when its stretch stays within `straighten`.
+// cone wall) is straightened into a band when its stretch stays within `straighten`. A face on
+// one cylinder pierced by holes (a perforated tube, a drilled bore) is unrolled exactly as one
+// chart, the holes inner loops of it, and grown into its strips from there.
 //
 // Packing (pack.ts): each chart turned to its smallest box and scaled by its texel density; the
 // small charts of one feature packed together as one island; the density found with a skyline
@@ -94,6 +96,8 @@ export interface UVLayout {
     joined: number;
     /** Arcs straightened into bands. */
     straightened: number;
+    /** Faces on one cylinder pierced by holes, unrolled whole (the holes inner loops of one chart). */
+    pierced?: number;
     /** Places in the atlas: a chart, or the charts of one small feature packed together. */
     islands: number;
     ms: number;
@@ -288,19 +292,285 @@ function smallGroups(m: RegionMesh, topo: Topology, small: number): Int32Array {
   return group;
 }
 
+/** Border loops of each region: edges to another region or to nothing, joined at welded corners. */
+function borderLoops(m: RegionMesh, topo: Topology): Int32Array {
+  const T = m.triangles.length / 3;
+  const W = topo.weld;
+  const up = new Int32Array(topo.welded).map((_, i) => i);
+  const find = (i: number): number => {
+    while (up[i] !== i) {
+      up[i] = up[up[i]];
+      i = up[i];
+    }
+    return i;
+  };
+  const verts: Set<number>[] = m.regions.map(() => new Set<number>());
+  for (let t = 0; t < T; t++)
+    for (let k = 0; k < 3; k++) {
+      const q = topo.nb[t * 3 + k];
+      if (q >= 0 && m.region[q] === m.region[t]) continue;
+      const a = W[m.triangles[t * 3 + k]],
+        b = W[m.triangles[t * 3 + ((k + 1) % 3)]];
+      // a vertex on two regions' borders joins both: loops are counted per region below
+      verts[m.region[t]].add(a).add(b);
+      up[find(a)] = find(b);
+    }
+  return Int32Array.from(
+    verts.map((s) => new Set([...s].map((v) => find(v))).size),
+  );
+}
+
+/**
+ * The (u, v) of each corner of a region that lies on one cylinder (a turned face, a bore, a
+ * drilled wall): u round the axis (radius x angle, from the widest gap in angle, or cut once for a
+ * full band), v along it. An exact unroll, so a face pierced by many holes stays one chart with
+ * the holes as inner loops. Null when the region is not one cylinder within 3 % of its radius, a
+ * triangle would turn over, or an edge would stretch more than 5 %.
+ */
+function cylinderUV(
+  m: RegionMesh,
+  topo: Topology,
+  tris: number[],
+): { uv: Float64Array; full: boolean } | null {
+  if (tris.length < 8) return null;
+  const P = m.positions,
+    tr = m.triangles,
+    N = topo.normal;
+  // the axis: across the two most different normals
+  let t0 = tris[0];
+  for (const t of tris) if (topo.area[t] > topo.area[t0]) t0 = t;
+  const n0 = [N[t0 * 3], N[t0 * 3 + 1], N[t0 * 3 + 2]];
+  let a = [0, 0, 0],
+    al = 0;
+  for (const t of tris) {
+    const c = [
+      n0[1] * N[t * 3 + 2] - n0[2] * N[t * 3 + 1],
+      n0[2] * N[t * 3] - n0[0] * N[t * 3 + 2],
+      n0[0] * N[t * 3 + 1] - n0[1] * N[t * 3],
+    ];
+    const l = Math.hypot(c[0], c[1], c[2]);
+    if (l > al) {
+      al = l;
+      a = c;
+    }
+  }
+  if (al < 0.3) return null;
+  a = a.map((x) => x / al);
+  for (const t of tris)
+    if (
+      Math.abs(N[t * 3] * a[0] + N[t * 3 + 1] * a[1] + N[t * 3 + 2] * a[2]) >
+      0.12
+    )
+      return null;
+  // a frame across the axis and the circle through the corners (least squares)
+  const e1 = Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const d0 = e1[0] * a[0] + e1[1] * a[1] + e1[2] * a[2];
+  for (let k = 0; k < 3; k++) e1[k] -= d0 * a[k];
+  const l1 = Math.hypot(e1[0], e1[1], e1[2]);
+  for (let k = 0; k < 3; k++) e1[k] /= l1;
+  const e2 = [
+    a[1] * e1[2] - a[2] * e1[1],
+    a[2] * e1[0] - a[0] * e1[2],
+    a[0] * e1[1] - a[1] * e1[0],
+  ];
+  const vs = new Set<number>();
+  for (const t of tris) for (let k = 0; k < 3; k++) vs.add(tr[t * 3 + k]);
+  let sx = 0,
+    sy = 0,
+    sxx = 0,
+    syy = 0,
+    sxy = 0,
+    sxz = 0,
+    syz = 0,
+    sz = 0,
+    n = 0;
+  const xy = (v: number) => {
+    const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+    return [
+      p[0] * e1[0] + p[1] * e1[1] + p[2] * e1[2],
+      p[0] * e2[0] + p[1] * e2[1] + p[2] * e2[2],
+      p[0] * a[0] + p[1] * a[1] + p[2] * a[2],
+    ];
+  };
+  for (const v of vs) {
+    const [x, y] = xy(v);
+    const z = x * x + y * y;
+    sx += x;
+    sy += y;
+    sxx += x * x;
+    syy += y * y;
+    sxy += x * y;
+    sxz += x * z;
+    syz += y * z;
+    sz += z;
+    n++;
+  }
+  // x^2 + y^2 = 2 cx x + 2 cy y + c: normal equations (3 x 3), Cramer's rule
+  const M = [
+    [sxx, sxy, sx],
+    [sxy, syy, sy],
+    [sx, sy, n],
+  ];
+  const B = [sxz, syz, sz];
+  const det3 = (q: number[][]) =>
+    q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1]) -
+    q[0][1] * (q[1][0] * q[2][2] - q[1][2] * q[2][0]) +
+    q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]);
+  const D = det3(M);
+  if (!(Math.abs(D) > 1e-30)) return null;
+  const col = (j: number) =>
+    M.map((row, i) => row.map((x, k) => (k === j ? B[i] : x)));
+  const A0 = det3(col(0)) / D,
+    A1 = det3(col(1)) / D,
+    A2 = det3(col(2)) / D;
+  const cx = A0 / 2,
+    cy = A1 / 2;
+  const r = Math.sqrt(Math.max(0, A2 + cx * cx + cy * cy));
+  if (!(r > 1e-5)) return null;
+  const ang = new Map<number, number>();
+  for (const v of vs) {
+    const [x, y] = xy(v);
+    if (Math.abs(Math.hypot(x - cx, y - cy) - r) > 0.03 * r + 1e-6) return null;
+    ang.set(v, Math.atan2(y - cy, x - cx));
+  }
+  // outward normals (a turned face) or inward (a bore): one side only
+  let side = 0;
+  for (const t of tris) {
+    const [x, y] = xy(tr[t * 3]);
+    const rx = x - cx,
+      ry = y - cy;
+    const nr =
+      (N[t * 3] * e1[0] + N[t * 3 + 1] * e1[1] + N[t * 3 + 2] * e1[2]) * rx +
+      (N[t * 3] * e2[0] + N[t * 3 + 1] * e2[1] + N[t * 3 + 2] * e2[2]) * ry;
+    const s = nr > 0 ? 1 : -1;
+    if (side && s !== side) return null;
+    side = s;
+  }
+  // the cut: the widest gap in angle (a full band: its widest gap is a triangle's)
+  const sorted = [...new Set(ang.values())].sort((x, y) => x - y);
+  let gap = sorted[0] + 2 * Math.PI - sorted[sorted.length - 1],
+    cut = sorted[sorted.length - 1] + gap / 2;
+  for (let i = 1; i < sorted.length; i++)
+    if (sorted[i] - sorted[i - 1] > gap) {
+      gap = sorted[i] - sorted[i - 1];
+      cut = (sorted[i] + sorted[i - 1]) / 2;
+    }
+  let widest = 0;
+  for (const t of tris) {
+    const q = [0, 1, 2].map((k) => ang.get(tr[t * 3 + k])!);
+    for (let k = 0; k < 3; k++) {
+      let d = Math.abs(q[k] - q[(k + 1) % 3]);
+      if (d > Math.PI) d = 2 * Math.PI - d;
+      widest = Math.max(widest, d);
+    }
+  }
+  const full = gap <= widest + 1e-9;
+  const wrap = (x: number) =>
+    x - 2 * Math.PI * Math.floor((x + Math.PI) / (2 * Math.PI));
+  const uv = new Float64Array(tris.length * 6);
+  for (let j = 0; j < tris.length; j++) {
+    const t = tris[j];
+    const q = [0, 1, 2].map((k) => ang.get(tr[t * 3 + k])!);
+    // the triangle's own angle from the cut, its corners near it
+    let c = Math.atan2(
+      q.reduce((s, x) => s + Math.sin(x), 0),
+      q.reduce((s, x) => s + Math.cos(x), 0),
+    );
+    c = cut + ((((c - cut) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI));
+    for (let k = 0; k < 3; k++) {
+      const th = c + wrap(q[k] - c) - cut;
+      uv[j * 6 + k * 2] = side * th * r;
+      uv[j * 6 + k * 2 + 1] = xy(tr[t * 3 + k])[2];
+    }
+    if (
+      area2(
+        uv[j * 6],
+        uv[j * 6 + 1],
+        uv[j * 6 + 2],
+        uv[j * 6 + 3],
+        uv[j * 6 + 4],
+        uv[j * 6 + 5],
+      ) <= 0
+    )
+      return null;
+    for (let k = 0; k < 3; k++) {
+      const v0 = tr[t * 3 + k],
+        v1 = tr[t * 3 + ((k + 1) % 3)];
+      const l3 = Math.hypot(
+        P[v1 * 3] - P[v0 * 3],
+        P[v1 * 3 + 1] - P[v0 * 3 + 1],
+        P[v1 * 3 + 2] - P[v0 * 3 + 2],
+      );
+      const l2 = Math.hypot(
+        uv[j * 6 + ((k + 1) % 3) * 2] - uv[j * 6 + k * 2],
+        uv[j * 6 + ((k + 1) % 3) * 2 + 1] - uv[j * 6 + k * 2 + 1],
+      );
+      if (l3 > 0 && (l2 / l3 > 1.05 || l2 / l3 < 1 / 1.05)) return null;
+    }
+  }
+  return { uv, full };
+}
+
+/** A pierced region unrolled whole: its triangles and their corners (u, v). */
+interface Pierced {
+  tris: number[];
+  uv: Float64Array;
+  full: boolean;
+}
+
+/**
+ * The regions a first growth left in more than one chart that lie on one cylinder with holes in
+ * them (more border loops than a band's two), each unrolled exactly as one chart. A region the
+ * growth keeps whole is left to it, so a document whose unwrap was fine unwraps as before.
+ */
+function piercedRegions(
+  m: RegionMesh,
+  topo: Topology,
+  chartOf: Int32Array,
+  group: Int32Array,
+): Map<number, Pierced> {
+  const out = new Map<number, Pierced>();
+  const T = m.triangles.length / 3;
+  const many = new Map<number, Set<number>>();
+  for (let t = 0; t < T; t++) {
+    let s = many.get(m.region[t]);
+    if (!s) many.set(m.region[t], (s = new Set()));
+    s.add(chartOf[t]);
+  }
+  const want = [...many].filter(([, s]) => s.size > 1).map(([r]) => r);
+  if (!want.length) return out;
+  const loops = borderLoops(m, topo);
+  for (const r of want) {
+    if (loops[r] <= 2) continue;
+    const tris: number[] = [];
+    for (let t = 0; t < T; t++)
+      if (m.region[t] === r && !(group[t] >= 0)) tris.push(t);
+    const c = cylinderUV(m, topo, tris);
+    if (c) out.set(r, { tris, ...c });
+  }
+  return out;
+}
+
 function growCharts(
   m: RegionMesh,
   topo: Topology,
   angle: number,
   join: boolean,
   group: Int32Array,
-): { charts: ChartBuild[]; uvc: Float64Array; chartOf: Int32Array } {
+  pierced: Map<number, Pierced> = new Map(),
+): {
+  charts: ChartBuild[];
+  uvc: Float64Array;
+  chartOf: Int32Array;
+  pierced: number;
+} {
   const T = m.triangles.length / 3;
   const P = m.positions;
   const tr = m.triangles;
   const W = topo.weld;
   const chartOf = new Int32Array(T).fill(-1);
   const uvc = new Float64Array(T * 6);
+  let made = 0;
   const strip = new Uint8Array(m.regions.length);
   if (join)
     m.regions.forEach((r, i) => (strip[i] = isStripName(r.name) ? 1 : 0));
@@ -461,7 +731,17 @@ function growCharts(
       }
     }
     const heap = new Heap();
-    accept(seed, heap);
+    const pc = pierced.get(m.region[seed]);
+    if (pc) {
+      // the whole pierced region at once, then grown into its strips as any chart
+      pc.tris.forEach((t, j) => {
+        uvc.set(pc.uv.subarray(j * 6, j * 6 + 6), t * 6);
+        chartOf[t] = id;
+      });
+      for (const t of pc.tris) accept(t, heap);
+      if (pc.full) chart.cuts++;
+      made++;
+    } else accept(seed, heap);
     while (heap.size) {
       const [t, p, kp] = heap.pop();
       if (chartOf[t] >= 0) continue;
@@ -584,7 +864,7 @@ function growCharts(
       accept(t, heap);
     }
   }
-  return { charts, uvc, chartOf };
+  return { charts, uvc, chartOf, pierced: made };
 }
 
 // ---------- chart frame: smallest box ----------
@@ -1033,17 +1313,13 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
     throw new Error(
       `unwrap: straighten ${opts.straighten} must be a stretch of 1 or more (1 = off, default 1.1)`,
     );
-  const {
-    charts: built,
-    uvc,
-    chartOf,
-  } = growCharts(
-    m,
-    topo,
-    angle,
-    opts.join ?? true,
-    smallGroups(m, topo, small),
-  );
+  const groups = smallGroups(m, topo, small);
+  let grown = growCharts(m, topo, angle, opts.join ?? true, groups);
+  // a pierced round face the growth broke into many charts: grown again with it whole
+  const whole = piercedRegions(m, topo, grown.chartOf, groups);
+  if (whole.size)
+    grown = growCharts(m, topo, angle, opts.join ?? true, groups, whole);
+  const { charts: built, uvc, chartOf, pierced } = grown;
   countCuts(m, topo, built, uvc, chartOf);
   const joinedSet = new Set<number>();
   for (const c of built)
@@ -1358,6 +1634,7 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
       worstChart,
       joined,
       straightened,
+      ...(pierced ? { pierced } : {}),
       islands:
         built.length - clusterOf.filter((k) => k >= 0).length + clusters.length,
       ms: performance.now() - t0,
@@ -1408,6 +1685,7 @@ export function unwrapLine(l: UVLayout): string {
     `worst stretch ${s.worstStretch.toFixed(3)} (chart ${worst?.id ?? 0}, ${worst ? l.regionNames[worst.region] : "-"}), ` +
     `${s.joined ? `${s.joined} finish strips joined to their faces, ` : ""}` +
     `${s.straightened ? `${s.straightened} arcs straightened, ` : ""}` +
+    `${s.pierced ? `${s.pierced} pierced round face${s.pierced === 1 ? "" : "s"} unrolled whole (holes inside one chart), ` : ""}` +
     `margin ${l.margin} texels, ${s.ms.toFixed(0)} ms`
   );
 }

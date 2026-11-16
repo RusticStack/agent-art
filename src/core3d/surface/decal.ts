@@ -226,8 +226,9 @@ export interface DecalSpec {
     inline?: { width_mm: number; gap_mm?: number };
   };
   /**
-   * Text ink against the face under it: "auto" (default) lightens a light-on-dark ink (or darkens
-   * the other way) until the contrast is `min_contrast` (default 3); "keep" leaves it.
+   * Text ink against the face under it: "keep" (default) leaves the stated ink and the reply says
+   * when its contrast is under `min_contrast` (default 3); "auto" lightens a light-on-dark ink (or
+   * darkens the other way) until it reaches it, and the reply says COLOUR CHANGED.
    */
   contrast?: "auto" | "keep";
   min_contrast?: number;
@@ -300,6 +301,8 @@ export interface DecalHost {
     data: ArrayLike<number>;
     gains?: V3;
   } | null;
+  /** Where a face that is gone was in the last evaluation (its centre, metres), if known. */
+  wasAt?: (face: string) => V3 | null;
   /** Thrown for a name that is gone (the layer is kept and listed as lost). */
   lost: (msg: string) => Error;
 }
@@ -1909,6 +1912,95 @@ function texelOf(m: RegionMesh, l: UVLayout, t: number): number {
  * Renders one decal layer: every placement of it, all inks, into coverage per ink. Returns the
  * inks and a report per placement.
  */
+/** A gone face is found by place only this near its point (or where it was), metres. */
+const GONE_REACH = 0.005;
+
+/**
+ * The faces a decal goes on. A named face that is gone (renamed by facets or zones, or cut away)
+ * is found by place: the face of its body nearest the decal's point, or nearest where the old
+ * face was, within `GONE_REACH`; else it is not placed and said. A list of faces with a point or
+ * a picture place gives one copy, on the face nearest that place (`faces`); `allFaces` is every
+ * face found (the faces `wrap: false` may cross). An anchor or edge on a list: a copy on each.
+ */
+function decalFaces(
+  host: DecalHost,
+  d: DecalSpec,
+  what: string,
+): { faces: string[]; allFaces: string[]; notes: string[] } {
+  const m = host.mesh;
+  const names = m.regions.map((r) => r.name);
+  const notes: string[] = [];
+  const asked = d.faces ?? (d.face ? [d.face] : []);
+  if (!asked.length) return { faces: [], allFaces: [], notes };
+  const stated =
+    d.at?.point || d.at?.landmark
+      ? host.pointOf({ point: d.at.point, landmark: d.at.landmark }, what)
+      : null;
+  const dist = (a: V3, b: V3) =>
+    Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const nearestIn = (set: Uint8Array, p: V3) => {
+    const ft = faceTriangles(m, set);
+    if (!ft.tris.length) return null;
+    const nr = nearestOn(m, ft.tris, p);
+    return nr.t < 0 ? null : { t: nr.t, d: dist(p, nr.q) };
+  };
+  const found: string[] = [];
+  const unplaced: string[] = [];
+  for (const f of asked) {
+    if (resolve(names, { face: f }).regions.size > 0) {
+      found.push(f);
+      continue;
+    }
+    const body = f.split(":")[0] ?? "";
+    const at = stated ?? host.wasAt?.(f) ?? null;
+    const set = new Uint8Array(names.length);
+    names.forEach((n, i) => {
+      if (body && n.startsWith(`${body}:`)) set[i] = 1;
+    });
+    const near = at ? nearestIn(set, at) : null;
+    const spell = nearestNames(names, f, 3).join(", ");
+    if (near && near.d <= GONE_REACH) {
+      const now = names[m.region[near.t]];
+      if (!found.includes(now)) found.push(now);
+      notes.push(
+        `face "${f}" is gone (renamed by facets or zones, or cut away); the face of "${body}" at its ${stated ? "point" : "old place"} is "${now}" (${(near.d * 1000).toFixed(1)} mm): placed there`,
+      );
+      continue;
+    }
+    unplaced.push(
+      `face "${f}" is gone (near by spelling: ${spell}; ${at ? `no face of "${body}" lies within ${GONE_REACH * 1000} mm of its ${stated ? "point" : "old place"}${near ? `, the nearest ${(near.d * 1000).toFixed(1)} mm` : ""}` : "no point to find it by"})`,
+    );
+  }
+  if (!found.length)
+    throw host.lost(
+      `${what} is NOT PLACED: ${unplaced.join("; ")}. Give a face that is there, or at: { point } on the face so it is found by place`,
+    );
+  for (const u of unplaced)
+    notes.push(`${u}; placed on the other ${found.length} face(s)`);
+  if (found.length < 2 || d.each)
+    return { faces: found, allFaces: found, notes };
+  // one copy, on the face nearest the stated place (a point, a landmark or a picture point)
+  const place =
+    stated ??
+    (d.at?.picture_px || d.at?.outline_px
+      ? placeFrame(host, "", d.at, what).origin
+      : null);
+  if (!place) return { faces: found, allFaces: found, notes };
+  let best = found[0]!;
+  let bd = Infinity;
+  for (const f of found) {
+    const near = nearestIn(host.faceSet({ face: f }, what), place);
+    if (near && near.d < bd - 1e-9) {
+      bd = near.d;
+      best = f;
+    }
+  }
+  notes.push(
+    `one copy on "${best}", the nearest of the ${found.length} faces listed to its place (${(bd * 1000).toFixed(1)} mm); the others are not used (an anchor or edge on a list of faces puts a copy on each)`,
+  );
+  return { faces: [best], allFaces: found, notes };
+}
+
 export function renderDecal(
   host: DecalHost,
   id: string,
@@ -2083,22 +2175,10 @@ export function renderDecal(
       : Array.isArray(d.text)
         ? d.text
         : [d.text];
-  // a list of faces: the faces there are keep the decal; each one that is gone is said
-  const faceNotes: string[] = [];
-  let faces = d.faces ?? (d.face ? [d.face] : []);
-  if (d.faces && d.faces.length > 1) {
-    const there = d.faces.filter(
-      (f) => resolve(names, { face: f }).regions.size > 0,
-    );
-    if (there.length && there.length < d.faces.length) {
-      for (const f of d.faces)
-        if (!there.includes(f))
-          faceNotes.push(
-            `face "${f}" is gone (near by spelling: ${nearestNames(names, f, 3).join(", ")}); placed on the other ${there.length} face(s)`,
-          );
-      faces = there;
-    }
-  }
+  // the faces named: one that is gone (renamed by facets or zones) is found by place, the face of
+  // its body nearest the decal's point (or where the old face was); a list of faces with a point
+  // or a picture place takes one copy, on the face nearest that place
+  const { faces, allFaces, notes: faceNotes } = decalFaces(host, d, what);
   if (d.each) {
     if (!d.face)
       throw new Error(`${what}: each needs face (the face the numbers go on)`);
@@ -2134,7 +2214,7 @@ export function renderDecal(
         ),
       );
       places.push({
-        face: d.face!,
+        face: faces[0] ?? d.face!,
         at: {
           ...d.at,
           point: [
@@ -2264,7 +2344,7 @@ export function renderDecal(
       Math.hypot(shift[0], shift[1]) / 1000;
     const allowed =
       d.wrap === false
-        ? host.faceSet({ face: faces.length ? faces : frame.face }, what)
+        ? host.faceSet({ face: allFaces.length ? allFaces : frame.face }, what)
         : null;
     const flat = unfold(
       m,

@@ -141,7 +141,7 @@ test("ridges cut as grooves: slots across the front, through or into one side, t
   assert.ok(!names.has("fg:groove_floor"), "through: no floor");
   assert.match(
     refLines(p).join(" "),
-    /ridges \(grooves\): 8 groove\(s\) 0\.0025 m wide cut into front .* 0\.006 m deep from the edge, 0\.012 m in from both sides, .* leaning 20 deg, round inner ends; \d+ groove faces/,
+    /ridges \(grooves\): 8 groove\(s\) 0\.0025 m wide cut into front .* 0\.006 m deep from the edge, 0\.012 m in from both sides, .* leaning 20 deg, round inner ends, the first at .*; \d+ groove faces/,
   );
   p.dispose();
   // into the left side only, 2 mm deep: a floor, the right side untouched
