@@ -763,10 +763,9 @@ registerKind(
           0.9,
         );
         // round domes from the cushion centre, soft valleys where they meet
-        const d =
-          Math.pow(clamp01(1 - (c.f1 / 0.78) ** 2), 0.55) *
-          (0.6 + 0.4 * smooth(0, meanC * 0.25, c.border));
-        cushC[y * cw + x] = d * (0.55 + 0.45 * ((c.id & 0xffff) / 65535));
+        // (one height for all, so neighbours meet without a step)
+        const d = Math.pow(clamp01(1 - (c.f1 / 0.85) ** 2), 0.6);
+        cushC[y * cw + x] = d;
       }
     const p = newProposal(f);
     for (let y = 0; y < f.h; y++)
