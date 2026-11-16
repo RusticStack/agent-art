@@ -23,4 +23,5 @@ import "./scatter.ts";
 import "./families.ts";
 import "./wood.ts";
 import "./ground.ts";
+import "./pieces.ts";
 export * from "./atlas.ts";
