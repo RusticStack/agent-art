@@ -24,6 +24,8 @@ import { bodyTurn, spreadSpine } from "./girdle.ts";
 export interface FootPlant {
   /** World x and z of the ankle (default: where it is at rest). */
   at?: [number, number];
+  /** A foot in the air: its lowest skin this far above the ground, metres (default 0, on it). */
+  raise?: number;
   /** Turn about the vertical, degrees (positive toward the body's left). */
   turn?: number;
   /** The heel lifted, the foot rolled onto its ball, degrees. */
@@ -408,7 +410,8 @@ export function solveBody(h: HandBody, spec: BodySpec): BodyReport {
     const Pq = skinOf(pose);
     for (const S of planted) {
       const set = chainSet(sk, plants[S].f);
-      plants[S].lift -= lowest(h, Pq, set).y - ground;
+      plants[S].lift -=
+        lowest(h, Pq, set).y - ground - (spec.feet![S]!.raise ?? 0);
     }
     pose = build(height, pitch).pose;
   }

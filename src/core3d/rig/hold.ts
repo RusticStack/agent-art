@@ -1180,7 +1180,7 @@ export function solveHold(
     hands
       .map(
         (x) =>
-          `${x.role} palm ${x.mm.toFixed(1)} mm and ${x.degrees.toFixed(1)} degrees from its target${x.turned?.length ? ` (target turned: ${x.turned.map((t) => `${t.name} ${t.degrees.toFixed(0)}`).join(", ")} degrees)` : ""}${x.contacts ? `, arm against the body: ${x.contacts} crossings left` : ""}`,
+          `${x.role} palm ${x.mm.toFixed(1)} mm and ${x.degrees.toFixed(1)} degrees from its target${x.turned?.length ? ` (target moved: ${x.turned.map((t) => (/\(mm\)$/.test(t.name) ? `${t.name.replace(/ \(mm\)$/, "")} ${t.degrees.toFixed(0)} mm` : `${t.name} ${t.degrees.toFixed(0)} degrees`)).join(", ")})` : ""}${x.contacts ? `, arm against the body: ${x.contacts} crossings left` : ""}`,
       )
       .join("; "),
     `clavicles (lift, forward swing): ${Object.entries(girdle)
