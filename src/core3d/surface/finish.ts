@@ -594,6 +594,17 @@ export function wood(
   const ed = chips
     ? host.edges(chips.size * 1.5, (i) => cover[i] > 0).convex
     : null;
+  // a soft body has no feature edges: its most convex places (relative to its own curvature) take
+  // the knocks instead
+  let curvTop = 1;
+  if (chips) {
+    const cv: number[] = [];
+    for (let i = 0; i < N; i += 7)
+      if (cover[i] > 0 && b.face[i] >= 0 && b.curvature[i] > 0)
+        cv.push(b.curvature[i]);
+    cv.sort((x, y) => x - y);
+    curvTop = Math.max(0.05, cv.length ? cv[Math.floor(cv.length * 0.97)] : 1);
+  }
   const mOil = new Float32Array(N),
     mChip = new Float32Array(N),
     mDent = new Float32Array(N),
@@ -707,6 +718,7 @@ export function wood(
       const edge = Math.max(
         ed[i] === Infinity ? 0 : 1 - smooth(0, chips.size * 1.2, ed[i]),
         clamp01(b.curvature[i] * 1.5),
+        0.75 * clamp01(b.curvature[i] / curvTop),
       );
       const v =
         edge * 0.85 +
@@ -1135,7 +1147,7 @@ export function coat(
         const cu = Math.floor((u + ph) / (len * 1.5));
         for (let du = -1; du <= 0; du++) {
           const c = cu + du;
-          if (hash3(r, c, 7, seed) > dens * 0.3) continue;
+          if (hash3(r, c, 7, seed) > dens * 0.45) continue;
           const u0 = c * len * 1.5 - ph + hash3(r, c, 11, seed) * len * 0.5;
           const l = len * (0.2 + 0.8 * hash3(r, c, 13, seed) ** 2);
           if (u < u0 || u > u0 + l) continue;

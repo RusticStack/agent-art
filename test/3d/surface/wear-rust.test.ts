@@ -41,7 +41,11 @@ test("rust: a point seed runs down its face along gravity, not up; rust is rough
     if (Math.abs(x) < 0.0005 && Math.abs(y - 0.04) < 0.0005) src = i;
   }
   assert.ok(src >= 0, "a texel on a side face");
-  const at: [number, number, number] = [b.position[src * 3], b.position[src * 3 + 1], b.position[src * 3 + 2]];
+  const at: [number, number, number] = [
+    b.position[src * 3],
+    b.position[src * 3 + 1],
+    b.position[src * 3 + 2],
+  ];
   const spec = {
     amount: 0.5,
     seeds: { edges: 0, recesses: 0, points: [at], reach_mm: 3 },
@@ -55,7 +59,8 @@ test("rust: a point seed runs down its face along gravity, not up; rust is rough
     let n = 0;
     for (let i = 0; i < m.length; i++) {
       if (!b.covered[i] || Math.abs(b.normal[i * 3 + 2]) < 0.98) continue;
-      if (Math.sign(b.normal[i * 3 + 2]) !== Math.sign(b.normal[src * 3 + 2])) continue;
+      if (Math.sign(b.normal[i * 3 + 2]) !== Math.sign(b.normal[src * 3 + 2]))
+        continue;
       const dx = Math.abs(b.position[i * 3] - at[0]);
       const dy = b.position[i * 3 + 1] - at[1];
       if (dx < 0.002 && dy >= dy0 && dy <= dy1 && m[i] > 0.05) n++;
@@ -80,7 +85,10 @@ test("rust: a point seed runs down its face along gravity, not up; rust is rough
     if (mr[i * 4 + 2] > 10) metalOn++;
     if (mr[i * 4 + 1] < 200) smooth++;
     // orange to brown: red over green over blue
-    assert.ok(r.baseColor[i * 4] > r.baseColor[i * 4 + 1] && r.baseColor[i * 4 + 1] >= r.baseColor[i * 4 + 2]);
+    assert.ok(
+      r.baseColor[i * 4] > r.baseColor[i * 4 + 1] &&
+        r.baseColor[i * 4 + 1] >= r.baseColor[i * 4 + 2],
+    );
   }
   assert.ok(rustT > 40, `rust texels ${rustT}`);
   assert.equal(metalOn, 0, "rust is not metal");
@@ -89,8 +97,14 @@ test("rust: a point seed runs down its face along gravity, not up; rust is rough
 
   // without runs: nothing below the patch
   assert.equal(stained(flat.masks!["r.runs"], -0.02, -0.005), 0);
-  assert.match(r.effects.join("\n"), /rust "r": amount 0.5, rust on \d+ texels round \[/);
-  assert.match(r.effects.join("\n"), /runs on \d+ texels round .* flowing \[0, -1, 0\]/);
+  assert.match(
+    r.effects.join("\n"),
+    /rust "r": amount 0.5, rust on \d+ texels round \[/,
+  );
+  assert.match(
+    r.effects.join("\n"),
+    /runs on \d+ texels round .* flowing \[0, -1, 0\]/,
+  );
 });
 
 test("rust: seeded by edges and recesses when no point is given, pitted as height; down can be any direction; a metal stated on it is refused; rust on a non-metal warns", async () => {
@@ -146,7 +160,12 @@ test("rust: seeded by edges and recesses when no point is given, pitted as heigh
   const { mesh } = await block();
   const l = unwrap(mesh, { size: 512 });
   const bb = bake(mesh, l, { occlusion: { rays: 8 } });
-  const onPaint = compose(mesh, l, bb, [{ id: "r", kind: "rust", rust: { amount: 0.6 } } as LayerSpec]);
-  assert.match(onPaint.effects.join("\n"), /! rust lies on \d+ texels that are not metal/);
+  const onPaint = compose(mesh, l, bb, [
+    { id: "r", kind: "rust", rust: { amount: 0.6 } } as LayerSpec,
+  ]);
+  assert.match(
+    onPaint.effects.join("\n"),
+    /! rust lies on \d+ texels that are not metal/,
+  );
   void flatMid;
 });
