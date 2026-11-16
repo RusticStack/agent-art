@@ -14,6 +14,9 @@ import type { UVLayout } from "../surface/unwrap.ts";
 import { fbm3, noise3 } from "../surface/effects.ts";
 import { hash3 } from "../surface/masks.ts";
 import type { BodyUV } from "./uv.ts";
+import { morphTargets, toRegionMesh } from "../soft/fixed/index.ts";
+import { writeGlb, type GlbOptions, type GlbResult } from "../backends/gltf.ts";
+import type { Flattened } from "../surface/layers.ts";
 
 type V3 = [number, number, number];
 type RGB = [number, number, number];
@@ -170,7 +173,7 @@ const BROWS: Record<string, [number, number][]> = {
  */
 export function paintSkin(
   f: FixedMesh,
-  layout: BodyUV,
+  layout: Pick<BodyUV, "size" | "uv">,
   spec: SkinSpec = {},
   positions: Float64Array = f.positions,
 ): SkinMaps {
@@ -220,12 +223,29 @@ export function paintSkin(
       L(`${s}_knuckle_${k}`),
     ),
   );
-  const tips = (["left", "right"] as const).flatMap((s) =>
-    ["thumb", "index", "middle", "ring", "little"].map((k) => ({
+  // the back of each hand: from the palm's centre to the hand back's centre
+  const centre = (name: string): V3 => {
+    const c: V3 = [0, 0, 0];
+    let k = 0;
+    for (const r of f.regions)
+      if (r.name === name)
+        for (const v of r.vertices) {
+          for (let j = 0; j < 3; j++) c[j] += P[v * 3 + j];
+          k++;
+        }
+    return [c[0] / (k || 1), c[1] / (k || 1), c[2] / (k || 1)];
+  };
+  const tips = (["left", "right"] as const).flatMap((s) => {
+    const a = centre(`${s}_hand_back`),
+      b = centre(`${s}_palm`);
+    const l = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) || 1;
+    const back: V3 = [(a[0] - b[0]) / l, (a[1] - b[1]) / l, (a[2] - b[2]) / l];
+    return ["thumb", "index", "middle", "ring", "little"].map((k) => ({
       tip: L(`${s}_tip_${k}`),
       knuckle: L(`${s}_knuckle_${k}`),
-    })),
-  );
+      back,
+    }));
+  });
   const toeTips = (["left", "right"] as const).flatMap((s) =>
     [1, 2, 3, 4, 5].map((k) => L(`${s}_toe_${k}_tip`)),
   );
@@ -366,11 +386,11 @@ export function paintSkin(
     for (const q of knuckles)
       fl = Math.max(
         fl,
-        0.7 *
+        0.4 *
           (1 -
             smooth(
-              0.003,
-              0.012,
+              0.004,
+              0.016,
               Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]),
             )),
       );
@@ -747,17 +767,18 @@ export function paintSkin(
             (p[1] - q.knuckle[1]) * ax[1] +
             (p[2] - q.knuckle[2]) * ax[2]) /
           al;
-        if (along < al - 0.012 || n[1] < 0.35) continue;
+        const facing = n[0] * q.back[0] + n[1] * q.back[1] + n[2] * q.back[2];
+        if (along < al - 0.013 || facing < 0.3) continue;
         const m =
-          smooth(al - 0.012, al - 0.009, along) * smooth(0.35, 0.6, n[1]);
+          smooth(al - 0.013, al - 0.01, along) * smooth(0.3, 0.55, facing);
         if (m > 0.05) counts.nails++;
         k = mix(k, mix(scale(base, 1.12), [0.93, 0.78, 0.76], 0.5), m * 0.8);
         r = Math.min(r, 0.3);
       }
       for (const q of toeTips) {
         const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-        if (d > 0.012 || n[1] < 0.4) continue;
-        const m = 1 - smooth(0.004, 0.009, d);
+        if (d > 0.014 || n[1] < 0.25) continue;
+        const m = (1 - smooth(0.005, 0.011, d)) * smooth(0.25, 0.45, n[1]);
         if (m > 0.05) counts.nails++;
         k = mix(k, mix(scale(base, 1.1), [0.9, 0.78, 0.74], 0.45), m * 0.75);
         r = Math.min(r, 0.3);
@@ -896,4 +917,69 @@ function placeOf(f: FixedMesh, P: Float64Array, name: string): V3 {
     c[1] * 0.3 + P[best * 3 + 1] * 0.7,
     Math.max(c[2], P[best * 3 + 2]),
   ];
+}
+
+/**
+ * A painted body as a glb: the frozen mesh with its stored UVs (or `uv`), the base colour and
+ * occlusion-roughness-metallic maps, and its morphs as named morph targets.
+ */
+export function skinGlb(
+  f: FixedMesh,
+  maps: SkinMaps,
+  opts: GlbOptions & { uv?: ArrayLike<number> } = {},
+): GlbResult {
+  const uv = opts.uv ?? f.carried.uv;
+  if (!uv || uv.length !== (f.triangles.length / 3) * 6)
+    throw new Error(
+      "skin glb: the body has no UVs for its triangles; load a base (it stores them) or pass uv from bodyUVs",
+    );
+  const S = maps.size;
+  const nt = f.triangles.length / 3;
+  const mesh = toRegionMesh(f);
+  const layout = {
+    size: S,
+    density: 0,
+    margin: 0,
+    uv: Float32Array.from(uv),
+    chartOf: new Uint32Array(nt),
+    charts: [],
+    regionNames: mesh.regions.map((r) => r.name),
+    stats: {
+      charts: 1,
+      coverage: 0,
+      densityRange: [1e9, 1e9],
+      worstStretch: 1,
+      worstChart: 0,
+      joined: 0,
+    },
+  } as unknown as UVLayout;
+  const flat = {
+    size: S,
+    baseColor: maps.baseColor,
+    metallicRoughness: maps.orm,
+    emissive: new Uint8ClampedArray(S * S * 4),
+    applied: ["skin"],
+    lost: [],
+    materials: [],
+    bare: [],
+    materialOfRegion: new Int32Array(mesh.regions.length).fill(-1),
+    touched: {},
+    decals: [],
+    height: null,
+    normal: null,
+    effects: [],
+    notes: [],
+    ms: maps.ms,
+  } as unknown as Flattened;
+  const { uv: _uv, ...glbOpts } = opts;
+  void _uv;
+  return writeGlb(
+    {
+      mesh,
+      layout,
+      maps: flat,
+      morphs: morphTargets(f),
+    },
+    { name: "body", texelFloor: 0, ...glbOpts },
+  );
 }

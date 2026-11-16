@@ -4,7 +4,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadBase } from "../../../src/core3d/human/base.ts";
 import { bodyUVs, uvLines } from "../../../src/core3d/human/uv.ts";
-import { paintSkin, skinColour } from "../../../src/core3d/human/skin.ts";
+import {
+  paintSkin,
+  skinColour,
+  skinGlb,
+} from "../../../src/core3d/human/skin.ts";
+import { readGlb } from "../../../src/core3d/backends/gltf.ts";
 import { cover } from "../../../src/core3d/surface/raster.ts";
 import type { UVLayout } from "../../../src/core3d/surface/unwrap.ts";
 import { landmarkAt } from "../../../src/core3d/soft/fixed/index.ts";
@@ -165,5 +170,24 @@ test("detail layers each take one value; a scar lands where it is stated", () =>
         layers: [{ kind: "scar", at: "left_elbow_x" }],
       }),
     /no landmark or region "left_elbow_x"/,
+  );
+});
+
+test("a painted body exports as glb with its UVs, base colour and roughness maps", () => {
+  const maps = paintSkin(
+    female,
+    { size: 256, uv: female.carried.uv! },
+    { tone: 0.6 },
+  );
+  const r = skinGlb(female, maps, { name: "female" });
+  assert.ok(r.glb.length > 50_000);
+  const back = readGlb(r.glb);
+  assert.deepEqual(back.problems, []);
+  assert.ok(back.json.images.length >= 2, r.reply);
+  assert.ok(
+    back.json.meshes[0].primitives[0].attributes.TEXCOORD_0 !== undefined,
+  );
+  assert.ok(
+    back.json.materials[0].pbrMetallicRoughness.metallicRoughnessTexture,
   );
 });

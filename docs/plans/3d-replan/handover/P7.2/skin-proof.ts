@@ -8,7 +8,7 @@ import type { V3, Tile, View } from "../P7.1/render.ts";
 import { renderTex } from "./paint.ts";
 import { loadBase } from "../../../../../src/core3d/human/base.ts";
 import { bodyUVs } from "../../../../../src/core3d/human/uv.ts";
-import { paintSkin } from "../../../../../src/core3d/human/skin.ts";
+import { paintSkin, skinGlb } from "../../../../../src/core3d/human/skin.ts";
 import type { SkinSpec } from "../../../../../src/core3d/human/skin.ts";
 import {
   landmarkAt,
@@ -157,6 +157,133 @@ if (only === "all" || only === "faces") {
     labels.push([`${sex} eyes open`, `${sex} eyes closed (blink texture)`]);
   }
   await save("eyes", rows, labels, "painted eyes and brows, open and closed");
+}
+if (only === "all" || only === "extra") {
+  // detail layers, one value each, on the male face
+  const f = bodies.male;
+  const specs: [string, SkinSpec][] = [
+    ["none", { tone: 0.4 }],
+    [
+      "scar 1",
+      { tone: 0.4, layers: [{ kind: "scar", at: "left_brow", amount: 1 }] },
+    ],
+    [
+      "freckles 0.8",
+      { tone: 0.25, layers: [{ kind: "freckles", amount: 0.8 }] },
+    ],
+    [
+      "wrinkles 0.8",
+      { tone: 0.4, layers: [{ kind: "wrinkles", amount: 0.8 }] },
+    ],
+    ["stubble 0.8", { tone: 0.4, layers: [{ kind: "stubble", amount: 0.8 }] }],
+    ["dirt 0.7", { tone: 0.4, layers: [{ kind: "dirt", amount: 0.7 }] }],
+  ];
+  const row = specs.map(([, sp]) =>
+    renderTex(
+      f.positions,
+      f.triangles,
+      uvOf(f),
+      paint("male", sp),
+      viewAt(20, 5),
+      360,
+      400,
+      faceC(f),
+      360 / 0.22,
+    ),
+  );
+  await save(
+    "layers",
+    [row.slice(0, 3), row.slice(3)],
+    [
+      specs.slice(0, 3).map(([n]) => `male, ${n}`),
+      specs.slice(3).map(([n]) => `male, ${n}`),
+    ],
+    "detail layers, one value each",
+  );
+  // hands and feet
+  const rows: Tile[][] = [];
+  const labels: string[][] = [];
+  for (const sex of ["female", "male"] as const) {
+    const g = bodies[sex];
+    const tex = paint(sex, { tone: 0.5 });
+    const k = L(g, "left_knuckle_middle"),
+      tp = L(g, "left_tip_middle");
+    const h: V3 = [(k[0] + tp[0]) / 2, (k[1] + tp[1]) / 2, (k[2] + tp[2]) / 2];
+    const ft = L(g, "left_toe_3_tip");
+    const an = L(g, "left_ankle");
+    const fc: V3 = [
+      (ft[0] + an[0]) / 2,
+      (ft[1] + an[1]) / 2 + 0.01,
+      (ft[2] + an[2]) / 2,
+    ];
+    rows.push([
+      renderTex(
+        g.positions,
+        g.triangles,
+        uvOf(g),
+        tex,
+        viewAt(80, 35),
+        360,
+        360,
+        h,
+        360 / 0.14,
+      ),
+      renderTex(
+        g.positions,
+        g.triangles,
+        uvOf(g),
+        tex,
+        viewAt(-80, -10),
+        360,
+        360,
+        h,
+        360 / 0.14,
+      ),
+      renderTex(
+        g.positions,
+        g.triangles,
+        uvOf(g),
+        tex,
+        viewAt(30, 35),
+        360,
+        360,
+        fc,
+        360 / 0.24,
+      ),
+      renderTex(
+        g.positions,
+        g.triangles,
+        uvOf(g),
+        tex,
+        viewAt(90, 0),
+        360,
+        360,
+        fc,
+        360 / 0.24,
+      ),
+    ]);
+    labels.push([
+      `${sex} left hand, back`,
+      `${sex} left hand, palm`,
+      `${sex} left foot 3/4`,
+      `${sex} left foot side`,
+    ]);
+  }
+  await save(
+    "hands-feet",
+    rows,
+    labels,
+    "hands (knuckles, nails) and feet (toenails), tone 0.5",
+  );
+  // the glb with its maps
+  for (const sex of ["female", "male"] as const) {
+    const m = paintSkin(bodies[sex], layout, {
+      tone: sex === "female" ? 0.45 : 0.6,
+    });
+    const r = skinGlb(bodies[sex], m, { name: `base_${sex}` });
+    fs.writeFileSync(path.join(ev, `base-${sex}-${tag}.glb`), r.glb);
+    log.push(`glb ${sex}: ${r.glb.length} bytes; ${r.reply.split("\n")[0]}`);
+  }
 }
 fs.writeFileSync(path.join(ev, `skin-${tag}.log`), log.join("\n") + "\n");
 console.log(log.join("\n"));
