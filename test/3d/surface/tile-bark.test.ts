@@ -106,23 +106,45 @@ test("bark tone varies block to block; the reply names plates, blocks, fibres an
   assert.ok(spread > 8, `red-blue spread ${spread}`);
 });
 
-test("bark is fast: a 2048 tile's bark layer in a few seconds", () => {
-  const t0 = performance.now();
-  const r = bakeTileDoc({
-    size: 3,
-    resolution: 2048,
-    layers: [
-      { id: "g", kind: "fill", colour: "#402818" },
-      { id: "b", kind: "bark", ridge_mm: 200, furrow_mm: 70 },
-    ],
-    bake: { occlusion: false },
-  });
-  const ms = Number(
-    /\((\d+) ms\)$/.exec(r.lines.find((l) => l.startsWith('bark "b"'))!)![1],
-  );
-  // the first bark took 28 s here; the stated limit leaves room for a slower machine
+test("bark is fast: its layer costs a few per-texel cell layers, measured in the same run", () => {
+  // Wall time alone fails when the machine is busy. The bark layer is timed against a reference
+  // layer of the same tile (cells: a Voronoi search per texel), alternately, three times each, and
+  // the fastest of each is compared: load slows both alike. The first bark (28 s against about
+  // 1 s of cells at 2048) was over 20 times the reference; the bark now is about 1 to 2 times.
+  const layerMs = (layer: object, kind: string) => {
+    const r = bakeTileDoc({
+      size: 3,
+      resolution: 1024,
+      layers: [
+        { id: "g", kind: "fill", colour: "#402818" },
+        { id: "b", ...layer } as never,
+      ],
+      bake: { occlusion: false },
+    });
+    return Number(
+      /\((\d+) ms\)$/.exec(
+        r.lines.find((l) => l.startsWith(`${kind} "b"`))!,
+      )![1],
+    );
+  };
+  let bark = Infinity,
+    ref = Infinity;
+  for (let k = 0; k < 3; k++) {
+    bark = Math.min(
+      bark,
+      layerMs({ kind: "bark", ridge_mm: 200, furrow_mm: 70 }, "bark"),
+    );
+    ref = Math.min(
+      ref,
+      layerMs(
+        { kind: "cells", size_mm: 60, gap: { width_mm: 3, depth_mm: 2 } },
+        "cells",
+      ),
+    );
+  }
+  const ratio = bark / Math.max(1, ref);
   assert.ok(
-    ms < 8000,
-    `bark layer ${ms} ms (all ${Math.round(performance.now() - t0)} ms)`,
+    ratio < 8,
+    `bark layer ${bark} ms against ${ref} ms of cells: ${ratio.toFixed(2)} times (limit 8)`,
   );
 });
