@@ -72,8 +72,8 @@ test("a hang falls below its opening to the stated hem, clear of the body", () =
   let low = Infinity;
   for (let v = 0; v < p.positions.length / 3; v++)
     low = Math.min(low, p.positions[3 * v + 1]);
-  // hem at the knee landmark plus 0.06 m
-  assert.ok(Math.abs(low - 0.524) < 0.04, `hem at ${low}`);
+  // hem at the knee landmark plus 0.02 m
+  assert.ok(Math.abs(low - 0.484) < 0.04, `hem at ${low}`);
   assert.match(p.reply, /hang from fall: 1 run\(s\)/);
   assert.equal(
     crossPairs(p.positions, p.triangles, female.positions, female.triangles)
