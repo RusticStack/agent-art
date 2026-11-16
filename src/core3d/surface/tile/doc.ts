@@ -359,16 +359,16 @@ export function applyMacro(f: TileField, m: TileMacro, seed: number): string {
   const t0 = performance.now();
   const what = "tile macro";
   const short = Math.min(f.size[0], f.size[1]);
-  const scales = (m.scales_mm ?? [short / 3, short / 5, short / 9].map((v) => v * 1000)).map(
-    (v) => {
-      const s = num(v, 100, `${what} scales_mm`, 1, 100000) / 1000;
-      if (s > short / 3 + 1e-9)
-        throw new Error(
-          `${what}: a scale of ${Math.round(s * 1000)} mm leaves fewer than three features across the ${short} m tile (one blob a tile shows as a grid); use at most ${Math.floor((short / 3) * 1000)} mm`,
-        );
-      return s;
-    },
-  );
+  const scales = (
+    m.scales_mm ?? [short / 3, short / 5, short / 9].map((v) => v * 1000)
+  ).map((v) => {
+    const s = num(v, 100, `${what} scales_mm`, 1, 100000) / 1000;
+    if (s > short / 3 + 1e-9)
+      throw new Error(
+        `${what}: a scale of ${Math.round(s * 1000)} mm leaves fewer than three features across the ${short} m tile (one blob a tile shows as a grid); use at most ${Math.floor((short / 3) * 1000)} mm`,
+      );
+    return s;
+  });
   const tone = num(m.tone, 0.08, `${what} tone`, 0, 1);
   const hgt = num(m.height_mm, 0, `${what} height_mm`, 0, 2000) / 1000;
   const rgh = num(m.roughness, 0, `${what} roughness`, 0, 1);
@@ -394,7 +394,8 @@ export function applyMacro(f: TileField, m: TileMacro, seed: number): string {
       // the hue of the tint colour, keeping the texel's own lightness and detail
       const lc = Math.max(1e-3, lumOf(c));
       const a = tint * clamp01(Math.abs(u) / 1.5);
-      for (let j = 0; j < 3; j++) f.colour[i * 3 + j] *= 1 + (c[j] / lc - 1) * a;
+      for (let j = 0; j < 3; j++)
+        f.colour[i * 3 + j] *= 1 + (c[j] / lc - 1) * a;
     }
     f.colour[i * 3] *= k;
     f.colour[i * 3 + 1] *= k;

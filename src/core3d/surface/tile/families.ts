@@ -6,9 +6,11 @@ import {
   hash01,
   lattice,
   lnoise,
+  noiseField,
   pnoise,
   ramp,
   rng,
+  sampleWrap,
   smooth,
   wrapf,
   type V2,
@@ -505,20 +507,33 @@ registerKind(
 
 // ---------------------------------------------------------------- pebble bed
 
+// A pebble bed: sand with grains, and separate rounded stones of clearly different sizes and tones
+// (many small, few large) kept apart by a gap so sand shows between them, each sunk a little into
+// the sand with a contact shadow round it. `wet` darkens the low share and gives it a water film
+// whose gloss varies (never one even shine); stone tops above it stay dry.
 registerKind(
   "pebbles",
   (f, l, ctx) => {
     const what = `pebbles "${l.id}"`;
-    const sc = stops(l.bed_colours ?? ["#5f574a", "#7a705f"], what);
-    const L2 = lattice(f.size, 0.006, 0.006, 0);
+    const sc = stops(l.bed_colours ?? ["#5f574a", "#7a705f", "#8c8270"], what);
+    const Lg = lattice(f.size, 0.004, 0.004, 0);
+    const Lb = lattice(f.size, 0.18, 0.18, 0);
+    const blotch = noiseField(f, Lb, ctx.seed + 1, 3);
     const p = newProposal(f);
     for (let y = 0; y < f.h; y++)
       for (let x = 0; x < f.w; x++) {
         const i = y * f.w + x;
-        const n = lnoise(L2, (x + 0.5) / f.w, (y + 0.5) / f.h, ctx.seed, 2);
-        p.height[i] = 0.0008 * n;
-        p.colour.set(ramp(sc, 0.5 + 0.5 * n), i * 3);
-        p.rough[i] = 0.9;
+        const g = lnoise(Lg, (x + 0.5) / f.w, (y + 0.5) / f.h, ctx.seed, 1);
+        const grain = hash01(x, y, 5, ctx.seed);
+        p.height[i] = 0.0006 * g + 0.002 * blotch[i] + 0.0003 * grain;
+        p.colour.set(
+          ramp(
+            sc,
+            clamp01(0.5 + 0.35 * g + 0.35 * blotch[i] + 0.25 * (grain - 0.5)),
+          ),
+          i * 3,
+        );
+        p.rough[i] = 0.92;
         p.cover[i] = 1;
       }
     combine(f, p, "add", 1, ctx.mask);
@@ -530,42 +545,38 @@ registerKind(
       "#a89c88",
       "#565350",
     ];
-    const total = num(l.cover, 0.85, `${what} cover`, 0, 0.99);
-    // big stones first, smaller ones fill between them, partly on them
-    const lam = -Math.log(1 - total);
-    const cover = new Float32Array(f.w * f.h);
-    const counts: number[] = [];
-    const bands: V2[] = [
-      [size[0] + (size[1] - size[0]) * 0.5, size[1]],
-      [
-        size[0] + (size[1] - size[0]) * 0.2,
-        size[0] + (size[1] - size[0]) * 0.55,
-      ],
-      [size[0], size[0] + (size[1] - size[0]) * 0.25],
-    ];
-    bands.forEach((b, k) => {
-      const out = scatterShapes(
-        f,
-        {
-          shape: "pebble",
-          cover: 1 - Math.exp(-lam * [0.55, 0.3, 0.25][k]),
-          size_mm: b,
-          colours: cols,
-          vary: 0.18,
-          roughness: [0.55, 0.8],
-          rest: k === 0 ? "ground" : "top",
-          sink_mm: k === 0 ? 0 : b[1] * 0.12,
-          width: [0.6, 0.92],
-        },
-        ctx.seed + k * 13,
-        ctx.mask,
-        `${what} band ${k}`,
-      );
-      counts.push(out.placed);
-      for (let i = 0; i < cover.length; i++)
-        cover[i] = Math.max(cover[i], out.cover[i]);
-    });
-    // wet: below a stated share of the height, darker and glossier (a water film between stones)
+    const total = num(l.cover, 0.6, `${what} cover`, 0, 0.95);
+    const gap = num(
+      l.gap_mm,
+      Math.max(1.5, size[0] * 0.12),
+      `${what} gap_mm`,
+      0,
+      500,
+    );
+    const out = scatterShapes(
+      f,
+      {
+        shape: "pebble",
+        // try well over the cover: kept apart, many do not fit
+        cover: Math.min(0.99, 1 - Math.pow(1 - total, 2.2)),
+        size_mm: size,
+        size_bias: num(l.size_bias, 2.2, `${what} size_bias`, 0.2, 5),
+        apart_mm: gap,
+        colours: cols,
+        vary: num(l.vary, 0.22, `${what} vary`, 0, 1),
+        roughness: [0.6, 0.85],
+        rest: "ground",
+        level_mm: 0,
+        width: [0.62, 0.95],
+        sink_mm: num(l.sink_mm, size[0] * 0.15, `${what} sink_mm`, 0, 200),
+        shadow: { strength: 0.55 },
+      },
+      ctx.seed + 13,
+      ctx.mask,
+      what,
+    );
+    const cover = out.cover;
+    // wet: below a stated share of the height, darker, with a water film of varied gloss
     const wet = l.wet === undefined ? null : obj(l.wet);
     let wl = "";
     if (wet) {
@@ -573,31 +584,44 @@ registerKind(
       const sorted = Float32Array.from(f.height).sort();
       const level = sorted[Math.floor(share * (sorted.length - 1))];
       const soft = num(wet.edge_mm, 3, `${what} wet.edge_mm`, 0, 200) / 1000;
+      const gl = noiseField(
+        f,
+        lattice(f.size, 0.09, 0.09, 0),
+        ctx.seed + 21,
+        3,
+      );
       for (let i = 0; i < f.height.length; i++) {
         const k = 1 - smooth(level - soft, level + soft, f.height[i]);
-        f.colour[i * 3] *= 1 - 0.38 * k;
-        f.colour[i * 3 + 1] *= 1 - 0.34 * k;
-        f.colour[i * 3 + 2] *= 1 - 0.3 * k;
-        f.rough[i] += (0.12 - f.rough[i]) * k;
+        if (k <= 0) continue;
+        f.colour[i * 3] *= 1 - 0.34 * k;
+        f.colour[i * 3 + 1] *= 1 - 0.3 * k;
+        f.colour[i * 3 + 2] *= 1 - 0.26 * k;
+        const film = 0.2 + 0.22 * (0.5 + 0.5 * gl[i]);
+        f.rough[i] += (film - f.rough[i]) * k;
       }
-      wl = `; wet below ${fmm(level)} (the lowest ${Math.round(share * 100)} %), darker, roughness 0.12`;
+      wl = `; wet below ${fmm(level)} (the lowest ${Math.round(share * 100)} %), darker, a film of roughness 0.2 to 0.42`;
     }
     return {
-      line: `${counts.join(" + ")} pebbles in three sizes (${size[0]} to ${size[1]} mm), big ones on the bed, small ones between and on them${wl}`,
+      line: `${out.placed} pebbles ${size[0]} to ${size[1]} mm (many small, few large) kept ${gap} mm apart on sand, each its own tone, sunk and shadowed${wl}`,
       cover,
     };
   },
-  `{ id: "bed", kind: "pebbles", size_mm: [15, 70], cover: 0.9, colours: ["#7d776c", "#9a9283", "#6a5f52"], wet: { share: 0.4 } }`,
+  `{ id: "bed", kind: "pebbles", size_mm: [15, 70], cover: 0.6, gap_mm: 3, colours: ["#7d776c", "#9a9283", "#6a5f52"], bed_colours: ["#6a604e", "#8a7e66"], wet: { share: 0.4 } }`,
 );
-
 // ---------------------------------------------------------------- moss
 
+// Moss: a fibrous mat. Cushions (soft domes centimetres to decimetres across) carry clumps (a few
+// millimetres), and each clump is a tuft of short strands standing up, leaning its own way: the
+// tips catch the light, the gaps between clumps and cushions fall dark. Bare ground shows where the
+// cover runs out. Repeats on the tile.
 registerKind(
   "moss",
   (f, l, ctx) => {
     const what = `moss "${l.id}"`;
-    const cush = range(l.cushion_mm, [40, 160], `${what} cushion_mm`);
-    const hgt = num(l.height_mm, 18, `${what} height_mm`, 1, 200);
+    const cush = mmr(l.cushion_mm, [40, 160], `${what} cushion_mm`);
+    const hgt = num(l.height_mm, 18, `${what} height_mm`, 1, 200) / 1000;
+    const clump = num(l.clump_mm, 6, `${what} clump_mm`, 0.5, 100) / 1000;
+    const fib = mmr(l.fibre_mm, [3, 7], `${what} fibre_mm`);
     const cols = (l.colours as string[]) ?? [
       "#3d5a1f",
       "#56762a",
@@ -605,81 +629,112 @@ registerKind(
       "#8aa63f",
     ];
     const st = stops(cols, what);
-    const total = num(l.cover, 0.9, `${what} cover`, 0, 0.99);
-    const cover = new Float32Array(f.w * f.h);
-    // cushions: broad low domes overlapping, resting on what is there
-    const a = scatterShapes(
-      f,
-      {
-        shape: "pebble",
-        cover: total,
-        size_mm: cush,
-        width: [0.7, 1],
-        thickness_mm: [hgt * 0.5, hgt],
-        colours: [cols[0], cols[1]],
-        vary: 0.1,
-        roughness: [0.85, 0.95],
-        rest: "top",
-        sink_mm: hgt * 0.35,
-      },
-      ctx.seed,
-      ctx.mask,
-      `${what} cushions`,
+    const tips = l.tips !== undefined ? stops(l.tips, `${what} tips`)[0] : null;
+    const total = num(l.cover, 0.9, `${what} cover`, 0, 1);
+    const texel = Math.max(f.tx, f.ty);
+    const meanC = (cush[0] + cush[1]) / 2;
+    const Lc = lattice(f.size, meanC, meanC, 0);
+    const Lk = lattice(
+      f.size,
+      Math.max(clump, texel * 2.5),
+      Math.max(clump, texel * 2.5),
+      0,
     );
-    for (let i = 0; i < cover.length; i++) cover[i] = a.cover[i];
-    // fibres: a dense fine stroke layer over the cushions only (the moss's own texture)
-    const fib = range(l.fibre_mm, [3, 7], `${what} fibre_mm`);
-    const onCush = new Float32Array(cover.length);
-    for (let i = 0; i < cover.length; i++)
-      onCush[i] = smooth(0.3, 0.8, cover[i]) * (ctx.mask ? ctx.mask[i] : 1);
-    const meanF = (fib[0] + fib[1]) / 2000;
-    const count = Math.min(
-      380000,
-      Math.round((f.size[0] * f.size[1] * 1.6) / (meanF * meanF * 0.12)),
+    const fl = (fib[0] + fib[1]) / 2;
+    // strands: fine noise long along a lean, at three held directions; each clump takes one
+    const Ls = [0, 60, 120].map((a) =>
+      lattice(
+        f.size,
+        Math.max(fl, texel * 3),
+        Math.max(fl * 0.25, texel * 0.9),
+        a,
+      ),
     );
-    const b = scatterShapes(
+    const big = noiseField(
       f,
-      {
-        shape: "needle",
-        count,
-        size_mm: fib,
-        width: [0.12, 0.18],
-        colours: cols.slice(1),
-        vary: 0.2,
-        roughness: [0.85, 0.95],
-        rest: "top",
-        sink_mm: meanF * 0.05,
-        tilt: 25,
-      },
+      lattice(f.size, meanC * 2.5, meanC * 2.5, 0),
       ctx.seed + 3,
-      onCush,
-      `${what} fibres`,
+      2,
     );
-    // colour by height: tips lighter, hollows darker
-    let mn = Infinity,
-      mx = -Infinity;
-    for (let i = 0; i < cover.length; i++)
-      if (cover[i] > 0.5) {
-        mn = Math.min(mn, f.height[i]);
-        mx = Math.max(mx, f.height[i]);
+    const coverN = noiseField(
+      f,
+      lattice(f.size, meanC * 1.6, meanC * 1.6, 0),
+      ctx.seed + 5,
+      3,
+    );
+    // the cover threshold: the stated share of the noise lies above it
+    const sorted = Float32Array.from(coverN).sort();
+    const thr =
+      total >= 1
+        ? -Infinity
+        : sorted[Math.floor((1 - total) * (sorted.length - 1))];
+    const soft = 0.12;
+    // cushions: soft domes rising from their borders, each its own height; smooth, so worked out
+    // on a coarse grid (8 samples a cushion) and read back bilinearly
+    const cw = Math.min(f.w, Math.ceil((f.size[0] / meanC) * 8)),
+      chh = Math.min(f.h, Math.ceil((f.size[1] / meanC) * 8));
+    const cushC = new Float32Array(cw * chh);
+    for (let y = 0; y < chh; y++)
+      for (let x = 0; x < cw; x++) {
+        const c = cellsAt(
+          Lc,
+          f.size,
+          (x + 0.5) / cw,
+          (y + 0.5) / chh,
+          ctx.seed,
+          0.9,
+        );
+        const d = Math.pow(smooth(0, meanC * 0.42, c.border), 0.7);
+        cushC[y * cw + x] = d * (0.55 + 0.45 * ((c.id & 0xffff) / 65535));
       }
-    for (let i = 0; i < cover.length; i++) {
-      const k = smooth(0.2, 0.8, cover[i]);
-      if (k <= 0 || !(mx > mn)) continue;
-      const t = (f.height[i] - mn) / (mx - mn);
-      const c = ramp(st, t);
-      for (let j = 0; j < 3; j++)
-        f.colour[i * 3 + j] +=
-          (0.5 * f.colour[i * 3 + j] + 0.5 * c[j] - f.colour[i * 3 + j]) * k;
-    }
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const fx = (x + 0.5) / f.w,
+          fy = (y + 0.5) / f.h;
+        if (ctx.mask && ctx.mask[i] <= 0) continue;
+        const sx = fx * cw - 0.5,
+          sy = fy * chh - 0.5;
+        const dk = sampleWrap(cushC, cw, chh, sx, sy);
+        const k = cellsAt(Lk, f.size, fx, fy, ctx.seed + 1, 0.8, 1);
+        const kid = k.id;
+        const tuft = smooth(0, clump * 0.5, k.border);
+        const s = lnoise(Ls[kid % 3], fx, fy, ctx.seed + 7 + (kid % 3), 1);
+        const strand = Math.max(0, s) * (0.4 + 0.6 * tuft);
+        const tipK = ((kid >>> 8) & 255) / 255;
+        let cov = total >= 1 ? 1 : smooth(thr - soft, thr + soft, coverN[i]);
+        // the edge of the mat thins: cushions sink and clumps part
+        const hm =
+          hgt * (dk * (0.75 + 0.25 * big[i])) * Math.sqrt(cov) +
+          Math.min(hgt * 0.3, fl * 0.5) * (0.6 * tuft + 0.4 * strand);
+        p.height[i] = hm;
+        // colour by where in the mat: hollows and gaps dark, cushion tops and strand tips light
+        const lv = clamp01(
+          0.15 +
+            0.45 * dk +
+            0.3 * tuft * strand +
+            0.2 * tipK * tuft -
+            0.25 * (1 - tuft),
+        );
+        const col = ramp(st, lv);
+        if (tips) {
+          const tk = smooth(0.55, 0.95, lv) * (0.4 + 0.6 * tipK);
+          for (let j = 0; j < 3; j++) col[j] += (tips[j] - col[j]) * tk * 0.6;
+        }
+        p.colour.set(col, i * 3);
+        p.rough[i] = 0.86 + 0.1 * (1 - tuft);
+        if (cov < 1e-3) cov = 0;
+        p.cover[i] = cov;
+      }
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
     return {
-      line: `${a.placed} cushions ${cush[0]} to ${cush[1]} mm across, up to ${hgt} mm high, ${b.placed} fibres ${fib[0]} to ${fib[1]} mm on them; tips lighter`,
+      line: `cushions about ${fmm(Lc.heldAlong)} across, up to ${fmm(hgt)} high; clumps ${fmm(Lk.heldAlong)} of fibres ${fmm(fl)} long standing up, leaning three ways; ${Math.round(total * 100)} % covered, bare between`,
       cover,
     };
   },
-  `{ id: "moss", kind: "moss", cushion_mm: [40, 160], height_mm: 18, fibre_mm: [3, 7], cover: 0.9, colours: ["#3d5a1f", "#56762a", "#6f8f34"] }`,
+  `{ id: "moss", kind: "moss", cushion_mm: [40, 160], height_mm: 18, clump_mm: 6, fibre_mm: [3, 7], cover: 0.9, colours: ["#2a3c14", "#3d5a1f", "#56762a", "#6f8f34"], tips: "#a0a848" }`,
 );
-
 // ---------------------------------------------------------------- mud
 
 registerKind(

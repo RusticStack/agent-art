@@ -264,7 +264,14 @@ export function noiseField(
   const c = new Float32Array(cw * ch);
   for (let y = 0; y < ch; y++)
     for (let x = 0; x < cw; x++)
-      c[y * cw + x] = lnoise(L, (x + 0.5) / cw, (y + 0.5) / ch, seed, oct, gain);
+      c[y * cw + x] = lnoise(
+        L,
+        (x + 0.5) / cw,
+        (y + 0.5) / ch,
+        seed,
+        oct,
+        gain,
+      );
   for (let y = 0; y < g.h; y++) {
     const sy = ((y + 0.5) / g.h) * ch - 0.5;
     for (let x = 0; x < g.w; x++)
@@ -318,11 +325,24 @@ export function removeTileWaves(v: Float32Array, w: number, h: number) {
       }
     re *= 2 / (N * N);
     im *= 2 / (N * N);
-    for (let y = 0; y < h; y++)
+    // cos(a + b) and sin(a + b) from per-column and per-row parts
+    const cxs = new Float64Array(w),
+      sxs = new Float64Array(w);
+    for (let x = 0; x < w; x++) {
+      const a = (2 * Math.PI * kx * (x + 0.5)) / w;
+      cxs[x] = Math.cos(a);
+      sxs[x] = Math.sin(a);
+    }
+    for (let y = 0; y < h; y++) {
+      const b = (2 * Math.PI * ky * (y + 0.5)) / h;
+      const cb = Math.cos(b),
+        sb = Math.sin(b);
       for (let x = 0; x < w; x++) {
-        const a = 2 * Math.PI * ((kx * (x + 0.5)) / w + (ky * (y + 0.5)) / h);
-        v[y * w + x] -= re * Math.cos(a) + im * Math.sin(a);
+        const c = cxs[x] * cb - sxs[x] * sb,
+          s = sxs[x] * cb + cxs[x] * sb;
+        v[y * w + x] -= re * c + im * s;
       }
+    }
   }
 }
 

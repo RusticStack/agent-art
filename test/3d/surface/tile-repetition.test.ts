@@ -51,10 +51,7 @@ test("a tile with one blob a tile is flagged as a lattice; fine detail is not", 
 
 test("bake.even takes the tile-scale waves out of the colour, and the tile still has no seam", () => {
   const r = blob({ bake: { even: 1 } });
-  assert.ok(
-    r.repetition.strongest < 0.006,
-    `left ${r.repetition.strongest}`,
-  );
+  assert.ok(r.repetition.strongest < 0.006, `left ${r.repetition.strongest}`);
   assert.ok(r.lines.some((l) => l.startsWith("evened")));
   assert.ok(
     r.seams.every((s) => s.ok),

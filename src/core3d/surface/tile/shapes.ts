@@ -169,10 +169,11 @@ export function shapeAt(
   if (name === "leaf") {
     // stalk below the base, blade from t 0 to 1: broad near a third of the way, pointed tip
     if (t < 0.02) {
-      const sw = Math.max(W * 0.035, texel * 0.6);
-      const d = Math.min(sw - Math.abs(yy), (t + 0.16) * L);
+      // the stalk: thin, dark, standing a little proud
+      const sw = Math.max(W * 0.05, texel * 0.8);
+      const d = Math.min(sw - Math.abs(yy), (t + 0.18) * L);
       const cov = aa(d);
-      return { cov, h: s.thick * 1.6 + tilt, tone: 0.82 };
+      return { cov, h: s.thick * 2.2 + tilt, tone: 0.68 };
     }
     if (t > 1) return { cov: 0, h: 0, tone: 1 };
     const prof =
@@ -204,7 +205,17 @@ export function shapeAt(
       s.curl * L * Math.pow(Math.max(0, t - 0.55) / 0.45, 2) -
       s.thick * 0.3 * vein +
       tilt;
-    const tone = (1 + 0.08 * rib - 0.06 * vein) * (1 - 0.12 * rim * r3);
+    // blotches where the leaf has started to rot or dry: a few soft spots of their own tone
+    const blot = smooth(
+      0.35,
+      0.85,
+      (0.5 + 0.5 * Math.sin(t * (7 + 4 * r1) + r2 * 6.3)) *
+        (0.5 + 0.5 * Math.sin((yy / W) * (6 + 4 * r3) + r1 * 6.3)),
+    );
+    const tone =
+      (1 + 0.08 * rib - 0.06 * vein) *
+      (1 - 0.12 * rim * r3) *
+      (1 - 0.16 * blot * (r2 - 0.3));
     return { cov, h, tone };
   }
   if (name === "needle" || name === "twig" || name === "stroke") {
@@ -270,7 +281,19 @@ export function shapeAt(
     const cov = aa(d);
     if (cov <= 0) return { cov: 0, h: 0, tone: 1 };
     const dome = Math.sqrt(Math.max(0, 1 - Math.pow(Math.min(1, rr), 2.4)));
-    return { cov, h: s.thick * dome + tilt, tone: 0.9 + 0.1 * dome };
+    // a grainy stone: speckles of its own, about two texels across
+    const g = texel * 2;
+    const speck = hash01(
+      Math.floor(x / g) + 4096,
+      Math.floor(y / g) + 4096,
+      3,
+      s.seed,
+    );
+    return {
+      cov,
+      h: s.thick * dome + tilt,
+      tone: (0.88 + 0.12 * dome) * (0.94 + 0.1 * speck),
+    };
   }
   // chip, polygon, outline: flat with a rounded bevel
   if (!s.poly) {
