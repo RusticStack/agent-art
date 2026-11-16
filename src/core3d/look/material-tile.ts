@@ -18,6 +18,20 @@ export type MaterialTileOptions = {
   look?: SheetOptions["look"];
   /** Strength of the reflections (default 1). */
   reflect?: number;
+  /** A stated surround (preset or soft boxes), as on a sheet. */
+  environment?: SheetOptions["environment"];
+  /** The tone curve, as on a sheet (default roll-off with an environment). */
+  tone?: SheetOptions["tone"];
+  exposure?: SheetOptions["exposure"];
+  surround?: SheetOptions["surround"];
+  /**
+   * Fit check: a material's swatch (block and ball) against a picture region of that material;
+   * the reply's `fit` gives the mean colour and lightness spread of both.
+   */
+  fit?: {
+    material: string;
+    picture: NonNullable<SheetOptions["fit"]>[number]["picture"];
+  }[];
 };
 
 const SPACING = 0.5;
@@ -57,6 +71,19 @@ export async function materialTile(
       target: [i * SPACING, 0.04, 0],
     },
   }));
+  const fit = (o.fit ?? []).map((f) => {
+    const i = names.indexOf(f.material);
+    if (i < 0)
+      throw new Error(
+        `look: fit material "${f.material}" is not on the tile (${names.join(", ")})`,
+      );
+    return {
+      name: f.material,
+      region: `m${i}`,
+      picture: f.picture,
+      view: f.material,
+    };
+  });
   const s = await studio.sheet(mesh, {
     views,
     tile: o.tile ?? 700,
@@ -66,6 +93,11 @@ export async function materialTile(
     materials: named,
     assign: names.map((n, i) => ({ region: `m${i}`, material: n })),
     reflect: o.reflect,
+    ...(o.environment !== undefined ? { environment: o.environment } : {}),
+    ...(o.tone !== undefined ? { tone: o.tone } : {}),
+    ...(o.exposure !== undefined ? { exposure: o.exposure } : {}),
+    ...(o.surround !== undefined ? { surround: o.surround } : {}),
+    ...(fit.length ? { fit } : {}),
   });
   return { ...s, names };
 }

@@ -112,6 +112,39 @@ export function bevelBox(name: string, c: V3, s: V3, b: number): Part {
   return { name, positions: pts.flat(), indices: tris };
 }
 
+/** A turned rod: a cylinder of radius `r` and length `len` along x round `c`, `seg` sides, capped. */
+export function rod(
+  name: string,
+  c: V3,
+  r: number,
+  len: number,
+  seg = 48,
+): Part {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const sx of [-1, 1])
+    for (let j = 0; j < seg; j++) {
+      const a = (2 * Math.PI * j) / seg;
+      pos.push(
+        c[0] + (sx * len) / 2,
+        c[1] + r * Math.cos(a),
+        c[2] + r * Math.sin(a),
+      );
+    }
+  pos.push(c[0] - len / 2, c[1], c[2], c[0] + len / 2, c[1], c[2]);
+  const L = 2 * seg,
+    R = 2 * seg + 1;
+  for (let j = 0; j < seg; j++) {
+    const a = j,
+      b = (j + 1) % seg;
+    // the side, outward (+x end second)
+    idx.push(a, seg + b, seg + a, a, b, seg + b);
+    idx.push(L, b, a);
+    idx.push(R, seg + a, seg + b);
+  }
+  return { name, positions: pos, indices: idx };
+}
+
 /** A thin pane: a box `s` round `c`. */
 export function pane(name: string, c: V3, s: V3): Part {
   return bevelBox(name, c, s, Math.min(...s) * 0.1);

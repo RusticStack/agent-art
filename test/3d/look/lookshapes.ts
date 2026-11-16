@@ -4,5 +4,6 @@ export {
   bevelBox,
   join,
   pane,
+  rod,
   type Part,
 } from "../../../src/core3d/look/swatch.ts";
