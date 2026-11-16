@@ -239,7 +239,7 @@ for (const name of names) {
       tiles.push(
         await shot(cyl, SUN, {
           fov: 30,
-          position: [0.45, SX * 0.75, 0.25],
+          position: [0.22, SX * 0.75, 0.12],
           target: [0, SX * 0.75, 0],
         }),
       );

@@ -11,7 +11,6 @@ import {
   rng,
   smooth,
   wrapf,
-  type TileField,
   type V2,
 } from "./field.ts";
 import {
@@ -22,8 +21,6 @@ import {
   range,
   registerKind,
   stops,
-  type LayerContext,
-  type TileLayer,
 } from "./doc.ts";
 import { cellsAt } from "./patterns.ts";
 import { scatterShapes, type ScatterSpec } from "./scatter.ts";

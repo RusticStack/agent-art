@@ -510,7 +510,7 @@ export function bakeAtlas(doc: AtlasDoc): AtlasResult {
   }
   // pack shelves (tallest first); the texel grows until the cards fit
   const order = doc.cards
-    .map((c, i) => i)
+    .map((_, i) => i)
     .sort((a, b) => doc.cards[b].size_mm[1] - doc.cards[a].size_mm[1]);
   const fit = (tex: number) => {
     const rects: [number, number, number, number][] = [];
