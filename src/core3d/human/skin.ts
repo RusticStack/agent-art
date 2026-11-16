@@ -548,7 +548,11 @@ export function paintSkin(
       if (s > 0) k = mix(k, mul(k, [1.16, 1.08, 0.98]), Math.min(1, s));
       else if (s < 0) {
         k = mix(k, mul(k, [0.93, 0.8, 0.78]), Math.min(1, -s * 1.6));
-        k = mix(k, mul(k, [0.66, 0.5, 0.58]), smooth(0.3, 1.1, -s));
+        k = mix(
+          k,
+          mul(k, mix([0.74, 0.5, 0.48], [0.66, 0.5, 0.58], tone)),
+          smooth(0.3, 1.1, -s),
+        );
       }
     }
     let r = rough0;
