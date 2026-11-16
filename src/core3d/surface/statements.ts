@@ -7,7 +7,8 @@
 //     assign: [ { id?, material, region? | face? | body? | kind? | role? | name? } ],
 //     layers: [ { id, kind: "fill" | "paint" | "stamp" | "mask", ... } ],
 //     guides: [ { id, picture, camera?, strength?, export? } ],
-//     detail: { features: ["<op>" | "<op>.<key>"], cage_mm?, occlusion?, keep? } }
+//     detail: { features: ["<op>" | "<op>.<key>"], cage_mm?, occlusion?, keep? },
+//     shading: { crease_deg?, default?, material_seams?, groups? } }   (look/shading.ts)
 //
 // With `detail`, the plain build is `plainDoc(doc, detail.features).doc`; evaluating the plain mesh
 // with `{ high: detailedMesh }` bakes the detail onto it, and `baked` layers lay it in the stack.
@@ -79,7 +80,10 @@ import type {
   StackContext,
   StackDefaults,
 } from "./layers.ts";
-import { bodyOwners, opKinds } from "./select.ts";
+import { bodyOwners, opKinds, resolve } from "./select.ts";
+import { cornerTangents } from "./normalmap.ts";
+import { shadingNormals } from "../look/shading.ts";
+import type { ShadingSpec, StatedShading } from "../look/shading.ts";
 import { unwrap, unwrapLine } from "./unwrap.ts";
 import type { UnwrapOptions, UVLayout } from "./unwrap.ts";
 
@@ -95,6 +99,8 @@ export interface SurfaceSpec {
   look?: Record<string, unknown>;
   /** What is detail: built in the detailed mesh, dropped from the plain one, baked onto it (`detail-doc.ts`). */
   detail?: DetailSpec;
+  /** Smooth or flat shading by body or face group (`look/shading.ts`); flat facets when absent. */
+  shading?: ShadingSpec;
 }
 
 /**
@@ -368,6 +374,8 @@ export interface SurfaceResult {
   reply: string;
   /** Body owners used (finish strips between bodies given to a neighbour body). */
   owners: Map<string, string>;
+  /** The stated shading (`surface.shading`): corner normals and tangents the maps were baked in; absent when flat. */
+  shading?: StatedShading;
   ms: number;
 }
 
@@ -525,7 +533,27 @@ export function evaluateSurface(
     }
     cache.layout = { key: uKey, value: layout };
   }
-  const bKey = `${uKey}|${JSON.stringify(s.bake ?? {})}`;
+  // stated shading: the corner normals and tangents every map below is baked in
+  let stated: StatedShading | undefined;
+  if (s.shading) {
+    const sctx = { owners, kinds: opKinds(doc.ops), forms: parts.forms };
+    let materials: Int32Array | undefined;
+    if (s.shading.material_seams === "hard") {
+      const names = mesh.regions.map((r) => r.name);
+      materials = new Int32Array(names.length).fill(-1);
+      (s.assign ?? []).forEach((a, k) => {
+        const { material: _m, id: _id, ...sel } = a;
+        const any = Object.keys(sel).length > 0;
+        const set = any
+          ? resolve(names, sel, sctx).regions
+          : new Set(names.map((_, i) => i));
+        for (const r of set) materials![r] = k;
+      });
+    }
+    stated = shadingNormals(mesh, s.shading, { ...sctx, materials });
+    stated.tangents = cornerTangents(mesh, layout, stated.normals);
+  }
+  const bKey = `${uKey}|${JSON.stringify(s.bake ?? {})}${stated ? `|shading ${stated.key}` : ""}`;
   const bFile = store("bake", bKey);
   let baked: Bake;
   let didBake: "memory" | "disk" | "new" = "memory";
@@ -538,7 +566,17 @@ export function evaluateSurface(
       didBake = "disk";
       diskLines.push(`bake read ${secs(t)}`);
     } else {
-      baked = bake(mesh, layout, { ...s.bake, owners });
+      baked = bake(mesh, layout, {
+        ...s.bake,
+        owners,
+        ...(stated
+          ? {
+              normals: stated.normals,
+              tangents: stated.tangents,
+              shading: stated.key,
+            }
+          : {}),
+      });
       didBake = "new";
       if (bFile) {
         const t2 = performance.now();
@@ -586,6 +624,7 @@ export function evaluateSurface(
       owners,
       highOwners: ctx.highOwners,
       store: cache.disk,
+      ...(stated ? { normals: stated.normals, tangents: stated.tangents } : {}),
     });
   }
   const { high: _high, highOwners: _ho, ...stackCtx } = ctx;
@@ -697,6 +736,10 @@ export function evaluateSurface(
   lines.push(...decalLines(maps.decals));
   lines.push(...maps.effects);
   if (guideLines.length) lines.push(`guides: ${guideLines.join("; ")}`);
+  if (stated)
+    lines.push(
+      `${stated.text}; the bake, the normal map and the occlusion follow these normals (pass SurfaceResult.shading to texturedMesh and writeGlb)`,
+    );
   return {
     layout,
     bake: baked,
@@ -706,6 +749,7 @@ export function evaluateSurface(
     sheetColor,
     reply: lines.join("\n"),
     owners,
+    ...(stated ? { shading: stated } : {}),
     ms: performance.now() - t0,
   };
 }
