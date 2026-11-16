@@ -175,6 +175,9 @@ export function hairRig(
     const nv = h.positions.length / 3;
     const parts = vertexParts(h);
     const near = body ? nearestBind(h, body.triangles) : null;
+    // only hair hanging behind the ears rests on the neck and back; locks beside the face turn
+    // with the head
+    const backZ = h.frame.marks.earTop[2];
     const napeY = h.frame.points.find((p) => p.name === "nape")!.at[1];
     for (let v = 0; v < nv; v++) {
       const o = (base + v) * INFLUENCES;
@@ -243,8 +246,14 @@ export function hairRig(
       } else if (
         near &&
         body &&
+        // on the scalp (and every cap, mass, curl or beard) and wherever hair lies on the body:
+        // the body's weights under it
         (near[v].d < NEAR ||
-          !((kind === "lock" || kind === "braid") && p[1] < napeY))
+          !(
+            (kind === "lock" || kind === "braid") &&
+            p[1] < napeY &&
+            p[2] < backZ
+          ))
       ) {
         const top = bodyAt(body.weights, near[v]).slice(0, INFLUENCES);
         const sum = top.reduce((s, [, x]) => s + x, 0) || 1;
@@ -253,7 +262,11 @@ export function hairRig(
           shares[o + i] = s / sum;
         });
         counts.body++;
-      } else if ((kind === "lock" || kind === "braid") && p[1] < napeY) {
+      } else if (
+        (kind === "lock" || kind === "braid") &&
+        p[1] < napeY &&
+        p[2] < backZ
+      ) {
         const s = dropShares(napeY - p[1]);
         let k = 0;
         for (const [b, w] of [

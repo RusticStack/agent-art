@@ -357,6 +357,12 @@ export function jawFrame(
     (t, i, a) => !ears.has(t) && a.indexOf(t) === i,
   );
   const tris = soup(f, P, list);
+  // past the neck (a low, wide line): the faces round the collar
+  const collar: number[] = [];
+  for (let t = 0; t < f.triangles.length / 3; t++)
+    if (P[f.triangles[t * 3] * 3 + 1] > chin[1] - 0.2 && !ears.has(t))
+      collar.push(t);
+  const wide = soup(f, P, collar);
   const elev = (p: V3) => {
     const d = sub(p, centre);
     return Math.atan2(d[1], Math.hypot(d[0], d[2])) / DEG;
@@ -375,13 +381,18 @@ export function jawFrame(
       Math.sin(e * DEG),
       Math.cos(a * DEG) * Math.cos(e * DEG),
     ];
-    const [t, i] = castSoup(tris, centre, d);
+    let [t, i] = castSoup(tris, centre, d);
+    let src = tris;
+    if (i < 0) {
+      [t, i] = castSoup(wide, centre, d);
+      src = wide;
+    }
     if (i < 0)
       throw new Error(
         `jaw frame: no face along azimuth ${a} elevation ${e} degrees; keep beards between elevations -80 and 40`,
       );
     const at = add(centre, scl(d, t));
-    let n = faceNormal(tris[i][0], tris[i][1], tris[i][2]);
+    let n = faceNormal(src[i][0], src[i][1], src[i][2]);
     if (dot(n, d) < 0) n = scl(n, -1);
     return { at, normal: norm(add(n, scl(d, 0.6))), r: t };
   };

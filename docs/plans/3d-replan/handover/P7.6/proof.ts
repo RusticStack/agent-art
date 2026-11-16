@@ -17,20 +17,25 @@ import { baseRig } from "../../../../../src/core3d/human/rig.ts";
 import { solvePose, forward, skinPositions } from "../../../../../src/core3d/rig/pose.ts";
 import { hairRig } from "../../../../../src/core3d/human/hair/bind.ts";
 import { coverHair, standInCap } from "../../../../../src/core3d/human/hair/cover.ts";
+import { paintScalp } from "../../../../../src/core3d/human/hair/paint.ts";
 
 const [out, tag = "r1", mode = "styles", only] = process.argv.slice(2);
 fs.mkdirSync(out, { recursive: true });
 const lib = await loadMesh();
 const bodies = { female: loadBase("female"), male: loadBase("male") };
+const maps = {
+  female: paintSkin(bodies.female, { size: 1024, uv: bodies.female.carried.uv! }, { tone: 0.4 }),
+  male: paintSkin(bodies.male, { size: 1024, uv: bodies.male.carried.uv! }, { tone: 0.55 }),
+};
 const tex = {
-  female: (() => {
-    const m = paintSkin(bodies.female, { size: 1024, uv: bodies.female.carried.uv! }, { tone: 0.4 });
-    return { size: m.size, rgba: m.baseColor };
-  })(),
-  male: (() => {
-    const m = paintSkin(bodies.male, { size: 1024, uv: bodies.male.carried.uv! }, { tone: 0.55 });
-    return { size: m.size, rgba: m.baseColor };
-  })(),
+  female: { size: maps.female.size, rgba: maps.female.baseColor },
+  male: { size: maps.male.size, rgba: maps.male.baseColor },
+};
+const paintedItem = (sex: "female" | "male", h: Hair): Item => {
+  const st = h.statement;
+  if (!st.paint) return bodyItem(sex);
+  const m = paintScalp(bodies[sex], maps[sex], h.frame, st.paint, st.colour);
+  return { ...bodyItem(sex), tex: { size: m.size, rgba: m.baseColor } };
 };
 const log: string[] = [];
 const bodyItem = (sex: "female" | "male", P?: Float64Array): Item => ({
@@ -77,7 +82,7 @@ if (mode === "styles") {
       const c = headC(bodies[sex]);
       rows.push(
         VIEWS.map(([, a, e]) =>
-          render([bodyItem(sex), hairItem(h)], viewAt(a, e), 300, 330, c, 300 / 0.36),
+          render([paintedItem(sex, h), hairItem(h)], viewAt(a, e), 300, 330, c, 300 / 0.36),
         ),
       );
       labels.push(VIEWS.map(([v]) => `${sex} ${name} ${v} ${v === "front" ? `${h.facts.triangles} tris` : ""}`));
@@ -184,6 +189,23 @@ if (mode === "cover") {
     labels.push(lab);
   }
   await save(`cover`, rows, labels, `hair under a stand-in cap (8 mm over the crown, brim 30 mm above the eyes)`);
+}
+
+if (mode === "combo") {
+  // a hair and a beard together on one body: node proof.ts <out> <tag> combo hair,beard[,sex]
+  const [hn, bn, sx = "male"] = (only ?? "swept_receding,goatee").split(",");
+  const sex = sx as "female" | "male";
+  const hair = await buildHair(HAIR_STYLES[hn], bodies[sex], { lib });
+  const beard = await buildHair(BEARDS[bn], bodies[sex], { lib });
+  log.push(hair.reply.split("\n")[0], beard.reply.split("\n")[0]);
+  const c = headC(bodies[sex]);
+  const v: [string, number, number][] = [["front", 0, 0], ["3/4", 30, 4], ["profile", 90, 0]];
+  await save(
+    `combo-${hn}-${bn}-${sex}`,
+    [v.map(([, a, e]) => render([paintedItem(sex, hair), hairItem(hair), hairItem(beard)], viewAt(a, e), 400, 440, c, 400 / 0.3))],
+    [v.map(([n]) => `${sex} ${hn} + ${bn} ${n}`)],
+    `${hn} with ${bn} on the ${sex} base`,
+  );
 }
 
 if (mode === "wire") {

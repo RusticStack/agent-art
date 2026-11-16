@@ -7,7 +7,9 @@ import { PEOPLE, withHumanMorphs } from "../../../src/core3d/human/morphs.ts";
 import { landmarkAt, posed } from "../../../src/core3d/soft/fixed/index.ts";
 import { scalpFrame } from "../../../src/core3d/human/hair/frame.ts";
 import { buildHair } from "../../../src/core3d/human/hair/build.ts";
-import { HAIR_STYLES } from "../../../src/core3d/human/hair/styles.ts";
+import { HAIR_STYLES, BEARDS } from "../../../src/core3d/human/hair/styles.ts";
+import { paintScalp } from "../../../src/core3d/human/hair/paint.ts";
+import { paintSkin } from "../../../src/core3d/human/skin.ts";
 import { loadMesh } from "../../../src/core3d/backends/mesh.ts";
 
 const female = loadBase("female");
@@ -99,5 +101,60 @@ test("locks and a tied tail stay in budget; the reply names what failed", async 
   await assert.rejects(
     buildHair({ name: "x", parts: [{ part: "cap", top: 3 }] }, female, { lib }),
     /top 3 m is outside 0 to 1.2 m/,
+  );
+});
+
+test("every library style and beard builds closed, outside the body and in its budget on both bases", async () => {
+  const lib = await loadMesh();
+  for (const st of [...Object.values(HAIR_STYLES), ...Object.values(BEARDS)])
+    for (const f of [female, male]) {
+      const h = await buildHair(st, f, { lib });
+      assert.ok(h.facts.closed && h.facts.inBudget, h.reply.split("\n")[0]);
+      assert.ok(
+        h.facts.inside_cm3 < 0.01,
+        `${st.name}: inside ${h.facts.inside_cm3}`,
+      );
+      assert.equal(h.facts.eyes, "clear", st.name);
+    }
+});
+
+test("a buzz paints the scalp inside the hairline, a fade runs out down the sides", async () => {
+  const lib = await loadMesh();
+  const skin = paintSkin(
+    male,
+    { size: 256, uv: male.carried.uv! },
+    { tone: 0.5 },
+  );
+  const buzz = await buildHair(HAIR_STYLES.buzz, male, { lib });
+  const b = paintScalp(
+    male,
+    skin,
+    buzz.frame,
+    HAIR_STYLES.buzz.paint!,
+    HAIR_STYLES.buzz.colour,
+  );
+  const fade = await buildHair(HAIR_STYLES.fade, male, { lib });
+  const fd = paintScalp(
+    male,
+    skin,
+    fade.frame,
+    HAIR_STYLES.fade.paint!,
+    HAIR_STYLES.fade.colour,
+  );
+  assert.ok(b.painted > 20);
+  const shift = (m: Uint8ClampedArray) => {
+    let s = 0;
+    for (let i = 0; i < m.length; i += 4)
+      s += Math.abs(m[i] - skin.baseColor[i]);
+    return s;
+  };
+  assert.ok(shift(b.baseColor) > 1000);
+  assert.ok(
+    shift(fd.baseColor) < shift(b.baseColor),
+    "the fade tints less than the buzz",
+  );
+  assert.throws(
+    () => paintScalp(male, skin, buzz.frame, { cover: 2 }),
+    /cover 2 is outside 0 to 1/,
   );
 });

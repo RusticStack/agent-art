@@ -13,6 +13,7 @@ import {
   type SolidRef,
 } from "../../backends/mesh.ts";
 import { crossings } from "../../rig/measure.ts";
+import type { ScalpPaint } from "./paint.ts";
 import {
   type HairlineSpec,
   type JawLevel,
@@ -48,6 +49,7 @@ import {
   clamp,
   DEG,
   cross,
+  pt,
 } from "./vec.ts";
 
 /** A scalp coordinate: [u azimuth degrees, v from crown 0 to hairline 1]. */
@@ -209,6 +211,8 @@ export interface HairStatement {
   /** Triangle budget [least, most] (default [150, 900]). */
   budget?: [number, number];
   seed?: number;
+  /** Paint on the scalp under or instead of the hair (a buzz, a fade): paintScalp (paint.ts). */
+  paint?: ScalpPaint;
 }
 
 export interface HairRecord {
@@ -713,7 +717,7 @@ function curlPieces(
 ): Piece[] {
   const [v0, v1] = c.v ?? [0, 1];
   const count =
-    c.count ?? Math.round((0.03 / (c.size * c.size)) * (v1 - v0) + 2);
+    c.count ?? Math.round((0.018 / (c.size * c.size)) * (v1 - v0) + 2);
   const out: Piece[] = [];
   const gold = 137.508;
   for (let i = 0; i < count; i++) {
@@ -732,10 +736,10 @@ function curlPieces(
       out.push(
         blob(
           add(h.at, scl(h.normal, o)),
-          scl(b, r),
-          scl(t, r * 1.1),
-          scl(h.normal, r * 0.8),
-          1,
+          scl(b, r * 1.1),
+          scl(t, r * 1.2),
+          scl(h.normal, r * 0.7),
+          2,
           5,
           0.18,
           seed + i * 7 + (side > 0 ? 0 : 3),
@@ -1015,12 +1019,13 @@ export async function buildHair(
   const cutTris = d.triangles.length / 3;
   let reduced = "";
   if (cutTris > budget[1]) {
-    const r = reduceToBudget(lib, d, Math.round(budget[1] * 0.97));
+    const r = reduceToBudget(lib, d, Math.round(budget[1] * 0.97), body, fr);
     if (r) {
       d = r.data;
       hair = r.solid;
       reduced = `; reduced from ${cutTris} (planes kept within ${r.error} mm, the scalp side fixed)`;
-    }
+    } else
+      reduced = `; ${cutTris} triangles could not be reduced to the budget without a fold or an opening (fewer locks, fewer sides or segments, or a larger facet)`;
   }
   const nt = d.triangles.length / 3;
   // a face cut against the body (the scalp side) takes the root record
@@ -1096,6 +1101,8 @@ function reduceToBudget(
   lib: MeshLib,
   d: MeshData,
   target: number,
+  body: SolidRef,
+  fr: ScalpFrame,
 ): { data: MeshData; solid: SolidRef; error: number } | null {
   const nv = d.positions.length / 3;
   const nt0 = d.triangles.length / 3;
@@ -1103,6 +1110,9 @@ function reduceToBudget(
   for (let t = 0; t < nt0; t++)
     if (d.faceID[t] === BODY_ID)
       for (let k = 0; k < 3; k++) lock[d.triangles[t * 3 + k]] = 1;
+  // vertices lying on the body (a lock on the shoulder) stay too, so nothing is pulled into it
+  for (let v = 0; v < nv; v++)
+    if (!lock[v] && fr.closest(pt(d.positions, v)).d < 0.004) lock[v] = 1;
   const cen = (P: ArrayLike<number>, T: ArrayLike<number>, t: number): V3 => [
     (P[T[t * 3] * 3] + P[T[t * 3 + 1] * 3] + P[T[t * 3 + 2] * 3]) / 3,
     (P[T[t * 3] * 3 + 1] + P[T[t * 3 + 1] * 3 + 1] + P[T[t * 3 + 2] * 3 + 1]) /
@@ -1130,17 +1140,22 @@ function reduceToBudget(
   const oldN = Array.from({ length: nt0 }, (_, t) =>
     nrmOf(d.positions, d.triangles, t),
   );
-  for (const err of [0.003, 0.006, 0.01]) {
+  // the least error that reaches the budget; a fold or an open result tries a lower count, then
+  // a larger error
+  const tries: [number, number][] = [];
+  for (const err of [0.003, 0.006, 0.01, 0.015, 0.02, 0.03])
+    for (const share of [1, 0.9, 0.8, 0.7]) tries.push([err, share]);
+  for (const [err, share] of tries) {
     const r = lib.simplifyLocked(
       d.positions,
       d.triangles,
-      target,
+      Math.round(target * share),
       err,
       lock,
       {},
     );
     const nt = r.triangles.length / 3;
-    if (nt > target * 1.03 && err < 0.01) continue;
+    if (nt > target * 1.03) continue;
     // compact the vertices
     const map = new Int32Array(nv).fill(-1);
     const pos: number[] = [];
@@ -1180,6 +1195,8 @@ function reduceToBudget(
       continue;
     }
     if (crossings(P, tris).count > 0) continue;
+    // nothing may sink into the body (the outer side moved)
+    if (lib.volume(lib.boolean(solid, body, "intersection")) > 1e-9) continue;
     return {
       data: {
         positions: P,
