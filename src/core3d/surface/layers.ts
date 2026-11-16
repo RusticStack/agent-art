@@ -42,6 +42,35 @@ import {
   WEAR_CAP_MAX,
   wear,
 } from "./effects.ts";
+import {
+  breakup,
+  distanceToTexels,
+  exposure,
+  noiseMask,
+  smooth,
+  unit,
+} from "./masks.ts";
+import type { BreakupSpec, NoiseSpec } from "./masks.ts";
+import {
+  coat,
+  deposit,
+  FINISH_KINDS,
+  marks,
+  polymer,
+  rust,
+  wood,
+} from "./finish.ts";
+import type {
+  CoatSpec,
+  DepositSpec,
+  FinishHost,
+  FinishKind,
+  FinishOut,
+  MarksSpec,
+  PolymerSpec,
+  RustSpec,
+  WoodSpec,
+} from "./finish.ts";
 import type {
   EdgeLine,
   EdgesSpec,
@@ -61,8 +90,36 @@ export interface MaskTerm extends Selector {
   curvature?: [number, number];
   /** Occlusion from 0 (closed in) to 1 (open). */
   occlusion?: [number, number];
-  /** Height along an axis, metres. */
-  height?: { axis: "x" | "y" | "z"; from: number; to: number };
+  /** Height along an axis (or any direction [x, y, z]: height above the plane through 0 across it), metres. */
+  height?: { axis: "x" | "y" | "z" | V3; from: number; to: number };
+  /** Near an edge: 1 on edges folding over `angle` degrees (default 25), falling to 0 at `within_mm`; convex (default), concave or both. */
+  edge?: {
+    side?: "convex" | "concave" | "both";
+    within_mm: number;
+    angle?: number;
+  };
+  /** Near named faces (bolts, seams, openings): 1 on them, falling to 0 at `within_mm` (through space). */
+  distance?: { to: Selector; within_mm: number };
+  /**
+   * Facing a direction (the sky for rain and dust, the sun for fading): the cosine of the face to
+   * it, 0 where the model stands in the way (`shadow: false` leaves the model out); kept from
+   * `from` (default 0) to `to` (default 1).
+   */
+  exposure?: { direction: V3; from?: number; to?: number; shadow?: boolean };
+  /** A hand-contact zone as a box (corners, metres); its edge soft over `soft` (default 3 mm). */
+  box?: { min: V3; max: V3 };
+  /** A hand-contact zone as a sphere (metres); its edge soft over `soft` (default 3 mm). */
+  sphere?: { centre: V3; radius: number };
+  /** A noise field cut into a mask (`scale_mm`, `from`, `to`, `seed`). */
+  noise?: NoiseSpec;
+  /** The mask's edge broken up by noise after every other term (`scale_mm`, `amount`, `seed`, `sharp`). */
+  breakup?: BreakupSpec;
+  /** Or: the largest of these terms. */
+  any?: MaskTerm[];
+  /** And: all of these terms (a list of terms is already "and"). */
+  all?: MaskTerm[];
+  /** Minus: these terms taken away. */
+  minus?: MaskTerm | MaskTerm[];
   /** Inside an outline seen along a view: a traced outline by name, or a loop in the view's plane (metres). Only what the view sees. */
   outline?: {
     ref?: string;
@@ -117,7 +174,8 @@ export type LayerKind =
   | "edges"
   | "wear"
   | "pattern"
-  | "baked";
+  | "baked"
+  | FinishKind;
 export const LAYER_KINDS: LayerKind[] = [
   "fill",
   "paint",
@@ -128,6 +186,7 @@ export const LAYER_KINDS: LayerKind[] = [
   "wear",
   "pattern",
   "baked",
+  ...FINISH_KINDS,
 ];
 
 export interface LayerSpec {
@@ -175,6 +234,18 @@ export interface LayerSpec {
    * on fill layers with a `baked` mask term.
    */
   baked?: { normal?: boolean; occlusion?: number };
+  /** wood: grain along the part, rings, knots, pores, oil where held, chips and dents (`finish.ts`). */
+  wood?: WoodSpec;
+  /** rust: seeded from edges, seams, fasteners and exposure; pits; runs down along gravity. */
+  rust?: RustSpec;
+  /** coat: paint coats over metal with chips, scratches, fading and overspray. */
+  coat?: CoatSpec;
+  /** deposit: soot at openings, heat tint bands, grease near moving parts, dust. */
+  deposit?: DepositSpec;
+  /** polymer: moulding grain, parting line, pebble stipple, weave, tape wraps, handling polish. */
+  polymer?: PolymerSpec;
+  /** marks: weld beads and stamped marks as height with their colour change. */
+  marks?: MarksSpec;
 }
 
 export interface StackContext {
@@ -194,6 +265,8 @@ export interface StackContext {
   pictures?: DecalHost["picture"];
   /** The detailed build baked onto this mesh's layout (`bakeDetail`): what `baked` layers and mask terms read. */
   detail?: DetailBake;
+  /** Keep every mask layer and each wear layer's own masks in `Flattened.masks` (for mask sheets, `maskPicture`). */
+  showMasks?: boolean;
 }
 
 export interface StackDefaults {
@@ -253,6 +326,8 @@ export interface Flattened {
   normal: Uint8ClampedArray | null;
   /** The baked detail's height where `baked` layers apply, metres per texel (export it as a height or displacement map); null without. */
   bakedHeight?: Float32Array | null;
+  /** With `showMasks`: mask layers by id and wear layers' masks as `<kind>.<part>` (0..1 per texel). */
+  masks?: Record<string, Float32Array>;
   /** Reply lines of edge lines, wear, patterns and lettering contrast. */
   effects: string[];
   notes: string[];
@@ -761,14 +836,152 @@ export function compose(
         m[i] *= ramp(b.occlusion[i], term.occlusion[0], term.occlusion[1], s);
     }
     if (term.height) {
-      const a = { x: 0, y: 1, z: 2 }[term.height.axis];
+      const ax = term.height.axis;
+      const dir: V3 | null = Array.isArray(ax)
+        ? unit(ax, `${what}: height axis`)
+        : null;
+      const a = dir ? 0 : { x: 0, y: 1, z: 2 }[ax as "x"];
       if (a === undefined)
-        throw new Error(`${what}: height axis must be x, y or z`);
+        throw new Error(
+          `${what}: height axis must be x, y, z or a direction [x, y, z]`,
+        );
       const s = term.soft ?? texel;
       const lo = Math.min(term.height.from, term.height.to),
         hi = Math.max(term.height.from, term.height.to);
       for (let i = 0; i < N; i++)
-        m[i] *= ramp(b.position[i * 3 + a], lo, hi, s);
+        m[i] *= ramp(
+          dir
+            ? b.position[i * 3] * dir[0] +
+                b.position[i * 3 + 1] * dir[1] +
+                b.position[i * 3 + 2] * dir[2]
+            : b.position[i * 3 + a],
+          lo,
+          hi,
+          s,
+        );
+    }
+    if (term.edge) {
+      const e = term.edge;
+      const w = e.within_mm / 1000;
+      if (!(w > 0 && w <= 0.1))
+        throw new Error(`${what}: edge within_mm ${e.within_mm} must be 0 to 100`);
+      const side = e.side ?? "convex";
+      if (!["convex", "concave", "both"].includes(side))
+        throw new Error(
+          `${what}: edge side "${side}" is not convex, concave or both`,
+        );
+      const fe = edgesOf(e.angle ?? EDGE_DEFAULTS.angle, true);
+      const d = edgeDistances(b, topo!, fe, w, (i) => m[i] > 0);
+      for (let i = 0; i < N; i++) {
+        if (!m[i]) continue;
+        const dd =
+          side === "convex"
+            ? d.convex[i]
+            : side === "concave"
+              ? Math.min(d.concave[i], d.rim[i])
+              : Math.min(d.convex[i], d.concave[i], d.rim[i]);
+        m[i] *= dd === Infinity ? 0 : 1 - smooth(0, w, dd);
+      }
+    }
+    if (term.distance) {
+      const w = term.distance.within_mm / 1000;
+      if (!(w > 0 && w <= 0.5))
+        throw new Error(
+          `${what}: distance within_mm ${term.distance.within_mm} must be 0 to 500`,
+        );
+      if (!term.distance.to)
+        throw new Error(
+          `${what}: distance needs to: a selector, e.g. { to: { name: "bolt*" }, within_mm: 6 }`,
+        );
+      const set = faceSet(term.distance.to, what);
+      const d = distanceToTexels(
+        b,
+        (i) => !!set[b.face[i]],
+        w,
+        texel,
+      );
+      for (let i = 0; i < N; i++)
+        if (m[i]) m[i] *= d[i] === Infinity ? 0 : 1 - smooth(0, w, d[i]);
+    }
+    if (term.exposure) {
+      const x = term.exposure;
+      const dir = unit(x.direction ?? [], `${what}: exposure direction`);
+      const ex = exposure(
+        b,
+        dir,
+        (i) => m[i] > 0,
+        x.shadow === false
+          ? null
+          : () => (bvh ??= new Bvh(mesh.positions, mesh.triangles)),
+        texel,
+      );
+      const lo = x.from ?? 0,
+        hi = x.to ?? 1;
+      for (let i = 0; i < N; i++)
+        if (m[i]) m[i] *= ex[i] > 0 ? smooth(lo, hi, ex[i]) : 0;
+    }
+    if (term.box) {
+      const { min, max } = term.box;
+      if (!(min?.length === 3 && max?.length === 3))
+        throw new Error(`${what}: box needs min and max corners [x, y, z]`);
+      const s = term.soft ?? 0.003;
+      for (let i = 0; i < N; i++) {
+        if (!m[i]) continue;
+        let w = 1;
+        for (let a = 0; a < 3; a++)
+          w = Math.min(
+            w,
+            ramp(
+              b.position[i * 3 + a],
+              Math.min(min[a], max[a]),
+              Math.max(min[a], max[a]),
+              s,
+            ),
+          );
+        m[i] *= w;
+      }
+    }
+    if (term.sphere) {
+      const { centre, radius } = term.sphere;
+      if (!(centre?.length === 3 && radius > 0))
+        throw new Error(
+          `${what}: sphere needs centre [x, y, z] and radius in metres above 0`,
+        );
+      const s = term.soft ?? 0.003;
+      for (let i = 0; i < N; i++)
+        if (m[i])
+          m[i] *= ramp(
+            Math.hypot(
+              b.position[i * 3] - centre[0],
+              b.position[i * 3 + 1] - centre[1],
+              b.position[i * 3 + 2] - centre[2],
+            ),
+            -1,
+            radius,
+            s,
+          );
+    }
+    if (term.noise) {
+      const n = noiseMask(b, term.noise, (i) => m[i] > 0, what);
+      for (let i = 0; i < N; i++) m[i] *= n[i];
+    }
+    if (term.all) {
+      const a = termsMask(term.all, what);
+      if (a) for (let i = 0; i < N; i++) m[i] *= a[i];
+    }
+    if (term.any) {
+      if (!term.any.length)
+        throw new Error(`${what}: any needs one or more terms`);
+      const best = new Float32Array(N);
+      for (const t of term.any) {
+        const a = termMask(t, what);
+        for (let i = 0; i < N; i++) if (a[i] > best[i]) best[i] = a[i];
+      }
+      for (let i = 0; i < N; i++) m[i] *= best[i];
+    }
+    if (term.minus) {
+      const a = termsMask(term.minus, what)!;
+      for (let i = 0; i < N; i++) m[i] *= 1 - Math.min(1, a[i]);
     }
     if (term.near) {
       const p = pointOf(term.near, what);
@@ -953,6 +1166,7 @@ export function compose(
         );
       for (let i = 0; i < N; i++) m[i] *= u[i];
     }
+    if (term.breakup) breakup(b, m, term.breakup, what);
     if (term.invert) for (let i = 0; i < N; i++) m[i] = 1 - m[i];
     return m;
   };
@@ -1367,6 +1581,87 @@ export function compose(
           occlusion: d.occlusion ? oc : 0,
         });
         touched[L.id] = n;
+        applied.push(L.id);
+        continue;
+      }
+      if ((FINISH_KINDS as readonly string[]).includes(L.kind)) {
+        const k = L.kind as FinishKind;
+        const spec = L[k];
+        if (!spec || typeof spec !== "object")
+          throw new Error(
+            `${what}: a ${k} layer needs ${k}: { ... } (see art_help topic materials, "wear layers")`,
+          );
+        const host: FinishHost = {
+          b,
+          texel,
+          cover,
+          under: compositeLayers(baseStack, N * 4),
+          rough: compositeLayers(roughStack, N * 4),
+          metal: compositeLayers(metalStack, N * 4),
+          mask: (t, w) => termsMask(t as MaskTerm | MaskTerm[], w)!,
+          edges: (reach, want) => {
+            const fe = edgesOf(EDGE_DEFAULTS.angle, true);
+            return edgeDistances(b, topo!, fe, reach, want);
+          },
+          distance: (sel, reach, w) => {
+            const set = faceSet(sel, w);
+            return distanceToTexels(b, (i) => !!set[b.face[i]], reach, texel);
+          },
+          rgbOf: (c, w) => rgbOf(c, w),
+          bvh: () => (bvh ??= new Bvh(mesh.positions, mesh.triangles)),
+          shape: (s, x, y, px) =>
+            shapeCoverage(s as NonNullable<LayerSpec["shape"]>, x, y, px),
+          keep: !!ctx.showMasks,
+        };
+        const fn = { wood, rust, coat, deposit, polymer, marks }[k] as (
+          h: FinishHost,
+          s: object,
+          l: LayerSpec,
+          w: string,
+        ) => FinishOut;
+        const out = fn(host, spec, L, what);
+        const toLayer = (
+          v: (i: number) => [number, number, number],
+          stack: Layer[],
+        ) => {
+          const l = new Layer(L.id, S, S);
+          for (let i = 0; i < N; i++) {
+            const a = out.alpha[i];
+            if (!(a > 0)) continue;
+            const c = v(i);
+            l.data[i * 4] = c[0];
+            l.data[i * 4 + 1] = c[1];
+            l.data[i * 4 + 2] = c[2];
+            l.data[i * 4 + 3] = Math.round(Math.min(1, a) * 255);
+          }
+          stack.push(l);
+        };
+        toLayer(
+          (i) => [out.rgb[i * 3], out.rgb[i * 3 + 1], out.rgb[i * 3 + 2]],
+          baseStack,
+        );
+        toLayer((i) => {
+          const v = Math.min(1, Math.max(0, out.rough[i])) * 255;
+          return [v, v, v];
+        }, roughStack);
+        toLayer((i) => {
+          const v = Math.min(1, Math.max(0, out.metal[i])) * 255;
+          return [v, v, v];
+        }, metalStack);
+        if (out.height) {
+          const hh = new Float32Array(N);
+          for (let i = 0; i < N; i++)
+            hh[i] = out.height[i] * Math.min(1, out.alpha[i]);
+          addHeight(hh, 1);
+        }
+        if (ctx.showMasks)
+          for (const [name, v] of Object.entries(out.masks))
+            masks.set(`${L.id}.${name.slice(name.indexOf(".") + 1)}`, v);
+        touched[L.id] = out.texels;
+        effects.push(
+          `${k} "${L.id}": ${out.line.slice(out.line.indexOf(":") + 2)}` +
+            out.warnings.map((x) => `; ! ${x}`).join(""),
+        );
         applied.push(L.id);
         continue;
       }
@@ -1794,6 +2089,7 @@ export function compose(
     height,
     normal,
     bakedHeight,
+    ...(ctx.showMasks ? { masks: Object.fromEntries(masks) } : {}),
     effects,
     notes,
     ms: performance.now() - t0,
