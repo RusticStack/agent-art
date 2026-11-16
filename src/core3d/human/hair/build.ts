@@ -215,6 +215,29 @@ export interface HairRecord {
   part: number;
   along: number;
   facet: number;
+  /** "tie" for bands; the rest are hair ("cap", "lock", "mass", "curl", "braid", "patch", "root" for faces cut against the body). */
+  kind: string;
+}
+
+/** sRGB per triangle from the records (facet tone, ramp, grey, ties). */
+export function paintFacets(
+  spec: HairColour,
+  records: HairRecord[],
+  record: Uint32Array,
+): Float32Array {
+  const colour = new Float32Array(record.length * 3);
+  record.forEach((i, t) => {
+    const r = records[i];
+    colour.set(
+      facetColour(spec, {
+        along: r.along,
+        facet: r.facet,
+        kind: r.kind === "tie" ? "tie" : "hair",
+      }),
+      t * 3,
+    );
+  });
+  return colour;
 }
 
 export interface HairFacts {
@@ -953,15 +976,18 @@ export async function buildHair(
     throw new Error(`hair ${st.name}: no parts; add { part: "cap" } or a lock`);
   // records: one per piece triangle (a facet keeps its tone when the union splits it)
   const records: HairRecord[] = [];
-  const kinds: string[] = [];
   const lib = opts.lib ?? (await loadMesh());
   const solids: SolidRef[] = [];
   pieces.forEach(({ piece, part, kind }, pi) => {
     const ids: number[] = [];
     for (let t = 0; t < piece.triangles.length / 3; t++) {
       ids.push(records.length);
-      records.push({ part, along: piece.along[t], facet: records.length });
-      kinds.push(kind);
+      records.push({
+        part,
+        along: piece.along[t],
+        facet: records.length,
+        kind,
+      });
     }
     try {
       solids.push(lib.solid(piece.positions, piece.triangles, ids));
@@ -997,22 +1023,14 @@ export async function buildHair(
     }
   }
   const nt = d.triangles.length / 3;
+  // a face cut against the body (the scalp side) takes the root record
+  const rootRec = records.length;
+  records.push({ part: 0, along: 0, facet: rootRec, kind: "root" });
   const record = new Uint32Array(nt);
-  const colour = new Float32Array(nt * 3);
+  for (let t = 0; t < nt; t++)
+    record[t] = d.faceID[t] < rootRec ? d.faceID[t] : rootRec;
   const spec = st.colour ?? {};
-  // a cut face (where the hair met the body) takes the first record (the cap's), at the root
-  for (let t = 0; t < nt; t++) {
-    const id = d.faceID[t];
-    record[t] = id < records.length ? id : 0;
-    const r = records[record[t]];
-    const kind = id < records.length ? kinds[id] : "cap";
-    const c = facetColour(spec, {
-      along: id < records.length ? r.along : 0,
-      facet: id < records.length ? r.facet : 0,
-      kind: kind === "tie" ? "tie" : "hair",
-    });
-    colour.set(c, t * 3);
-  }
+  const colour = paintFacets(spec, records, record);
   // facts
   const vol = lib.volume(hair);
   const gap = lib.minGap(hair, body, 0.02);
