@@ -12,18 +12,24 @@ import {
 import { buildEvaluator, type HardValue } from "../hard/evaluator.ts";
 import { Part } from "../kernel/exact/part.ts";
 import { makeMesh, type RegionMesh } from "../kernel/mesh/types.ts";
-import { isPlaced, partMesh } from "../place/index.ts";
+import { isPlaced } from "../place/index.ts";
+import { meshDocument, meshRulesOf } from "../place/mesh.ts";
 import { compare, type CompareOptions, type CompareResult } from "./compare.ts";
 
 type V3 = [number, number, number];
 
-/** The mesh form of a rebuilt document; `tolerance` is the chord tolerance in metres. */
+/**
+ * The mesh form of a rebuilt document; `tolerance` is the chord tolerance in metres. Exact parts
+ * are meshed as `meshDocument` meshes them: the statements' mesh rules apply.
+ */
 export function meshOfReport(
   cad: Cad,
   tolerance = 0.0002,
 ): (report: RebuildReport<unknown>, doc: AssetDoc) => RegionMesh {
-  const cache = new WeakMap<object, RegionMesh>();
+  // per part, per set of rules (a changed rule rebuilds no part)
+  const cache = new WeakMap<object, Map<string, RegionMesh>>();
   return (report, doc) => {
+    const rulesKey = JSON.stringify(meshRulesOf(doc.ops));
     // exact parts that a later step turned into another exact part are inside that one
     const consumed = new Set<string>();
     for (const op of doc.ops) {
@@ -47,10 +53,12 @@ export function meshOfReport(
         for (const p of v.result.parts)
           add(boxMesh(`${id}:${p.name}`, p as never));
       } else if (v instanceof Part && !consumed.has(id)) {
-        let m = cache.get(v);
+        const byRules = cache.get(v) ?? new Map<string, RegionMesh>();
+        cache.set(v, byRules);
+        let m = byRules.get(rulesKey);
         if (!m) {
-          m = partMesh(cad, v, tolerance);
-          cache.set(v, m);
+          m = meshDocument(cad, v, doc, { tolerance, angle: 0.3 }).mesh;
+          byRules.set(rulesKey, m);
         }
         add(m);
       }
