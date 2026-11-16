@@ -230,6 +230,122 @@ export function lnoise(
   return s / tot;
 }
 
+/**
+ * `lnoise` over the whole tile, per texel. Smooth noise whose finest features span many texels is
+ * worked out on a coarser grid (at least `per` samples a feature) and read back bilinearly with
+ * wrap: the same pattern, many times faster. Fine noise is worked out per texel.
+ */
+export function noiseField(
+  g: TileGrid,
+  L: Lattice,
+  seed: number,
+  oct = 1,
+  gain = 0.5,
+  per = 6,
+): Float32Array {
+  const fine = Math.min(L.heldAlong, L.heldAcross) / 2 ** (oct - 1);
+  const step = fine / per;
+  const cw = Math.max(4, Math.ceil(g.size[0] / step)),
+    ch = Math.max(4, Math.ceil(g.size[1] / step));
+  const out = new Float32Array(g.w * g.h);
+  if (cw * 1.5 >= g.w || ch * 1.5 >= g.h) {
+    for (let y = 0; y < g.h; y++)
+      for (let x = 0; x < g.w; x++)
+        out[y * g.w + x] = lnoise(
+          L,
+          (x + 0.5) / g.w,
+          (y + 0.5) / g.h,
+          seed,
+          oct,
+          gain,
+        );
+    return out;
+  }
+  const c = new Float32Array(cw * ch);
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++)
+      c[y * cw + x] = lnoise(
+        L,
+        (x + 0.5) / cw,
+        (y + 0.5) / ch,
+        seed,
+        oct,
+        gain,
+      );
+  for (let y = 0; y < g.h; y++) {
+    const sy = ((y + 0.5) / g.h) * ch - 0.5;
+    for (let x = 0; x < g.w; x++)
+      out[y * g.w + x] = sampleWrap(
+        c,
+        cw,
+        ch,
+        ((x + 0.5) / g.w) * cw - 0.5,
+        sy,
+      );
+  }
+  return out;
+}
+
+/** The tile-scale waves (1 and 2 periods across), which the eye joins into a grid when a tile repeats. */
+export const TILE_WAVES: [number, number][] = [
+  [1, 0],
+  [0, 1],
+  [1, 1],
+  [1, -1],
+  [2, 0],
+  [0, 2],
+  [2, 1],
+  [1, 2],
+  [2, -1],
+  [1, -2],
+  [2, 2],
+  [2, -2],
+];
+
+/** Take the tile-scale waves out of a field (in place): what is left is periodic with no wave of 1 or 2 across. */
+export function removeTileWaves(v: Float32Array, w: number, h: number) {
+  const N = 64;
+  const acc = new Float64Array(N * N),
+    cnt = new Float64Array(N * N);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const g = Math.floor((y * N) / h) * N + Math.floor((x * N) / w);
+      acc[g] += v[y * w + x];
+      cnt[g]++;
+    }
+  for (let i = 0; i < N * N; i++) acc[i] /= cnt[i] || 1;
+  for (const [kx, ky] of TILE_WAVES) {
+    let re = 0,
+      im = 0;
+    for (let y = 0; y < N; y++)
+      for (let x = 0; x < N; x++) {
+        const a = (2 * Math.PI * (kx * (x + 0.5) + ky * (y + 0.5))) / N;
+        re += acc[y * N + x] * Math.cos(a);
+        im += acc[y * N + x] * Math.sin(a);
+      }
+    re *= 2 / (N * N);
+    im *= 2 / (N * N);
+    // cos(a + b) and sin(a + b) from per-column and per-row parts
+    const cxs = new Float64Array(w),
+      sxs = new Float64Array(w);
+    for (let x = 0; x < w; x++) {
+      const a = (2 * Math.PI * kx * (x + 0.5)) / w;
+      cxs[x] = Math.cos(a);
+      sxs[x] = Math.sin(a);
+    }
+    for (let y = 0; y < h; y++) {
+      const b = (2 * Math.PI * ky * (y + 0.5)) / h;
+      const cb = Math.cos(b),
+        sb = Math.sin(b);
+      for (let x = 0; x < w; x++) {
+        const c = cxs[x] * cb - sxs[x] * sb,
+          s = sxs[x] * cb + cxs[x] * sb;
+        v[y * w + x] -= re * c + im * s;
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------- wrapped filters
 
 /** Gaussian blur that wraps at the edges; sigma in texels (three box passes per axis). */
@@ -274,6 +390,41 @@ export function blurWrap(
   };
   if (sigmaX > 0.3) for (const r of boxes(sigmaX)) pass(Math.round(r), true);
   if (sigmaY > 0.3) for (const r of boxes(sigmaY)) pass(Math.round(r), false);
+  return a;
+}
+
+/**
+ * The largest value within `r` texels (a square), wrapped: separable, two passes. Where `keep` is
+ * given, only texels with keep > 0 count (others read as -Infinity).
+ */
+export function maxWrap(
+  src: Float32Array,
+  w: number,
+  h: number,
+  r: number,
+  keep: Float32Array | null = null,
+): Float32Array {
+  const a = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) a[i] = !keep || keep[i] > 0 ? src[i] : -1e9;
+  const b = new Float32Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      let m = -1e9;
+      for (let k = -r; k <= r; k++) {
+        const v = a[y * w + wrapi(x + k, w)];
+        if (v > m) m = v;
+      }
+      b[y * w + x] = m;
+    }
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      let m = -1e9;
+      for (let k = -r; k <= r; k++) {
+        const v = b[wrapi(y + k, h) * w + x];
+        if (v > m) m = v;
+      }
+      a[y * w + x] = m;
+    }
   return a;
 }
 

@@ -550,6 +550,7 @@ function setupLook(scene, rig, model, L) {
           d.normalize(),
           L.shadow ?? 0.35,
           soft,
+          model.cut,
         );
         look.matShadow.local.premultiply(rot);
         scene.add(look.matShadow.mesh);
@@ -692,8 +693,26 @@ function contactShadow(pts, R, minY, strength, soft, contactMm) {
 // (a quarter of the softness, at most 2048 cells a side), three box blurs of the softness (a gaussian of\n// half the softness), drawn as a dark
 // see-through sheet just over the mat with bilinear filtering. Returns the mesh, its local
 // placement and the sheet's four corners (for framing).
-function matShadow(pts, R, minY, d, strength, soft) {
+function matShadow(pts, R, minY, d, strength, soft, cut = null) {
   const n = pts.length / 3;
+  // a cut-out's alpha, read once (wrapped like the texture), tested where each sample falls
+  let alphaAt = null;
+  if (cut && cut.img) {
+    const cv = document.createElement("canvas");
+    cv.width = cut.img.width;
+    cv.height = cut.img.height;
+    const cx = cv.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(cut.img, 0, 0);
+    const a = cx.getImageData(0, 0, cv.width, cv.height).data;
+    const W = cv.width,
+      H = cv.height,
+      lim = cut.test * 255;
+    alphaAt = (u, v) => {
+      const x = ((Math.floor(u * W) % W) + W) % W,
+        y = ((Math.floor(v * H) % H) + H) % H;
+      return a[(y * W + x) * 4 + 3] >= lim;
+    };
+  }
   const px = new Float32Array(n),
     pz = new Float32Array(n);
   let x0 = Infinity,
@@ -753,7 +772,20 @@ function matShadow(pts, R, minY, d, strength, soft) {
             ((P[2][0] - qx) * (P[0][1] - qy) -
               (P[0][0] - qx) * (P[2][1] - qy)) /
             det;
-          if (a >= 0 && b >= 0 && a + b <= 1) c += 0.25;
+          if (a >= 0 && b >= 0 && a + b <= 1) {
+            if (alphaAt) {
+              // a, b and 1 - a - b weigh the triangle's first, second and third corners
+              const uv = cut.uv,
+                k0 = t * 2,
+                k1 = (t + 1) * 2,
+                k2 = (t + 2) * 2;
+              const cc = 1 - a - b;
+              const u = a * uv[k0] + b * uv[k1] + cc * uv[k2],
+                v = a * uv[k0 + 1] + b * uv[k1 + 1] + cc * uv[k2 + 1];
+              if (!alphaAt(u, v)) continue;
+            }
+            c += 0.25;
+          }
         }
         if (c > cov[y * NX + x]) cov[y * NX + x] = c;
       }
@@ -1313,12 +1345,26 @@ function buildMesh(req) {
     regionGeo = geo.clone();
     regionGeo.setAttribute("color", new THREE.BufferAttribute(col, 3));
   }
+  // a stated cut-out: its UVs and the base colour's alpha, so the mat shadow is cut out the same way
+  const cut =
+    req.texture &&
+    req.texture.alphaTest !== undefined &&
+    req.texture.maps &&
+    req.texture.maps.baseColor &&
+    geo.attributes.uv
+      ? {
+          uv: geo.attributes.uv.array,
+          img: req.texture.maps.baseColor.image,
+          test: req.texture.alphaTest,
+        }
+      : null;
   return {
     mesh: group,
     pts: geo.attributes.position.array,
     center,
     regionGeo,
     faultCentres,
+    cut,
   };
 }
 

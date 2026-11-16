@@ -4,9 +4,12 @@
 // wrapped at the edges; seeded; density by a mask.
 import {
   clamp01,
+  maxWrap,
   ramp,
   rng,
   sampleWrap,
+  smooth,
+  wrapd,
   type TileField,
   type V2,
 } from "./field.ts";
@@ -61,8 +64,19 @@ export interface ScatterSpec {
   soft_mm?: number;
   /** Positions: anywhere (default), or along rows: { rows: n, along: "x" | "y", jitter_mm }. */
   rows?: { count: number; along?: "x" | "y"; jitter_mm?: number };
+  /** Sizes lean small above 1 (many small, few large): the size range is drawn as u^bias. */
+  size_bias?: number;
+  /** Keep shapes apart by this gap, mm, on their round outlines (largest placed first; they rest on level_mm, sunk by sink_mm). */
+  apart_mm?: number;
+  /** Colours: "stops" (default: each shape one of the stated colours) or "blend" (anywhere along the ramp). */
+  pick?: "stops" | "blend";
+  /** Contact shadow under raised edges (default on for leaves, chips, blades, pebbles and polygons); false: none. */
+  shadow?: false | { reach_mm?: number; strength?: number };
   seed?: number;
 }
+
+type O = Record<string, unknown>;
+const obj = (v: unknown): O => (v && typeof v === "object" ? (v as O) : {});
 
 /** Rough area of one shape as a share of L x W. */
 function areaShare(s: ShapeStatement): number {
@@ -155,15 +169,15 @@ export function scatterShapes(
       ? range(spec.thickness_mm, [1, 1], `${what} thickness_mm`)
       : null;
   const turn = range(spec.turn, [0, 360], `${what} turn`);
-  const tilt = num(spec.tilt, 0, `${what} tilt`, 0, 80);
+  const tilt = num(spec.tilt, name === "leaf" ? 8 : 0, `${what} tilt`, 0, 80);
   const cup = range(
     spec.cup,
-    name === "leaf" ? [0.08, 0.2] : [0, 0],
+    name === "leaf" ? [0.15, 0.35] : [0, 0],
     `${what} cup`,
   );
   const curl = range(
     spec.curl,
-    name === "leaf" ? [0, 0.08] : [0, 0],
+    name === "leaf" ? [0.02, 0.14] : [0, 0],
     `${what} curl`,
   );
   const bend = range(
@@ -207,7 +221,6 @@ export function scatterShapes(
     throw new Error(
       `${what}: ${count} shapes is over 400000; state fewer (count) or larger shapes`,
     );
-  // with a mask, try more so the kept share stays as stated where the mask is full
   const r = rng(seed);
   const cover = new Float32Array(f.w * f.h);
   const target = { field: f, wrap: true, cover, alpha };
@@ -215,6 +228,25 @@ export function scatterShapes(
   let placed = 0,
     tried = 0;
   const rows = spec.rows;
+  const bias = num(spec.size_bias, 1, `${what} size_bias`, 0.2, 5);
+  const apart =
+    spec.apart_mm !== undefined
+      ? num(spec.apart_mm, 0, `${what} apart_mm`, -1000, 1000) / 1000
+      : null;
+  // colours: each shape one stop of the ramp (a little toward its neighbours), so every colour
+  // stated shows; "blend" draws anywhere along the ramp
+  const pickStops = (spec.pick ?? "stops") === "stops" && st.length > 1;
+  type Cand = {
+    cx: number;
+    cy: number;
+    inst: ShapeInstance;
+    ang: number;
+    sink: number;
+    col: [number, number, number];
+    ro: number;
+    R: number;
+  };
+  const cands: Cand[] = [];
   for (let k = 0; k < count; k++) {
     tried++;
     let cx = r() * f.size[0],
@@ -227,12 +259,13 @@ export function scatterShapes(
         cy = ((ri + 0.5) / n) * f.size[1] + (r() - 0.5) * 2 * j;
       else cx = ((ri + 0.5) / n) * f.size[0] + (r() - 0.5) * 2 * j;
     }
+    // with a mask, the mask is the chance a shape is kept where its centre falls
     const keep = mask
       ? sampleWrap(mask, f.w, f.h, cx / f.tx - 0.5, cy / f.ty - 0.5)
       : 1;
     const rr = [r(), r(), r(), r(), r(), r(), r(), r(), r(), r()];
     if (keep < 1 && rr[0] > keep) continue;
-    const L = size[0] + (size[1] - size[0]) * rr[1];
+    const L = size[0] + (size[1] - size[0]) * Math.pow(rr[1], bias);
     const W = widthMm
       ? (widthMm[0] + (widthMm[1] - widthMm[0]) * rr[2]) / 1000
       : L * (widthShare[0] + (widthShare[1] - widthShare[0]) * rr[2]);
@@ -256,34 +289,117 @@ export function scatterShapes(
     };
     const ang = ((turn[0] + (turn[1] - turn[0]) * r()) * Math.PI) / 180;
     const sink = spec.sink_mm !== undefined ? spec.sink_mm / 1000 : thick * 0.2;
-    const base =
-      rest === "top"
-        ? sampleWrap(f.height, f.w, f.h, cx / f.tx - 0.5, cy / f.ty - 0.5) -
-          sink
-        : level;
     const tone = 1 + vary * (r() * 2 - 1);
-    const c = ramp(st, rr[9]);
+    const at = pickStops
+      ? (Math.floor(rr[9] * st.length) + (r() - 0.5) * 0.5) / (st.length - 1)
+      : rr[9];
+    const c = ramp(st, at);
     const col: [number, number, number] = [
       clamp01(c[0] * tone),
       clamp01(c[1] * tone),
       clamp01(c[2] * tone),
     ];
     const ro = rough[0] + (rough[1] - rough[0]) * r();
+    cands.push({ cx, cy, inst, ang, sink, col, ro, R: Math.max(L, W) / 2 });
+  }
+  // kept apart: the largest first, each only where it clears every shape already placed by the
+  // stated gap (on their round outlines, wrapped)
+  let list = cands;
+  if (apart !== null) {
+    list = [...cands].sort((a, b) => b.R - a.R);
+    const maxR = list.length ? list[0].R : 0;
+    const cell = Math.max(2 * maxR + apart, f.tx * 2);
+    const gx = Math.max(1, Math.floor(f.size[0] / cell)),
+      gy = Math.max(1, Math.floor(f.size[1] / cell));
+    const grid: Cand[][] = Array.from({ length: gx * gy }, () => []);
+    const kept: Cand[] = [];
+    for (const c of list) {
+      const ix = Math.floor((c.cx / f.size[0]) * gx) % gx,
+        iy = Math.floor((c.cy / f.size[1]) * gy) % gy;
+      let ok = true;
+      for (let dy = -1; dy <= 1 && ok; dy++)
+        for (let dx = -1; dx <= 1 && ok; dx++)
+          for (const o of grid[
+            ((((iy + dy) % gy) + gy) % gy) * gx + ((((ix + dx) % gx) + gx) % gx)
+          ]) {
+            const ddx = wrapd(c.cx - o.cx, f.size[0]),
+              ddy = wrapd(c.cy - o.cy, f.size[1]);
+            if (Math.hypot(ddx, ddy) < c.R + o.R + apart) {
+              ok = false;
+              break;
+            }
+          }
+      if (!ok) continue;
+      grid[iy * gx + ix].push(c);
+      kept.push(c);
+    }
+    list = kept;
+  }
+  for (const c of list) {
+    const base =
+      rest === "top"
+        ? sampleWrap(f.height, f.w, f.h, c.cx / f.tx - 0.5, c.cy / f.ty - 0.5) -
+          c.sink
+        : level - (apart !== null ? c.sink : 0);
     stamp(
       target,
-      inst,
-      cx,
-      cy,
-      ang,
+      c.inst,
+      c.cx,
+      c.cy,
+      c.ang,
       base,
-      col,
-      ro,
+      c.col,
+      c.ro,
       soft,
-      rest === "top" && name !== "pebble" && name !== "chip" ? sink : null,
+      rest === "top" && name !== "pebble" && name !== "chip" ? c.sink : null,
     );
     placed++;
   }
-  const line = `${placed} ${typeof shape === "string" ? shape : "polygon"} shapes${tried > placed ? ` (${tried} tried, the mask kept ${Math.round((placed / Math.max(1, tried)) * 100)} %)` : ""}, length ${fmm(size[0])} to ${fmm(size[1])}, width ${fmm(meanW)} on average, turn ${turn[0]} to ${turn[1]} deg${tilt ? `, tilt up to ${tilt} deg` : ""}; resting on ${rest === "top" ? "what is under each" : `${fmm(level)}`}; wrapped at the edges, seed ${seed}`;
+  // contact shadow: a shape's raised edge shades what lies just below and beside it (stronger
+  // where it stands higher over what it covers): baked into the colour
+  const flat =
+    name === null || name === "leaf" || name === "chip" || name === "blade";
+  const sh =
+    spec.shadow === false
+      ? null
+      : spec.shadow !== undefined || flat || name === "pebble"
+        ? obj(spec.shadow)
+        : null;
+  let shadowLine = "";
+  if (sh && placed) {
+    const meanT = list.reduce((s, c) => s + c.inst.thick, 0) / list.length;
+    const reach = Math.max(
+      2 * Math.min(f.tx, f.ty),
+      num(
+        sh.reach_mm,
+        Math.min(12, Math.max(1.5, meanL * 1000 * 0.06)),
+        `${what} shadow.reach_mm`,
+        0.1,
+        200,
+      ) / 1000,
+    );
+    const strength = num(sh.strength, 0.35, `${what} shadow.strength`, 0, 1);
+    const depth = Math.max(meanT * 4, 0.002);
+    const rpx = Math.min(
+      24,
+      Math.max(1, Math.round(reach / Math.min(f.tx, f.ty))),
+    );
+    const D = maxWrap(f.height, f.w, f.h, rpx, cover);
+    for (let i = 0; i < D.length; i++) {
+      const d = D[i] - f.height[i];
+      if (!(d > 0)) continue;
+      const k = 1 - strength * smooth(0, depth, d);
+      f.colour[i * 3] *= k;
+      f.colour[i * 3 + 1] *= k;
+      f.colour[i * 3 + 2] *= k;
+    }
+    shadowLine = `; contact shadow ${fmm(reach)} out, ${Math.round(strength * 100)} % at ${fmm(depth)} below an edge`;
+  }
+  const kept =
+    apart !== null
+      ? `, kept ${fmm(apart)} apart (${placed} of ${cands.length} fitted)`
+      : "";
+  const line = `${placed} ${typeof shape === "string" ? shape : "polygon"} shapes${tried > placed ? ` (${tried} tried, the mask kept ${Math.round((placed / Math.max(1, tried)) * 100)} %)` : ""}, length ${fmm(size[0])} to ${fmm(size[1])}, width ${fmm(meanW)} on average, turn ${turn[0]} to ${turn[1]} deg${tilt ? `, tilt up to ${tilt} deg` : ""}${kept}; resting on ${rest === "top" ? "what is under each" : `${fmm(level)}`}${shadowLine}; wrapped at the edges, seed ${seed}`;
   return { placed, tried, cover, line };
 }
 

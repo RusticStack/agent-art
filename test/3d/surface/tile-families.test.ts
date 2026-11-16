@@ -38,7 +38,7 @@ test("every family repeats on the tile and says what it built", () => {
     [
       { id: "s", kind: "pebbles", size_mm: [15, 60], wet: { share: 0.4 } },
       1,
-      /pebbles in three sizes.*wet below/,
+      /pebbles .*kept [\d.]+ mm apart on sand.*wet below/,
     ],
     [{ id: "m", kind: "moss", cushion_mm: [40, 120] }, 1, /cushions .* fibres/],
     [
