@@ -2998,7 +2998,23 @@ type RM34 = {
   hardEdges: Uint32Array;
 };
 /** partMesh with the angle as an argument (P2.34: the triangle budget). */
+const MB = await import("../../../../../src/core3d/hard/mesh-bodies.ts");
 const meshOf = (p: Part): RM34 => {
+  // P2.36c: MESH_RULES (JSON [{ match, tolerance?, angle? }]) meshes by body with meshBodies
+  if (process.env.MESH_RULES) {
+    const r = MB.meshBodies(
+      cad,
+      p,
+      {
+        tolerance: tol,
+        angle: ang,
+        bodies: JSON.parse(process.env.MESH_RULES),
+      },
+      bodyOfOp,
+    );
+    for (const l of r.lines) console.log(l.slice(0, 1500));
+    return r.mesh as unknown as RM34;
+  }
   const names = p.names();
   const c = p.mesh(tol, ang);
   const index = new Map<string, number>();
