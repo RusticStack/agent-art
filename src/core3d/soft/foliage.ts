@@ -14,6 +14,7 @@ import { fbm3 } from "../surface/effects.ts";
 import type { BranchLines } from "./branches.ts";
 import { BoxBins, edgesClosed, fieldBody, smin } from "./field-body.ts";
 import { withMaterial } from "./rails-paint.ts";
+import { checkMesh } from "../kernel/mesh/validity.ts";
 import type { SoftBody } from "./types.ts";
 
 export interface FoliageSpec {
@@ -41,7 +42,19 @@ export interface FoliageSpec {
     /** The stretch of each limb that carries clumps, 0 base to 1 tip (default 0.35 to 1). */
     from?: number;
     to?: number;
+    /**
+     * "clump" (default): rounded clumps blended into one mass. "pad": distinct flat-bottomed pads
+     * with a domed top, `size` metres across, overlapping like roof tiles along each limb; facets
+     * large and calm.
+     */
+    shape?: "clump" | "pad";
+    /** pad: dome height as a share of its size (default 0.36). */
+    thickness?: number;
+    /** pad: how much each pad overlaps the one before along the limb, 0 to 0.8 (default 0.3). */
+    overlap?: number;
   };
+  /** Twigs from each limb into each pad: tubes of `radius` metres (built as their own closed pieces). */
+  twigs?: { radius: number; material?: string };
   seed?: number;
   resolution?: number;
   facets?: { size?: number; triangles?: number } | false;
@@ -101,6 +114,296 @@ function along(path: V3[], t: number): V3 {
   return path[path.length - 1];
 }
 
+interface Pad {
+  c: V3;
+  /** Half sizes: along the limb, up (dome), across. */
+  r: V3;
+  /** The pad's own along and across directions (horizontal). */
+  ax: V3;
+  az: V3;
+  /** Height of its flat underside. */
+  under: number;
+  /** Outward-down tilt of the pad, metres of drop per metre along. */
+  tilt: number;
+  limb: number;
+  /** Where its twig leaves the limb. */
+  from: V3;
+  lo: V3;
+  hi: V3;
+}
+
+/** Distance to one pad (approximate, metres): a domed lens, flat underneath. */
+function padDist(q: Pad, p: V3): number {
+  const dx = p[0] - q.c[0],
+    dz = p[2] - q.c[2];
+  const u = dx * q.ax[0] + dz * q.ax[2];
+  const w = dx * q.az[0] + dz * q.az[2];
+  const y = p[1] - q.c[1] + q.tilt * u;
+  const x0 = u / q.r[0],
+    y0 = y / q.r[1],
+    z0 = w / q.r[2];
+  const k0 = Math.hypot(x0, y0, z0);
+  const d = (k0 - 1) * Math.min(q.r[0], q.r[1], q.r[2]);
+  return Math.max(d, q.under - q.tilt * u - p[1]);
+}
+
+/** A closed tube of `sides` faces from a to b (radius ra to rb), as triangles appended to the arrays. */
+function tubeInto(
+  P: number[],
+  T: number[],
+  a: V3,
+  b: V3,
+  ra: number,
+  rb: number,
+  sides: number,
+): void {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const L = Math.hypot(d[0], d[1], d[2]);
+  if (L < 1e-6) return;
+  const t: V3 = [d[0] / L, d[1] / L, d[2] / L];
+  const ref: V3 = Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const u0: V3 = [
+    ref[1] * t[2] - ref[2] * t[1],
+    ref[2] * t[0] - ref[0] * t[2],
+    ref[0] * t[1] - ref[1] * t[0],
+  ];
+  const ul = Math.hypot(...u0);
+  const u: V3 = [u0[0] / ul, u0[1] / ul, u0[2] / ul];
+  const v: V3 = [
+    t[1] * u[2] - t[2] * u[1],
+    t[2] * u[0] - t[0] * u[2],
+    t[0] * u[1] - t[1] * u[0],
+  ];
+  const v0 = P.length / 3;
+  for (const [c, r] of [
+    [a, ra],
+    [b, rb],
+  ] as [V3, number][])
+    for (let i = 0; i < sides; i++) {
+      const g = (i / sides) * 2 * Math.PI;
+      P.push(
+        c[0] + (u[0] * Math.cos(g) + v[0] * Math.sin(g)) * r,
+        c[1] + (u[1] * Math.cos(g) + v[1] * Math.sin(g)) * r,
+        c[2] + (u[2] * Math.cos(g) + v[2] * Math.sin(g)) * r,
+      );
+    }
+  const ca = P.length / 3;
+  P.push(...a);
+  const cb = ca + 1;
+  P.push(...b);
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    const A = v0 + i,
+      B = v0 + j,
+      C = v0 + sides + i,
+      D = v0 + sides + j;
+    T.push(A, B, D, A, D, C);
+    T.push(ca, B, A);
+    T.push(cb, C, D);
+  }
+}
+
+/**
+ * Pads: distinct domed pads, flat underneath, laid along each limb like roof tiles (each a little
+ * higher and further out than the one before, overlapping it), with calm large facets; twigs from
+ * the limb into each pad as their own closed tubes.
+ */
+function buildPads(
+  op: string,
+  spec: FoliageSpec,
+  limbs: { name: string; path: V3[] }[],
+  kernel: MeshKernel,
+): SoftBody {
+  const cl = spec.clump;
+  const rnd = rng(spec.seed ?? 1);
+  const size = cl.size;
+  const thick = cl.thickness ?? 0.36;
+  const overlap = Math.min(0.8, Math.max(0, cl.overlap ?? 0.3));
+  const from = cl.from ?? 0.35,
+    to = cl.to ?? 1;
+  const spread = cl.spread ?? 0.35 * size;
+  const lift = cl.lift ?? 0.15 * size;
+  const pads: Pad[] = [];
+  limbs.forEach((l, li) => {
+    let len = 0;
+    for (let i = 1; i < l.path.length; i++)
+      len += Math.hypot(
+        l.path[i][0] - l.path[i - 1][0],
+        l.path[i][1] - l.path[i - 1][1],
+        l.path[i][2] - l.path[i - 1][2],
+      );
+    const stretch = len * (to - from);
+    const step = Math.max(0.2, 2 * size * (1 - overlap));
+    const n = Math.max(1, Math.round(cl.count ?? stretch / step + 0.5));
+    for (let k = 0; k < n; k++) {
+      const t = Math.min(
+        1,
+        from + ((to - from) * (k + 0.5 + (rnd() - 0.5) * 0.3)) / n,
+      );
+      const p = along(l.path, t);
+      const p2 = along(l.path, Math.min(1, t + 0.02));
+      const p1 = along(l.path, Math.max(0, t - 0.02));
+      let ax: V3 = [p2[0] - p1[0], 0, p2[2] - p1[2]];
+      const al = Math.hypot(ax[0], ax[2]);
+      ax = al > 1e-6 ? [ax[0] / al, 0, ax[2] / al] : [1, 0, 0];
+      const yaw = (rnd() - 0.5) * 0.7;
+      ax = [
+        ax[0] * Math.cos(yaw) - ax[2] * Math.sin(yaw),
+        0,
+        ax[0] * Math.sin(yaw) + ax[2] * Math.cos(yaw),
+      ];
+      const az: V3 = [-ax[2], 0, ax[0]];
+      const s = size * (0.8 + 0.4 * rnd());
+      const side = (rnd() * 2 - 1) * spread;
+      const c: V3 = [
+        p[0] + az[0] * side,
+        p[1] +
+          lift +
+          (k / Math.max(1, n - 1)) * size * 0.2 +
+          rnd() * 0.1 * size,
+        p[2] + az[2] * side,
+      ];
+      const r: V3 = [s * 1.1, s * thick, s * (0.85 + 0.2 * rnd())];
+      const pad = Math.max(...r) * 1.3;
+      pads.push({
+        c,
+        r,
+        ax,
+        az,
+        under: c[1] - r[1] * 0.3,
+        tilt: 0.12 + 0.1 * rnd(),
+        limb: li,
+        from: p,
+        lo: c.map((x) => x - pad) as V3,
+        hi: c.map((x) => x + pad) as V3,
+      });
+    }
+  });
+  const bins = new BoxBins(pads, Math.max(0.5, size * 2));
+  const seed = spec.seed ?? 1;
+  const rag = cl.raggedness ?? 0.15;
+  const dist = (p: V3): number => {
+    let d = Infinity;
+    for (const i of bins.at(p)) d = Math.min(d, padDist(pads[i], p));
+    if (d === Infinity) return Infinity;
+    // a little unevenness on the rims only (large calm planes stay calm)
+    return (
+      d + rag * size * 0.2 * fbm3(p[0] / size, p[1] / size, p[2] / size, seed)
+    );
+  };
+  const partAt = (p: V3): number => {
+    let best = 0,
+      bd = Infinity;
+    for (const i of bins.at(p)) {
+      const e = padDist(pads[i], p);
+      if (e < bd) {
+        bd = e;
+        best = pads[i].limb;
+      }
+    }
+    return best;
+  };
+  const lo: V3 = [Infinity, Infinity, Infinity];
+  const hi: V3 = [-Infinity, -Infinity, -Infinity];
+  for (const q of pads)
+    for (let a = 0; a < 3; a++) {
+      lo[a] = Math.min(lo[a], q.lo[a]);
+      hi[a] = Math.max(hi[a], q.hi[a]);
+    }
+  let res =
+    spec.resolution ?? Math.min(0.2, Math.max(0.03, (size * thick) / 3));
+  const vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
+  const notes: string[] = [];
+  if (vol / res ** 3 > 6e6) {
+    const r2 = Math.cbrt(vol / 6e6);
+    notes.push(
+      `grid coarsened from ${r3(res)} to ${r3(r2)} m (6 million samples)`,
+    );
+    res = r2;
+  }
+  const out = fieldBody(kernel, {
+    op,
+    dist,
+    partAt,
+    parts: limbs.map((l) => ({
+      name: withMaterial(`${op}:${l.name}`, spec.material ?? null),
+    })),
+    lo,
+    hi,
+    resolution: res,
+    facets:
+      spec.facets === undefined
+        ? { size: Math.max(0.15, size * 0.5) }
+        : spec.facets,
+  });
+  let mesh = out.mesh;
+  let twigTris = 0;
+  if (spec.twigs) {
+    const tr = spec.twigs.radius;
+    if (!(tr > 0))
+      throw fail(
+        `foliage ${op}: twigs.radius must be above 0 m`,
+        op,
+        '"twigs": { "radius": 0.05, "material": "giant_bark" }',
+      );
+    const P: number[] = [],
+      T: number[] = [];
+    for (const q of pads) {
+      // from the limb, out and up into the pad's underside (ending inside it)
+      const end: V3 = [
+        q.c[0] + q.ax[0] * q.r[0] * 0.35,
+        q.under + q.r[1] * 0.25,
+        q.c[2] + q.ax[2] * q.r[0] * 0.35,
+      ];
+      tubeInto(P, T, q.from, end, tr, tr * 0.55, 5);
+    }
+    const v0 = mesh.positions.length / 3;
+    const ri = mesh.regions.length;
+    twigTris = T.length / 3;
+    mesh = {
+      positions: Float64Array.from([...mesh.positions, ...P]),
+      triangles: Uint32Array.from([...mesh.triangles, ...T.map((x) => x + v0)]),
+      region: Uint32Array.from([
+        ...mesh.region,
+        ...T.filter((_, i) => i % 3 === 0).map(() => ri),
+      ]),
+      regions: [
+        ...mesh.regions,
+        {
+          name: withMaterial(
+            `${op}:twigs`,
+            spec.twigs.material ?? spec.material ?? null,
+          ),
+          op,
+        },
+      ],
+      hardEdges: new Uint32Array(0),
+    };
+  }
+  // pads and twigs are meant as separate closed pieces
+  const ck = checkMesh(mesh);
+  mesh.check =
+    ck &&
+    !ck.ok &&
+    /separate piece/.test(ck.message ?? "") &&
+    edgesClosed(mesh.triangles)
+      ? {
+          ...ck,
+          ok: true,
+          message: `${ck.pieces} separate closed pieces (pads and twigs, meant)`,
+        }
+      : ck;
+  return {
+    mesh,
+    lines: [],
+    landmarks: [],
+    report: [
+      `foliage ${op}: ${pads.length} pads on ${limbs.length} limbs${spec.on ? ` of ${spec.on}` : ""} (about ${size} m, dome ${thick} of it, flat underneath, overlapping ${Math.round(overlap * 100)} % along the limb), ${out.triangles} triangles (faceted from ${out.dense})${twigTris ? ` plus ${twigTris} in ${pads.length} twigs` : ""}, ${mesh.check?.message}; grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
+      ...notes,
+    ],
+  };
+}
+
 /** Builds a foliage body (needs the mesh kernel; `on` needs the bodies built so far). */
 export function buildFoliage(
   op: string,
@@ -147,6 +450,7 @@ export function buildFoliage(
   }
   if (!limbs.length)
     throw fail(`${where}: no limbs to carry clumps`, where, FOLIAGE_EXAMPLE);
+  if (cl.shape === "pad") return buildPads(op, spec, limbs, kernel);
   const rnd = rng(spec.seed ?? 1);
   const size = cl.size;
   const spread = cl.spread ?? 0.6 * size;
