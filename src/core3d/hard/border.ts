@@ -132,10 +132,13 @@ export function ringAt(
   return [Math.sin(th), 1 - Math.cos(th)];
 }
 
-/** Splits a simple polygon by the line x = c into the pieces on each side. */
-export function splitByLine(poly: V2[], c: number): V2[][] {
+/**
+ * Splits a simple polygon by the line x = c into the pieces on each side. Points may carry more
+ * values after x and y (a facet's ring fraction): a new point takes them in proportion.
+ */
+export function splitByLine<P extends number[]>(poly: P[], c: number): P[][] {
   const eps = 1e-12;
-  const side = (p: V2) => (p[0] > c + eps ? 1 : p[0] < c - eps ? -1 : 0);
+  const side = (p: P) => (p[0]! > c + eps ? 1 : p[0]! < c - eps ? -1 : 0);
   const n = poly.length;
   if (poly.every((p) => side(p) >= 0) || poly.every((p) => side(p) <= 0))
     return [poly];
@@ -146,7 +149,7 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
     }
     return 0;
   };
-  const A: { p: V2; x: boolean }[] = [];
+  const A: { p: P; x: boolean }[] = [];
   for (let i = 0; i < n; i++) {
     const p = poly[i]!;
     const q = poly[(i + 1) % n]!;
@@ -154,12 +157,15 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
     A.push({ p, x: s === 0 && nb(i, -1) * nb(i, 1) < 0 });
     const sq = side(q);
     if (s * sq < 0) {
-      const t = (c - p[0]) / (q[0] - p[0]);
-      A.push({ p: [c, p[1] + (q[1] - p[1]) * t], x: true });
+      const t = (c - p[0]!) / (q[0]! - p[0]!);
+      A.push({
+        p: p.map((x, k) => (k === 0 ? c : x + (q[k]! - x) * t)) as P,
+        x: true,
+      });
     }
   }
   const xs = A.map((_, i) => i).filter((i) => A[i]!.x);
-  xs.sort((a, b) => A[a]!.p[1] - A[b]!.p[1]);
+  xs.sort((a, b) => A[a]!.p[1]! - A[b]!.p[1]!);
   const partner = new Map<number, number>();
   for (let k = 0; k + 1 < xs.length; k += 2) {
     partner.set(xs[k]!, xs[k + 1]!);
@@ -167,10 +173,10 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
   }
   const m = A.length;
   const seen = new Array<boolean>(m).fill(false);
-  const out: V2[][] = [];
+  const out: P[][] = [];
   for (let s = 0; s < m; s++) {
     if (seen[s] || A[s]!.x) continue;
-    const piece: V2[] = [];
+    const piece: P[] = [];
     let k = s;
     for (let guard = 0; guard < 4 * m; guard++) {
       piece.push(A[k]!.p);
@@ -182,7 +188,7 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
       } else k = (k + 1) % m;
       if (k === s) break;
     }
-    if (Math.abs(loopArea(piece)) > 1e-14) out.push(piece);
+    if (Math.abs(loopArea(piece as unknown as V2[])) > 1e-14) out.push(piece);
   }
   return out;
 }
@@ -320,14 +326,117 @@ export interface BorderBuild {
   word: string;
   /** The middle's offset along the normal at x (a swell with centres). */
   centreAt?: (x: number) => number;
-  /** The axis the thickness changes along: the outline plane's u (default) or v. */
-  along?: "u" | "v";
+  /**
+   * The axis the thickness changes along: the outline plane's u (default), v, or a stated
+   * direction from a point (the work's x is metres along it from that point).
+   */
+  along?: SwellAlong;
   /** More places (along the axis) where the thickness may bend: stations, both sides of a step. */
   extraCuts?: number[];
   /** Rings as [inset fraction, height fraction] pairs from the edge (0, 0) to the middle (1, 1). */
   rings?: [number, number][];
   /** Face names by kind instead of the side, middle and facet names. */
   faceName?: (kind: "wall" | "plus" | "minus" | "facet") => string;
+  /** Facets split at every cut into flat pieces (a swell with hard steps); else bent there. */
+  splitFacets?: boolean;
+  /**
+   * Only the outline between two places along the axis (a run between hard steps): the edges
+   * on those lines stand upright (no border) and take the names given.
+   */
+  clip?: ClipRun;
+}
+
+export interface ClipRun {
+  lo: number;
+  hi: number;
+  loName: string;
+  hiName: string;
+}
+
+type WorkLoop = { pts: V2[]; names: string[]; w: number[] };
+
+/** A direction in the side view (unit) and the point its distances count from. */
+export interface AxisDir {
+  d: V2;
+  o: V2;
+}
+export type SwellAlong = "u" | "v" | AxisDir;
+
+/** The direction of an axis: null for u (the work is the side view itself). */
+export function axisDir(a: SwellAlong | undefined): AxisDir | null {
+  if (a === undefined || a === "u") return null;
+  if (a === "v") return { d: [0, 1], o: [0, 0] };
+  return a;
+}
+/** Side view point to work point (x along the axis from its point, y a quarter turn on). */
+export const toWork = (a: AxisDir, p: V2): V2 => [
+  (p[0] - a.o[0]) * a.d[0] + (p[1] - a.o[1]) * a.d[1],
+  (p[0] - a.o[0]) * -a.d[1] + (p[1] - a.o[1]) * a.d[0],
+];
+/** Work point back to the side view. */
+export const fromWork = (a: AxisDir, x: number, y: number): V2 => [
+  a.o[0] + x * a.d[0] + y * -a.d[1],
+  a.o[1] + x * a.d[1] + y * a.d[0],
+];
+
+/** The loops cut to lo <= x <= hi: one outer piece, holes inside kept; the cut edges upright, named. */
+function clipLoops(work: WorkLoop[], c: ClipRun): WorkLoop[] {
+  const outer = work[0]!;
+  let pieces: V2[][] = [outer.pts];
+  for (const x of [c.lo, c.hi])
+    if (Number.isFinite(x)) pieces = pieces.flatMap((p) => splitByLine(p, x));
+  const mid = (p: V2[]) => p.reduce((s, q) => s + q[0], 0) / p.length;
+  pieces = pieces.filter((p) => {
+    const m = mid(p);
+    return m > c.lo && m < c.hi;
+  });
+  if (pieces.length !== 1)
+    throw new SweepError(
+      `the outline crosses a step line in ${pieces.length} pieces`,
+    );
+  const pts = pieces[0]!;
+  const on = (p: V2, x: number) => Math.abs(p[0] - x) < 1e-9;
+  const names: string[] = [];
+  const w: number[] = [];
+  const n0 = outer.pts.length;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    if (on(a, c.lo) && on(q, c.lo)) {
+      names.push(c.loName);
+      w.push(0);
+      continue;
+    }
+    if (on(a, c.hi) && on(q, c.hi)) {
+      names.push(c.hiName);
+      w.push(0);
+      continue;
+    }
+    // the drawn edge this piece lies on
+    const m: V2 = [(a[0] + q[0]) / 2, (a[1] + q[1]) / 2];
+    let best = 0;
+    let bd = Infinity;
+    for (let j = 0; j < n0; j++) {
+      const s = outer.pts[j]!;
+      const e = sub(outer.pts[(j + 1) % n0]!, s);
+      const t = Math.max(0, Math.min(1, dot2(sub(m, s), e) / dot2(e, e)));
+      const d = len(sub(m, [s[0] + e[0] * t, s[1] + e[1] * t]));
+      if (d < bd) {
+        bd = d;
+        best = j;
+      }
+    }
+    names.push(outer.names[best]!);
+    w.push(outer.w[best]!);
+  }
+  const out: WorkLoop[] = [{ pts, names, w }];
+  for (const h of work.slice(1)) {
+    const xs = h.pts.map((p) => p[0]);
+    if (Math.min(...xs) >= c.lo && Math.max(...xs) <= c.hi) out.push(h);
+    else if (Math.max(...xs) > c.lo && Math.min(...xs) < c.hi)
+      throw new SweepError("an opening crosses a step line");
+  }
+  return out;
 }
 
 export interface BorderInfo {
@@ -373,15 +482,15 @@ function borderBodyAt(
   const { loops: drawn } = sectionPolylines(b.outline, b.holes ?? []);
   // thickness along v: the work is done turned a quarter (x = v, y = -u), which keeps the
   // loops' turning; points go back through `P`
-  const rot = b.along === "v";
+  const rot = axisDir(b.along);
   const loops = rot
     ? drawn.map((l) => ({
-        pts: l.pts.map((p) => [p[1], -p[0]] as V2),
+        pts: l.pts.map((p) => toWork(rot, p)),
         names: l.names,
       }))
     : drawn;
   // weights from the drawn edges (before any split), so a split edge keeps one width
-  const work = loops.map((l) => ({
+  let work = loops.map((l) => ({
     pts: l.pts,
     names: l.names,
     w: l.pts.map((p, i) => {
@@ -390,6 +499,7 @@ function borderBodyAt(
       return w;
     }),
   }));
+  if (b.clip) work = clipLoops(work, b.clip);
   // a swell: the thickness as straight pieces between cuts across u, and every edge split at
   // the cuts, so each strip of the middle is one flat face
   let cuts: number[] = [];
@@ -505,8 +615,7 @@ function borderBodyAt(
   const index = new Map<string, number>();
   const P = (x: number, y: number, n0: number): number => {
     // turned work goes back to the plane's u and v; a centre offset follows the cut strips
-    const u = rot ? -y : x;
-    const v = rot ? x : y;
+    const [u, v] = rot ? fromWork(rot, x, y) : [x, y];
     const nn = b.centreAt ? n0 + Cpl(x) : n0;
     const p: Vec3 = [
       ax.u[0] * u + ax.v[0] * v + ax.n[0] * (c0 + nn),
@@ -612,10 +721,18 @@ function borderBodyAt(
     }
     if (!bordered) continue;
     for (const f of sw.facets) {
-      const q = atCuts(f.pts).map((p) =>
-        P(p[0], p[1], s * half(s, p[2] / sc, p[0])),
-      );
-      polys.push(s > 0 ? q : q.reverse());
+      // split at the cuts: each piece lies between two cuts, where the height is linear in u and
+      // in the ring fraction, so it is flat (bending one face across a step made faces whose
+      // projection folded over itself)
+      const pieces = b.splitFacets
+        ? cuts.reduce((ps, c) => ps.flatMap((p) => splitByLine(p, c)), [
+            f.pts,
+          ] as [number, number, number][][])
+        : [atCuts(f.pts)];
+      for (const piece of pieces) {
+        const q = piece.map((p) => P(p[0], p[1], s * half(s, p[2] / sc, p[0])));
+        polys.push(s > 0 ? q : q.reverse());
+      }
     }
   }
   const faces = closeFaces(points, polys);
@@ -663,8 +780,7 @@ function borderBodyAt(
         const u0 = dot3(f.centre, ax.u);
         const v0 = dot3(f.centre, ax.v);
         // in the work's own coordinates (turned when the thickness runs along v)
-        const u = rot ? v0 : u0;
-        const v = rot ? -u0 : v0;
+        const [u, v] = rot ? toWork(rot, [u0, v0]) : [u0, v0];
         const fn = b.faceName;
         if (Math.abs(a) < 0.02) return fn ? fn("wall") : nearestSide(u, v);
         const s = a > 0 ? 1 : -1;
@@ -931,7 +1047,7 @@ export function buildBordered(
     widthAt: (u: number) => number;
     changes: [number, number] | null;
     centreAt?: (x: number) => number;
-    along?: "u" | "v";
+    along?: SwellAlong;
     extraCuts?: number[];
     /** Hard steps of the swell (metres along its axis): ramps here, said in the reply. */
     steps?: number[];
@@ -960,24 +1076,40 @@ export function buildBordered(
         `give drop: ${fmt(Math.floor(spec.proud * 0.7 * 1e5) / 1e5)} or less, or proud: ${fmt(border.drop * 1.5)}`,
       );
   }
-  const { part, info } = buildBorderBody(cad, id, {
+  const common = {
     outline: spec.outline,
     holes: spec.holes,
     plane: spec.plane,
     width: spec.width,
     centre: spec.centre ?? 0,
-    widthAt: shape.widthAt,
-    changes: shape.changes,
-    ...(shape.centreAt ? { centreAt: shape.centreAt } : {}),
     ...(shape.along ? { along: shape.along } : {}),
-    ...(shape.extraCuts ? { extraCuts: shape.extraCuts } : {}),
-    weight: (n) => r.weight(n),
+    weight: (n: string) => r.weight(n),
     drop: border.drop,
     scaleDrop: false,
     profile: r.profile,
     facets: r.facets,
     sides: r.sides,
     word: "border",
+  };
+  // hard steps: a body per run between steps, each held to its run's width and its end at a
+  // step upright, joined: a true step (the face swell.step<k>). When that cannot be made (an
+  // opening across a step, an outline that crosses a step line more than twice), each step is
+  // a ramp 0.02 mm long, as before
+  let stepped: Part | null = null;
+  let stepWhy = "";
+  if (shape.steps?.length) {
+    try {
+      stepped = steppedBorder(cad, id, common, shape);
+    } catch (e) {
+      stepWhy = (e as Error).message.split(". Where")[0]!.slice(0, 160);
+    }
+  }
+  const { part, info } = buildBorderBody(cad, id, {
+    ...common,
+    widthAt: shape.widthAt,
+    changes: shape.changes,
+    ...(shape.centreAt ? { centreAt: shape.centreAt } : {}),
+    ...(shape.extraCuts ? { extraCuts: shape.extraCuts } : {}),
   });
   const side =
     r.sides.plus && r.sides.minus
@@ -987,11 +1119,90 @@ export function buildBordered(
   line += middleLine(info);
   if (spec.proud !== undefined)
     line += `. Stands ${fmt(spec.proud)} m proud: the face behind at ${fmt(spec.width / 2 - spec.proud)} m from the centre, the wall ${fmt(spec.proud - border.drop)} m above it`;
+  if (stepped) {
+    const m = stepped.measure();
+    line += `. Each hard step of the swell (at ${shape.steps!.map((s) => fmt(s)).join(", ")} m along ${alongWord(shape.along)}) is a true step, the border round each run; faces ${id}:swell.step<k>; ${m.faces} faces, one closed solid`;
+    part.dispose();
+    addRefLine(stepped, line);
+    return stepped;
+  }
   if (shape.steps?.length)
-    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a ramp 0.02 mm long, not a true step (the border follows it); leave border out for a true step`;
+    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${alongWord(shape.along)}) is a ramp 0.02 mm long, not a true step (the border follows it${stepWhy ? `; a true step was not made: ${stepWhy}` : ""}); leave border out for a true step`;
   line += `; ${info.faces} faces, one closed solid`;
   addRefLine(part, line);
   return part;
+}
+
+/** A bordered body with hard steps: one body per run between steps (each held to its own run), joined. */
+function steppedBorder(
+  cad: Cad,
+  id: string,
+  common: Omit<BorderBuild, "widthAt" | "changes">,
+  shape: {
+    widthAt: (u: number) => number;
+    changes: [number, number] | null;
+    centreAt?: (x: number) => number;
+    extraCuts?: number[];
+    steps?: number[];
+  },
+): Part {
+  const steps = [...shape.steps!].sort((a, b) => a - b);
+  const bounds = [-Infinity, ...steps, Infinity];
+  let acc: Part | null = null;
+  try {
+    for (let k = 0; k + 1 < bounds.length; k++) {
+      const lo = bounds[k]!;
+      const hi = bounds[k + 1]!;
+      // inside the run: the values just inside its ends hold at the ends themselves
+      const at = (x: number) =>
+        Math.min(
+          Number.isFinite(hi) ? hi - 2e-5 : x,
+          Math.max(Number.isFinite(lo) ? lo + 2e-5 : x, x),
+        );
+      const cuts = (shape.extraCuts ?? []).filter(
+        (x) => x > lo + 3e-5 && x < hi - 3e-5,
+      );
+      const ch = shape.changes
+        ? ([Math.max(shape.changes[0], lo), Math.min(shape.changes[1], hi)] as [
+            number,
+            number,
+          ])
+        : null;
+      const piece = buildBorderBody(cad, id, {
+        ...common,
+        widthAt: (x) => shape.widthAt(at(x)),
+        changes: ch && ch[1] > ch[0] ? ch : null,
+        ...(shape.centreAt
+          ? { centreAt: (x: number) => shape.centreAt!(at(x)) }
+          : {}),
+        ...(cuts.length ? { extraCuts: cuts } : {}),
+        clip: {
+          lo,
+          hi,
+          loName: `swell.step${k}`,
+          hiName: `swell.step${k + 1}`,
+        },
+      }).part;
+      if (!acc) acc = piece;
+      else acc.join(piece);
+    }
+  } catch (e) {
+    acc?.dispose();
+    throw e;
+  }
+  const m = acc!.measure();
+  if (!m.closed || m.solids !== 1) {
+    acc!.dispose();
+    throw new SweepError(`the runs joined into ${m.solids} solid(s)`);
+  }
+  return acc!;
+}
+
+/** "u", "v" or the stated direction in words. */
+export function alongWord(a: SwellAlong | undefined): string {
+  if (a === undefined || typeof a === "string") return a ?? "u";
+  const deg = (Math.atan2(a.d[1], a.d[0]) * 180) / Math.PI;
+  return `the direction ${fmt(Math.round(deg * 100) / 100)} deg from u, from (${fmt(a.o[0])}, ${fmt(a.o[1])}) m`;
 }
 
 export function middleLine(info: BorderInfo): string {

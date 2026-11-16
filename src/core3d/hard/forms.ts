@@ -1704,12 +1704,16 @@ function separateBodies(
   const buried: string[] = [];
   const sunk: string[] = [];
   const counts: string[] = [];
+  const mostly: string[] = [];
   let hiddenAll = 0;
   bodies.forEach((b, i) => {
     const all = b.part.faces({}).items.length;
     const h = hidden[i]!.size;
     hiddenAll += h;
     if (h) counts.push(`${ids[b.members[0]!]} ${h}`);
+    // most of its faces inside the others, not all: how much shows
+    if (all && h < all && h * 2 >= all)
+      mostly.push(`${ids[b.members[0]!]} ${all - h} of ${all}`);
     // one point per face tells hidden faces, not a hidden body (a face can stand out away from
     // its point): a body with every face's point hidden is buried when every edge's middle is
     // inside or on the others too, else named for a look
@@ -1764,7 +1768,7 @@ function separateBodies(
   );
   addRefLine(
     g,
-    `union "${a.op.id}": ${bodies.length} separate closed bodies, not joined (an asset needs no join: overlapping bodies are kept whole)${joined.length ? `; joined as stated: ${joined.join("; ")}` : ""}; ${hiddenAll} face(s) hidden inside overlaps${counts.length ? ` (${counts.slice(0, 6).join(", ")}${counts.length > 6 ? ", ..." : ""})` : ""}, ${countLine}${buried.length ? `; every face of ${buried.slice(0, 6).join(", ")}${buried.length > 6 ? ", ..." : ""} has its point inside another body (look whether it shows)` : ""}${apart.length ? `; apart, kept as their own bodies: ${apart.slice(0, 4).join("; ")}${apart.length > 4 ? "; ..." : ""} (give weld, or move it into contact)` : ""}; ${((performance.now() - t0) / 1000).toFixed(1)} s. Give union: "all" to join every body into one solid (a join of all of them), or welds by name (into, or union: [["a", "b"]])`,
+    `union "${a.op.id}": ${bodies.length} separate closed bodies, not joined (an asset needs no join: overlapping bodies are kept whole)${joined.length ? `; joined as stated: ${joined.join("; ")}` : ""}; ${hiddenAll} face(s) hidden inside overlaps${counts.length ? ` (${counts.slice(0, 6).join(", ")}${counts.length > 6 ? ", ..." : ""})` : ""}, ${countLine}${buried.length ? `; every face of ${buried.slice(0, 6).join(", ")}${buried.length > 6 ? ", ..." : ""} has its point inside another body (look whether it shows)` : ""}${mostly.length ? `; mostly inside the others, faces that show: ${mostly.slice(0, 6).join(", ")}${mostly.length > 6 ? ", ..." : ""} (look whether it shows)` : ""}${apart.length ? `; apart, kept as their own bodies: ${apart.slice(0, 4).join("; ")}${apart.length > 4 ? "; ..." : ""} (give weld, or move it into contact)` : ""}; ${((performance.now() - t0) / 1000).toFixed(1)} s. Give union: "all" to join every body into one solid (a join of all of them), or welds by name (into, or union: [["a", "b"]])`,
   );
   return g;
 }
@@ -1905,11 +1909,21 @@ function buildUnionOf(
       try {
         const shares = acc.joinMany(parts.slice(1));
         const all = acc.measure().bounds;
+        const partly: string[] = [];
         shares.forEach((s, k) => {
           // no face of it left (under 0.2 % of its area): it lies inside the others
           if (s < 0.002)
             buried.push(buriedLine(a.op.inputs[k + 1]!, boxes[k + 1]!, all));
+          // most of its faces gone inside the others: how much is left
+          else if (s < 0.5)
+            partly.push(
+              `"${a.op.inputs[k + 1]}" ${Math.max(1, Math.round(s * 100))} %`,
+            );
         });
+        if (partly.length)
+          buried.push(
+            `note: mostly inside the other parts, the share of its faces left after the join: ${partly.slice(0, 8).join(", ")}${partly.length > 8 ? ", ..." : ""} (look whether it shows)`,
+          );
         weldsOf.set(acc, welds);
         for (const l of buried) addRefLine(acc, l);
         allLine(acc);
@@ -1950,6 +1964,10 @@ function buildUnionOf(
           const gained = acc.measure().volume - before;
           if (own.volume > 1e-12 && gained < own.volume * 0.002)
             buried.push(buriedLine(c.ref, own.bounds, acc.measure().bounds));
+          else if (own.volume > 1e-12 && gained < own.volume * 0.5)
+            buried.push(
+              `note: "${c.ref}" lies mostly inside the other parts: ${Math.max(1, Math.round((gained / own.volume) * 100))} % of its volume stands outside them (look whether it shows)`,
+            );
           c.p.dispose();
           pending.splice(k, 1);
           k--;
