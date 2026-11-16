@@ -61,7 +61,7 @@ async function holes(win: Record<string, unknown>) {
 
 test("windows with round ends and width equal to length cut round holes", async () => {
   const r = await holes({ width: 0.005, length: 0.005, ends: "round" });
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const p = r.results.get("h") as Part;
   const sq = await holes({ width: 0.005, length: 0.005, ends: "square" });
   const q = sq.results.get("h") as Part;
@@ -91,7 +91,7 @@ test("windows with round ends and width equal to length cut round holes", async 
 
 test("a window wider than long with round ends is a slot round the axis", async () => {
   const r = await holes({ width: 0.008, length: 0.004, ends: "round" });
-  assert.equal(r.error, undefined, r.error?.message);
+  assert.equal(r.error, undefined, r.error?.message ?? "");
   const p = r.results.get("h") as Part;
   assert.match(refLines(p).join(" "), /round ends \(round the axis\);/);
   const bad = await holes({ width: 0.005, length: 0.005, ends: "oval" });

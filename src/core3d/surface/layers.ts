@@ -1394,6 +1394,16 @@ export function compose(
           rgbOf: (c, w) => rgbOf(c, w),
           cameras: ctx.cameras,
           picture: ctx.pictures,
+          wasAt: (face) => {
+            if (!ctx.places) return null;
+            const was: V3[] = [];
+            for (const [n, c] of ctx.places)
+              if (n === face || n.startsWith(`${face}#`)) was.push(c);
+            if (!was.length) return null;
+            return [0, 1, 2].map(
+              (q) => was.reduce((s, p) => s + p[q], 0) / was.length,
+            ) as V3;
+          },
           lost: (msg) => new LostError(msg),
         };
         const typed =
@@ -1438,7 +1448,7 @@ export function compose(
               compositeLayers(baseStack, N * 4),
               a,
               col,
-              L.decal.contrast ?? "auto",
+              L.decal.contrast ?? CONTRAST_DEFAULT,
               L.decal.min_contrast ?? 3,
             );
             if (c) {
@@ -1456,7 +1466,7 @@ export function compose(
               compositeLayers(baseStack, N * 4),
               a,
               col,
-              L.decal.contrast ?? "auto",
+              L.decal.contrast ?? CONTRAST_DEFAULT,
               L.decal.min_contrast ?? 3,
             );
             if (c) {
@@ -1809,6 +1819,16 @@ const hexOf = (c: ArrayLike<number>) =>
   `#${[0, 1, 2].map((q) => Math.round(c[q]).toString(16).padStart(2, "0")).join("")}`;
 
 /**
+ * Lettering keeps its stated colour unless `contrast: "auto"` is asked: the stated ink is the
+ * design's choice (a dark stamp on dark paint is often meant), and a colour moved without being
+ * asked made text come out lighter than stated. Under the least contrast the reply says so.
+ */
+export const CONTRAST_DEFAULT: "auto" | "keep" = "keep";
+
+const keptLine = (said: string, min: number) =>
+  `${said}, kept as stated (contrast: "keep", the default: the stated colour is the design's); under ${min} it may not read: contrast: "auto" moves it toward white or black until it does`;
+
+/**
  * The text ink against the face under it (the mean colour under the letters' cover): the contrast,
  * and with "auto" an ink moved toward white (light letters, or a dark face) or black until it
  * reaches `min`. Null where the letters cover nothing.
@@ -1832,8 +1852,8 @@ export function inkContrast(
   for (let q = 0; q < 3; q++) face[q] /= w;
   const r0 = contrastRatio(ink, face);
   const said = `contrast ${r0.toFixed(1)} of ink ${hexOf(ink)} against the face ${hexOf(face)}`;
-  if (mode === "keep") return { ink, text: `${said}, kept (contrast: "keep")` };
   if (r0 >= min) return { ink, text: `${said}, kept (at least ${min})` };
+  if (mode === "keep") return { ink, text: keptLine(said, min) };
   // a hue apart from its face reads though its lightness is close (red on grey)
   const apart = Math.hypot(
     ink[0] - face[0],
@@ -1855,7 +1875,7 @@ export function inkContrast(
   const r1 = contrastRatio(best, face);
   return {
     ink: best,
-    text: `${said} is under ${min}: ${lighter ? "a lighter" : "a darker"} ink ${hexOf(best)} chosen (contrast ${r1.toFixed(1)}); contrast: "keep" leaves the stated ink`,
+    text: `${said} is under ${min}: COLOUR CHANGED, ${lighter ? "a lighter" : "a darker"} ink ${hexOf(best)} chosen (contrast ${r1.toFixed(1)}) because contrast: "auto" was asked; leave it out to keep the stated ink`,
   };
 }
 
@@ -1884,10 +1904,9 @@ export function engravedContrast(
   const shows = (k: number[]) => face.map((v, q) => (v * k[q]) / 255);
   const r0 = contrastRatio(shows(ink), face);
   const said = `engraved contrast ${r0.toFixed(1)} of ink ${hexOf(ink)} (showing ${hexOf(shows(ink))}) against the face ${hexOf(face)}`;
-  if (mode === "keep")
-    return { ink, fill: false, text: `${said}, kept (contrast: "keep")` };
   if (r0 >= min)
     return { ink, fill: false, text: `${said}, kept (at least ${min})` };
+  if (mode === "keep") return { ink, fill: false, text: keptLine(said, min) };
   const darkest = contrastRatio([0, 0, 0], face);
   if (darkest >= min) {
     let best = ink;
@@ -1898,7 +1917,7 @@ export function engravedContrast(
     return {
       ink: best,
       fill: false,
-      text: `${said} is under ${min}: a darker ink ${hexOf(best)} chosen (contrast ${contrastRatio(shows(best), face).toFixed(1)}); contrast: "keep" leaves the stated ink`,
+      text: `${said} is under ${min}: COLOUR CHANGED, a darker ink ${hexOf(best)} chosen (contrast ${contrastRatio(shows(best), face).toFixed(1)}) because contrast: "auto" was asked; leave it out to keep the stated ink`,
     };
   }
   const c = inkContrast(
@@ -1911,7 +1930,7 @@ export function engravedContrast(
   return {
     ink: c.ink,
     fill: true,
-    text: `${said} is under ${min}, and no darker ink reaches it on a face this dark (black gives ${darkest.toFixed(1)}): the cut is filled with paint ${hexOf(c.ink)} (contrast ${contrastRatio(c.ink, face).toFixed(1)}); contrast: "keep" leaves the stated ink`,
+    text: `${said} is under ${min}, and no darker ink reaches it on a face this dark (black gives ${darkest.toFixed(1)}): COLOUR CHANGED, the cut is filled with paint ${hexOf(c.ink)} (contrast ${contrastRatio(c.ink, face).toFixed(1)}) because contrast: "auto" was asked; leave it out to keep the stated ink`,
   };
 }
 
