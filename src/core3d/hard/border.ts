@@ -473,6 +473,58 @@ export function buildBorderBody(
   throw first;
 }
 
+/** How far a swell's flat strips may stand off its thickness curve, metres (0.05 mm). */
+export const SWELL_CHORD = 0.00005;
+
+/**
+ * Where a bordered swell's thickness is cut into flat strips: both ends of the change, every
+ * stated place (stations, both sides of a step), and between those as few cuts as keep each
+ * straight strip within SWELL_CHORD of the faces (the middle's offset plus or minus half the
+ * thickness). A straight blend needs no cut between its stations, so its faces stay whole and
+ * mesh as few large triangles (cuts every 4 mm split every edge and face into strips).
+ */
+export function swellCuts(
+  changes: [number, number],
+  extra: number[],
+  widthAt: (u: number) => number,
+  centreAt?: (u: number) => number,
+): number[] {
+  const [lo, hi] = changes;
+  const all = [lo, hi, ...extra].sort((p, q) => p - q);
+  const fixed = all.filter((c, i) => i === 0 || c - all[i - 1]! > 2e-6);
+  const out: number[] = [fixed[0]!];
+  for (let s = 0; s + 1 < fixed.length; s++) {
+    const a = fixed[s]!;
+    const b = fixed[s + 1]!;
+    if (a >= lo - 1e-12 && b <= hi + 1e-12) {
+      // the faces' places at fine samples; a strip from sample i to j is kept while every sample
+      // between lies within the chord of the straight line
+      const n = Math.max(8, Math.ceil((b - a) / 0.00025));
+      const us = Array.from({ length: n + 1 }, (_, i) => a + ((b - a) * i) / n);
+      const hw = us.map((u) => widthAt(u) / 2);
+      const cs = us.map((u) => (centreAt ? centreAt(u) : 0));
+      const fits = (i: number, j: number) => {
+        for (let k = i + 1; k < j; k++) {
+          const t = (us[k]! - us[i]!) / (us[j]! - us[i]!);
+          const dh = Math.abs(hw[i]! + (hw[j]! - hw[i]!) * t - hw[k]!);
+          const dc = Math.abs(cs[i]! + (cs[j]! - cs[i]!) * t - cs[k]!);
+          if (dh + dc > SWELL_CHORD) return false;
+        }
+        return true;
+      };
+      let i = 0;
+      while (i < n) {
+        let j = i + 1;
+        while (j < n && fits(i, j + 1)) j++;
+        if (j < n) out.push(us[j]!);
+        i = j;
+      }
+    }
+    out.push(b);
+  }
+  return out;
+}
+
 function borderBodyAt(
   cad: Cad,
   id: string,
@@ -503,15 +555,9 @@ function borderBodyAt(
   // a swell: the thickness as straight pieces between cuts across u, and every edge split at
   // the cuts, so each strip of the middle is one flat face
   let cuts: number[] = [];
-  if (b.changes && b.changes[1] > b.changes[0]) {
-    const [lo, hi] = b.changes;
-    const k = Math.max(2, Math.ceil((hi - lo) / 0.004));
-    cuts = Array.from({ length: k + 1 }, (_, i) => lo + ((hi - lo) * i) / k);
-    if (b.extraCuts?.length) {
-      const all = [...cuts, ...b.extraCuts].sort((p, q) => p - q);
-      cuts = all.filter((c, i) => i === 0 || c - all[i - 1]! > 2e-6);
-    }
-  } else if (b.extraCuts?.length) cuts = [...b.extraCuts].sort((p, q) => p - q);
+  if (b.changes && b.changes[1] > b.changes[0])
+    cuts = swellCuts(b.changes, b.extraCuts ?? [], b.widthAt, b.centreAt);
+  else if (b.extraCuts?.length) cuts = [...b.extraCuts].sort((p, q) => p - q);
   if (cuts.length) {
     for (const l of work) {
       const P: V2[] = [];
