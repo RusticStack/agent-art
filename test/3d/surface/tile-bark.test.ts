@@ -148,3 +148,38 @@ test("bark is fast: its layer costs a few per-texel cell layers, measured in the
     `bark layer ${bark} ms against ${ref} ms of cells: ${ratio.toFixed(2)} times (limit 8)`,
   );
 });
+
+test("bark has no one-texel steps along the furrows (they drew bright lines in the light)", () => {
+  const r = bakeTileDoc({
+    size: 2,
+    resolution: 512,
+    seed: 5,
+    layers: [
+      { id: "g", kind: "fill", colour: "#402818" },
+      {
+        id: "b",
+        kind: "bark",
+        ridge_mm: 220,
+        furrow_mm: 75,
+        furrow_width: 0.45,
+        blocks: { step_mm: 12 },
+        angle: 90,
+      },
+    ],
+    bake: { occlusion: false },
+  });
+  const H = r.field.height,
+    w = r.maps.w,
+    h = r.maps.h;
+  // a step: the change from one texel to the next is far larger than the changes beside it
+  let spikes = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 1; x < w - 2; x++) {
+      const i = y * w + x;
+      const d0 = Math.abs(H[i] - H[i - 1]),
+        d1 = Math.abs(H[i + 1] - H[i]),
+        d2 = Math.abs(H[i + 2] - H[i + 1]);
+      if (d1 > 0.0015 && d1 > 4 * Math.max(d0, d2)) spikes++;
+    }
+  assert.ok(spikes < w * h * 0.0002, `${spikes} one-texel steps`);
+});

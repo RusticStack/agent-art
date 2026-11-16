@@ -25,6 +25,7 @@ import {
   stops,
 } from "./doc.ts";
 import { cellsAt } from "./patterns.ts";
+import { lateWood } from "./wood.ts";
 import { scatterShapes, type ScatterSpec } from "./scatter.ts";
 
 type O = Record<string, unknown>;
@@ -90,6 +91,13 @@ registerKind(
     const gw = num(g.warp, 0.8, `${what} grain.warp`, 0, 5);
     const gd = num(g.depth_mm, 0.4, `${what} grain.depth_mm`, 0, 20) / 1000;
     const gtilt = num(g.tilt_deg, 2, `${what} grain.tilt_deg`, 0, 30);
+    // figure: "rings" draws growth rings round a pith under each board (true arches and straight
+    // grain); the default "wander" keeps the older wandering lines
+    const figure = g.figure ?? "wander";
+    if (figure !== "rings" && figure !== "wander")
+      throw new Error(`${what} grain.figure must be "rings" or "wander"`);
+    const rings = figure === "rings";
+    const ringPith = mmr(g.pith_mm, [8, 90], `${what} grain.pith_mm`);
     const st = stops(l.colours ?? ["#9a8468", "#b29a7c", "#857058"], what);
     const late = num(g.contrast, 0.28, `${what} grain.contrast`, 0, 1);
     const vary = num(l.tone_vary, 0.1, `${what} tone_vary`, 0, 1);
@@ -218,14 +226,51 @@ registerKind(
           gc += k.r * 2.2 * Math.sign(dc) * Math.exp(-((d / (k.r * 2.5)) ** 2));
           knot = Math.max(knot, 1 - smooth(k.r * 0.7, k.r, Math.hypot(da, dc)));
         }
-        // ring spacing wanders across the board (wide and narrow growth years)
-        // ring spacing wanders: wide and narrow growth years
-        const tg =
-          (gc + gs * 1.5 * lnz(lc / (gs * 8), la / (gs * 60), b.seed + 5)) /
-          (gs * (1 + 0.35 * gw * lnz(la / 0.4, lc / 0.06, b.seed + 9)));
-        const fr = tg - Math.floor(tg);
-        // late wood: a band a few texels wide (a one-texel line breaks into dashes)
-        const lateW = Math.pow(0.5 + 0.5 * Math.cos(2 * Math.PI * fr), 3);
+        let lateW: number;
+        if (rings) {
+          // growth rings as cylinders round a pith under the board, its depth changing along the
+          // board: nested arches (flat-sawn) where it comes near, straight lines where it is far
+          const c0 = Wd * (-0.4 + 1.8 * hash01(b.seed, 1, 0, 77));
+          const d0 =
+            ringPith[0] +
+            (ringPith[1] - ringPith[0]) * hash01(b.seed, 2, 0, 77);
+          const dd =
+            (hash01(b.seed, 3, 0, 77) - 0.5) * 2 * (ringPith[1] - ringPith[0]);
+          const d = Math.abs(d0 + dd * ((la - b.archAt * L) / L));
+          let kc = lc;
+          for (const k of b.knots) {
+            const da = la - k.a,
+              dc = lc - k.c;
+            kc +=
+              Math.sign(dc) *
+              k.r *
+              1.3 *
+              Math.exp(-((da / (k.r * 3.5)) ** 2) - (dc / (k.r * 2.2)) ** 2);
+          }
+          const r =
+            Math.sqrt((kc - c0) ** 2 + d * d) +
+            gw * gs * 0.6 * lnz(la / 0.5, lc / 0.08, b.seed + 5);
+          const tg = r / gs + 0.6 * lnz(r / (gs * 6), 0.37, b.seed + 9);
+          // fade where rings come closer than about two texels (texel over spacing)
+          const slope =
+            (Math.abs(kc - c0) + (Math.abs(dd) / L) * d) / Math.max(r, 1e-6);
+          // and where the face cuts the rings at a steep angle (straight grain) they show softer
+          const aa =
+            (1 - smooth(0.15, 0.45, (texel / gs) * Math.min(1, slope))) *
+            (1 - 0.45 * smooth(0.6, 1, slope));
+          const yk =
+            0.4 + 0.6 * hash01(Math.floor(tg) & 0xffff, b.seed & 0xffff, 5, 77);
+          lateW =
+            (0.35 + (lateWood(tg, 0.3) - 0.35) * yk) * aa + 0.35 * (1 - aa);
+        } else {
+          // ring spacing wanders across the board (wide and narrow growth years)
+          const tg =
+            (gc + gs * 1.5 * lnz(lc / (gs * 8), la / (gs * 60), b.seed + 5)) /
+            (gs * (1 + 0.35 * gw * lnz(la / 0.4, lc / 0.06, b.seed + 9)));
+          const fr = tg - Math.floor(tg);
+          // late wood: a band a few texels wide (a one-texel line breaks into dashes)
+          lateW = Math.pow(0.5 + 0.5 * Math.cos(2 * Math.PI * fr), 3);
+        }
         const pore = 0.5 + 0.5 * lnz(la / 0.05, lc / 0.004, b.seed + 3);
         // wear along the middle of the board: smoother, lighter, grain flattened
         const worn = wear

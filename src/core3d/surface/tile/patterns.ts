@@ -189,7 +189,8 @@ registerKind(
     const gd = num(gap.depth_mm, 2, `${what} gap.depth_mm`, 0, 1000) / 1000;
     const gs =
       num(gap.soft_mm, gw * 500, `${what} gap.soft_mm`, 0, 1000) / 1000;
-    const dome = num(l.dome_mm, 0, `${what} dome_mm`, 0, 1000) / 1000;
+    // a negative dome scoops each cell (a dish, its crest on the cell border): tool marks
+    const dome = num(l.dome_mm, 0, `${what} dome_mm`, -1000, 1000) / 1000;
     const st = l.colours !== undefined ? stops(l.colours, what) : null;
     const gapCol = gap.colour !== undefined ? stops(gap.colour, what)[0] : null;
     const vary = num(l.vary, 0.1, `${what} vary`, 0, 1);
@@ -433,7 +434,12 @@ export function barkField(f: TileField, b: BarkSpec, seed: number): BarkField {
       (0.87 * b.depth) / L1.heldAcross,
     ),
   );
-  const w2 = Math.max(0.22, (3 * texel) / L2.heldAcross) / 2;
+  // a fissure at least six texels across (a narrower groove draws a hard line in the light), its
+  // relief held to half its width
+  const w2 = Math.min(0.45, Math.max(0.22, (6 * texel) / L2.heldAcross) / 2);
+  // fissures closer than about ten texels apart cannot be drawn as grooves: they fade out
+  const fisAmp = smooth(5, 10, L2.heldAcross / texel);
+  const fisDepth = Math.min(b.fissureDepth, w2 * L2.heldAcross * 0.5) * fisAmp;
   // fibres follow the plates: whole numbers of fibres per ridge and of fibre lengths per block
   const kf = Math.max(1, Math.round(L1.heldAcross / b.fibreW));
   const mf = Math.max(1, Math.round(Lb.heldAlong / b.fibreL));
@@ -445,6 +451,9 @@ export function barkField(f: TileField, b: BarkSpec, seed: number): BarkField {
   const jitA = clamp01((b.block[1] - b.block[0]) / meanBlock / 2) * 0.8;
   const es = (3 * texel) / L1.heldAcross; // a texel and a bit, ridge units
   const flakeEdge = w1 + b.flakeWidth;
+  // a crack deeper than about its width has walls so steep that the wall facing the light reads
+  // as a bright lip in a normal map: its relief is held to 0.8 of its width (its colour still darkens)
+  const crackDepth = Math.min(b.crackDepth, b.crackWidth * 0.8);
   const height = new Float32Array(n),
     deep = new Float32Array(n),
     plate = new Float32Array(n),
@@ -558,14 +567,17 @@ export function barkField(f: TileField, b: BarkSpec, seed: number): BarkField {
           Math.pow(Math.sin(Math.PI * fr), 0.6) *
           fibreAmp;
       }
-      const onTop = 1 - valleyF;
+      // what belongs to one plate (its block height, its fibres) eases to nothing at the furrow's
+      // middle, where the next plate begins: no step there even where the furrow fades out (a
+      // one-texel step there drew a bright line along the furrow)
+      const onTop = (1 - valleyF) * smooth(0, Math.max(w1 * 0.6, es), d1);
       height[i] =
         -b.depth * valleyF +
         b.depth * 0.12 * crown +
         top * onTop -
         b.flakeDepth * flake -
-        b.crackDepth * (0.7 * crack + 0.3 * shoulder) -
-        b.fissureDepth * fis +
+        crackDepth * (0.7 * crack + 0.3 * shoulder) -
+        fisDepth * fis +
         b.fibreDepth * (fib - 0.5 * fibreAmp) * onTop;
       deep[i] = clamp01(valleyF + 0.7 * crack + 0.35 * fis + 0.15 * flake);
       plate[i] = clamp01(tone);
@@ -579,7 +591,7 @@ export function barkField(f: TileField, b: BarkSpec, seed: number): BarkField {
     plate,
     fibre,
     fresh,
-    info: `plates ${fmm(L1.heldAcross)} wide between furrows ${fmm(2 * w1 * L1.heldAcross)} wide${widened ? ` (widened from ${fmm(b.width * L1.heldAcross)} so the walls stay under 60 deg and 3 texels wide)` : ""}, wandering over ${fmm(L1.heldAlong / 4)}; blocks about ${fmm(Lb.heldAlong)} long, ${Math.round(b.crackShare * 100)} % of their ends cracked ${fmm(b.crackWidth)} wide and ${fmm(b.crackDepth)} deep, steps of ${fmm(b.blockStep)}; fibres ${fmm(fibreW)} wide, ${fmm(Lb.heldAlong / mf)} long, ${fmm(b.fibreDepth)} relief${fibreAmp < 1 ? ` (faded to ${Math.round(fibreAmp * 100)} %: under 2.5 texels wide)` : ""}; flaked edge ${fmm(b.flakeDepth)} deep; fissures ${fmm(L2.heldAcross)} apart`,
+    info: `plates ${fmm(L1.heldAcross)} wide between furrows ${fmm(2 * w1 * L1.heldAcross)} wide${widened ? ` (widened from ${fmm(b.width * L1.heldAcross)} so the walls stay under 60 deg and 3 texels wide)` : ""}, wandering over ${fmm(L1.heldAlong / 4)}; blocks about ${fmm(Lb.heldAlong)} long, ${Math.round(b.crackShare * 100)} % of their ends cracked ${fmm(b.crackWidth)} wide and ${fmm(crackDepth)} deep${crackDepth < b.crackDepth - 1e-6 ? ` (held from ${fmm(b.crackDepth)} so the walls do not shine)` : ""}, steps of ${fmm(b.blockStep)}; fibres ${fmm(fibreW)} wide, ${fmm(Lb.heldAlong / mf)} long, ${fmm(b.fibreDepth)} relief${fibreAmp < 1 ? ` (faded to ${Math.round(fibreAmp * 100)} %: under 2.5 texels wide)` : ""}; flaked edge ${fmm(b.flakeDepth)} deep; fissures ${fmm(L2.heldAcross)} apart${fisAmp < 1 ? ` (faded to ${Math.round(fisAmp * 100)} %: under ten texels apart)` : ""}`,
   };
 }
 
@@ -660,7 +672,8 @@ registerKind(
         p.colour[i * 3 + j] = c + (low[j] - c) * k;
       }
       p.height[i] = bf.height[i];
-      p.rough[i] = roughAt(rough, d);
+      // rough everywhere, varied block to block and rougher down in the furrows
+      p.rough[i] = roughAt(rough, clamp01(0.6 * d + 0.4 * bf.plate[i]));
       p.cover[i] = 1;
     }
     const mode = l.mode ?? "add";
