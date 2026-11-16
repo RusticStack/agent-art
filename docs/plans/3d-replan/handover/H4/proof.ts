@@ -92,6 +92,146 @@ function handViews(
   };
 }
 
+/** Two views of a bent joint: along the hinge (the profile) and into the crook. */
+function jointViews(
+  sk: ReturnType<typeof after>["skeleton"],
+  pose: ReturnType<typeof solvePose>["pose"],
+  joint: string,
+) {
+  const posed = forward(sk, pose);
+  const i = sk.byName.get(joint)!;
+  const b = sk.bones[i];
+  const J = posed.world[i].t as V3;
+  const hinge = qRot(posed.world[i].q, [1, 0, 0]);
+  const pDir = qRot(posed.world[b.parent].q, [0, 1, 0]);
+  const cDir = qRot(posed.world[i].q, [0, 1, 0]);
+  let inner = sub(cDir, pDir);
+  if (Math.hypot(...inner) < 1e-3) inner = qRot(posed.world[i].q, [0, 0, 1]);
+  inner = norm(inner);
+  const upOf = (d: V3): V3 => (Math.abs(d[1]) > 0.9 ? [0, 0, 1] : [0, 1, 0]);
+  const profile = norm(hinge);
+  const crook = norm(add(inner, scl(profile, 0.6)));
+  return { J, views: [profile, crook].map((d) => ({ dir: d, up: upOf(d) })) };
+}
+
+if (want("bends")) {
+  const { BENDS, baseRig } =
+    await import("../../../../../src/core3d/human/rig.ts");
+  const { loadBase } = await import("../../../../../src/core3d/human/base.ts");
+  const { thicknessKept } =
+    await import("../../../../../src/core3d/rig/measure.ts");
+  const groups: Record<string, string[]> = {
+    arms: [
+      "elbow 90",
+      "elbow 140",
+      "shoulder up",
+      "shoulder forward",
+      "shoulder across",
+      "wrist 70",
+      "wrist twist 90",
+    ],
+    legs: ["knee 120", "knee 150", "hip 90", "hip 110", "neck 40"],
+    fingers: [
+      "thumb curl",
+      "index curl",
+      "middle curl",
+      "ring curl",
+      "little curl",
+    ],
+  };
+  for (const sex of SEXES) {
+    const f = loadBase(sex);
+    const mesh = { positions: f.positions, triangles: f.triangles };
+    const bef = baseRig(f, { target: "fold" });
+    const aft = baseRig(f);
+    for (const [g, names] of Object.entries(groups)) {
+      const rows: Tile[][] = [];
+      const labels: string[][] = [];
+      for (const n of names) {
+        const b = BENDS.find((x) => x.name === n)!;
+        const m = (r: typeof aft) => {
+          const p = solvePose(r.skeleton, b.pose).pose;
+          const P = skinWithCorrectives(
+            mesh,
+            r.skeleton,
+            r.weights,
+            p,
+            r.correctives,
+          ).positions;
+          const c = crossMarks(P, mesh.triangles);
+          const t = thicknessKept(
+            mesh,
+            r.skeleton,
+            r.weights,
+            forward(r.skeleton, p),
+            P,
+            b.joint,
+          );
+          return { p, P, c, t };
+        };
+        const mb = m(bef),
+          ma = m(aft);
+        say(
+          `${sex} ${n}: before (H3 correctives, fold target) ${mb.c.count} crossings, thickness ${mb.t.mean.toFixed(3)} (least ${mb.t.least.toFixed(2)}); after (volume target) ${ma.c.count} crossings, thickness ${ma.t.mean.toFixed(3)} (least ${ma.t.least.toFixed(2)}), ${ma.t.vertices} vertices`,
+        );
+        const scale =
+          g === "fingers"
+            ? 4200
+            : n.startsWith("wrist")
+              ? 2200
+              : g === "legs"
+                ? 900
+                : 1300;
+        const jb = jointViews(bef.skeleton, mb.p, b.joint);
+        const ja = jointViews(aft.skeleton, ma.p, b.joint);
+        rows.push([
+          tile(
+            mb.P,
+            mesh.triangles,
+            jb.views[0].dir,
+            jb.views[0].up,
+            jb.J,
+            scale,
+            300,
+            mb.c.marks,
+          ),
+          tile(
+            ma.P,
+            mesh.triangles,
+            ja.views[0].dir,
+            ja.views[0].up,
+            ja.J,
+            scale,
+            300,
+            ma.c.marks,
+          ),
+          tile(
+            ma.P,
+            mesh.triangles,
+            ja.views[1].dir,
+            ja.views[1].up,
+            ja.J,
+            scale,
+            300,
+            ma.c.marks,
+          ),
+        ]);
+        labels.push([
+          `${sex} ${n} BEFORE: ${mb.c.count} x, thick ${mb.t.mean.toFixed(2)}`,
+          `AFTER profile: ${ma.c.count} x, thick ${ma.t.mean.toFixed(2)}`,
+          `AFTER crook`,
+        ]);
+      }
+      await sheet(
+        path.join(ev, `bends-${g}-${sex}-${tag}.png`),
+        rows,
+        labels,
+        `${sex} ${g}: before (H3 correctives) | after (volume-target correctives), linear blend as a file plays it. Red = crossings; thick = thickness kept at the joint.`,
+      );
+    }
+  }
+}
+
 if (want("hands")) {
   const g = await import("../../../../../src/core3d/rig/grip.ts");
   for (const sex of SEXES) {

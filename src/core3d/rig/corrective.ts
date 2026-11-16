@@ -33,7 +33,7 @@ import { boneIndex, segmentPoint } from "./skeleton.ts";
 import type { Weights } from "./weights.ts";
 import { INFLUENCES, shareOf } from "./weights.ts";
 import type { Pose, PoseSpec, Posed } from "./pose.ts";
-import { forward, solvePose } from "./pose.ts";
+import { forward, skinPositions, solvePose } from "./pose.ts";
 import { crossings, resolveContacts } from "./measure.ts";
 
 /** The key a corrective is tied to: one bone's own angles (degrees), as in a pose statement. */
@@ -72,6 +72,13 @@ export interface MakeCorrectiveOptions {
   with?: ArrayLike<number>;
   /** Push crossing flesh apart anywhere on the body after the fold (default true). */
   contacts?: boolean;
+  /**
+   * The shape aimed at: "fold" (default; each side rigid with its bone through a narrow dual
+   * quaternion band, the inner fold held apart) or "volume" (the toolset's own volume-keeping
+   * skin: dual quaternions with the radial restore, then the same fold and contacts), so the
+   * exported body keeps the toolset's thickness at the bend.
+   */
+  target?: "fold" | "volume";
 }
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -203,8 +210,31 @@ export function makeCorrective(
   const parent = sk.bones[pi];
   const zoneV: number[] = [];
   const dists: number[] = [];
+  // the two sides: the joint's lower bone with every bone below it (a forearm's twist bone folds
+  // onto the upper arm too), and the upper bone with its own parent
+  const sides = new Set<number>([pi, ci]);
+  if (opts.target === "volume") {
+    if (sk.bones[pi].parent >= 0) sides.add(sk.bones[pi].parent);
+    // the upper bone's other children on the same side or the midline (the belly's spine bone
+    // beside a thigh), not the other limb
+    const other = child.name.endsWith(".L")
+      ? ".R"
+      : child.name.endsWith(".R")
+        ? ".L"
+        : "-";
+    for (const c of sk.bones[pi].children)
+      if (c !== ci && !sk.bones[c].name.endsWith(other)) sides.add(c);
+    const below = (i: number) => {
+      for (const c of sk.bones[i].children) {
+        sides.add(c);
+        below(c);
+      }
+    };
+    below(ci);
+  }
   for (let v = 0; v < nv; v++) {
-    const s = shareOf(w, v, pi) + shareOf(w, v, ci);
+    let s = 0;
+    for (const b of sides) s += shareOf(w, v, b);
     if (s < 0.5) continue;
     const p = vtx(mesh, v);
     const d = Math.min(
@@ -238,6 +268,13 @@ export function makeCorrective(
   const inner = len(innerRaw) > 1e-6 ? norm(innerRaw) : ([0, 0, 0] as V3);
   const T = Float64Array.from(P);
   const inZone = new Uint8Array(nv);
+  const vol =
+    opts.target === "volume"
+      ? skinPositions(mesh, sk, w, posed, {
+          method: "dual_quaternion",
+          keepVolume: 1,
+        }).positions
+      : null;
   for (const v of zoneV) {
     const p = vtx(mesh, v);
     if (Math.hypot(p[0] - J0[0], p[1] - J0[1], p[2] - J0[2]) > zoneR) continue;
@@ -245,7 +282,9 @@ export function makeCorrective(
     const s0 = dot(sub(p, J0), c0);
     const x = Math.max(0, Math.min(1, (s0 + band) / (2 * band)));
     const t = x * x * (3 - 2 * x);
-    let q = dqTwo(p, posed.skin[pi], posed.skin[ci], t);
+    let q = vol
+      ? ([vol[3 * v], vol[3 * v + 1], vol[3 * v + 2]] as V3)
+      : dqTwo(p, posed.skin[pi], posed.skin[ci], t);
     // the inner fold: each side stays on its own side of the halving plane
     const rel = sub(q, Jp);
     if (dot(rel, inner) > 0) {

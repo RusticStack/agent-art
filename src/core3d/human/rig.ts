@@ -400,6 +400,16 @@ export const BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
     pose: { name: "knee 120", bones: { "lower_leg.L": { x: 120 } } },
   },
   {
+    name: "knee 150",
+    joint: "lower_leg.L",
+    pose: { name: "knee 150", bones: { "lower_leg.L": { x: 150 } } },
+  },
+  {
+    name: "hip 110",
+    joint: "upper_leg.L",
+    pose: { name: "hip 110", bones: { "upper_leg.L": { x: 110 } } },
+  },
+  {
     name: "shoulder up",
     joint: "upper_arm.L",
     pose: { name: "shoulder up", bones: { "upper_arm.L": { z: 100 } } },
@@ -508,19 +518,33 @@ export interface BaseWeights {
 }
 
 /** The default weights of a base body (the route chosen by measurement, see the H3 note). */
-export function baseWeights(f: FixedMesh, sk: Skeleton): BaseWeights {
+export function baseWeights(
+  f: FixedMesh,
+  sk: Skeleton,
+  opts: { smoothing?: boolean } = {},
+): BaseWeights {
   const mesh = baseRegionMesh(f);
   const carried = carriedWeights(mesh, sk, baseCarried(f), sourceToHumanoid);
+  const smooth = opts.smoothing ?? DEFAULTS.smoothing;
   const e = editWeights(mesh, sk, carried.weights, [
-    ...jointSmoothing(sk),
+    ...(smooth ? jointSmoothing(sk) : []),
     ...fingerRule(),
   ]);
   return {
     weights: e.weights,
-    route: "carried+smooth+rule",
-    reply: `${carried.reply}\n${e.lines.length} edits: joint smoothing at shoulders, elbows, hips and knees; the finger rule on both hands`,
+    route: smooth ? "carried+smooth+rule" : "carried+rule",
+    reply: `${carried.reply}\n${e.lines.length} edits: ${smooth ? "joint smoothing at shoulders, elbows, hips and knees; " : ""}the finger rule on both hands`,
   };
 }
+
+/**
+ * The base rig's defaults: joint smoothing in the weights, and the corrective target ("volume":
+ * the toolset's volume-keeping skin with the fold held apart, so a file keeps the thickness).
+ */
+export const DEFAULTS: { smoothing: boolean; target: "fold" | "volume" } = {
+  smoothing: true,
+  target: "volume",
+};
 
 /**
  * The correctives the base makes by default: per side, each stated bend's joint at its key, and
@@ -553,11 +577,20 @@ export interface BaseRig {
  */
 export function baseRig(
   f: FixedMesh,
-  opts: { correctives?: boolean } = {},
+  opts: {
+    correctives?: boolean;
+    smoothing?: boolean;
+    target?: "fold" | "volume";
+  } = {},
 ): BaseRig {
   const t0 = performance.now();
   const sk = baseSkeleton(f);
-  const bw = baseWeights(f, sk.skeleton);
+  const bw = baseWeights(
+    f,
+    sk.skeleton,
+    opts.smoothing === undefined ? {} : { smoothing: opts.smoothing },
+  );
+  const target = opts.target ?? DEFAULTS.target;
   const mesh = baseRegionMesh(f);
   const correctives: Corrective[] = [];
   const lines: string[] = [];
@@ -571,6 +604,7 @@ export function baseRig(
       const r = makeCorrective(mesh, sk.skeleton, bw.weights, {
         joint: k.joint,
         pose: k.pose,
+        target,
         ...(acc ? { with: acc } : {}),
       });
       if (r.corrective.vertices === 0) continue;
