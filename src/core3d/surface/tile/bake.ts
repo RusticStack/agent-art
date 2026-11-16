@@ -134,7 +134,7 @@ export function bakeTile(
     `height ${mm(min)} to ${mm(max)} (range ${mm(span)}, 16-bit: ${mm(span / 65535)} a step); steepest slope ${f2(deg)} deg at [${f2(sx)}, ${f2(sy)}] m`,
     ...seams.map(
       (s) =>
-        `seam ${s.edge} ${s.channel}: largest step ${s.channel === "height" ? mm(s.largest) : f2(s.largest)}, mean ${s.channel === "height" ? mm(s.mean) : f2(s.mean)}; inside: largest ${s.channel === "height" ? mm(s.insideLargest) : f2(s.insideLargest)}, mean ${s.channel === "height" ? mm(s.insideMean) : f2(s.insideMean)}: ${s.ok ? "ok" : "SEAM: the edge steps more than neighbouring texels"}`,
+        `seam ${s.edge} ${s.channel}: largest step ${s.channel === "height" ? mm(s.largest) : f2(s.largest)}, mean ${s.channel === "height" ? mm(s.mean) : f2(s.mean)}; inside: largest ${s.channel === "height" ? mm(s.insideLargest) : f2(s.insideLargest)}, worst line mean ${s.channel === "height" ? mm(s.insideMean) : f2(s.insideMean)}: ${s.ok ? "ok" : "SEAM: the edge steps more than neighbouring texels"}`,
     ),
   ];
   return {
@@ -222,8 +222,9 @@ function occlusionWrap(
 }
 
 /**
- * Steps across the two wrap edges against the steps between the neighbouring texel pairs on each
- * side of it (columns 0-1, 1-2 and w-3..w-1 for left-right; rows likewise): a seam steps more.
+ * Steps across the two wrap edges against the steps between every pair of neighbouring columns
+ * (rows) inside: the edge is a seam when its largest step or its mean step is over 1.25 times the
+ * largest inside or the worst inside column's mean.
  */
 function seamChecks(f: TileField, H: Float32Array): SeamCheck[] {
   const { w, h } = f;
@@ -242,19 +243,23 @@ function seamChecks(f: TileField, H: Float32Array): SeamCheck[] {
       let el = 0,
         es = 0,
         il = 0,
-        is = 0;
+        im = 0;
       for (let l = 0; l < m; l++) {
         const d = Math.abs(val(at(n - 1, l)) - val(at(0, l)));
         el = Math.max(el, d);
         es += d;
-        for (const k of [0, 1, n - 3, n - 2]) {
-          const di = Math.abs(val(at(k + 1, l)) - val(at(k, l)));
-          il = Math.max(il, di);
-          is += di;
-        }
       }
       es /= m;
-      const im = is / (4 * m);
+      // every neighbouring line pair inside: the largest step, and the worst line's mean step
+      for (let k = 0; k < n - 1; k++) {
+        let s = 0;
+        for (let l = 0; l < m; l++) {
+          const di = Math.abs(val(at(k + 1, l)) - val(at(k, l)));
+          if (di > il) il = di;
+          s += di;
+        }
+        if (s / m > im) im = s / m;
+      }
       out.push({
         edge,
         channel,
@@ -262,7 +267,7 @@ function seamChecks(f: TileField, H: Float32Array): SeamCheck[] {
         mean: es,
         insideLargest: il,
         insideMean: im,
-        ok: el <= il * 1.5 + 1e-9 && es <= im * 2 + 1e-9,
+        ok: el <= il * 1.25 + 1e-9 && es <= im * 1.25 + 1e-9,
       });
     }
   }

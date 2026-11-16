@@ -19,3 +19,4 @@ export {
 export { makeField, makeGrid, type TileField } from "./field.ts";
 export { decodeGrey16, encodePng } from "./png.ts";
 import "./patterns.ts";
+import "./scatter.ts";
