@@ -282,6 +282,8 @@ export interface FinishReport {
    * lies on or inside another part, where the union buries or merges them).
    */
   perPart?: { parts: number; joined: number };
+  /** Rules that selected no edge (on every part, for a step run part by part). */
+  empty?: string[];
 }
 
 const reports = new WeakMap<Part, FinishReport>();
@@ -297,7 +299,8 @@ export function finishLine(r: FinishReport): string {
   const pp = r.perPart
     ? ` (on each of ${r.perPart.parts} parts before the union; ${r.perPart.joined} edges where parts meet left as joined)`
     : "";
-  return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}${pp}`;
+  const em = r.empty?.length ? `; ${r.empty.join("; ")}` : "";
+  return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}${pp}${em}`;
 }
 
 /** The step a part was finished by, when it was. */
@@ -352,6 +355,16 @@ export function mergeFinishReports(
     peak: Math.max(0, ...parts.map((r) => r.peak ?? 0)),
     ms: parts.reduce((k, r) => k + (r.ms ?? 0), 0),
     perPart: { parts: parts.length, joined },
+    // a rule is said as selecting nothing only when it selected nothing on every part
+    ...(parts.length && parts.every((r) => r.empty?.length)
+      ? {
+          empty: (parts[0]!.empty ?? []).filter((e) =>
+            parts.every((r) =>
+              r.empty!.some((x) => x.split(" (")[0] === e.split(" (")[0]),
+            ),
+          ),
+        }
+      : {}),
   };
 }
 
@@ -813,10 +826,17 @@ function finishOnce(
     // 1. resolve every rule on the part before the step; an edge two rules pick takes the later
     const res = new Resolver(p);
     const claim = new Map<string, number>();
+    // a rule that selects no edge is said in the reply, never dropped without a line
+    const empty: string[] = [];
     rules.forEach((r, i) => {
       const got = res.resolve(r.edges ?? "outer");
+      const before = got.size;
       if (r.except !== undefined)
         for (const n of res.resolve(r.except)) got.delete(n);
+      if (!got.size)
+        empty.push(
+          `rule ${i} (edges ${JSON.stringify(r.edges ?? "outer").slice(0, 120)}${r.except !== undefined ? `, except ${JSON.stringify(r.except).slice(0, 120)}` : ""}) selects no edge${before ? `: its ${before} edge(s) are all in except` : ""}; nothing done by it`,
+        );
       for (const n of got) claim.set(n, i);
     });
     const byName = new Map(res.all.map((e) => [e.name, e]));
@@ -851,6 +871,7 @@ function finishOnce(
       newFaces: 0,
       closed: true,
       ...(opts.exclude ? { perPart: { parts: 1, joined } } : {}),
+      ...(empty.length ? { empty } : {}),
       ...(spec.detail === true ? { detail: true } : {}),
       ...(fineCount.size
         ? {

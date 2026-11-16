@@ -30,6 +30,8 @@ import { pointIn, sectionPolylines } from "./border.ts";
 import type { BorderSpec, PolyLoop } from "./border.ts";
 import type { PillowSpec } from "./shaped.ts";
 import { SweepError, insetLoops, loopArea } from "./wavefront.ts";
+import { addZone, isZone, zonePolygon } from "./zones.ts";
+import type { ZoneCtx, ZoneEdge, ZoneRegion } from "./zones.ts";
 
 export interface LoopShape {
   inner: LoopSpec | CircleSpec;
@@ -67,7 +69,7 @@ export interface FaceRidgeSpec {
 }
 
 export interface PanelSpec {
-  offset: number;
+  offset?: number;
   from?: string;
   to?: string;
   along?: string[];
@@ -75,6 +77,10 @@ export interface PanelSpec {
   raise?: number;
   corner?: number;
   on?: string;
+  /** A zone: a region of the side view instead of the offset outline (`zones.ts`). */
+  region?: ZoneRegion;
+  /** The step's edge: "sharp" (default), { chamfer: [w, d] } or { round: r } (`zones.ts`). */
+  edge?: ZoneEdge;
 }
 
 export interface BandSpec {
@@ -395,6 +401,9 @@ interface Ctx {
   ax: { u: Vec3; v: Vec3; n: Vec3 };
   widthAt: (u: number) => number;
   far: number;
+  /** The flat side's width and middle offset at a point (zones). */
+  faceAt: (p: V2) => { w: number; c: number };
+  swell: ZoneCtx["swell"];
 }
 
 /** A prism of `poly` on side s, from the centre plane out past the body. */
@@ -642,6 +651,8 @@ export function addDetails(
     band?: BandSpec | BandSpec[];
   },
   widthAt: (u: number) => number,
+  faceAt?: (p: V2) => { w: number; c: number },
+  swell: ZoneCtx["swell"] = null,
 ): Part {
   const plane = spec.plane ?? "left";
   const ax = planeAxes(plane);
@@ -660,6 +671,8 @@ export function addDetails(
     ax,
     widthAt,
     far: spec.width * 2 + 0.05,
+    faceAt: faceAt ?? ((p) => ({ w: widthAt(p[0]), c: 0 })),
+    swell,
   };
   const lines: string[] = [];
   try {
@@ -718,13 +731,78 @@ function addPanel(
   minus: string,
 ): string {
   const id = c.id;
+  if (isZone(p)) return addZonePanel(c, body, loops, order, p, plus, minus);
   if (!(typeof p.offset === "number" && p.offset >= 0))
     bad(
       id,
       `panel offset ${JSON.stringify(p.offset)} is not a size of 0 or more.`,
-      'give panel: { offset: 0.004, from: "front", to: "back", depth: 0.001 }',
+      'give panel: { offset: 0.004, from: "front", to: "back", depth: 0.001 }, or a zone: { region: { above: [[u, v], ...] }, raise: 0.0015 }',
     );
   const [dep, ra] = amount(id, "panel", p);
+  const { poly, what } = panelPoly(
+    c,
+    loops,
+    order,
+    p as PanelSpec & { offset: number },
+  );
+  const sides = sidesOf(id, p.on, plus, minus);
+  for (const s of sides) pressOrRaise(c, body, poly, s, dep, ra, "panel");
+  return `panel: over ${what}, ${fmt(p.offset)} m in from the outline${p.corner ? `, corners ${fmt(p.corner)} m` : ""}, ${dep > 0 ? `pressed ${fmt(dep)} m in` : `raised ${fmt(ra)} m`} on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`}; area ${fmt(Math.abs(loopArea(poly)) * 1e4)} cm2; faces ${id}:panel_${dep > 0 ? "floor" : "top"}, ${id}:panel_wall`;
+}
+
+/** A zone panel: a region (or the offset outline) raised or sunk with its edge, on each side named. */
+function addZonePanel(
+  c: Ctx,
+  body: Part,
+  loops: PolyLoop[],
+  order: string[],
+  p: PanelSpec,
+  plus: string,
+  minus: string,
+): string {
+  const id = c.id;
+  const [dep, ra] = amount(id, "panel", p);
+  let poly: V2[];
+  let what: string;
+  if (p.region !== undefined) {
+    const pts = loops[0]!.pts;
+    const box = {
+      min: [
+        Math.min(...pts.map((q) => q[0])),
+        Math.min(...pts.map((q) => q[1])),
+      ] as V2,
+      max: [
+        Math.max(...pts.map((q) => q[0])),
+        Math.max(...pts.map((q) => q[1])),
+      ] as V2,
+    };
+    ({ poly, what } = zonePolygon(id, p.region, box, 0.01));
+  } else {
+    if (!(typeof p.offset === "number" && p.offset >= 0))
+      bad(
+        id,
+        `panel offset ${JSON.stringify(p.offset)} is not a size of 0 or more.`,
+        "give region, or offset with from and to",
+      );
+    const r = panelPoly(c, loops, order, p as PanelSpec & { offset: number });
+    poly = r.poly;
+    what = `over ${r.what}, ${fmt(p.offset!)} m in`;
+  }
+  const sides = sidesOf(id, p.on, plus, minus);
+  const lines = sides.map((s) =>
+    addZone(c, body, poly, what, s, dep, ra, p.edge ?? "sharp"),
+  );
+  return `${lines[0]!} on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`}`;
+}
+
+/** The panel's offset outline over its stretch (or the whole outline), closed and checked. */
+function panelPoly(
+  c: Ctx,
+  loops: PolyLoop[],
+  order: string[],
+  p: PanelSpec & { offset: number },
+): { poly: V2[]; what: string } {
+  const id = c.id;
   let poly: V2[];
   let what: string;
   if (p.from === undefined && p.along === undefined) {
@@ -763,9 +841,7 @@ function addPanel(
       `panel over ${what} reaches outside the outline once closed.`,
       "give a stretch whose ends see each other across the face",
     );
-  const sides = sidesOf(id, p.on, plus, minus);
-  for (const s of sides) pressOrRaise(c, body, poly, s, dep, ra, "panel");
-  return `panel: over ${what}, ${fmt(p.offset)} m in from the outline${p.corner ? `, corners ${fmt(p.corner)} m` : ""}, ${dep > 0 ? `pressed ${fmt(dep)} m in` : `raised ${fmt(ra)} m`} on ${sides.length === 2 ? "both sides" : `the ${sides[0]! > 0 ? plus : minus} side`}; area ${fmt(Math.abs(loopArea(poly)) * 1e4)} cm2; faces ${id}:panel_${dep > 0 ? "floor" : "top"}, ${id}:panel_wall`;
+  return { poly, what };
 }
 
 function bandPoly(
