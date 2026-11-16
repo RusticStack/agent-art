@@ -34,12 +34,24 @@ const dirGame = (n: ArrayLike<number>, o = 0): V3 => [
 export const MOVING: { name: string; bodies: string[]; pivot: V3 }[] = [
   {
     name: "drum",
-    bodies: ["drum", "drum_face", "drum_bezel", "drum_hub", "drum_key"],
+    // r4: the moulded drum's second face, ribs, lugs and pin too
+    bodies: [
+      "drum",
+      "drum_face",
+      "drum_face_r",
+      "drum_bezel",
+      "drum_hub",
+      "drum_pin",
+      "drum_key",
+      ...Array.from({ length: 8 }, (_, i) => `drum_rib${i}`),
+      ...Array.from({ length: 8 }, (_, i) => `drum_lug${i}`),
+    ],
     pivot: Wp(69, -93, 0),
   },
   { name: "bolt", bodies: ["bolt", "bolt_lugs"], pivot: Wp(186, 5, 0) },
   { name: "trigger", bodies: ["trigger"], pivot: Wp(136, -30, 0) },
-  { name: "sight_glass", bodies: ["sight_glass"], pivot: Wp(144, 57, 0) },
+  // r4: at the compact sight's pane centre (the reticle's point)
+  { name: "sight_glass", bodies: ["sight_glass"], pivot: Wp(162, 49.7, 0) },
 ];
 export const EMPTIES: { name: string; at: V3; why: string }[] = [
   {
@@ -142,6 +154,136 @@ export async function writeGameGlb(o: {
     if (!json.extensionsUsed.includes(e)) json.extensionsUsed.push(e);
   };
 
+  // r4: the glass gets its own small map, with an alpha channel. A blended material's alpha also
+  // fades its emissive, so r3's glass (alpha 0.28 for the whole pane) showed the lit reticle at a
+  // quarter strength. The pane is flat across the bore, so its map is a straight front projection
+  // (x across, y up) of the pane, resampled from the baked maps through the pane's rear face (the
+  // face the eye sees): the plain pane alpha 0.2, the reticle texels opaque and lit (alpha from the
+  // emissive map), so the reticle glows at full strength through clear glass. A crop of the atlas
+  // was tried first: the pane's edge strips lie far apart there (a 1864 x 385 crop).
+  const glassOf = (g: Group) =>
+    g.m.regions.map((_r: any, ri: number) => {
+      const k = g.maps.materialOfRegion[ri];
+      return k >= 0 && !!g.maps.materials[k].material.glass;
+    }) as boolean[];
+  type Plane = { x0: number; y0: number; x1: number; y1: number };
+  const planes: (Plane | null)[] = o.groups.map((g) => {
+    const gr = glassOf(g);
+    const P = g.m.positions;
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity;
+    const nT = g.m.triangles.length / 3;
+    for (let t = 0; t < nT; t++) {
+      if (!gr[g.m.region[t]]) continue;
+      for (let c = 0; c < 3; c++) {
+        const v = g.m.triangles[t * 3 + c] * 3;
+        x0 = Math.min(x0, P[v]);
+        x1 = Math.max(x1, P[v]);
+        y0 = Math.min(y0, P[v + 1]);
+        y1 = Math.max(y1, P[v + 1]);
+      }
+    }
+    return Number.isFinite(x0) ? { x0, y0, x1, y1 } : null;
+  });
+  /** Glass corner UV: the front projection (image row 0 at the top). */
+  const planeUV = (pl: Plane, x: number, y: number): [number, number] => [
+    (x - pl.x0) / (pl.x1 - pl.x0),
+    (pl.y1 - y) / (pl.y1 - pl.y0),
+  ];
+  const GW = 512;
+  const glassImages = async (g: Group, pl: Plane) => {
+    const M = g.maps;
+    const S = M.size;
+    const GH = Math.round((GW * (pl.y1 - pl.y0)) / (pl.x1 - pl.x0));
+    const gr = glassOf(g);
+    const P = g.m.positions;
+    // the pane's large faces looking back at the eye (normal toward -z in the build: the butt)
+    const src: number[] = [];
+    const nT = g.m.triangles.length / 3;
+    for (let t = 0; t < nT; t++) {
+      if (!gr[g.m.region[t]]) continue;
+      const [a, b, c] = [0, 1, 2].map((k) => g.m.triangles[t * 3 + k] * 3);
+      const nz =
+        (P[b] - P[a]) * (P[c + 1] - P[a + 1]) -
+        (P[b + 1] - P[a + 1]) * (P[c] - P[a]);
+      const area = Math.abs(nz);
+      const zs = [P[a + 2], P[b + 2], P[c + 2]];
+      if (area > 1e-9 && Math.max(...zs) - Math.min(...zs) < 1e-5) src.push(t);
+    }
+    // both large faces are sampled and the brighter emissive wins (the reticle decal lands on the
+    // face its point is on: the final run's first glass map took the rear face only and lost it)
+    const back = src;
+    const bc = Buffer.alloc(GW * GH * 4);
+    const em = Buffer.alloc(GW * GH * 4);
+    let hit = 0;
+    for (let py = 0; py < GH; py++)
+      for (let px = 0; px < GW; px++) {
+        const x = pl.x0 + ((px + 0.5) / GW) * (pl.x1 - pl.x0);
+        const y = pl.y1 - ((py + 0.5) / GH) * (pl.y1 - pl.y0);
+        let s = -1;
+        let sE = -1;
+        for (const t of back) {
+          const [a, b, c] = [0, 1, 2].map((k) => g.m.triangles[t * 3 + k] * 3);
+          const d =
+            (P[b + 1] - P[c + 1]) * (P[a] - P[c]) +
+            (P[c] - P[b]) * (P[a + 1] - P[c + 1]);
+          const l1 =
+            ((P[b + 1] - P[c + 1]) * (x - P[c]) +
+              (P[c] - P[b]) * (y - P[c + 1])) /
+            d;
+          const l2 =
+            ((P[c + 1] - P[a + 1]) * (x - P[c]) +
+              (P[a] - P[c]) * (y - P[c + 1])) /
+            d;
+          const l3 = 1 - l1 - l2;
+          if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) continue;
+          const u =
+            l1 * g.uv[t * 6]! + l2 * g.uv[t * 6 + 2]! + l3 * g.uv[t * 6 + 4]!;
+          const v =
+            l1 * g.uv[t * 6 + 1]! +
+            l2 * g.uv[t * 6 + 3]! +
+            l3 * g.uv[t * 6 + 5]!;
+          const tx = Math.min(S - 1, Math.max(0, Math.floor(u * S)));
+          const ty = Math.min(S - 1, Math.max(0, Math.floor(v * S)));
+          const si = (ty * S + tx) * 4;
+          const ei = M.emissive[si] + M.emissive[si + 1] + M.emissive[si + 2];
+          if (ei > sE) {
+            sE = ei;
+            s = si;
+          }
+        }
+        const d = (py * GW + px) * 4;
+        if (s < 0) {
+          // outside the rear face (the edge strips map here): the plain tint
+          bc.set([185, 238, 240, 51], d);
+          em.set([0, 0, 0, 255], d);
+          continue;
+        }
+        hit++;
+        const e =
+          Math.max(M.emissive[s], M.emissive[s + 1], M.emissive[s + 2]) / 255;
+        const lit = Math.min(1, e * 1.6);
+        for (let k = 0; k < 3; k++) {
+          bc[d + k] = Math.round(
+            M.baseColor[s + k] * (1 - lit) + M.emissive[s + k] * lit,
+          );
+          em[d + k] = M.emissive[s + k];
+        }
+        bc[d + 3] = Math.round(255 * (0.2 + 0.8 * lit));
+        em[d + 3] = 255;
+      }
+    lines.push(
+      `glass map: ${GW} x ${GH} px front projection of the pane (${back.length} face triangles, ${((100 * hit) / (GW * GH)).toFixed(0)} % of the pixels on them), ${(GW / ((pl.x1 - pl.x0) * 1000)).toFixed(1)} px per mm`,
+    );
+    const enc = async (b: Buffer, alpha: boolean) => {
+      let p = o.sharp(b, { raw: { width: GW, height: GH, channels: 4 } });
+      if (!alpha) p = p.removeAlpha();
+      return new Uint8Array(await p.png({ compressionLevel: 9 }).toBuffer());
+    };
+    return { bc: await enc(bc, true), em: await enc(em, false) };
+  };
   // materials: per map set an opaque one; the glass (map set A) blended
   const matIndex: { opaque: number; glass: number }[] = [];
   let texBytes = 0;
@@ -183,6 +325,9 @@ export async function writeGameGlb(o: {
     e.set("emissive", await pngOf(M.size, M.emissive, "emissive"));
     encoded.push(e);
   }
+  const glassPng = await Promise.all(
+    o.groups.map((g, gi) => (planes[gi] ? glassImages(g, planes[gi]!) : null)),
+  );
   o.groups.forEach((g, gi) => {
     const M = g.maps;
     const set = gi === 0 ? "a" : "b";
@@ -220,18 +365,41 @@ export async function writeGameGlb(o: {
     if (em !== null) ext("KHR_materials_emissive_strength");
     json.materials.push({ name: `nk9_${set}`, ...base });
     const opaque = json.materials.length - 1;
-    json.materials.push({
-      name: `nk9_${set}_glass`,
-      ...base,
-      pbrMetallicRoughness: {
-        ...base.pbrMetallicRoughness,
-        baseColorFactor: [0.78, 0.96, 0.98, 0.28],
-        metallicFactor: 0,
-        roughnessFactor: 0.15,
-      },
-      alphaMode: "BLEND",
-      doubleSided: true,
-    });
+    const gp = glassPng[gi];
+    if (gp) {
+      texBytes += gp.bc.length + gp.em.length;
+      const gbc = image(gp.bc, `nk9_${set}_glass_basecolor_alpha`);
+      const gem = image(gp.em, `nk9_${set}_glass_emissive`);
+      ext("KHR_materials_emissive_strength");
+      json.materials.push({
+        name: `nk9_${set}_glass`,
+        pbrMetallicRoughness: {
+          baseColorTexture: { index: gbc },
+          baseColorFactor: [1, 1, 1, 1],
+          metallicFactor: 0,
+          roughnessFactor: 0.08,
+        },
+        emissiveTexture: { index: gem },
+        emissiveFactor: [1, 1, 1],
+        extensions: {
+          KHR_materials_emissive_strength: { emissiveStrength: 3 },
+        },
+        alphaMode: "BLEND",
+        doubleSided: true,
+      });
+    } else
+      json.materials.push({
+        name: `nk9_${set}_glass`,
+        ...base,
+        pbrMetallicRoughness: {
+          ...base.pbrMetallicRoughness,
+          baseColorFactor: [0.78, 0.96, 0.98, 0.28],
+          metallicFactor: 0,
+          roughnessFactor: 0.15,
+        },
+        alphaMode: "BLEND",
+        doubleSided: true,
+      });
     matIndex.push({ opaque, glass: json.materials.length - 1 });
   });
 
@@ -310,7 +478,13 @@ export async function writeGameGlb(o: {
           tg = [...dirGame([v[0]! / l, v[1]! / l, v[2]! / l]), 1];
         }
         const n = dirGame(nB);
-        const uv = [g.uv[t * 6 + c * 2]!, g.uv[t * 6 + c * 2 + 1]!];
+        let uv = [g.uv[t * 6 + c * 2]!, g.uv[t * 6 + c * 2 + 1]!];
+        if (glass && planes[gi])
+          uv = planeUV(
+            planes[gi]!,
+            m.positions[vi * 3],
+            m.positions[vi * 3 + 1],
+          );
         const P = [p[0] - piv[0], p[1] - piv[1], p[2] - piv[2]];
         const key = [...P, ...n, ...tg, ...uv]
           .map((x) => Math.fround(x))

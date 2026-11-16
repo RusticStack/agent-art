@@ -103,7 +103,7 @@ const assign: any[] = [
   {
     id: "a_steel",
     material: "steel",
-    body: ["barrel", "bolt", "drum_hub", "bolt_lugs"],
+    body: ["barrel", "bolt", "drum_hub", "drum_pin", "bolt_lugs"],
   },
   {
     id: "a_orange",
@@ -136,11 +136,17 @@ const assign: any[] = [
   // the grip slate with a bone backstrap and a rubber front strap and panel; the cheek bone on an
   // orange foot line
   { id: "a_stock", material: "slate", body: ["stock"] },
-  // r3: the drum's front face and its chamfer moulded slate (r2's metal face read as a mirror disc)
+  // r3: the drum's front face and its chamfer moulded slate (r2's metal face read as a mirror disc);
+  // r4: the whole moulded drum slate, its ribs and lugs too, the sunk face floors darker polymer
   {
     id: "a_drum_front",
     material: "slate",
-    name: ["drum:seg0.end_a", "drum:seg0.chamfer_a"],
+    name: ["drum:*", "drum_rib*", "drum_lug*"],
+  },
+  {
+    id: "a_drum_floor",
+    material: "polymer",
+    name: ["drum_face:floor*", "drum_face_r:floor*"],
   },
   { id: "a_stock_hole", material: "orange", name: ["stock:hole0.*"] },
   { id: "a_grip", material: "slate", name: ["grip:*~gpoly"] },
@@ -160,6 +166,7 @@ const assign: any[] = [
       "*:groove*",
       "*_seat.*",
       "drum_face:wall*",
+      "drum_face_r:wall*",
       "pad_rib*",
     ],
   },
@@ -186,6 +193,37 @@ const load = (dir: string) => {
   const ops = JSON.parse(
     fs.readFileSync(path.join(dir, "recipe.json"), "utf8"),
   );
+  // r5: the glass op squares the corners of an arched window: small glass pieces at the arch's
+  // shoulders stand outside the hoop. Drop glass triangles with a corner outside the window
+  // (16-sided arch, radius 11.5 mm about v 52 mm, sides at x +-11.5 mm), 0.4 mm tolerance.
+  if (env.R2_SIGHT !== "r3") {
+    const P = mesh.positions;
+    const out = (v: number) => {
+      const x = P[v * 3]! * 1000,
+        y = P[v * 3 + 1]! * 1000;
+      return y > 52 ? Math.hypot(x, y - 52) > 11.9 : Math.abs(x) > 11.9;
+    };
+    const keep: number[] = [];
+    let dropped = 0;
+    for (let t = 0; t < mesh.region.length; t++) {
+      const nm = mesh.regions[mesh.region[t]!]!.name;
+      const tri = [0, 1, 2].map((c) => mesh.triangles[t * 3 + c]!);
+      if (nm.startsWith("sight_glass:") && tri.some(out)) {
+        dropped++;
+        continue;
+      }
+      keep.push(t);
+    }
+    if (dropped) {
+      mesh.triangles = new Uint32Array(
+        keep.flatMap((t) => [0, 1, 2].map((c) => mesh.triangles[t * 3 + c]!)),
+      );
+      mesh.region = new Uint32Array(keep.map((t) => mesh.region[t]!));
+      console.log(
+        `${dir}: ${dropped} glass triangles outside the window dropped`,
+      );
+    }
+  }
   return { mesh, ops };
 };
 const docOf = (ops: any[]) =>
@@ -257,7 +295,9 @@ const subMesh = (m: RM, keep: (body: string) => boolean): RM => {
   };
 };
 
-// map set A: the rear half and the top (what the player sees); B: the rest
+// map set A: the rear half and the top (what the player sees); B: the rest. r4: the stock frame
+// and its hinge (behind and below the first-person view; 38 000 of set A's 180 000 mm2) went to B,
+// which lifts set A over 4 texels per mm (r3: 3.78 with the bigger sight)
 const GROUP_A = new Set([
   "receiver",
   "plate",
@@ -270,10 +310,7 @@ const GROUP_A = new Set([
   "trigger",
   "guard",
   "grip",
-  "stock",
   "cheek",
-  "hinge",
-  "hinge_pin",
   "sight_base",
   "sight_rear",
   "sight_spine",
@@ -438,6 +475,12 @@ const decalsAll = JSON.parse(
 const hardBodiesAll = [
   ...new Set(low.mesh.regions.map((r) => bodyOfRegion(r.name))),
 ].filter((b) => !["buttpad", "sight_glass", "grip", "cheek"].includes(b));
+// r4: the drum is a moulded polymer drum (ribbed faces, rim lugs): polymer grain and edges, not
+// machined metal
+const DRUM_MOULD = [
+  ...new Set(low.mesh.regions.map((r) => bodyOfRegion(r.name))),
+].filter((b) => /^drum(_rib\d+|_lug\d+)?$/.test(b));
+const DRUM_POLY = DRUM_MOULD.some((b) => b.startsWith("drum_rib"));
 const METAL = [
   "sight_body",
   "sight_elev",
@@ -457,9 +500,9 @@ const METAL = [
   "bolt",
   "bolt_lugs",
   "drum_hub",
-];
+].filter((b) => !(DRUM_POLY && b === "drum"));
 const POLY_BONE = ["handguard", "plate", "sight_rear"];
-const POLY_DARK = ["lower", "guard", "stock"];
+const POLY_DARK = ["lower", "guard", "stock", ...DRUM_MOULD];
 const layersAll = (): any[] => [
   // satin polymer: a fine moulding grain (a light knurl relief, colour nearly the base's)
   {
@@ -538,7 +581,7 @@ const layersAll = (): any[] => [
   {
     id: "machined_bolt",
     kind: "pattern",
-    on: { body: ["bolt", "bolt_lugs", "drum_hub", "barrel"] },
+    on: { body: ["bolt", "bolt_lugs", "drum_hub", "drum_pin", "barrel"] },
     colour: "#c3c8cd",
     roughness: 0.18,
     metallic: 1,
@@ -678,9 +721,9 @@ const layersAll = (): any[] => [
   {
     id: "mottle_bone",
     kind: "pattern",
+    // r4: names only (r3 gave body and name together, which match both at once: nothing)
     on: {
-      body: ["handguard", "plate"],
-      name: ["cheek:*~cbone", "grip:*~gbone"],
+      name: ["handguard:*", "plate:*", "cheek:*~cbone", "grip:*~gbone"],
     },
     colour: "#d8d1bf",
     opacity: 0.45,
@@ -693,7 +736,16 @@ const layersAll = (): any[] => [
   {
     id: "mottle_slate",
     kind: "pattern",
-    on: { body: ["stock", "lower"], name: ["grip:*~gpoly"] },
+    // the stock's sides and borders, not its orange inner stripe
+    on: {
+      name: [
+        "stock:side_*",
+        "stock:border_*",
+        "stock:close*",
+        "lower:*",
+        "grip:*~gpoly",
+      ],
+    },
     colour: "#30353c",
     opacity: 0.4,
     pattern: {
@@ -954,8 +1006,8 @@ const B = (
 ];
 const CLOSES: [string, any, any][] = [
   ["grip", B(150, -128, 240, -24), { az: 62, el: 2 }],
-  ["holo sight", B(126, 26, 212, 82), { az: 50, el: 22 }],
-  ["drum face", B(40, -142, 120, -44, -50, 50), { az: 150, el: 8 }],
+  ["reflex sight", B(150, 25, 210, 68), { az: 50, el: 18 }],
+  ["drum face", B(18, -146, 120, -40, -30, 30), { az: 70, el: 10 }],
   [
     "receiver and ejection window",
     B(112, -14, 250, 22, 0, 30),
@@ -1068,7 +1120,7 @@ if (env.FINAL) {
   const tf = now();
   const glbMesh = await studio.readMesh(glbFile);
   // the brief's camera (0.25 m behind, 0.08 m above the grip) and, beside it, the eye on the
-  // sight line (the reticle's centre is 0.108 m above the grip)
+  // sight line (the reticle's centre is 0.108 m above the grip; r4's compact sight 0.097 m)
   const fp = await studio.sheet(glbMesh, {
     mode: "textured",
     tile: 1200,
@@ -1080,8 +1132,8 @@ if (env.FINAL) {
         camera: { fov: 55, position: [0, 0.08, 0.25], target: [0, 0.08, -1] },
       },
       {
-        name: "eye on the sight line: 0.25 m behind, 0.108 m above the grip",
-        camera: { fov: 55, position: [0, 0.108, 0.25], target: [0, 0.108, -1] },
+        name: "eye on the sight line: 0.25 m behind, 0.097 m above the grip",
+        camera: { fov: 55, position: [0, 0.097, 0.25], target: [0, 0.097, -1] },
       },
     ],
     environment: env.ENV ?? "bench",

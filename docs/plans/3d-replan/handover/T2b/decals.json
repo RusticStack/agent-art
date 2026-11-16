@@ -127,11 +127,11 @@
     "kind": "decal",
     "colour": "#e8e2d2",
     "decal": {
-      "faces": ["drum:seg0.end_b", "drum:seg4.end_b", "drum_face:floor"],
-      "text": "50 RND",
-      "height_mm": 4.5,
+      "faces": ["drum_face:floor"],
+      "text": "50",
+      "height_mm": 4.2,
       "at": {
-        "point": [0, -0.124, -0.089]
+        "point": [0.019, -0.1225, -0.069]
       }
     }
   },
@@ -140,13 +140,13 @@
     "kind": "decal",
     "colour": "#16e0d0",
     "decal": {
-      "faces": ["drum:seg0.end_b", "drum:seg4.end_b", "drum_face:floor"],
+      "faces": ["drum_face:floor"],
       "symbol": "bars",
-      "size_mm": [22, 5],
-      "rotate": -28,
+      "size_mm": [10, 3],
+      "rotate": 0,
       "effect": "emissive",
       "at": {
-        "point": [-0.022, -0.068, -0.089]
+        "point": [0.019, -0.0635, -0.069]
       }
     }
   },
@@ -203,7 +203,7 @@
       "text": "NK SUP-9  DO NOT FIRE DRY",
       "height_mm": 3,
       "at": {
-        "point": [0.022, 0.0, 0.08]
+        "point": [0.022, 0, 0.08]
       }
     }
   },
@@ -227,12 +227,12 @@
     "kind": "decal",
     "colour": "#ff3b2e",
     "decal": {
-      "faces": ["sight_glass:pane#0", "sight_glass:pane#1"],
+      "faces": ["sight_glass:pane#4", "sight_glass:pane#5"],
       "symbol": "ring_broken",
-      "size_mm": [21, 21],
+      "size_mm": [13, 13],
       "effect": "emissive",
       "at": {
-        "point": [0, 0.061, -0.1505]
+        "point": [0, 0.0497, -0.1615]
       }
     }
   },
@@ -241,12 +241,12 @@
     "kind": "decal",
     "colour": "#ff3b2e",
     "decal": {
-      "faces": ["sight_glass:pane#0", "sight_glass:pane#1"],
+      "faces": ["sight_glass:pane#4", "sight_glass:pane#5"],
       "symbol": "disc",
-      "size_mm": [3, 3],
+      "size_mm": [2.6, 2.6],
       "effect": "emissive",
       "at": {
-        "point": [0, 0.061, -0.1505]
+        "point": [0, 0.0497, -0.1615]
       }
     }
   },
@@ -463,10 +463,10 @@
     "decal": {
       "face": "sight_body:side_left",
       "symbol": "disc",
-      "size_mm": [3.4, 3.4],
+      "size_mm": [2.8, 2.8],
       "effect": "raised",
       "at": {
-        "point": [0.017, 0.0405, -0.15]
+        "point": [0.012, 0.0385, -0.1985]
       }
     }
   },
@@ -477,38 +477,10 @@
     "decal": {
       "face": "sight_body:side_left",
       "symbol": "plus",
-      "size_mm": [2, 2],
+      "size_mm": [1.7, 1.7],
       "effect": "engraved",
       "at": {
-        "point": [0.017, 0.0405, -0.15]
-      }
-    }
-  },
-  {
-    "id": "d_screw_sbody_b",
-    "kind": "decal",
-    "colour": "#2a2d31",
-    "decal": {
-      "face": "sight_body:side_left",
-      "symbol": "disc",
-      "size_mm": [3.4, 3.4],
-      "effect": "raised",
-      "at": {
-        "point": [0.017, 0.0405, -0.196]
-      }
-    }
-  },
-  {
-    "id": "d_screwx_sbody_b",
-    "kind": "decal",
-    "colour": "#0d0e10",
-    "decal": {
-      "face": "sight_body:side_left",
-      "symbol": "plus",
-      "size_mm": [2, 2],
-      "effect": "engraved",
-      "at": {
-        "point": [0.017, 0.0405, -0.196]
+        "point": [0.012, 0.0385, -0.1985]
       }
     }
   },
@@ -532,10 +504,10 @@
     "colour": "#d6cfbd",
     "decal": {
       "face": "sight_body:side_left",
-      "text": "NK OPTIC",
-      "height_mm": 3,
+      "text": "NK",
+      "height_mm": 2.6,
       "at": {
-        "point": [0.017, 0.0405, -0.173]
+        "point": [0.012, 0.0385, -0.1815]
       }
     }
   }

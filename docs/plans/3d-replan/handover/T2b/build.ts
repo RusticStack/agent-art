@@ -393,7 +393,110 @@ if (R2 < 1)
 side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
 
 // ---------------------------------------------------------------- drum
-{
+// T2b r4 (the owner, with a reference photo of a moulded pistol-calibre drum: r2's drum along the
+// barrel was still wrong): the axis across the gun again, so its faces show from the sides, and the
+// drum built as a moulded polymer drum: a shell with a raised rim, both faces sunk 3 mm, eight
+// radial ribs standing in each face, a hub with a steel pin through it, six lugs round the rim
+// (none under the feed) and the winding key on the left face.
+if (R2 >= 4) {
+  const hw = DRUM.w / 2;
+  const R = DRUM.r;
+  const X = (a: number) => W(DRUM.u, DRUM.v, a);
+  turned(
+    "drum",
+    X(-hw),
+    X(hw),
+    [
+      [0, R],
+      [DRUM.w, R],
+    ],
+    { segments: [{ ends: { chamfer: m(2.5) } }], ...ROUNDMESH },
+  );
+  // both faces sunk inside the rim (end_a the gun's right, end_b its left)
+  for (const [k, face, at] of [
+    ["drum_face_r", "drum:seg0.end_a", -hw],
+    ["drum_face", "drum:seg0.end_b", hw],
+  ] as const)
+    feat(k, "pocket", "drum", {
+      face,
+      outline: { circle: m(2 * (R - 7)) }, // a diameter
+      at: [{ rel: "offset_from", point: X(at), by: [0, 0] }],
+      depth: m(3),
+      symmetry: "none",
+    });
+  // eight radial ribs right through the drum, standing in both pockets 0.6 mm under the rim
+  const rib = (a: number): P2[] => {
+    const c = Math.cos(a),
+      s = Math.sin(a),
+      h = 1.6;
+    const r0 = 14,
+      r1 = R - 7.2;
+    const p = (r: number, t: number): P2 => [
+      DRUM.u + r * c - t * s,
+      DRUM.v + r * s + t * c,
+    ];
+    return [p(r0, -h), p(r1, -h), p(r1, h), p(r0, h)];
+  };
+  for (let i = 0; i < 8; i++)
+    side(`drum_rib${i}`, rib(Math.PI / 8 + (i * Math.PI) / 4), DRUM.w - 1.2, {
+      across: { chamfer: m(0.6) },
+    });
+  // six lugs on the rim (the two either side of the feed left out)
+  const lug = (a: number): P2[] => {
+    const c = Math.cos(a),
+      s = Math.sin(a),
+      h = 7;
+    const p = (r: number, t: number): P2 => [
+      DRUM.u + r * c - t * s,
+      DRUM.v + r * s + t * c,
+    ];
+    return [
+      p(R - 2, -h),
+      p(R + 2.8, -h + 1.5),
+      p(R + 2.8, h - 1.5),
+      p(R - 2, h),
+    ];
+  };
+  let li = 0;
+  for (let i = 0; i < 8; i++) {
+    const a = Math.PI / 8 + (i * Math.PI) / 4;
+    if (Math.abs(Math.sin(a) - 1) < 0.1) continue; // under the feed
+    side(`drum_lug${li++}`, lug(a), DRUM.w - 12, {
+      across: { chamfer: m(1) },
+    });
+  }
+  turned(
+    "drum_hub",
+    X(-hw + 1),
+    X(hw - 1),
+    [
+      [0, 13],
+      [DRUM.w - 2, 13],
+    ],
+    { segments: [{ ends: { chamfer: m(1.2) } }], ...ROUNDMESH },
+  );
+  turned(
+    "drum_pin",
+    X(-hw - 0.5),
+    X(hw + 0.5),
+    [
+      [0, 4],
+      [DRUM.w + 1, 4],
+    ],
+    { segments: [{ ends: { chamfer: m(0.6) } }], ...ROUNDMESH },
+  );
+  side(
+    "drum_key",
+    [
+      [DRUM.u - 2.5, DRUM.v - 11],
+      [DRUM.u + 2.5, DRUM.v - 11],
+      [DRUM.u + 2.5, DRUM.v + 11],
+      [DRUM.u - 2.5, DRUM.v + 11],
+    ],
+    3.5,
+    { centre: m(hw + 1.2), across: { round: m(1) } },
+  );
+} else {
   const hw = DRUM.w / 2;
   // T2b r2 (the owner: the drum was sideways): the drum's axis along the barrel, its face (bezel,
   // hub, key, count window) on the rear face toward the player; DRUM_AXIS=x keeps T1b's side face.
@@ -575,7 +678,112 @@ turned(
 // mm), a cyan-tinted lens 3 mm inside the front with a large lit reticle, an electronics body under
 // it on a rail clamp with a clamp knob, an elevation turret on the dome, a windage turret on the
 // right, a battery cap on the left, a status light at the rear. Before r3: T1b's open frame.
-if (R2 >= 3) {
+// T2b r4 (the owner: r3's sight "way too big"; the wanted kind is a compact open reflex sight whose
+// glass the game can look through): a low clamp, a short electronics housing at the rear and one
+// thin arched hoop at the front holding a round-topped glass 23 x 25 mm, open at the sides. The
+// reticle sits on the glass at 97 mm over the grip; nothing behind the glass rises above 44 mm.
+// Windage on the right, battery on the left, clamp knob on the left, status light at the rear.
+if (R2 >= 4) {
+  side(
+    "sight_base",
+    [
+      [154, 28],
+      [206, 28],
+      [206, 32],
+      [202, 35],
+      [157, 35],
+      [154, 32],
+    ],
+    24,
+    { across: { chamfer: m(1.2) } },
+  );
+  side(
+    "sight_body",
+    [
+      [176, 34],
+      [204, 34],
+      [204, 41],
+      [199, 44.5],
+      [176, 44.5],
+    ],
+    24,
+    { across: { round: m(2.5) } },
+  );
+  // the hoop: front-plane outline with an arched top, 5 mm deep along the bore
+  body("sight_frame", "profile", {
+    outline: frontLoop(
+      [
+        [-13.5, 34],
+        [13.5, 34],
+        [13.5, 52],
+        [-13.5, 52],
+      ],
+      { 3: [0, 65.5] },
+    ),
+    plane: "front",
+    width: m(5),
+    centre: -m(161.5),
+  });
+  // the window's arch as 16 straight sides (r4's first build stated it as an arc: the glass then
+  // filled the arc's corners square and its corners stood out of the hoop)
+  const arch: P2[] = [
+    [-11.5, 38],
+    [11.5, 38],
+  ];
+  for (let i = 0; i <= 16; i++) {
+    const a = (i * Math.PI) / 16;
+    arch.push([11.5 * Math.cos(a), 52 + 11.5 * Math.sin(a)]);
+  }
+  feat("sight_win", "opening", "sight_frame", {
+    face: "sight_frame:side_front",
+    outline: frontLoop(arch),
+    depth: "through",
+  });
+  if (want("sight_frame"))
+    add("sight_glass", "glass", "features", [part("sight_frame")], {
+      opening: "sight_win",
+      face: "sight_frame:side_front",
+      thickness: m(1.2),
+      inset: m(2.5),
+    });
+  if (want("sight_frame")) head.set("sight_frame", "sight_glass");
+  turned(
+    "sight_wind",
+    W(190, 39, -12),
+    W(190, 39, -17.5),
+    [
+      [0, 5],
+      [3, 5],
+      [3, 4.3],
+      [5.5, 4.3],
+    ],
+    { segments: [null, { ends: { chamfer_b: m(0.6) } }], ...ROUNDMESH },
+  );
+  turned(
+    "sight_batt",
+    W(190, 39, 12),
+    W(190, 39, 16),
+    [
+      [0, 4.6],
+      [4, 4.6],
+    ],
+    { segments: [{ ends: { chamfer_b: m(0.6) } }], ...ROUNDMESH },
+  );
+  turned(
+    "sight_knob",
+    W(166, 31, 11),
+    W(166, 31, 17),
+    [
+      [0, 4],
+      [6, 4],
+    ],
+    { segments: [{ ends: { chamfer_b: m(0.8) } }], ...ROUNDMESH },
+  );
+  turned("sight_led", W(204, 39, 6), W(205.2, 39, 6), [
+    [0, 1.8],
+    [1.2, 1.8],
+  ]);
+} else if (R2 >= 3) {
   side(
     "sight_base",
     [
