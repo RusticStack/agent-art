@@ -234,8 +234,9 @@ export function editWeights(
           throw new Error(
             `${what}: the place (${describe(e.where)}) holds no vertex`,
           );
+        const n = changed(old);
         lines.push(
-          `${e.op} ${e.bone} ${e.op === "set" ? `to ${e.share}` : `by ${e.factor}`} in ${describe(e.where)}: ${changed(old)} of ${hit} vertices changed`,
+          `${e.op} ${e.bone} ${e.op === "set" ? `to ${e.share}` : `by ${e.factor}`} in ${describe(e.where)}: ${n} of ${hit} vertices changed${n ? "" : ` (no other unlocked bone there takes the rest, so ${e.bone} keeps it all; set the other bone's share instead)`}`,
         );
         break;
       }

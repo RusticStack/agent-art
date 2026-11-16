@@ -270,7 +270,7 @@ export function humanoidSkeleton(
       head: wrist,
       tail: knuckles,
       bend: palm,
-      limits: mir(lim([-70, 80], [-20, 20], [-30, 20])),
+      limits: mir(lim([-70, 80], [-90, 90], [-30, 20])),
     });
     sockets.push({
       name: `grip.${S}`,

@@ -548,18 +548,26 @@ export function skinPositions(
       sc = segmentPoint(p, ends[child].head, ends[child].tail);
     const near = sp.d < sc.d ? sp : sc;
     if (d0 < 1e-5) continue;
-    sum += Math.min(near.d / d0, 1.5);
-    cnt++;
-    if (k > 0 && near.d < d0) {
-      const blend = 4 * wa * wb;
-      const dir = near.d > 1e-7 ? norm(sub(p, near.q)) : null;
-      if (!dir) continue;
-      const moved = add(p, scl(dir, (d0 - near.d) * k * Math.min(1, blend)));
+    let kept = near.d;
+    if (k > 0 && near.d < d0 && near.d > 1e-7) {
+      // radial restore: push out from the nearer bone toward the rest distance, fully once the
+      // second bone's share reaches 0.25
+      const blend = Math.max(0, Math.min(1, (wb - 0.05) / 0.2));
+      const moved = add(
+        p,
+        scl(norm(sub(p, near.q)), (d0 - near.d) * k * blend),
+      );
       out[v * 3] = moved[0];
       out[v * 3 + 1] = moved[1];
       out[v * 3 + 2] = moved[2];
       corrected++;
+      kept = Math.min(
+        segmentPoint(moved, ends[par].head, ends[par].tail).d,
+        segmentPoint(moved, ends[child].head, ends[child].tail).d,
+      );
     }
+    sum += Math.min(kept / d0, 1.5);
+    cnt++;
   }
   return { positions: out, radiusKept: cnt ? sum / cnt : 1, corrected };
 }
