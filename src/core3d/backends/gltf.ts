@@ -117,11 +117,13 @@ export interface GlbOptions {
   /** Also write the file here. */
   file?: string;
   /**
-   * A weight per vertex written as the vertex colour (`COLOR_0`, R = G = B = weight, A = 1), for
-   * sway: `{ from: [0, 0, 0], radius: [0.1, 0.9] }` or `{ along: { axis: [0, 1, 0], from: 0, to: 3 } }`
-   * (surface/weights.ts). Read back by `readGlb`.
+   * A weight per vertex for sway, written as the custom attribute `_SWAY` (one float per vertex,
+   * 0 rooted to 1 free; the base colour is untouched, there is no COLOR_0): `{ from: [0, 0, 0],
+   * radius: [0.1, 0.9] }` or `{ along: { axis: [0, 1, 0], from: 0, to: 3 } }` (surface/weights.ts).
+   * `on`: only the map sets of these names or material slots carry it (default every set).
+   * A three.js loader exposes it as `geometry.attributes._sway`. Read back by `readGlb`.
    */
-  colour?: WeightSpec;
+  colour?: WeightSpec & { on?: string[] };
   /**
    * Map compression: `{ base: "jpeg", orm: "jpeg", quality: 85 }` (normal and emissive stay PNG unless
    * stated). Default every map PNG, as before.
@@ -151,6 +153,8 @@ export interface GlbOptions {
     metres: number;
     lines?: { path: V3[]; radius?: number | number[] }[];
     texels?: number;
+    /** Tiling UVs made by another tool (one pair per triangle corner, in metres / `metres`), with its words. */
+    uvOf?: (m: RegionMesh) => { uv: Float32Array; words: string };
   };
   /** true: opaque materials double-sided (default: only when the mesh has one-sheet regions `:sheet.`). */
   doubleSided?: boolean;
@@ -233,7 +237,7 @@ export interface GlbFacts {
   origin?: string;
   /** Named morph targets with their largest offset, mm (absent: none). */
   morphs?: { name: string; largest_mm: number }[];
-  /** COLOR_0 (the vertex weight): vertices carrying it and its red channel's range. */
+  /** The sway weight (`_SWAY`, or COLOR_0's red in older files): vertices carrying it and its range. */
   colour?: { vertices: number; min: number; max: number };
   /** A skinned file: joints, the largest bone count on one vertex, clip names. */
   rig?: { joints: number; influences: number; clips: string[] };
@@ -1257,7 +1261,7 @@ export function writeGlb(
     vertices = 0;
   const world: { pos: Float32Array; idx: Uint32Array; tr: number[] }[] = [];
 
-  // the stated vertex weight per set, written as COLOR_0
+  // the stated vertex weight per set, written as _SWAY
   const colours = new Map<number, Float32Array>();
   let colN = 0,
     colLo = Infinity,
@@ -1268,7 +1272,9 @@ export function writeGlb(
     if (!opts.tiling) return null;
     let w = tilings.get(si);
     if (!w) {
-      const r = tilingUVs(sets[si].input.mesh, opts.tiling);
+      const r = opts.tiling.uvOf
+        ? opts.tiling.uvOf(sets[si].input.mesh)
+        : tilingUVs(sets[si].input.mesh, opts.tiling);
       w = r.uv;
       tilings.set(si, w);
       if (!notes.some((n) => n.startsWith("tiling UVs"))) notes.push(r.words);
@@ -1277,6 +1283,13 @@ export function writeGlb(
   };
   const colourOf = (si: number): Float32Array | null => {
     if (!opts.colour) return null;
+    const on = opts.colour.on;
+    if (
+      on &&
+      !on.includes(sets[si].name) &&
+      !on.includes(sets[si].input.material ?? "")
+    )
+      return null;
     let w = colours.get(si);
     if (!w) {
       const r = vertexWeights(sets[si].input.mesh, opts.colour);
@@ -1284,7 +1297,7 @@ export function writeGlb(
       colours.set(si, w);
       if (!notes.some((n) => n.startsWith("vertex weight")))
         notes.push(
-          `${r.words}, written as COLOR_0 (R = G = B = weight, A = 1)`,
+          `${r.words}, written as _SWAY (one float a vertex; base colour untouched, no COLOR_0)${on ? ` on ${on.join(", ")} only` : ""}`,
         );
     }
     return w;
@@ -1393,7 +1406,7 @@ export function writeGlb(
             tan.push(f[6], f[7], f[8], f[9]);
             tex.push(f[10], f[11]);
             if (own) tex1.push(f[12], f[13]);
-            if (cw) col.push(f[W0], f[W0], f[W0], 1);
+            if (cw) col.push(f[W0]);
             if (tl) tex2.push(f[WT], f[WT + 1]);
             if (rig) {
               let sum = 0;
@@ -1451,7 +1464,7 @@ export function writeGlb(
       const TEXCOORD_1 = own
         ? acc(new Float32Array(tex1), "VEC2", 5126, vc, 34962)
         : -1;
-      for (let i = 0; i < col.length; i += 4) {
+      for (let i = 0; i < col.length; i++) {
         colN++;
         colLo = Math.min(colLo, Math.fround(col[i]));
         colHi = Math.max(colHi, Math.fround(col[i]));
@@ -1459,8 +1472,8 @@ export function writeGlb(
       const TEXCOORD_T = tl
         ? acc(new Float32Array(tex2), "VEC2", 5126, vc, 34962)
         : -1;
-      const COLOR_0 = cw
-        ? acc(new Float32Array(col), "VEC4", 5126, vc, 34962)
+      const _SWAY = cw
+        ? acc(new Float32Array(col), "SCALAR", 5126, vc, 34962)
         : -1;
       const JOINTS_0 = rig
         ? acc(new Uint16Array(jnt), "VEC4", 5123, vc, 34962)
@@ -1505,7 +1518,7 @@ export function writeGlb(
           TEXCOORD_0,
           ...(own ? { TEXCOORD_1 } : {}),
           ...(tl ? { [own ? "TEXCOORD_2" : "TEXCOORD_1"]: TEXCOORD_T } : {}),
-          ...(cw ? { COLOR_0 } : {}),
+          ...(cw ? { _SWAY } : {}),
           ...(rig ? { JOINTS_0, WEIGHTS_0 } : {}),
         },
         indices,
@@ -2423,11 +2436,15 @@ export function readGlb(bytes: Uint8Array): GlbRead {
         ["TEXCOORD_0", 2],
       ];
       if (p.attributes?.TEXCOORD_1 !== undefined) atts.push(["TEXCOORD_1", 2]);
-      if (p.attributes?.COLOR_0 !== undefined) {
-        // the vertex weight: its range over the file
-        const d = readAcc(p.attributes.COLOR_0);
+      // the vertex weight (`_SWAY`; COLOR_0's red in files written before it): its range
+      const swayAtt =
+        p.attributes?._SWAY !== undefined
+          ? p.attributes._SWAY
+          : p.attributes?.COLOR_0;
+      if (swayAtt !== undefined) {
+        const d = readAcc(swayAtt);
         if (d) {
-          const w = WIDTH[accessors[p.attributes.COLOR_0].type] ?? 4;
+          const w = WIDTH[accessors[swayAtt].type] ?? 4;
           for (let i = 0; i < d.length; i += w) {
             colourLo = Math.min(colourLo, d[i]);
             colourHi = Math.max(colourHi, d[i]);
