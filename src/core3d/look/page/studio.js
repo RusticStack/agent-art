@@ -498,6 +498,16 @@ function setupLook(scene, rig, model, L) {
     o.castShadow = !o.userData.seeThrough;
     o.receiveShadow = true;
     if (o.material) o.material.shadowSide = THREE.BackSide;
+    // a cut-out (stated alpha test): the shadow is cut out the same way
+    if (o.material && o.material.alphaTest > 0 && o.material.map) {
+      o.customDepthMaterial = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.RGBADepthPacking,
+        map: o.material.map,
+        alphaTest: o.material.alphaTest,
+        side: THREE.DoubleSide,
+      });
+      o.material.shadowSide = THREE.DoubleSide;
+    }
   });
   // every tile on the same studio: the backdrop is the mat's own colour, and the mat draws only
   // the shadows on it (a shadow catcher), so a mat seen edge-on or from below leaves the same
