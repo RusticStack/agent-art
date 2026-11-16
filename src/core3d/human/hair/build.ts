@@ -36,13 +36,16 @@ import { type HairColour, facetColour } from "./colour.ts";
 import {
   type ClumpPart,
   type ClumpsPart,
+  type PlaitPart,
   type Guide,
+  plaitPieces,
   clumpPieces,
   clumpsOf,
+  clumpProfile,
   scalpGround,
   jawGround,
 } from "./flow.ts";
-export type { ClumpPart, ClumpsPart } from "./flow.ts";
+export type { ClumpPart, ClumpsPart, PlaitPart } from "./flow.ts";
 import {
   type V3,
   add,
@@ -240,7 +243,8 @@ export type HairPart =
   | BraidPart
   | PatchPart
   | ClumpPart
-  | ClumpsPart;
+  | ClumpsPart
+  | PlaitPart;
 
 export interface HairStatement {
   name: string;
@@ -342,6 +346,7 @@ const PART_KINDS = [
   "patch",
   "clump",
   "clumps",
+  "plait",
 ];
 
 function checkStatement(st: HairStatement) {
@@ -397,7 +402,7 @@ function expand(parts: HairPart[]): { part: HairPart; side: 1 | -1 }[] {
       });
       continue;
     }
-    if (p.part === "clump") {
+    if (p.part === "clump" || p.part === "plait") {
       const u = p.at[0];
       const onMid = Math.abs(u) < 1e-6 || Math.abs(Math.abs(u) - 180) < 1e-6;
       if (p.mirror === false || (onMid && p.mirror !== true)) continue;
@@ -407,8 +412,8 @@ function expand(parts: HairPart[]): { part: HairPart; side: 1 | -1 }[] {
           at: [-u, p.at[1]] as ClumpPart["at"],
           flow: mirrorFlow(p.flow as Flow) as ClumpPart["flow"],
           turn: -(p.turn ?? 0),
-          wave: p.wave ? -p.wave : p.wave,
-        },
+          ...(p.part === "clump" && p.wave ? { wave: -p.wave } : {}),
+        } as HairPart,
         side: -1,
       });
       continue;
@@ -1243,7 +1248,34 @@ export async function buildHair(
             guide,
           });
           ps.forEach((q) => add1(q, jaw ? "patch" : "clump", li));
+          if (c.tie !== undefined) {
+            const w = clumpProfile(c, c.tie).w;
+            add1(
+              tieBand(guide.pts, guide.outs, c.tie, w * 0.85, c.thick),
+              "tie",
+              li,
+            );
+          }
         });
+      } else if (p.part === "plait") {
+        const { pieces: ps, guide } = plaitPieces(
+          scalpGround(fr, (u, v) => capThickness(cap, u, v)),
+          p,
+          sd,
+        );
+        const bones = p.bones ?? 0;
+        parts.push({
+          name,
+          kind: "braid",
+          bones,
+          ...(bones > 0 ? { path: guide.pts } : {}),
+          guide,
+        });
+        ps.forEach((q) => add1(q, "braid"));
+        add1(
+          tieBand(guide.pts, guide.outs, 0.97, p.width * 0.3, p.width * 0.55),
+          "tie",
+        );
       }
     } catch (e) {
       throw new Error(

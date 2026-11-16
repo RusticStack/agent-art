@@ -15,6 +15,11 @@ import { HAIR_STYLES, BEARDS } from "../../../../../src/core3d/human/hair/styles
 import { paintScalp, paintBeard } from "../../../../../src/core3d/human/hair/paint.ts";
 import { loadMesh } from "../../../../../src/core3d/backends/mesh.ts";
 import type { FixedMesh } from "../../../../../src/core3d/soft/fixed/mesh.ts";
+import { withHumanMorphs, PEOPLE } from "../../../../../src/core3d/human/morphs.ts";
+import { baseRig } from "../../../../../src/core3d/human/rig.ts";
+import { hairMotionCheck } from "../../../../../src/core3d/human/hair/motion.ts";
+import { posed } from "../../../../../src/core3d/soft/fixed/index.ts";
+import { coverHair, standInCap } from "../../../../../src/core3d/human/hair/cover.ts";
 
 const [out, tag = "r1", mode = "styles", only, extra] = process.argv.slice(2);
 fs.mkdirSync(out, { recursive: true });
@@ -73,6 +78,7 @@ const build = async (name: string, sex: Sex) => {
   if (!st) throw new Error(`no style ${name}`);
   const h = await buildHair(st, bodies[sex], { lib });
   log.push(`${name} ${sex}: ${h.reply.replace(/\n/g, " | ")}`);
+  fs.appendFileSync(path.join(out, `facts-${tag}.log`), log[log.length - 1] + "\n");
   return h;
 };
 
@@ -127,6 +133,35 @@ if (mode === "wire") {
     labels.push(VIEWS.map(([v]) => `${name} ${v} ${h.facts.triangles} tris`));
   }
   await save(`wire`, rows, labels, `hair wire: the planes along the flow`);
+}
+
+if (mode === "motion") {
+  // every motion per style; a sheet for the long ones
+  const names = only ? only.split(",") : Object.keys(ALL);
+  const sex = (extra ?? "female") as Sex;
+  const m = withHumanMorphs(bodies[sex]).fixed;
+  const rig = baseRig(m, { correctives: false });
+  for (const name of names) {
+    const st = ALL[name];
+    const h = await buildHair(st, m, { lib });
+    const r = await hairMotionCheck([h], m, rig, { lib });
+    const line = `${name} ${sex}: ${r.reply.split("\n")[0]} | ${r.rows.map((x) => `${x.motion} ${x.raw_cm3}->${x.overlap_cm3} cm3 x${x.raw_crossings}->${x.crossings} ${x.moved_mm}mm`).join("; ")}`;
+    log.push(line);
+    fs.appendFileSync(path.join(out, `facts-${tag}.log`), line + "\n");
+    if (["shoulder_loose", "long_straight", "low_tail", "high_tail", "braids", "long_wavy", "full_beard"].includes(name)) {
+      const c = headC(bodies[sex]);
+      const pick = r.posed.filter((p) => ["turn 60", "tilt", "look down", "look up", "jaw open"].includes(p.motion));
+      const row: Tile[] = [];
+      const lab: string[] = [];
+      for (const p of pick)
+        for (const [vn, a] of [["front", 0], ["3/4 back", 145]] as [string, number][]) {
+          row.push(render([paintedBody(sex, [h], p.body), hairItem(h, false, p.hairs[0])], viewAt(a, 5), 260, 300, [c[0], c[1] - 0.05, c[2]], 260 / 0.5));
+          const rr = r.rows.find((x) => x.motion === p.motion)!;
+          lab.push(`${p.motion} ${vn} ${rr.overlap_cm3} cm3`);
+        }
+      await save(`pose-${name}-${sex}`, [row.slice(0, 5), row.slice(5)], [lab.slice(0, 5), lab.slice(5)], `${name} skinned with the body after the collision corrective`);
+    }
+  }
 }
 
 fs.writeFileSync(path.join(out, `proof-${tag}-${mode}.log`), log.join("\n") + "\n");

@@ -86,6 +86,8 @@ export interface ClumpPart {
   period?: number;
   /** Steps along the curve (default about one per 28 mm, 3 to 12). */
   segments?: number;
+  /** A band round the clump at this share of its length (a tail's tie). */
+  tie?: number;
   /** Hair bones along it (0 to 4): a hanging clump follows its own chain. */
   bones?: number;
   mirror?: boolean;
@@ -456,6 +458,121 @@ export function clumpPieces(
     out.push(ridgeTube(sub1, tprof, 1, true, stripBase + 10 + k * 4));
   }
   return { pieces: out, guide: gd };
+}
+
+export interface PlaitPart {
+  part: "plait";
+  /** Root on the scalp [u, v]. */
+  at: [number, number];
+  flow?: ClumpFlow;
+  turn?: number;
+  length: number;
+  /** Full width of the plait, metres. */
+  width: number;
+  /** Strands (2 or 3, default 3) that wind round each other in one piece. */
+  strands?: 2 | 3;
+  /** Lobes along it: crossings per strand (default one per width). */
+  lobes?: number;
+  gravity?: number;
+  stiff?: number;
+  /** End tuft length past the tie, metres (default 0.04; 0 none). */
+  tuft?: number;
+  bones?: number;
+  mirror?: boolean;
+}
+
+/**
+ * A plait: two or three strands winding round one guide curve with a phase each, so each lobe
+ * of one strand lies over the next; each strand is a lens-section tube that narrows to the tie,
+ * and a tuft leaves the tie. The strands overlap, so the union makes one piece.
+ */
+export function plaitPieces(
+  g: Ground,
+  p: PlaitPart,
+  seed: number,
+): { pieces: (Piece & { strip: number[] })[]; guide: Guide; tieAt: number } {
+  const r = g.root(p.at);
+  let dir = g.flowAt(p.at, p.flow ?? "down", r.normal);
+  if (p.turn) dir = norm(rotate(dir, r.normal, p.turn));
+  const k = p.strands ?? 3;
+  const lobes = p.lobes ?? Math.max(3, Math.round(p.length / p.width));
+  const W = p.width / 2;
+  const segs = clamp(lobes * 4, 8, 40);
+  const off = (t: number, q: V3) => g.under(q) + W * 0.75 * (1 - 0.3 * t);
+  const start = add(r.at, scl(r.normal, off(0, r.at) * 0.6));
+  const gd = guideCurve(
+    g,
+    start,
+    dir,
+    r.normal,
+    {
+      length: p.length,
+      segments: segs,
+      gravity: p.gravity ?? 0.9,
+      stiff: p.stiff ?? 0.2,
+    },
+    off,
+    seed,
+  );
+  const out: (Piece & { strip: number[] })[] = [];
+  const n = gd.pts.length;
+  for (let s = 0; s < k; s++) {
+    const pts: V3[] = [];
+    for (let i = 0; i < n; i++) {
+      const tan = norm(
+        sub(gd.pts[Math.min(n - 1, i + 1)], gd.pts[Math.max(0, i - 1)]),
+      );
+      const b = norm(cross(tan, gd.outs[i]));
+      const nn = norm(cross(b, tan));
+      const th = (2 * Math.PI * lobes * gd.t[i]) / 1 + (2 * Math.PI * s) / k;
+      const narrow = 1 - 0.35 * gd.t[i];
+      // across: the strand swings side to side; out: over at one crossing, under at the next
+      const x = Math.sin(th) * W * 0.55 * narrow;
+      const y = Math.sin(2 * th) * W * 0.22 * narrow;
+      pts.push(add(gd.pts[i], add(scl(b, x), scl(nn, y))));
+    }
+    const sg: Guide = { pts, outs: gd.outs, t: gd.t };
+    const prof = (t: number) => ({
+      w: W * 0.5 * (1 - 0.35 * t),
+      h: W * 0.62 * (1 - 0.35 * t),
+    });
+    out.push(ridgeTube(sg, prof, 1, false, s * 8));
+  }
+  // the tuft past the tie
+  const tuft = p.tuft ?? 0.04;
+  if (tuft > 0) {
+    const e = gd.pts[n - 1];
+    const d = norm(sub(e, gd.pts[n - 2]));
+    const tg = guideCurve(
+      g,
+      add(e, scl(d, -W * 0.3)),
+      d,
+      gd.outs[n - 1],
+      {
+        length: tuft,
+        segments: 3,
+        gravity: p.gravity ?? 0.9,
+        stiff: 0.6,
+        t0: 0.9,
+        t1: 1,
+      },
+      (_t, q) => off(1, q) * 0.9,
+      seed + 3,
+    );
+    out.push(
+      ridgeTube(
+        tg,
+        (t) => ({
+          w: W * 0.55 * (1 - 0.7 * smooth(0.9, 1, t)) + W * 0.1,
+          h: W * 0.4,
+        }),
+        2,
+        true,
+        40,
+      ),
+    );
+  }
+  return { pieces: out, guide: gd, tieAt: 1 };
 }
 
 /** The clumps of a row, each its own clump (seeded jitter of length, width and turn). */
