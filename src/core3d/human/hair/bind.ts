@@ -250,7 +250,7 @@ export function hairRig(
         // the body's weights under it
         (near[v].d < NEAR ||
           !(
-            (kind === "lock" || kind === "braid") &&
+            (kind === "lock" || kind === "braid" || kind === "clump") &&
             p[1] < napeY &&
             p[2] < backZ
           ))
@@ -263,7 +263,7 @@ export function hairRig(
         });
         counts.body++;
       } else if (
-        (kind === "lock" || kind === "braid") &&
+        (kind === "lock" || kind === "braid" || kind === "clump") &&
         p[1] < napeY &&
         p[2] < backZ
       ) {

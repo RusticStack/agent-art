@@ -5,3 +5,5 @@ export * from "./build.ts";
 export * from "./bind.ts";
 export * from "./cover.ts";
 export * from "./styles.ts";
+export * from "./paint.ts";
+export * from "./flow.ts";
