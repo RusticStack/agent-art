@@ -1,0 +1,293 @@
+// The tile's bake: from the float height (metres) and the colour, roughness and alpha fields to the
+// maps a game reads. Everything wraps at the edges: the normal and the occlusion at column 0 read
+// column w - 1, so the maps tile. The normal is OpenGL / glTF (green up the picture).
+import { blurWrap, clamp01, wrapi, type TileField } from "./field.ts";
+import { encodePng } from "./png.ts";
+
+export interface TileBakeSpec {
+  /** Soften the height before the bake: a wrapped blur of this radius, mm (default 0). */
+  blur_mm?: number;
+  /** Occlusion from the height: the reach, mm (default 4 % of the tile), and strength 0..1 (default 0.8); false: none. */
+  occlusion?: { radius_mm?: number; strength?: number } | false;
+  /** Scale on the normal's slopes (default 1: the slopes of the stated metres). */
+  normal_scale?: number;
+}
+
+export interface TileMaps {
+  w: number;
+  h: number;
+  /** sRGB colour with alpha (RGBA8). */
+  base: Uint8Array;
+  /** Tangent-space normal, OpenGL (RGBA8, A 255). */
+  normal: Uint8Array;
+  /** R occlusion, G roughness, B metallic (RGBA8, A 255). */
+  orm: Uint8Array;
+  /** Height over the stated range, 0..65535. */
+  height16: Uint16Array;
+  /** Coverage (grey, 0..255), or null when no layer stated alpha. */
+  alpha: Uint8Array | null;
+  /** Occlusion 0..1 per texel (also in orm R). */
+  occlusion: Float32Array;
+  /** The height range, metres: height16 0 is `min`, 65535 is `max`. */
+  min: number;
+  max: number;
+}
+
+export interface SeamCheck {
+  edge: "left-right" | "top-bottom";
+  channel: "height" | "colour";
+  /** Largest and mean step across the edge (metres for height, 0..1 for colour). */
+  largest: number;
+  mean: number;
+  /** The same over neighbouring texels inside the tile. */
+  insideLargest: number;
+  insideMean: number;
+  ok: boolean;
+}
+
+export interface TileBakeResult {
+  maps: TileMaps;
+  /** Steepest slope of the height, degrees, and where (metres). */
+  steepest: { degrees: number; at: [number, number] };
+  seams: SeamCheck[];
+  ms: number;
+  lines: string[];
+}
+
+const f2 = (v: number) => (Math.round(v * 100) / 100).toString();
+const mm = (v: number) =>
+  `${Math.abs(v) < 0.001 && v !== 0 ? Number((v * 1000).toPrecision(2)) : Math.abs(v) < 0.01 ? f2(v * 1000) : (Math.round(v * 10000) / 10).toString()} mm`;
+
+/** Bake the field to maps. Reply lines lead with the height range, the slope and the seams. */
+export function bakeTile(
+  f: TileField,
+  spec: TileBakeSpec = {},
+): TileBakeResult {
+  const t0 = performance.now();
+  const { w, h, tx, ty } = f;
+  const n = w * h;
+  let H = f.height;
+  if (spec.blur_mm && spec.blur_mm > 0)
+    H = blurWrap(H, w, h, spec.blur_mm / 1000 / tx, spec.blur_mm / 1000 / ty);
+  let min = Infinity,
+    max = -Infinity;
+  for (let i = 0; i < n; i++) {
+    if (H[i] < min) min = H[i];
+    if (H[i] > max) max = H[i];
+  }
+  if (!(max > min)) max = min + 1e-6;
+  // normal from central differences, wrapped; steepest slope
+  const ns = spec.normal_scale ?? 1;
+  const normal = new Uint8Array(n * 4);
+  let steep = 0,
+    steepAt = 0;
+  for (let y = 0; y < h; y++) {
+    const yu = wrapi(y - 1, h) * w,
+      yd = wrapi(y + 1, h) * w;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const dx =
+        (H[y * w + wrapi(x + 1, w)] - H[y * w + wrapi(x - 1, w)]) / (2 * tx);
+      const dyDown = (H[yd + x] - H[yu + x]) / (2 * ty);
+      const g = Math.hypot(dx, dyDown);
+      if (g > steep) {
+        steep = g;
+        steepAt = i;
+      }
+      // tangent space: X along +x of the picture, Y up the picture (green up), Z out
+      const nx = -dx * ns,
+        ny = dyDown * ns;
+      const L = Math.hypot(nx, ny, 1);
+      normal[i * 4] = Math.round((nx / L) * 127.5 + 127.5);
+      normal[i * 4 + 1] = Math.round((ny / L) * 127.5 + 127.5);
+      normal[i * 4 + 2] = Math.round((1 / L) * 127.5 + 127.5);
+      normal[i * 4 + 3] = 255;
+    }
+  }
+  const occ = occlusionWrap(f, H, spec.occlusion);
+  // colour, orm, height, alpha
+  const base = new Uint8Array(n * 4);
+  const orm = new Uint8Array(n * 4);
+  const height16 = new Uint16Array(n);
+  const alpha = f.alpha ? new Uint8Array(n) : null;
+  const span = max - min;
+  for (let i = 0; i < n; i++) {
+    base[i * 4] = Math.round(clamp01(f.colour[i * 3]) * 255);
+    base[i * 4 + 1] = Math.round(clamp01(f.colour[i * 3 + 1]) * 255);
+    base[i * 4 + 2] = Math.round(clamp01(f.colour[i * 3 + 2]) * 255);
+    const a = f.alpha ? clamp01(f.alpha[i]) : 1;
+    base[i * 4 + 3] = Math.round(a * 255);
+    if (alpha) alpha[i] = base[i * 4 + 3];
+    orm[i * 4] = Math.round(clamp01(occ[i]) * 255);
+    orm[i * 4 + 1] = Math.round(clamp01(f.rough[i]) * 255);
+    orm[i * 4 + 2] = 0;
+    orm[i * 4 + 3] = 255;
+    height16[i] = Math.round(((H[i] - min) / span) * 65535);
+  }
+  const seams = seamChecks(f, H);
+  const ms = performance.now() - t0;
+  const sx = (steepAt % w) * tx,
+    sy = Math.floor(steepAt / w) * ty;
+  const deg = (Math.atan(steep) * 180) / Math.PI;
+  const lines = [
+    `baked ${w} x ${h} texels over ${f2(f.size[0])} x ${f2(f.size[1])} m (${mm(tx)} a texel) in ${Math.round(ms)} ms`,
+    `height ${mm(min)} to ${mm(max)} (range ${mm(span)}, 16-bit: ${mm(span / 65535)} a step); steepest slope ${f2(deg)} deg at [${f2(sx)}, ${f2(sy)}] m`,
+    ...seams.map(
+      (s) =>
+        `seam ${s.edge} ${s.channel}: largest step ${s.channel === "height" ? mm(s.largest) : f2(s.largest)}, mean ${s.channel === "height" ? mm(s.mean) : f2(s.mean)}; inside: largest ${s.channel === "height" ? mm(s.insideLargest) : f2(s.insideLargest)}, mean ${s.channel === "height" ? mm(s.insideMean) : f2(s.insideMean)}: ${s.ok ? "ok" : "SEAM: the edge steps more than neighbouring texels"}`,
+    ),
+  ];
+  return {
+    maps: {
+      w,
+      h,
+      base,
+      normal,
+      orm,
+      height16,
+      alpha,
+      occlusion: occ,
+      min,
+      max,
+    },
+    steepest: { degrees: deg, at: [sx, sy] },
+    seams,
+    ms,
+    lines,
+  };
+}
+
+/**
+ * Occlusion from the height: in 8 directions the highest horizon within the reach; the open sky
+ * left is the occlusion (1 open, 0 closed). Wrapped.
+ */
+function occlusionWrap(
+  f: TileField,
+  H: Float32Array,
+  o: TileBakeSpec["occlusion"],
+): Float32Array {
+  const { w, h, tx, ty } = f;
+  const out = new Float32Array(w * h).fill(1);
+  if (o === false) return out;
+  const R = Math.min(
+    (o?.radius_mm ?? Math.min(f.size[0], f.size[1]) * 40) / 1000,
+    Math.min(f.size[0], f.size[1]) / 2,
+  );
+  const strength = o?.strength ?? 0.8;
+  const STEPS = 8,
+    DIRS = 8;
+  type Off = { dx: number; dy: number; d: number };
+  const rays: Off[][] = [];
+  for (let k = 0; k < DIRS; k++) {
+    const a = (k / DIRS) * Math.PI * 2 + 0.2;
+    const ray: Off[] = [];
+    let last = "";
+    for (let s = 1; s <= STEPS; s++) {
+      const r = R * Math.pow(s / STEPS, 1.6);
+      const dx = Math.round((Math.cos(a) * r) / tx),
+        dy = Math.round((Math.sin(a) * r) / ty);
+      const key = `${dx},${dy}`;
+      if ((!dx && !dy) || key === last) continue;
+      last = key;
+      ray.push({ dx, dy, d: Math.hypot(dx * tx, dy * ty) });
+    }
+    rays.push(ray);
+  }
+  // one pass per ray step over the whole tile (cache friendly): the highest slope so far per ray
+  const best = new Float32Array(w * h);
+  const sum = new Float32Array(w * h);
+  const cols = new Int32Array(w * 3);
+  for (let k = 0; k < w * 3; k++) cols[k] = wrapi(k - w, w);
+  for (const ray of rays) {
+    best.fill(0);
+    for (const r of ray) {
+      const inv = 1 / r.d;
+      for (let y = 0; y < h; y++) {
+        const row = y * w,
+          src = wrapi(y + r.dy, h) * w;
+        const c0 = w + r.dx;
+        for (let x = 0; x < w; x++) {
+          const t = (H[src + cols[c0 + x]] - H[row + x]) * inv;
+          if (t > best[row + x]) best[row + x] = t;
+        }
+      }
+    }
+    for (let i = 0; i < w * h; i++) {
+      const b = best[i];
+      sum[i] += b / Math.sqrt(1 + b * b); // sin of the horizon angle
+    }
+  }
+  for (let i = 0; i < w * h; i++) out[i] = 1 - strength * (sum[i] / DIRS);
+  return out;
+}
+
+/**
+ * Steps across the two wrap edges against the steps between the neighbouring texel pairs on each
+ * side of it (columns 0-1, 1-2 and w-3..w-1 for left-right; rows likewise): a seam steps more.
+ */
+function seamChecks(f: TileField, H: Float32Array): SeamCheck[] {
+  const { w, h } = f;
+  const out: SeamCheck[] = [];
+  const lum = (i: number) =>
+    0.3 * f.colour[i * 3] +
+    0.59 * f.colour[i * 3 + 1] +
+    0.11 * f.colour[i * 3 + 2];
+  for (const channel of ["height", "colour"] as const) {
+    const val = channel === "height" ? (i: number) => H[i] : lum;
+    for (const edge of ["left-right", "top-bottom"] as const) {
+      const lr = edge === "left-right";
+      const n = lr ? w : h,
+        m = lr ? h : w;
+      const at = (k: number, l: number) => (lr ? l * w + k : k * w + l);
+      let el = 0,
+        es = 0,
+        il = 0,
+        is = 0;
+      for (let l = 0; l < m; l++) {
+        const d = Math.abs(val(at(n - 1, l)) - val(at(0, l)));
+        el = Math.max(el, d);
+        es += d;
+        for (const k of [0, 1, n - 3, n - 2]) {
+          const di = Math.abs(val(at(k + 1, l)) - val(at(k, l)));
+          il = Math.max(il, di);
+          is += di;
+        }
+      }
+      es /= m;
+      const im = is / (4 * m);
+      out.push({
+        edge,
+        channel,
+        largest: el,
+        mean: es,
+        insideLargest: il,
+        insideMean: im,
+        ok: el <= il * 1.5 + 1e-9 && es <= im * 2 + 1e-9,
+      });
+    }
+  }
+  return out;
+}
+
+/** The maps as PNG files: base (RGBA, sRGB), normal (RGB), orm (RGB), height (16-bit grey), alpha (grey). */
+export function tilePngs(m: TileMaps): Record<string, Buffer> {
+  const rgb = (rgba: Uint8Array) => {
+    const o = new Uint8Array((rgba.length / 4) * 3);
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+      o[j] = rgba[i];
+      o[j + 1] = rgba[i + 1];
+      o[j + 2] = rgba[i + 2];
+    }
+    return o;
+  };
+  const out: Record<string, Buffer> = {
+    base: m.alpha
+      ? encodePng(m.w, m.h, 4, m.base)
+      : encodePng(m.w, m.h, 3, rgb(m.base)),
+    normal: encodePng(m.w, m.h, 3, rgb(m.normal)),
+    orm: encodePng(m.w, m.h, 3, rgb(m.orm)),
+    height: encodePng(m.w, m.h, 1, m.height16),
+  };
+  if (m.alpha) out.alpha = encodePng(m.w, m.h, 1, m.alpha);
+  return out;
+}
