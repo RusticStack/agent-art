@@ -52,6 +52,8 @@ export interface FoliageSpec {
     thickness?: number;
     /** pad: how much each pad overlaps the one before along the limb, 0 to 0.8 (default 0.3). */
     overlap?: number;
+    /** pad: size at the limb's tip as a share of the size at its base (default 0.55): smaller pads toward the ends. */
+    taper?: number;
   };
   /** Twigs from each limb into each pad: tubes of `radius` metres (built as their own closed pieces). */
   twigs?: { radius: number; material?: string };
@@ -221,8 +223,9 @@ function buildPads(
   const overlap = Math.min(0.8, Math.max(0, cl.overlap ?? 0.3));
   const from = cl.from ?? 0.35,
     to = cl.to ?? 1;
-  const spread = cl.spread ?? 0.35 * size;
+  const spread = cl.spread ?? 0.6 * size;
   const lift = cl.lift ?? 0.15 * size;
+  const taper = Math.min(1.2, Math.max(0.2, cl.taper ?? 0.55));
   const pads: Pad[] = [];
   limbs.forEach((l, li) => {
     let len = 0;
@@ -233,13 +236,13 @@ function buildPads(
         l.path[i][2] - l.path[i - 1][2],
       );
     const stretch = len * (to - from);
-    const step = Math.max(0.2, 2 * size * (1 - overlap));
+    // pads sit round the limb (turning by the golden angle), so more fit along it than in one file
+    const step = Math.max(0.2, 1.4 * size * (1 - overlap) * (1 + taper) * 0.5);
     const n = Math.max(1, Math.round(cl.count ?? stretch / step + 0.5));
+    const phase = rnd() * 6.283;
     for (let k = 0; k < n; k++) {
-      const t = Math.min(
-        1,
-        from + ((to - from) * (k + 0.5 + (rnd() - 0.5) * 0.3)) / n,
-      );
+      const tl = (k + 0.5 + (rnd() - 0.5) * 0.3) / n;
+      const t = Math.min(1, from + (to - from) * tl);
       const p = along(l.path, t);
       const p2 = along(l.path, Math.min(1, t + 0.02));
       const p1 = along(l.path, Math.max(0, t - 0.02));
@@ -253,14 +256,18 @@ function buildPads(
         ax[0] * Math.sin(yaw) + ax[2] * Math.cos(yaw),
       ];
       const az: V3 = [-ax[2], 0, ax[0]];
-      const s = size * (0.8 + 0.4 * rnd());
-      const side = (rnd() * 2 - 1) * spread;
+      // larger pads near the limb's base, smaller toward its tip, each a little different
+      const s =
+        size * (1.2 + (taper - 1.2) * Math.min(1, tl)) * (0.75 + 0.5 * rnd());
+      // round the limb: to either side, above and a little below it
+      const phi = phase + k * 2.39996 + (rnd() - 0.5) * 0.5;
+      const side = Math.cos(phi) * spread * (0.7 + 0.6 * rnd());
       const c: V3 = [
         p[0] + az[0] * side,
         p[1] +
           lift +
-          (k / Math.max(1, n - 1)) * size * 0.2 +
-          rnd() * 0.1 * size,
+          Math.sin(phi) * 0.3 * size +
+          (k / Math.max(1, n - 1)) * size * 0.2,
         p[2] + az[2] * side,
       ];
       const r: V3 = [s * 1.1, s * thick, s * (0.85 + 0.2 * rnd())];
@@ -398,7 +405,7 @@ function buildPads(
     lines: [],
     landmarks: [],
     report: [
-      `foliage ${op}: ${pads.length} pads on ${limbs.length} limbs${spec.on ? ` of ${spec.on}` : ""} (about ${size} m, dome ${thick} of it, flat underneath, overlapping ${Math.round(overlap * 100)} % along the limb), ${out.triangles} triangles (faceted from ${out.dense})${twigTris ? ` plus ${twigTris} in ${pads.length} twigs` : ""}, ${mesh.check?.message}; grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
+      `foliage ${op}: ${pads.length} pads on ${limbs.length} limbs${spec.on ? ` of ${spec.on}` : ""} (about ${size} m, dome ${thick} of it, flat underneath, overlapping ${Math.round(overlap * 100)} % along the limb; round the limb, ${r3(1.2 * size)} m pads near its base down to ${r3(taper * size)} m at its tip), ${out.triangles} triangles (faceted from ${out.dense})${twigTris ? ` plus ${twigTris} in ${pads.length} twigs` : ""}, ${mesh.check?.message}; grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
       ...notes,
     ],
   };
