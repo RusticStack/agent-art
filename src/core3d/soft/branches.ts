@@ -66,8 +66,13 @@ export interface BranchSpec {
    * `reach` metres along it. `sweep` 2 (default) is concave; `edge` the crest's thickness, rounded.
    */
   flange?: FlangeSpec;
-  /** Hollows in this branch between its children's flanges, `depth` a share of the radius, fading out by `to` metres along it. */
-  hollows?: { depth: number; to: number };
+  /**
+   * Hollows in this branch between its children's flanges, `depth` a share of the radius, fading out
+   * by `to` metres along it. `wall` (0.15 to 1, default 1): the share of the way from a flange to
+   * the middle of the gap over which the hollow reaches its full depth; small values give a deep
+   * hollow with steep walls right beside each flange, so each flange stands as its own board.
+   */
+  hollows?: { depth: number; to: number; wall?: number };
   /**
    * A root plate at this branch's start (a fallen trunk torn out with its roots): the faces within
    * `depth` metres of its start that look back along it (its own and those of the branches that
@@ -766,7 +771,8 @@ export function buildBranches(
       );
     });
     if (!angles.length) return;
-    const width = Math.PI / Math.max(2, angles.length);
+    const wall = Math.min(1, Math.max(0.15, b.hollows.wall ?? 1));
+    const width = (wall * Math.PI) / Math.max(2, angles.length);
     for (const g of own)
       g.hollow = { depth: b.hollows.depth, to: b.hollows.to, angles, width };
   });
@@ -928,6 +934,16 @@ export function buildBranches(
         ),
       );
       if (dot(nn, g0.d) > -0.3) continue;
+      // a face that lies on another branch (a root stub) stays bark: the plate is the soil
+      // between the roots, on this branch's own end
+      let own = Infinity,
+        other = Infinity;
+      for (const i of segBins.at(c)) {
+        const d = Math.abs(segDist(segs[i], c).d);
+        if (segs[i].branch === bi) own = Math.min(own, d);
+        else other = Math.min(other, d);
+      }
+      if (other < own) continue;
       m.region[t] = ri;
       n++;
     }
@@ -1075,7 +1091,7 @@ export function buildBranches(
       .filter((b) => b.hollows)
       .map(
         (b) =>
-          `hollows: ${b.name} narrows by up to ${Math.round(b.hollows!.depth * 100)} % of its radius between the flanges of the branches that leave it, gone by ${b.hollows!.to} m along it`,
+          `hollows: ${b.name} narrows by up to ${Math.round(b.hollows!.depth * 100)} % of its radius between the flanges of the branches that leave it${b.hollows!.wall !== undefined ? ` (full depth ${Math.round(Math.min(1, Math.max(0.15, b.hollows!.wall)) * 100)} % of the way from a flange to the gap's middle)` : ""}, gone by ${b.hollows!.to} m along it`,
       ),
     ...(() => {
       const ends: string[] = [];
