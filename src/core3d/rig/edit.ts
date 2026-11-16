@@ -6,7 +6,7 @@
 import type { V3 } from "./math.ts";
 import { mirrorX } from "./math.ts";
 import type { TriMesh } from "./geom.ts";
-import { TriTree, neighbours, vcount, vtx } from "./geom.ts";
+import { TriTree, edgeDistance, neighbours, vcount, vtx } from "./geom.ts";
 import type { Skeleton } from "./skeleton.ts";
 import { boneIndex, segmentPoint, sideSwap } from "./skeleton.ts";
 import type { Weights } from "./weights.ts";
@@ -31,7 +31,9 @@ export type WeightEdit =
   | { op: "mirror"; from?: "left" | "right" }
   | { op: "prune"; below: number }
   | { op: "lock"; bones: string[] }
-  | { op: "unlock"; bones?: string[] };
+  | { op: "unlock"; bones?: string[] }
+  /** Bones keep weight only in the place and within `reach` metres over the surface of it. */
+  | { op: "confine"; bones: string[]; to: WeightPlace; reach?: number };
 
 /** A mesh with optional region names per triangle (a RegionMesh fits). */
 export interface RegionTriMesh extends TriMesh {
@@ -313,9 +315,55 @@ export function editWeights(
         );
         break;
       }
+      case "confine": {
+        const list = (e.bones ?? []).map((n) => boneIndex(sk, n, what));
+        if (!list.length)
+          throw new Error(
+            `${what}: name the bones, e.g. { op: "confine", bones: ["index_1.L"], to: { region: "left_index_1" }, reach: 0.01 }`,
+          );
+        const reach = e.reach ?? 0;
+        if (!(reach >= 0 && reach < 1))
+          throw new Error(`${what}: reach must be 0..1 m`);
+        const mask = placeMask(m, sk, e.to, what);
+        const seeds = new Map<number, number>();
+        for (let v = 0; v < nv; v++) if (mask[v]) seeds.set(v, 0);
+        if (!seeds.size)
+          throw new Error(
+            `${what}: the place (${describe(e.to)}) holds no vertex`,
+          );
+        const g = reach > 0 ? edgeDistance(m, nb, seeds, reach * 1.01) : null;
+        let moved = 0;
+        for (let v = 0; v < nv; v++) {
+          if (mask[v]) continue;
+          const d = g ? g[v] : Infinity;
+          // full share inside the place, fading to none at `reach`
+          const keep =
+            d <= reach && reach > 0
+              ? (() => {
+                  const s = 1 - d / reach;
+                  return s * s * (3 - 2 * s);
+                })()
+              : 0;
+          let any = false;
+          for (const b of list)
+            if (dense[b][v] > 0 && !locked.has(b)) {
+              const nx = dense[b][v] * keep;
+              if (nx !== dense[b][v]) {
+                moved += dense[b][v] - nx;
+                dense[b][v] = nx;
+                any = true;
+              }
+            }
+          if (any) refill(dense, v, locked, -1);
+        }
+        lines.push(
+          `confine ${list.map((i) => sk.bones[i].name).join(", ")} to ${describe(e.to)}${reach ? ` and ${(reach * 1000).toFixed(0)} mm round it` : ""}: ${changed(old)} vertices changed, ${moved.toFixed(2)} share moved to the other bones there`,
+        );
+        break;
+      }
       default:
         throw new Error(
-          `${what}: unknown op; use smooth, set, scale, mirror, prune, lock or unlock`,
+          `${what}: unknown op; use smooth, set, scale, mirror, prune, lock, unlock or confine`,
         );
     }
   });

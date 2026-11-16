@@ -18,6 +18,8 @@ import { placedOutline, referencesOf } from "../ref/placed.ts";
 import type { RefSource } from "../ref/placed.ts";
 import type { Bake } from "./bake.ts";
 import { Bvh } from "./bvh.ts";
+import { reliefFits } from "./relief-check.ts";
+import { facingMask, type FacingSpec } from "./facing.ts";
 import type { DetailBake } from "./detail.ts";
 import { outlineThroughCamera, perspectiveOf } from "./picture-mask.ts";
 import { topology } from "./topology.ts";
@@ -107,6 +109,12 @@ export interface MaskTerm extends Selector {
    * `from` (default 0) to `to` (default 1).
    */
   exposure?: { direction: V3; from?: number; to?: number; shadow?: boolean };
+  /**
+   * Facing a direction by the form's own smooth normal (facets and face borders ignored): full up to
+   * `from_deg` from it, gone by `to_deg`, the edge ragged by `noise` (surface/facing.ts). Moss on
+   * upward surfaces: `{ facing: { direction: [0, 1, 0], from_deg: 25, to_deg: 55, noise: { degrees: 12, scale_mm: 300 } } }`.
+   */
+  facing?: FacingSpec;
   /** A hand-contact zone as a box (corners, metres); its edge soft over `soft` (default 3 mm). */
   box?: { min: V3; max: V3 };
   /** A hand-contact zone as a sphere (metres); its edge soft over `soft` (default 3 mm). */
@@ -918,6 +926,10 @@ export function compose(
       for (let i = 0; i < N; i++)
         if (m[i]) m[i] *= ex[i] > 0 ? smooth(lo, hi, ex[i]) : 0;
     }
+    if (term.facing) {
+      const fm = facingMask(b, mesh, term.facing, (i) => m[i] > 0, what);
+      for (let i = 0; i < N; i++) if (m[i]) m[i] *= fm[i];
+    }
     if (term.box) {
       const { min, max } = term.box;
       if (!(min?.length === 3 && max?.length === 3))
@@ -1481,8 +1493,18 @@ export function compose(
         texels++;
       }
       const depth = (p.depth_mm ?? 0.4) / 1000;
-      if (!(depth >= 0 && depth <= 0.01))
-        throw new Error(`${what}: depth_mm ${depth * 1000} must be 0 to 10`);
+      if (!(depth >= 0))
+        throw new Error(`${what}: depth_mm ${depth * 1000} must be 0 or more`);
+      if (depth > 0.01)
+        reliefFits(
+          what,
+          depth,
+          (p.scale_mm ?? 2) / 1000,
+          texel,
+          b,
+          f.height,
+          () => (bvh ??= new Bvh(mesh.positions, mesh.triangles)),
+        );
       if (depth > 0) {
         const hh = new Float32Array(N);
         for (let i = 0; i < N; i++) hh[i] = f.height[i] * cover[i];
@@ -1529,7 +1551,15 @@ export function compose(
         : p.type === "camo"
           ? `patches about ${p.scale_mm ?? 25} mm, ${(p.colours?.length ?? 1) + 1} colours, seed ${p.seed ?? 1}`
           : `pitch ${p.scale_mm ?? 2} mm, relief ${p.depth_mm ?? 0.4} mm`;
-    return `pattern "${L.id}": ${p.type}, ${sz}, along [${dir.map((v) => +v.toFixed(3)).join(", ")}]${p.angle ? ` turned ${p.angle} degrees` : ""}, ${texels} texels`;
+    const frameWords =
+      p.frame === "body"
+        ? p.paths?.length
+          ? `, body frame along ${p.paths.length} centre line(s) (u round, v along; continuous across facets)`
+          : `, body frame round the axis [${(p.axis ?? [0, 1, 0]).join(", ")}] (u round, v along; continuous across facets)`
+        : p.frame === "radial"
+          ? `, radial frame: rings round the axis [${(p.axis ?? [0, 1, 0]).join(", ")}] through [${(p.origin ?? [0, 0, 0]).join(", ")}]`
+          : "";
+    return `pattern "${L.id}": ${p.type}, ${sz}${frameWords}, along [${dir.map((v) => +v.toFixed(3)).join(", ")}]${p.angle ? ` turned ${p.angle} degrees` : ""}, ${texels} texels`;
   };
 
   const seenIds = new Set<string>();

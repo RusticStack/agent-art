@@ -32,6 +32,8 @@ import { cornerTangents, tangentFrame, uvAxes } from "../surface/normalmap.ts";
 import { cover } from "../surface/raster.ts";
 import { bodyOf } from "../surface/select.ts";
 import type { UVLayout } from "../surface/unwrap.ts";
+import { vertexWeights, type WeightSpec } from "../surface/weights.ts";
+import { encodeJPEG } from "./jpeg.ts";
 
 type V3 = [number, number, number];
 
@@ -60,6 +62,8 @@ export interface GlbInput {
    * morphs must have the same names in the same order.
    */
   morphs?: { name: string; offsets: ArrayLike<number> }[];
+  /** This set's opaque material name as stated (a bare slot name such as `planks`). */
+  material?: string;
 }
 
 /** A point in the toolset's frame (metres), or a name: an empty, a node (its pivot) or a body (its box centre). */
@@ -107,6 +111,31 @@ export interface GlbOptions {
   /** Also write the file here. */
   file?: string;
   /**
+   * A weight per vertex written as the vertex colour (`COLOR_0`, R = G = B = weight, A = 1), for
+   * sway: `{ from: [0, 0, 0], radius: [0.1, 0.9] }` or `{ along: { axis: [0, 1, 0], from: 0, to: 3 } }`
+   * (surface/weights.ts). Read back by `readGlb`.
+   */
+  colour?: WeightSpec;
+  /**
+   * Map compression: `{ base: "jpeg", orm: "jpeg", quality: 85 }` (normal and emissive stay PNG unless
+   * stated). Default every map PNG, as before.
+   */
+  maps?: {
+    base?: "png" | "jpeg";
+    orm?: "png" | "jpeg";
+    normal?: "png" | "jpeg";
+    emissive?: "png" | "jpeg";
+    /** JPEG quality, 1 to 100 (default 85). */
+    quality?: number;
+  };
+  /**
+   * The opaque material's name, stated apart from the asset's (default the asset's name, as before).
+   * With several map sets, a set's own `material` (GlbInput) names that set's material.
+   */
+  material?: string;
+  /** true: opaque materials double-sided (default: only when the mesh has one-sheet regions `:sheet.`). */
+  doubleSided?: boolean;
+  /**
    * A skeleton, skin weights and clips (rig/ `glbRig` builds this): written as joint nodes, a
    * skin with inverse bind matrices, JOINTS_0 and WEIGHTS_0, and rotation channels. One map set,
    * merged nodes, nothing turned.
@@ -132,6 +161,8 @@ export interface GlbRig {
     times: number[];
     rotations: [number, number, number, number][][];
     rootMoves?: V3[][];
+    /** Morph target weights over time (correctives driven by the clip): one row per time, one weight per target in the mesh's order. */
+    morphWeights?: { times: number[]; values: number[][] };
   }[];
   /** Said as a warning (a body skinned in the toolset by a method a file cannot carry). */
   warning?: string;
@@ -183,6 +214,8 @@ export interface GlbFacts {
   origin?: string;
   /** Named morph targets with their largest offset, mm (absent: none). */
   morphs?: { name: string; largest_mm: number }[];
+  /** COLOR_0 (the vertex weight): vertices carrying it and its red channel's range. */
+  colour?: { vertices: number; min: number; max: number };
   /** A skinned file: joints, the largest bone count on one vertex, clip names. */
   rig?: { joints: number; influences: number; clips: string[] };
 }
@@ -779,21 +812,33 @@ export function writeGlb(
     png: Uint8Array;
     w: number;
     h: number;
+    mime?: string;
   }[] = [];
+  // stated compression: JPEG for the chosen maps (alpha dropped), PNG for the rest
+  const jq = Math.min(100, Math.max(1, Math.round(opts.maps?.quality ?? 85)));
+  const enc = (
+    key: "base" | "orm" | "normal" | "emissive",
+    w: number,
+    h: number,
+    px: Uint8Array | Uint8ClampedArray,
+  ): { png: Uint8Array; mime?: string } =>
+    opts.maps?.[key] === "jpeg"
+      ? { png: encodeJPEG(w, h, px, jq), mime: "image/jpeg" }
+      : { png: encodePNG(w, h, px) };
   sets.forEach((s, si) => {
     const maps = s.input.maps;
     const S = maps.size;
     images.push({
       set: si,
       key: "base",
-      png: encodePNG(S, S, maps.baseColor),
+      ...enc("base", S, S, maps.baseColor),
       w: S,
       h: S,
     });
     images.push({
       set: si,
       key: "orm",
-      png: encodePNG(S, S, maps.metallicRoughness),
+      ...enc("orm", S, S, maps.metallicRoughness),
       w: S,
       h: S,
     });
@@ -801,7 +846,7 @@ export function writeGlb(
       images.push({
         set: si,
         key: "normal",
-        png: encodePNG(S, S, maps.normal),
+        ...enc("normal", S, S, maps.normal),
         w: S,
         h: S,
       });
@@ -813,7 +858,7 @@ export function writeGlb(
       images.push({
         set: si,
         key: "emissive",
-        png: encodePNG(S, S, maps.emissive),
+        ...enc("emissive", S, S, maps.emissive),
         w: S,
         h: S,
       });
@@ -995,6 +1040,10 @@ export function writeGlb(
       : {}),
   });
   const setSuffix = (si: number) => (multi ? `_${sets[si].name}` : "");
+  // one-sheet bodies (soft/sheet.ts) are open surfaces seen from both sides
+  const twoSided = (si: number) =>
+    opts.doubleSided ??
+    sets[si].input.mesh.regions.some((r) => /:sheet\./.test(r.name));
   const materialFor = (p: Prim): number => {
     const key = `${p.set}|${p.kind}|${p.mat}`;
     if (matIndex.has(key)) return matIndex.get(key)!;
@@ -1006,9 +1055,12 @@ export function writeGlb(
     if (p.kind === "opaque") {
       const emit = texOf(si, "emissive");
       json = {
-        name: uniq(`${name}${setSuffix(si)}`),
+        name: uniq(
+          sets[si].input.material ?? `${opts.material ?? name}${setSuffix(si)}`,
+        ),
         pbrMetallicRoughness: pbrBase(si),
         ...common(si),
+        ...(twoSided(si) ? { doubleSided: true } : {}),
         // emissive layers on opaque materials glow at strength 1
         ...(emit >= 0
           ? { emissiveTexture: { index: emit }, emissiveFactor: [1, 1, 1] }
@@ -1140,6 +1192,22 @@ export function writeGlb(
       `clear coat not written for ${[...new Set(clearcoatSkipped)].join(", ")} (one material per kind; the coat is not in the maps)`,
     );
 
+  if (images.some((im) => im.mime === "image/jpeg")) {
+    const kb = (k: MapKey) =>
+      Math.round(
+        images
+          .filter((im) => im.key === k)
+          .reduce((a, im) => a + im.png.byteLength, 0) / 1024,
+      );
+    const jp = images.filter((im) => im.mime === "image/jpeg");
+    notes.push(
+      `maps compressed: ${[...new Set(jp.map((im) => MAP_NAMES[im.key]))].join(", ")} as JPEG at quality ${jq} (alpha dropped); the rest PNG; base ${kb("base")} KB, ORM ${kb("orm")} KB, normal ${kb("normal")} KB`,
+    );
+  }
+  if (sets.some((_, si) => twoSided(si)))
+    notes.push(
+      "double-sided: the opaque material is seen from both sides (one-sheet leaves and blades; open edges there are meant)",
+    );
   // ---- binary buffer
   const chunks: Uint8Array[] = [];
   let len = 0;
@@ -1170,6 +1238,25 @@ export function writeGlb(
     vertices = 0;
   const world: { pos: Float32Array; idx: Uint32Array; tr: number[] }[] = [];
 
+  // the stated vertex weight per set, written as COLOR_0
+  const colours = new Map<number, Float32Array>();
+  let colN = 0,
+    colLo = Infinity,
+    colHi = -Infinity;
+  const colourOf = (si: number): Float32Array | null => {
+    if (!opts.colour) return null;
+    let w = colours.get(si);
+    if (!w) {
+      const r = vertexWeights(sets[si].input.mesh, opts.colour);
+      w = r.weights;
+      colours.set(si, w);
+      if (!notes.some((n) => n.startsWith("vertex weight")))
+        notes.push(
+          `${r.words}, written as COLOR_0 (R = G = B = weight, A = 1)`,
+        );
+    }
+    return w;
+  };
   nodeNames.forEach((nodeName, ni) => {
     const prims = nodePrims[ni];
     const g = groupOf[ni];
@@ -1209,8 +1296,10 @@ export function writeGlb(
       const S = s.input.maps.size;
       const own =
         p.kind === "glass" ? glassCrop.get(`${p.set}|${p.mat}`) : undefined;
+      const W0 = own ? 14 : 12;
+      const cw = colourOf(p.set);
+      const W = cw ? W0 + 1 : W0;
       // a rig gets four joints and four weights per vertex
-      const W = own ? 14 : 12;
       const jnt: number[] = [],
         wgt: number[] = [];
       const pos: number[] = [],
@@ -1218,6 +1307,7 @@ export function writeGlb(
         tan: number[] = [],
         tex: number[] = [],
         tex1: number[] = [],
+        col: number[] = [],
         idx: number[] = [];
       // morph targets: the mesh vertex of each written vertex (never welded across two)
       const morphs = s.input.morphs ?? [];
@@ -1248,6 +1338,7 @@ export function writeGlb(
             f[12] = (UV[(t * 3 + k) * 2] * S + d[0]) / own.w;
             f[13] = (UV[(t * 3 + k) * 2 + 1] * S + d[1]) / own.h;
           }
+          if (cw) f[W0] = cw[TR[t * 3 + k]];
           // morphs and a rig weld by mesh vertex too (one vertex, one offset, one set of weights)
           const key =
             morphs.length || rig
@@ -1263,6 +1354,7 @@ export function writeGlb(
             tan.push(f[6], f[7], f[8], f[9]);
             tex.push(f[10], f[11]);
             if (own) tex1.push(f[12], f[13]);
+            if (cw) col.push(f[W0], f[W0], f[W0], 1);
             if (rig) {
               let sum = 0;
               for (let j = 0; j < 4; j++)
@@ -1319,6 +1411,14 @@ export function writeGlb(
       const TEXCOORD_1 = own
         ? acc(new Float32Array(tex1), "VEC2", 5126, vc, 34962)
         : -1;
+      for (let i = 0; i < col.length; i += 4) {
+        colN++;
+        colLo = Math.min(colLo, Math.fround(col[i]));
+        colHi = Math.max(colHi, Math.fround(col[i]));
+      }
+      const COLOR_0 = cw
+        ? acc(new Float32Array(col), "VEC4", 5126, vc, 34962)
+        : -1;
       const JOINTS_0 = rig
         ? acc(new Uint16Array(jnt), "VEC4", 5123, vc, 34962)
         : -1;
@@ -1361,6 +1461,7 @@ export function writeGlb(
           TANGENT,
           TEXCOORD_0,
           ...(own ? { TEXCOORD_1 } : {}),
+          ...(cw ? { COLOR_0 } : {}),
           ...(rig ? { JOINTS_0, WEIGHTS_0 } : {}),
         },
         indices,
@@ -1498,7 +1599,7 @@ export function writeGlb(
     images: images.map((im, i) => ({
       name: imageName(im),
       bufferView: imgView[i],
-      mimeType: "image/png",
+      mimeType: im.mime ?? "image/png",
     })),
     textures: images.map((im, i) => ({
       name: imageName(im),
@@ -1551,6 +1652,15 @@ export function writeGlb(
     normals: stated ? "stated" : "flat",
     ...(opts.origin !== undefined
       ? { origin: originText(opts.origin, origin) }
+      : {}),
+    ...(colN
+      ? {
+          colour: {
+            vertices: colN,
+            min: Math.round(colLo * 1000) / 1000,
+            max: Math.round(colHi * 1000) / 1000,
+          },
+        }
       : {}),
     ...morphFacts(inputs),
     ...(rig ? { rig: rigFacts(rig) } : {}),
@@ -1963,6 +2073,31 @@ function writeRig(
         });
       }
     });
+    // corrective weights: one weights channel on the skinned mesh's node
+    const mw = c.morphWeights;
+    const meshNode = nodes.findIndex(
+      (n) => n.skin === 0 && n.mesh !== undefined,
+    );
+    if (mw && mw.times.length && meshNode >= 0) {
+      const wt = new Float32Array(mw.times);
+      samplers.push({
+        input: acc(wt, "SCALAR", 5126, wt.length, {
+          min: [wt[0]],
+          max: [wt[wt.length - 1]],
+        }),
+        output: acc(
+          new Float32Array(mw.values.flat()),
+          "SCALAR",
+          5126,
+          mw.values.flat().length,
+        ),
+        interpolation: "LINEAR",
+      });
+      channels.push({
+        sampler: samplers.length - 1,
+        target: { node: meshNode, path: "weights" },
+      });
+    }
     animations.push({ name: c.name, samplers, channels });
   }
 }
@@ -1993,7 +2128,11 @@ export interface GlbRigRead {
       times: number[];
       values: number[];
     }[];
+    /** The skinned mesh's morph weights over time, when the clip drives them. */
+    morphWeights?: { times: number[]; values: number[] };
   }[];
+  /** The skinned mesh's morph targets, offsets per written vertex (absent: none). */
+  targets?: { name: string; offsets: number[] }[];
 }
 
 export interface GlbRead {
@@ -2146,6 +2285,9 @@ export function readGlb(bytes: Uint8Array): GlbRead {
   let triangles = 0,
     vertices = 0,
     hasTangents = true;
+  let colourLo = Infinity,
+    colourHi = -Infinity,
+    colourN = 0;
   const skinned: {
     pos: number[];
     idx: number[];
@@ -2153,6 +2295,7 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     weights: number[];
   } = { pos: [], idx: [], joints: [], weights: [] };
   const morphLargest = new Map<string, number>();
+  const skinnedTargets = new Map<string, number[]>();
   nodes.forEach((n, ni) => {
     if (n.mesh === undefined) {
       // a named point: no mesh, no children (a joint is not one)
@@ -2231,6 +2374,18 @@ export function readGlb(bytes: Uint8Array): GlbRead {
         ["TEXCOORD_0", 2],
       ];
       if (p.attributes?.TEXCOORD_1 !== undefined) atts.push(["TEXCOORD_1", 2]);
+      if (p.attributes?.COLOR_0 !== undefined) {
+        // the vertex weight: its range over the file
+        const d = readAcc(p.attributes.COLOR_0);
+        if (d) {
+          const w = WIDTH[accessors[p.attributes.COLOR_0].type] ?? 4;
+          for (let i = 0; i < d.length; i += w) {
+            colourLo = Math.min(colourLo, d[i]);
+            colourHi = Math.max(colourHi, d[i]);
+            colourN++;
+          }
+        }
+      }
       for (const [att, wantW] of atts) {
         const ai = p.attributes?.[att];
         if (ai === undefined) {
@@ -2323,6 +2478,15 @@ export function readGlb(bytes: Uint8Array): GlbRead {
               `${what}: ${badJoint} weights name a joint the skin does not have`,
             );
           const base = skinned.pos.length / 3;
+          // morph targets of the skinned mesh, read back so a posed file can apply them
+          tg.forEach((t, ti) => {
+            const d = readAcc(t?.POSITION);
+            if (!d || d.length !== vc * 3) return;
+            const name = tnames[ti] ?? `target${ti}`;
+            let e = skinnedTargets.get(name);
+            if (!e) skinnedTargets.set(name, (e = new Array(base * 3).fill(0)));
+            for (const x of d) e.push(x);
+          });
           for (const x of pos) skinned.pos.push(x);
           for (const i of idx) skinned.idx.push(i + base);
           for (const x of jd) skinned.joints.push(x);
@@ -2432,10 +2596,29 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     const clips: GlbRigRead["clips"] = ((json.animations ?? []) as any[]).map(
       (a, ai) => ({
         name: a.name ?? `clip${ai}`,
+        ...(() => {
+          // a weights channel on the skinned mesh's node: the clip drives its morph targets
+          const c = ((a.channels ?? []) as any[]).find(
+            (x) =>
+              x.target?.path === "weights" &&
+              nodes[x.target?.node]?.skin !== undefined,
+          );
+          const s = c ? a.samplers?.[c.sampler] : null;
+          const times = s ? readAcc(s.input) : null;
+          const values = s ? readAcc(s.output) : null;
+          if (!times || !values) return {};
+          if (values.length !== times.length * skinnedTargets.size)
+            problems.push(
+              `clip "${a.name}": morph weights ${values.length} for ${times.length} keys and ${skinnedTargets.size} targets`,
+            );
+          return { morphWeights: { times, values } };
+        })(),
         channels: ((a.channels ?? []) as any[]).flatMap((c) => {
           const s = a.samplers?.[c.sampler];
           const bone = slot.get(c.target?.node);
           const path = c.target?.path;
+          if (path === "weights" && nodes[c.target?.node]?.skin !== undefined)
+            return [];
           if (
             !s ||
             bone === undefined ||
@@ -2474,6 +2657,20 @@ export function readGlb(bytes: Uint8Array): GlbRead {
       joints: skinned.joints,
       weights: skinned.weights,
       clips,
+      ...(skinnedTargets.size
+        ? {
+            targets: [...skinnedTargets].map(([name, offsets]) => ({
+              name,
+              offsets:
+                offsets.length < skinned.pos.length
+                  ? [
+                      ...offsets,
+                      ...new Array(skinned.pos.length - offsets.length).fill(0),
+                    ]
+                  : offsets,
+            })),
+          }
+        : {}),
     };
   }
   const ex = json.asset?.extras ?? {};
@@ -2495,6 +2692,15 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     },
     normals: ex.normals === "stated" ? "stated" : "flat",
     ...(ex.origin !== undefined ? { origin: ex.origin } : {}),
+    ...(colourN
+      ? {
+          colour: {
+            vertices: colourN,
+            min: Math.round(colourLo * 1000) / 1000,
+            max: Math.round(colourHi * 1000) / 1000,
+          },
+        }
+      : {}),
     ...(morphLargest.size
       ? {
           morphs: [...morphLargest].map(([name, l]) => ({
