@@ -489,8 +489,16 @@ if (PART === "housing") {
   feat("hs_break", "panel_line", "housing", {
     on: ["housing:side_left"],
     points: [
-      px(262, ROUND >= 3 ? 212 : 209, A >= 1 ? W.lip / 2 : hw),
-      px(600, ROUND >= 3 ? 212 : 209, A >= 1 ? W.lip / 2 : hw),
+      px(
+        262,
+        A >= 1 ? (S.breakY ?? 212) : ROUND >= 3 ? 212 : 209,
+        A >= 1 ? W.lip / 2 : hw,
+      ),
+      px(
+        600,
+        A >= 1 ? (S.breakY ?? 212) : ROUND >= 3 ? 212 : 209,
+        A >= 1 ? W.lip / 2 : hw,
+      ),
     ],
     width: 0.0007,
     depth: 0.0004,
