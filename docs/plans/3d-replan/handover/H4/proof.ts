@@ -3,7 +3,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Sex } from "../../../../../src/core3d/human/base.ts";
-import { forward, solvePose } from "../../../../../src/core3d/rig/index.ts";
+import {
+  crossings,
+  forward,
+  solvePose,
+} from "../../../../../src/core3d/rig/index.ts";
 import { skinWithCorrectives } from "../../../../../src/core3d/rig/corrective.ts";
 import {
   add,
@@ -30,6 +34,36 @@ const rigOf = (s: Sex) => {
 };
 const SKIN: V3 = [0.84, 0.68, 0.58];
 const OBJ: V3 = [0.45, 0.55, 0.7];
+
+/** The crossing pairs grouped by the bones that own their triangles (most share at the corners). */
+function whereCross(a: ReturnType<typeof after>, P: ArrayLike<number>): string {
+  const T = a.f.triangles;
+  const owner = (t: number) => {
+    const s = new Map<number, number>();
+    for (let k = 0; k < 3; k++) {
+      const v = T[3 * t + k];
+      for (let j = 0; j < 4; j++) {
+        const b = a.weights.joints[4 * v + j];
+        if (b >= 0) s.set(b, (s.get(b) ?? 0) + a.weights.shares[4 * v + j]);
+      }
+    }
+    let best = -1,
+      bw = -1;
+    for (const [b, w] of s) if (w > bw) [best, bw] = [b, w];
+    return a.skeleton.bones[best].name;
+  };
+  const n = new Map<string, number>();
+  for (const [x, y] of crossings(P, T).pairs) {
+    const k = [owner(x), owner(y)].sort().join("/");
+    n.set(k, (n.get(k) ?? 0) + 1);
+  }
+  return (
+    [...n]
+      .sort((p, q) => q[1] - p[1])
+      .map(([k, v]) => `${k} ${v}`)
+      .join(", ") || "none"
+  );
+}
 
 /** Three views of a hand: back, palm, thumb side, centred on the palm. */
 function handViews(
@@ -197,6 +231,131 @@ if (want("hands")) {
       rows,
       labels,
       `${sex} left hand with thumb opposition: named poses and grips (back, palm, thumb side). Linear blend + correctives. Red = crossings; blue = held object.`,
+    );
+  }
+}
+
+if (want("holds")) {
+  const { solveHold } = await import("../../../../../src/core3d/rig/hold.ts");
+  const { joinMeshes } = await import("../../../../../src/core3d/rig/grip.ts");
+  const { landmarkAt } =
+    await import("../../../../../src/core3d/soft/fixed/mesh.ts");
+  const { rifleStandIn, pistolStandIn } = await import("./standins.ts");
+  const stances = [
+    ["shouldered rifle", "shouldered", rifleStandIn(), "on"],
+    ["low ready rifle", "low_ready", rifleStandIn(), "along"],
+    ["pistol, two hands", "pistol_two", pistolStandIn(), "on"],
+    ["pistol, one hand", "pistol_one", pistolStandIn(), "on"],
+  ] as const;
+  for (const sex of SEXES) {
+    const aft = rigOf(sex);
+    const mesh = { positions: aft.f.positions, triangles: aft.f.triangles };
+    const h = {
+      mesh,
+      sk: aft.skeleton,
+      w: aft.weights,
+      correctives: aft.correctives,
+    };
+    const eye = landmarkAt(aft.f, "right_eye") as V3;
+    const rows: Tile[][] = [];
+    const labels: string[][] = [];
+    for (const [label, stance, object, trigger] of stances) {
+      const t0 = performance.now();
+      const r = solveHold(h, { name: label, object, stance, eye, trigger });
+      say(
+        `${sex} ${label} (${Math.round(performance.now() - t0)} ms): ${r.reply.replace(/\n/g, " | ")}`,
+      );
+      const s = skinWithCorrectives(
+        mesh,
+        aft.skeleton,
+        aft.weights,
+        r.pose,
+        aft.correctives,
+      ).positions;
+      const c = crossMarks(s, mesh.triangles);
+      say(`   crossings by bones: ${whereCross(aft, s)}`);
+      const both = joinMeshes([
+        { positions: s, triangles: mesh.triangles },
+        r.report.mesh,
+      ]);
+      const nT = mesh.triangles.length / 3;
+      const col = (t: number): V3 => (t >= nT ? OBJ : SKIN);
+      const E = r.report.eyeAt;
+      const d = norm(qRot(r.report.place.q, [0, 0, 1]));
+      // first person: only what lies in front of the eye
+      const front: number[] = [];
+      const ids: number[] = [];
+      for (let t = 0; t < both.triangles.length; t += 3) {
+        let z = 0;
+        for (let k = 0; k < 3; k++) {
+          const v = both.triangles[t + k];
+          z +=
+            ((both.positions[3 * v] - E[0]) * d[0] +
+              (both.positions[3 * v + 1] - E[1]) * d[1] +
+              (both.positions[3 * v + 2] - E[2]) * d[2]) /
+            3;
+        }
+        if (z > 0.06) {
+          front.push(
+            both.triangles[t],
+            both.triangles[t + 1],
+            both.triangles[t + 2],
+          );
+          ids.push(t / 3);
+        }
+      }
+      const gC = add(
+        r.report.place.t,
+        qRot(r.report.place.q, object.frames.grip.at),
+      );
+      const centre = add(scl(add(gC, add(E, scl(d, 0.3))), 0.5), [0, -0.05, 0]);
+      rows.push([
+        tile(
+          both.positions,
+          Uint32Array.from(front),
+          scl(d, -1),
+          [0, 1, 0],
+          add(E, add(scl(d, 0.4), [0, -0.12, 0])),
+          900,
+          360,
+          undefined,
+          (t) => (c.marks.has(ids[t]) ? [0.95, 0.15, 0.1] : col(ids[t])),
+        ),
+        tile(
+          both.positions,
+          both.triangles,
+          [-1, 0.05, 0],
+          [0, 1, 0],
+          centre,
+          700,
+          360,
+          c.marks,
+          col,
+        ),
+        tile(
+          both.positions,
+          both.triangles,
+          norm([-0.7, 0.35, 0.7]),
+          [0, 1, 0],
+          centre,
+          800,
+          360,
+          c.marks,
+          col,
+        ),
+      ]);
+      const rep = r.report;
+      labels.push([
+        `${sex} ${label}, from the eye: ${c.count} x`,
+        `side: palms ${rep.hands.map((x) => x.mm.toFixed(0)).join(" / ")} mm${rep.butt !== undefined ? `, butt ${rep.butt.toFixed(0)} mm` : ""}${rep.eye !== undefined ? `, eye ${rep.eye.toFixed(0)} mm` : ""}`,
+        `three-quarter${rep.trigger !== undefined ? `: trigger ${rep.trigger.toFixed(0)} mm` : ""}${rep.nearStop.length ? `, ${rep.nearStop.length} near stop` : ""}`,
+      ]);
+    }
+    await sheet(
+      path.join(ev, `holds-${sex}-${tag}.png`),
+      rows,
+      labels,
+      `${sex}: hold statements on stand-ins (blue). From the eye (first person), the right side, three-quarter front. Red = crossings.`,
     );
   }
 }

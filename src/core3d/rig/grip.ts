@@ -245,20 +245,6 @@ function ownedBy(h: HandBody, bones: Set<number>, least = 0.5): Uint8Array {
   return out;
 }
 
-/** The triangles of one hand (any corner a third on the hand or its fingers), as a triangle list. */
-function handTriangles(h: HandBody, side: "L" | "R"): Uint32Array {
-  const bones = new Set<number>([boneIndex(h.sk, `hand.${side}`, "hand")]);
-  for (const f of FINGER_NAMES)
-    for (const b of fingerBones(h.sk, f, side)) bones.add(b);
-  const v = ownedBy(h, bones, 0.3);
-  const T = h.mesh.triangles;
-  const out: number[] = [];
-  for (let t = 0; t < T.length; t += 3)
-    if (v[T[t]] || v[T[t + 1]] || v[T[t + 2]])
-      out.push(T[t], T[t + 1], T[t + 2]);
-  return Uint32Array.from(out);
-}
-
 function skinned(h: HandBody, pose: Pose): Float64Array {
   return skinWithCorrectives(h.mesh, h.sk, h.w, pose, h.correctives ?? [])
     .positions;
@@ -505,7 +491,8 @@ export function closeThumb(
   const toward = opts.toward ?? "fingers";
   const depth = opts.object ? objectDepth(opts.object) : undefined;
   const t = fingerBones(h.sk, "thumb", side);
-  const handT = handTriangles(h, side);
+  // the whole body counts: a support thumb may meet the other hand
+  const handT = h.mesh.triangles;
   const own3 = ownedBy(h, new Set([t[2]]), 0.5);
   const gapOf = (P: Float64Array) => {
     if (toward === "index_tip")

@@ -209,7 +209,7 @@ function samples(
 }
 
 /** The pad point of a bone's end (the pad faces the bone's bend, its Z). */
-function padOf(sk: Skeleton, P: Posed, b: number, r: number): V3 {
+export function padPoint(sk: Skeleton, P: Posed, b: number, r: number): V3 {
   const L = sk.bones[b].length;
   return rApply(P.world[b], [0, L - 1.2 * r, 0.6 * r]);
 }
@@ -290,8 +290,8 @@ export function thumbTo(
     let gap: number;
     if (goal.toward === "index_tip") {
       gap = dist(
-        padOf(sk, P, t[2], rT[2]),
-        padOf(sk, P, idx[2], S.radius.get(idx[2])!),
+        padPoint(sk, P, t[2], rT[2]),
+        padPoint(sk, P, idx[2], S.radius.get(idx[2])!),
       );
     } else {
       // the tip over the middle of the index or middle finger's second segment, touching it

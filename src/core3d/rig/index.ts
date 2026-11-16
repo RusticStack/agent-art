@@ -123,4 +123,6 @@ export type {
 export { cutOffsets, cutPart, cutWeights } from "./cut.ts";
 export { handShape, opposeThumb, oppositionAngles, thumbTo } from "./thumb.ts";
 export type { HandShape, ThumbGoal, ThumbResult } from "./thumb.ts";
+export { boneRadius, shoulderPocket, solveHold } from "./hold.ts";
+export type { HoldFrames, HoldReport, HoldSpec, HoldStance } from "./hold.ts";
 export type { CutPart } from "./cut.ts";
