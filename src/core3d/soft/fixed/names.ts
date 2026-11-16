@@ -247,13 +247,52 @@ export function stateLandmark(f: FixedMesh, s: LandmarkStatement): string[] {
   if (s.symmetric ?? hasSide(s.landmark)) {
     const name = swapSide(s.landmark);
     const q: Vec3 = [-p[0], p[1], p[2]];
-    const c = closestOnSurface(f.positions, f.triangles, q);
+    const c = mirroredOnFace(f, face, bary) ?? {
+      ...closestOnSurface(f.positions, f.triangles, q),
+    };
     setLandmark(f, name, c.face, c.bary, { mirrorOf: s.landmark });
     out.push(
       `landmark ${name} at ${at3(c.at)} (mirror of ${s.landmark}${c.d > 1e-4 ? `, ${m(c.d)} off the exact mirror: the mesh is not symmetric there` : ""}).`,
     );
   }
   return out;
+}
+
+/**
+ * The mirror of a point on a face by the mirror pairs: the face whose corners are the partners
+ * of this face's corners, with the weights carried over (exact, and it stays the mirror when
+ * the mesh moves symmetrically). When the partner corners are not one face (the other diagonal
+ * of a quad), the point on the nearest face to the mirrored corner weights.
+ */
+function mirroredOnFace(
+  f: FixedMesh,
+  face: number,
+  bary: [number, number, number],
+): {
+  face: number;
+  bary: [number, number, number];
+  at: Vec3;
+  d: number;
+} | null {
+  const T = f.triangles;
+  const part = [0, 1, 2].map((k) => f.mirror[T[face * 3 + k]]);
+  if (part.some((u) => u < 0)) return null;
+  for (let t = 0; t < T.length / 3; t++) {
+    const idx = part.map((u) => [0, 1, 2].find((k) => T[t * 3 + k] === u));
+    if (idx.some((k) => k === undefined)) continue;
+    const b: [number, number, number] = [0, 0, 0];
+    idx.forEach((k, j) => (b[k as number] = bary[j]));
+    const at = pointOnFace(f, { face: t, bary: b });
+    return { face: t, bary: b, at, d: 0 };
+  }
+  const q: Vec3 = [0, 0, 0];
+  part.forEach((u, j) => {
+    q[0] += f.positions[u * 3] * bary[j];
+    q[1] += f.positions[u * 3 + 1] * bary[j];
+    q[2] += f.positions[u * 3 + 2] * bary[j];
+  });
+  const c = closestOnSurface(f.positions, f.triangles, q);
+  return { face: c.face, bary: c.bary, at: c.at, d: c.d };
 }
 
 function setLandmark(
