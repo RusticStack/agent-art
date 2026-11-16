@@ -1297,6 +1297,10 @@ export class Studio {
     if (opts.environment !== undefined) {
       wire.environment = wireEnvironment(opts.environment);
       envParts.push(environmentText(opts.environment));
+      if (look && (look.exposure ?? 1) !== 1)
+        envParts.push(
+          `the look's exposure ${look.exposure} acts on the reflections of the surround as on its lights`,
+        );
     }
     const knee = toneOf(opts.tone, opts.environment !== undefined);
     if (knee !== null) wire.tone = knee;

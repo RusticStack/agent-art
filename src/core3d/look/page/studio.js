@@ -2190,16 +2190,21 @@ async function sheet(req) {
   }
   // the sheet's exposure: every light and every reflection times it (default 1: as before)
   const ex = req.exposure ?? 1;
-  if (ex !== 1) {
+  // under a stated surround the look's exposure reaches the reflections too: each material holds
+  // the surround, so the scene's environment strength the look sets is not read (without a
+  // surround the look acts as before; its lights already carry its exposure)
+  const reflectEx =
+    ex * (req.environment && req.look ? (req.look.exposure ?? 1) : 1);
+  if (ex !== 1)
     scene.traverse((o) => {
       if (o.isLight) o.intensity *= ex;
     });
+  if (reflectEx !== 1)
     model.mesh.traverse((o) => {
       if (!o.isMesh || !o.material) return;
       for (const m of Array.isArray(o.material) ? o.material : [o.material])
-        if (m.envMapIntensity !== undefined) m.envMapIntensity *= ex;
+        if (m.envMapIntensity !== undefined) m.envMapIntensity *= reflectEx;
     });
-  }
   // a dark surround: light parts and highlights read against it
   if (req.surround === "dark")
     scene.background = new THREE.Color(DARK_SURROUND);
