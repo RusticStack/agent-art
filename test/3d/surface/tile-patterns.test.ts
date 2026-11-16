@@ -52,7 +52,7 @@ test("a turned pattern holds the nearest angle that repeats and says so", () => 
   ]);
   assert.match(
     r.lines.join("\n"),
-    /noise "n": features [\d.]+ mm along x [\d.]+ mm across at [\d.]+ deg/,
+    /noise "n": features [\d.]+ mm long, [\d.]+ mm across at [\d.]+ deg/,
   );
   const L = lattice([1, 1], 0.2, 0.03, 30);
   assert.ok(Math.abs(L.angleHeld - 30) < 5, `held ${L.angleHeld}`);

@@ -1090,6 +1090,11 @@ function buildMesh(req) {
       bumpMap: t.normal ? null : t.height || null,
       bumpScale: t.height ? 1.5 : 1,
     });
+    // a stated cut-out (card leaves): alpha test on the base colour's alpha, both sides drawn
+    if (req.texture.alphaTest !== undefined) {
+      material.alphaTest = req.texture.alphaTest;
+      material.side = THREE.DoubleSide;
+    }
   } else if (useColors) {
     const fc = f32(req.faceColors);
     const col = new Float32Array(tri * 9);
@@ -1330,6 +1335,7 @@ async function loadMaps(tex) {
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.anisotropy = 8;
+    if (tex.repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.needsUpdate = true;
     out[key] = t;
   }

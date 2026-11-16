@@ -44,7 +44,7 @@ export function sizeOf(v: unknown, def: number, what: string): V2 {
 }
 
 const held = (L: Lattice) =>
-  `${fmm(L.heldAlong)} along x ${fmm(L.heldAcross)} across${Math.abs(L.angleHeld) > 0.01 ? ` at ${Math.round(L.angleHeld * 10) / 10} deg` : ""}`;
+  `${fmm(L.heldAlong)} long, ${fmm(L.heldAcross)} across${Math.abs(L.angleHeld) > 0.01 ? ` at ${Math.round(L.angleHeld * 10) / 10} deg` : ""}`;
 
 /** Keep the field's colour and roughness where a layer states none. */
 function keepUnstated(f: TileField, p: Proposal, l: TileLayer) {
@@ -386,8 +386,8 @@ export function barkField(
   // fibres along the grain and a tone per plate
   const Lf = lattice(
     f.size,
-    b.fissureRidge * 6,
-    b.fissureRidge * 0.15,
+    b.fissureRidge * 8,
+    Math.max(b.fissureRidge * 0.25, Math.max(f.tx, f.ty) * 3),
     b.angle,
   );
   const Lp = lattice(f.size, b.ridge * b.length * 0.6, b.ridge * 1.2, b.angle);
@@ -420,8 +420,14 @@ export function barkField(
       // a rounded valley: eased rim, round bottom
       const valleyF = (1 - smooth(0, w1, d1)) * (0.25 + 0.75 * fade);
       const crown = smooth(w1, 0.5, d1); // 1 along the middle of a ridge
-      const cb = cellsAt(Lc, f.size, fx, fy, seed + 11, 0.9).border;
-      const brk = (1 - smooth(0, texel * 2.5, cb)) * 0.6;
+      // cross breaks: soft grooves across the ridges, here and there only (not a net of lines)
+      const sv =
+        Lc.c * fx + Lc.d * fy + 0.35 * lnoise(Lw, fx, fy, seed + 13, 2);
+      const tv = sv - Math.floor(sv);
+      const dv = Math.min(tv, 1 - tv) * Lc.heldAlong;
+      const here = smooth(0.15, 0.45, lnoise(Ld, fx, fy, seed + 19, 2));
+      const brk =
+        (1 - smooth(0, texel * 2 + b.fissureRidge * 0.25, dv)) * here * crown;
       const s2 =
         L2.a * fx + L2.b * fy + 0.7 * lnoise(L2w, fx, fy, seed + 17, 2, 0.5);
       const t2 = s2 - Math.floor(s2);
@@ -432,9 +438,9 @@ export function barkField(
       height[i] =
         -b.depth * valleyF +
         b.depth * 0.1 * crown +
-        -b.fissureDepth * Math.max(fis, brk) +
-        b.fissureDepth * 0.15 * fib;
-      deep[i] = clamp01(valleyF + 0.45 * Math.max(fis, brk));
+        -b.fissureDepth * Math.max(fis, 0.5 * brk) +
+        b.fissureDepth * 0.35 * fib;
+      deep[i] = clamp01(valleyF + 0.45 * Math.max(fis, 0.5 * brk));
       plate[i] = clamp01(0.5 + 0.45 * pv + 0.15 * fib);
     }
   return {
@@ -481,7 +487,9 @@ registerKind(
     const p = newProposal(f);
     for (let i = 0; i < f.w * f.h; i++) {
       // colour by depth: deep furrow dark, plate tops light, varied per plate
-      const t = clamp01((1 - bf.deep[i]) * (0.75 + 0.25 * bf.plate[i]));
+      const t = clamp01(
+        Math.pow(1 - bf.deep[i], 0.8) * (0.55 + 0.45 * bf.plate[i]),
+      );
       p.colour.set(ramp(st, t), i * 3);
       p.height[i] = bf.height[i];
       p.rough[i] = roughAt(rough, bf.deep[i]);

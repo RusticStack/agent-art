@@ -89,6 +89,17 @@ export function rng(seed: number): () => number {
 
 // ---------------------------------------------------------------- periodic noise
 
+/** 256 unit gradients, evenly round the circle. */
+const GRAD = (() => {
+  const g = new Float64Array(512);
+  for (let k = 0; k < 256; k++) {
+    const a = (((k * 97) % 256) / 256) * Math.PI * 2;
+    g[k * 2] = Math.cos(a);
+    g[k * 2 + 1] = Math.sin(a);
+  }
+  return g;
+})();
+
 /**
  * Gradient noise on a lattice of `px` x `py` cells that repeats after them: (u, v) in cells,
  * about -1..1. Smooth (quintic), no grid look at one octave.
@@ -108,9 +119,8 @@ export function pnoise(
   const a = q(fu),
     b = q(fv);
   const g = (i: number, j: number, du: number, dv: number) => {
-    const hsh = hash(wrapi(i, px), wrapi(j, py), 7, seed);
-    const ang = (hsh / 4294967296) * Math.PI * 2;
-    return Math.cos(ang) * du + Math.sin(ang) * dv;
+    const k = (hash(wrapi(i, px), wrapi(j, py), 7, seed) & 255) * 2;
+    return GRAD[k] * du + GRAD[k + 1] * dv;
   };
   const n00 = g(i0, j0, fu, fv),
     n10 = g(i0 + 1, j0, fu - 1, fv),

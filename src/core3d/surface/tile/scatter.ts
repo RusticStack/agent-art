@@ -269,7 +269,18 @@ export function scatterShapes(
       clamp01(c[2] * tone),
     ];
     const ro = rough[0] + (rough[1] - rough[0]) * r();
-    stamp(target, inst, cx, cy, ang, base, col, ro, soft);
+    stamp(
+      target,
+      inst,
+      cx,
+      cy,
+      ang,
+      base,
+      col,
+      ro,
+      soft,
+      rest === "top" && name !== "pebble" && name !== "chip" ? sink : null,
+    );
     placed++;
   }
   const line = `${placed} ${typeof shape === "string" ? shape : "polygon"} shapes${tried > placed ? ` (${tried} tried, the mask kept ${Math.round((placed / Math.max(1, tried)) * 100)} %)` : ""}, length ${fmm(size[0])} to ${fmm(size[1])}, width ${fmm(meanW)} on average, turn ${turn[0]} to ${turn[1]} deg${tilt ? `, tilt up to ${tilt} deg` : ""}; resting on ${rest === "top" ? "what is under each" : `${fmm(level)}`}; wrapped at the edges, seed ${seed}`;

@@ -204,7 +204,7 @@ export function shapeAt(
       s.curl * L * Math.pow(Math.max(0, t - 0.55) / 0.45, 2) -
       s.thick * 0.3 * vein +
       tilt;
-    const tone = (1 + 0.14 * rib - 0.07 * vein) * (1 - 0.22 * rim * r3);
+    const tone = (1 + 0.08 * rib - 0.06 * vein) * (1 - 0.12 * rim * r3);
     return { cov, h, tone };
   }
   if (name === "needle" || name === "twig" || name === "stroke") {
@@ -326,6 +326,8 @@ export function stamp(
   colour: [number, number, number],
   rough: number,
   soft: number,
+  /** Drape over lower ground, sinking this far into it (metres); null: rigid at `base`. */
+  drape: number | null = null,
 ): number {
   const f = t.field;
   const { w, h, tx, ty } = f;
@@ -353,8 +355,10 @@ export function stamp(
       const r = shapeAt(s, lx, ly, texel);
       if (r.cov <= 0) continue;
       const i = wy * w + wx;
-      const hs = base + r.h;
       const cur = f.height[i];
+      // draped: where the ground under this texel is lower than the shape's resting height, the
+      // shape follows it down (a leaf does not float over a drop beside a stone)
+      const hs = (drape !== null ? Math.min(base, cur - drape) : base) + r.h;
       const k = r.cov * smooth(-soft, soft, hs - cur);
       if (k <= 0) continue;
       f.height[i] = cur + (Math.max(cur, hs) - cur) * k;
