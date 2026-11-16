@@ -443,6 +443,9 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     }
   }
   let crownTris = 0;
+  // triangle index range of the closed stock: kept single in a slab (offsetting a solid both
+  // ways leaves a shell inside it that darkens its occlusion)
+  let stock: [number, number] = [0, 0];
   if (cr) {
     if (!(cr.height > 0 && cr.radius > 0))
       throw fail(
@@ -476,6 +479,10 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
       const j = (i + 1) % k;
       bl.tri(high[i], high[j], cap, rCrown);
     }
+    // closed underneath, so the stock is a solid of its own (the slab leaves it single)
+    const foot = bl.vert(sub(base, mul(up, cr.radius * 0.3)), mul(up, -1));
+    for (let i = 0; i < k; i++) bl.tri(low[(i + 1) % k], low[i], foot, rCrown);
+    stock = [t0, bl.T.length];
     // young fronds rolled up, standing in the crown
     const nf = Math.max(0, Math.round(cr.fiddleheads ?? 0));
     for (let i = 0; i < nf; i++) {
@@ -517,8 +524,14 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     const T2: number[] = [];
     const R2: number[] = [];
     const uses = new Map<string, number>();
+    const solid = (t: number) => t >= stock[0] && t < stock[1];
     for (let t = 0; t < bl.T.length; t += 3) {
       const [a, b, c] = [bl.T[t], bl.T[t + 1], bl.T[t + 2]];
+      if (solid(t)) {
+        T2.push(a, b, c);
+        R2.push(bl.R[t / 3]);
+        continue;
+      }
       T2.push(a, b, c, a + V, c + V, b + V);
       R2.push(bl.R[t / 3], bl.R[t / 3]);
       for (const [x, y] of [
@@ -531,6 +544,7 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
       }
     }
     for (let t = 0; t < bl.T.length; t += 3) {
+      if (solid(t)) continue;
       const [a, b, c] = [bl.T[t], bl.T[t + 1], bl.T[t + 2]];
       for (const [x, y] of [
         [a, b],
