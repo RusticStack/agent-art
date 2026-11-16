@@ -318,6 +318,16 @@ export interface BorderBuild {
   sides: { plus: boolean; minus: boolean };
   /** Name word for the facets: "border" or "pillow". */
   word: string;
+  /** The middle's offset along the normal at x (a swell with centres). */
+  centreAt?: (x: number) => number;
+  /** The axis the thickness changes along: the outline plane's u (default) or v. */
+  along?: "u" | "v";
+  /** More places (along the axis) where the thickness may bend: stations, both sides of a step. */
+  extraCuts?: number[];
+  /** Rings as [inset fraction, height fraction] pairs from the edge (0, 0) to the middle (1, 1). */
+  rings?: [number, number][];
+  /** Face names by kind instead of the side, middle and facet names. */
+  faceName?: (kind: "wall" | "plus" | "minus" | "facet") => string;
 }
 
 export interface BorderInfo {
@@ -360,7 +370,16 @@ function borderBodyAt(
   b: BorderBuild,
   sc: number,
 ): { part: Part; info: BorderInfo } {
-  const { loops } = sectionPolylines(b.outline, b.holes ?? []);
+  const { loops: drawn } = sectionPolylines(b.outline, b.holes ?? []);
+  // thickness along v: the work is done turned a quarter (x = v, y = -u), which keeps the
+  // loops' turning; points go back through `P`
+  const rot = b.along === "v";
+  const loops = rot
+    ? drawn.map((l) => ({
+        pts: l.pts.map((p) => [p[1], -p[0]] as V2),
+        names: l.names,
+      }))
+    : drawn;
   // weights from the drawn edges (before any split), so a split edge keeps one width
   const work = loops.map((l) => ({
     pts: l.pts,
@@ -378,12 +397,12 @@ function borderBodyAt(
     const [lo, hi] = b.changes;
     const k = Math.max(2, Math.ceil((hi - lo) / 0.004));
     cuts = Array.from({ length: k + 1 }, (_, i) => lo + ((hi - lo) * i) / k);
-    if (b.holes?.length)
-      bad(
-        id,
-        "a border with holes takes no swell.",
-        "leave swell out, or build the opening with an opening feature",
-      );
+    if (b.extraCuts?.length) {
+      const all = [...cuts, ...b.extraCuts].sort((p, q) => p - q);
+      cuts = all.filter((c, i) => i === 0 || c - all[i - 1]! > 2e-6);
+    }
+  } else if (b.extraCuts?.length) cuts = [...b.extraCuts].sort((p, q) => p - q);
+  if (cuts.length) {
     for (const l of work) {
       const P: V2[] = [];
       const N: string[] = [];
@@ -421,10 +440,22 @@ function borderBodyAt(
     const t = (u - cuts[i]!) / (cuts[i + 1]! - cuts[i]!);
     return Hs[i]! + (Hs[i + 1]! - Hs[i]!) * t;
   };
-  const steps = b.facets;
-  const rings = Array.from({ length: steps + 1 }, (_, k) =>
-    ringAt(b.profile, steps, k),
-  );
+  // the middle's offset, straight between the same cuts
+  const Cs = b.centreAt ? cuts.map((c) => b.centreAt!(c)) : null;
+  const Cpl = (u: number): number => {
+    if (!b.centreAt) return 0;
+    if (!cuts.length) return b.centreAt(u);
+    if (u <= cuts[0]!) return Cs![0]!;
+    if (u >= cuts[cuts.length - 1]!) return Cs![Cs!.length - 1]!;
+    let i = 0;
+    while (cuts[i + 1]! < u) i++;
+    const t = (u - cuts[i]!) / (cuts[i + 1]! - cuts[i]!);
+    return Cs![i]! + (Cs![i + 1]! - Cs![i]!) * t;
+  };
+  const steps = b.rings ? b.rings.length - 1 : b.facets;
+  const rings = b.rings
+    ? b.rings
+    : Array.from({ length: steps + 1 }, (_, k) => ringAt(b.profile, steps, k));
   const g = (tau: number): number => {
     if (tau >= 1) return 1;
     for (let k = 1; k <= steps; k++) {
@@ -472,7 +503,11 @@ function borderBodyAt(
   const c0 = b.centre;
   const points: Vec3[] = [];
   const index = new Map<string, number>();
-  const P = (u: number, v: number, nn: number): number => {
+  const P = (x: number, y: number, n0: number): number => {
+    // turned work goes back to the plane's u and v; a centre offset follows the cut strips
+    const u = rot ? -y : x;
+    const v = rot ? x : y;
+    const nn = b.centreAt ? n0 + Cpl(x) : n0;
     const p: Vec3 = [
       ax.u[0] * u + ax.v[0] * v + ax.n[0] * (c0 + nn),
       ax.u[1] * u + ax.v[1] * v + ax.n[1] * (c0 + nn),
@@ -513,7 +548,16 @@ function borderBodyAt(
     const out: V2[][] = [];
     for (const { outer, holes } of group(ls)) {
       if (cuts.length) {
+        // with openings: the middle in triangles first (bridged), each split at the cuts
         let pieces = [outer];
+        if (holes.length) {
+          const poly = bridged(outer, holes);
+          pieces = triangulate(poly).map(([i, j, k]) => [
+            poly[i]!,
+            poly[j]!,
+            poly[k]!,
+          ]);
+        }
         for (const c of cuts) pieces = pieces.flatMap((p) => splitByLine(p, c));
         out.push(...pieces);
       } else if (holes.length) {
@@ -616,13 +660,22 @@ function borderBodyAt(
       merge: true,
       name: (f) => {
         const a = dot3(f.normal, ax.n);
-        const u = dot3(f.centre, ax.u);
-        const v = dot3(f.centre, ax.v);
-        if (Math.abs(a) < 0.02) return nearestSide(u, v);
+        const u0 = dot3(f.centre, ax.u);
+        const v0 = dot3(f.centre, ax.v);
+        // in the work's own coordinates (turned when the thickness runs along v)
+        const u = rot ? v0 : u0;
+        const v = rot ? -u0 : v0;
+        const fn = b.faceName;
+        if (Math.abs(a) < 0.02) return fn ? fn("wall") : nearestSide(u, v);
         const s = a > 0 ? 1 : -1;
-        const h = s * (dot3(f.centre, ax.n) - c0);
-        if (h >= half(s, 1, u) - 1e-7) return s > 0 ? plusName : minusName;
-        return s > 0 ? facetPlus : facetMinus;
+        const h = s * (dot3(f.centre, ax.n) - c0 - Cpl(u));
+        if (h >= half(s, 1, u) - 1e-7)
+          return fn
+            ? fn(s > 0 ? "plus" : "minus")
+            : s > 0
+              ? plusName
+              : minusName;
+        return fn ? fn("facet") : s > 0 ? facetPlus : facetMinus;
       },
     });
   } catch (e) {
@@ -874,7 +927,13 @@ export function buildBordered(
     proud?: number;
   },
   border: BorderSpec,
-  shape: { widthAt: (u: number) => number; changes: [number, number] | null },
+  shape: {
+    widthAt: (u: number) => number;
+    changes: [number, number] | null;
+    centreAt?: (x: number) => number;
+    along?: "u" | "v";
+    extraCuts?: number[];
+  },
 ): Part {
   const ax = planeAxes(spec.plane);
   const plusWord = directionWord(ax.n);
@@ -907,6 +966,9 @@ export function buildBordered(
     centre: spec.centre ?? 0,
     widthAt: shape.widthAt,
     changes: shape.changes,
+    ...(shape.centreAt ? { centreAt: shape.centreAt } : {}),
+    ...(shape.along ? { along: shape.along } : {}),
+    ...(shape.extraCuts ? { extraCuts: shape.extraCuts } : {}),
     weight: (n) => r.weight(n),
     drop: border.drop,
     scaleDrop: false,
