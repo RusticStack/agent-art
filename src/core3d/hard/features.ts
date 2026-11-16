@@ -507,7 +507,7 @@ function acrossSite(s: Site): Site {
 }
 
 export { faceOrPiece, hostPiece } from "./face-piece.ts";
-import { hostPiece } from "./face-piece.ts";
+import { hostPiece, zoneFamily } from "./face-piece.ts";
 
 const isWorld = (v: unknown): v is { world: Vec3 } =>
   !!v &&
@@ -622,6 +622,15 @@ export function applyFeature(
   const hostSet = hull.regionsOf(
     piece ? asked : spec.face.replace(/#\d+$/, ""),
   );
+  // a flat side whose parts zones moved in or out: the zone tops and floors that face the same
+  // way stand where the side was, so a feature named on the side lands on what lies under it
+  const zoneOnly = new Set<number>();
+  if (host.planar)
+    for (const r of zoneFamily(mesh, asked, host.normal))
+      if (!hostSet.has(r)) {
+        hostSet.add(r);
+        zoneOnly.add(r);
+      }
   // a round face (a turned segment, a tube): the feature stands square to the radius at its
   // place; the face's size is its length along the axis and its girth round it
   let rsite: { o: Vec3; ax: Vec3 } | null = null;
@@ -1325,6 +1334,10 @@ export function applyFeature(
   // ----- per site: face heights under the outline and the solid behind it -----
   const ready: Site[] = [];
   const offNotes: string[] = twinNote ? [twinNote] : [];
+  if (h0 && zoneOnly.has(h0.region))
+    offNotes.push(
+      `its centre lies on "${mesh.regions[h0.region]!.name}" (a zone moved that part of "${asked}"): it stands there`,
+    );
   const refusalPoints: RefusalPoint[] = [];
   for (const s of sites) {
     const poly = outlinePoints(
@@ -1354,7 +1367,14 @@ export function applyFeature(
     const twinFace = tw
       ? mesh.regions[tw.region]!.name.replace(/#\d+$/, "")
       : `the mirror image of "${spec.face}"`;
-    const only = s.twin ? (tw ? hull.regionsOf(twinFace) : null) : hostSet;
+    const only = s.twin
+      ? tw
+        ? new Set([
+            ...hull.regionsOf(twinFace),
+            ...(host.planar ? zoneFamily(mesh, twinFace, s.n) : []),
+          ])
+        : null
+      : hostSet;
     const heights = (k: number) =>
       sample(k).map((q) => {
         const w = world(s, q);
@@ -1388,7 +1408,8 @@ export function applyFeature(
         const o = hitAt(world(s, sample(1)[i]!), s.n, null);
         return (
           !!o &&
-          /(^|[:.])(round|fillet|chamfer|shape\.|bevel)/.test(
+          // a zone's or a border's chamfer or round counts as a bevel edge too
+          /(^|[:.])(round|fillet|chamfer|shape\.|bevel|panel_edge|border_)/.test(
             mesh.regions[o.region]!.name,
           )
         );
@@ -1876,7 +1897,16 @@ export function applyFeature(
               }
               throw e;
             }
-            cutT(prism);
+            try {
+              cutT(prism);
+            } catch (e) {
+              // a sliver where the outline only grazes a piece (a narrow line across a step)
+              if ((e as { code?: string }).code === "boolean.miss") {
+                prism.dispose();
+                continue;
+              }
+              throw e;
+            }
             if (!s.twin) piecesCut.push(p.name);
           }
         } else
