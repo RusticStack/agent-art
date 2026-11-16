@@ -483,7 +483,18 @@ export type FootSpec = {
     stretches: { sides: string[]; width: number }[];
   };
   /** the bar: from the pin centre to its rear end (px), thickness and width across mm */
-  bar: { from: V2; to: V2; thick: number; across: number; lift: number };
+  bar: {
+    from: V2;
+    to: V2;
+    thick: number;
+    across: number;
+    lift: number;
+    ahead?: number;
+  };
+  /** the rear half's lower step line (px), baked */
+  ledge?: V2[];
+  /** the bolt heads' material */
+  boltMaterial?: string;
   /** the pin: centre px, radius mm, half length mm */
   pin: { c: V2; r: number; half: number };
   /** the bolt on the rear half: centre px, head diameter, head height mm; its recess radius, depth mm */
@@ -594,6 +605,58 @@ const GROUNDS: Record<
     bar: { from: [879, 700], to: [945, 668], thick: 3.4, across: 20, lift: 0 },
     bolt: { c: [998, 613], d: 4.6, h: 0.9, recess: 3.8, depth: 1.2 },
   },
+  // g5 (g4's sheet): the pin's far end shows below the toe in both obliques, where the pictures'
+  // pin runs through the bar's front end: the bar runs 2.5 mm past the pin and is 4.4 mm thick
+  // (it holds the pin); the bolt head reads dull grey where the pictures' is the brightest thing
+  // on the foot after the bar: the bright material; the top meets the handle at a tight edge where
+  // the pictures' top sweeps round: the border over the front half's top 3.5 mm wide.
+  g5: {
+    bar: {
+      from: [879, 700],
+      to: [945, 668],
+      thick: 4.4,
+      across: 20,
+      lift: 0,
+      ahead: 2.5,
+    },
+    boltMaterial: "bright",
+    border: {
+      width: 2.2,
+      drop: 1.9,
+      facets: 3,
+      stretches: [
+        { sides: ["rear_low"], width: 1.2 },
+        // the front half only: over the rear half it reached the bolt's recess and the parting line
+        { sides: ["toe_top", "step"], width: 3.5 },
+      ],
+    },
+  },
+  // g6 (g5's sheet): the pin's far end still shows below the toe in the second oblique, and the
+  // bar is a narrow block where the second oblique shows its front face as wide as the toe: the bar
+  // runs the foot's whole width (33 mm) and the pin with it; the rear half's side is one flat face
+  // where the pictures show a lower step along its bottom: a line there (baked, as the parting line).
+  g6: {
+    bar: {
+      from: [879, 700],
+      to: [945, 668],
+      thick: 4.4,
+      across: 33,
+      lift: 0,
+      ahead: 2.5,
+    },
+    pin: { c: [879, 700], r: 2.1, half: 17.6 },
+    ledge: [
+      [1015.1, 613.7],
+      [981.1, 638.2],
+    ],
+    detail: [
+      "foot_split_s",
+      "foot_split_t",
+      "foot_split_b",
+      "foot_rec",
+      "foot_ledge",
+    ],
+  },
 };
 
 export function statements(round: string) {
@@ -621,7 +684,7 @@ export function statements(round: string) {
     { id: "a_sock", material: "socket", name: ["*~socket"] },
     { id: "a_fbar", material: "bright", name: ["bar:*"] },
     { id: "a_fpin", material: "brass", name: ["pin:*"] },
-    { id: "a_fbolt", material: "metal", name: ["bolt_*"] },
+    { id: "a_fbolt", material: foot.boltMaterial ?? "metal", name: ["bolt_*"] },
   ];
   const layers = [
     weave("g_band", { name: ["handle:*~lining"] }),
@@ -979,14 +1042,17 @@ export function footSteps(f: FootSpec) {
   const nn: V2 = [-d[1] / L, d[0] / L]; // toward the picture's lower side for a bar running up-right
   const t = (B.thick / 2 / 1000 / mpp) * (nn[1] > 0 ? 1 : -1);
   const lift = (B.lift / 1000 / mpp) * (nn[1] > 0 ? -1 : 1);
+  // the bar's front end runs on past the pin by ahead mm (the pin goes through it)
+  const a0 = (B.ahead ?? 0) / 1000 / mpp / L;
+  const from: V2 = [B.from[0] - d[0] * a0, B.from[1] - d[1] * a0];
   const q = (s: V2, k: number): [number, number] => [
     U(s[0] + nn[0] * (k * t + lift)),
     Yp(s[1] + nn[1] * (k * t + lift)),
   ];
   body("bar", "profile", {
     outline: {
-      start: q(B.from, -1),
-      segments: [{ to: q(B.to, -1) }, { to: q(B.to, 1) }, { to: q(B.from, 1) }],
+      start: q(from, -1),
+      segments: [{ to: q(B.to, -1) }, { to: q(B.to, 1) }, { to: q(from, 1) }],
       close: true,
     },
     plane: "left",
@@ -1045,6 +1111,14 @@ export function footSteps(f: FootSpec) {
     depth: f.bolt.depth / 1000,
     allow_overlap: true,
   });
+  // the rear half's lower step: a line along its bottom (both sides)
+  if (f.ledge)
+    feat("foot_ledge", "panel_line", "foot", {
+      on: ["foot:side_left"],
+      points: f.ledge.map((p) => px3(p[0], p[1], hw)),
+      width: f.split.width / 1000,
+      depth: f.split.depth / 1000,
+    });
   // the parting line: down the flat side (both sides), then across the top and the bottom walls
   feat("foot_split_s", "panel_line", "foot", {
     on: ["foot:side_left"],
