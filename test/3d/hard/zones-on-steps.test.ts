@@ -247,3 +247,59 @@ test("a hard step inside a bordered body is a true step: full widths a hair eith
     p.dispose();
   }
 });
+
+test("a swell along a stated direction (35 degrees, or two points): widths by stations along it, with a border and a zone", () => {
+  // a shoe slanted 35 degrees: its long sides run along the direction
+  const t = (35 * Math.PI) / 180;
+  const d: [number, number] = [Math.cos(t), Math.sin(t)];
+  const n: [number, number] = [-d[1], d[0]];
+  const at = (s: number, h: number): [number, number] => [
+    0.01 + d[0] * s + n[0] * h,
+    -0.02 + d[1] * s + n[1] * h,
+  ];
+  const SHOE = loop([
+    at(0, -0.006),
+    at(0.07, -0.006),
+    at(0.07, 0.006),
+    at(0, 0.006),
+  ]);
+  const stations = [
+    { at: 0.0, width: 0.039 },
+    { at: 0.035, width: 0.039 },
+    { at: 0.035, width: 0.033 },
+    { at: 0.07, width: 0.033 },
+  ];
+  for (const axis of [
+    { angle: 35, from: [0.01, -0.02] },
+    { from: [0.01, -0.02], to: at(0.07, 0) },
+  ])
+    for (const extra of [
+      {},
+      { border: { width: 0.002, drop: 0.001 } },
+      {
+        panel: {
+          region: { below: [at(-0.01, 0.001), at(0.08, 0.001)] },
+          depth: 0.0015,
+          edge: { chamfer: [0.001, 0.001] },
+        },
+      },
+    ]) {
+      const p = buildProfile(cad, "p", {
+        outline: SHOE,
+        width: 0.039,
+        swell: { stations, blend: "linear", axis },
+        ...extra,
+      } as never);
+      const m = p.measure();
+      assert.ok(m.closed && m.solids === 1, JSON.stringify(extra));
+      // across at a point 10 mm and 60 mm along the shoe (world z = -u), under the zone's line
+      const w = (s: number) => {
+        const q = at(s, -0.003);
+        const [a0, a1] = across(p, -q[0], q[1] - 1e-4, q[1] + 1e-4);
+        return a1 - a0;
+      };
+      near(w(0.01), "panel" in extra ? 0.039 - 0.003 : 0.039, 3e-4);
+      near(w(0.06), "panel" in extra ? 0.033 - 0.003 : 0.033, 3e-4);
+      p.dispose();
+    }
+});

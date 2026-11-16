@@ -19,7 +19,16 @@ import type { Cad, Vec3 } from "../backends/cad.ts";
 import { KernelError, fmt } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
 import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
-import { buildBorderBody, pointIn, splitByLine } from "./border.ts";
+import {
+  alongWord,
+  axisDir,
+  buildBorderBody,
+  fromWork,
+  pointIn,
+  splitByLine,
+  toWork,
+} from "./border.ts";
+import type { AxisDir, SwellAlong } from "./border.ts";
 import { loopArea } from "./wavefront.ts";
 
 export type ZoneEdge =
@@ -39,6 +48,8 @@ export interface ZoneCtx {
   /** The swell's axis and where its thickness changes (null: one width). */
   swell: {
     axis: "u" | "v";
+    /** A stated direction the stations run along (then `axis` is not read). */
+    dir?: AxisDir;
     changes: [number, number];
     extraCuts?: number[];
     /** Hard steps (two stations at one place), metres along the axis. */
@@ -253,7 +264,9 @@ export function addZone(
   const D = er.pts[er.pts.length - 1]![1];
   const rings = er.pts.map(([x, h]) => [x / W, h / D] as [number, number]);
   const axis = c.swell?.axis ?? "u";
-  const face = (x: number) => c.faceAt(axis === "v" ? [0, x] : [x, 0]);
+  const along: SwellAlong = c.swell?.dir ?? axis;
+  const ad = axisDir(along);
+  const face = (x: number) => c.faceAt(ad ? fromWork(ad, x, 0) : [x, 0]);
   // the slab's two levels along the normal (from c0): outer and inner
   const levels = (x: number): [number, number] => {
     const f = face(x);
@@ -316,7 +329,7 @@ export function addZone(
           : null
         : (c.swell?.changes ?? null),
       ...(cuts ? { extraCuts: cuts } : {}),
-      ...(axis === "v" ? { along: "v" as const } : {}),
+      ...(along !== "u" ? { along } : {}),
       // across a hard step the facets are split into flat pieces (bent, they folded over)
       splitFacets: steps.length > 0,
       weight: (name) => (/stepcut/.test(name) ? 0 : W),
@@ -347,7 +360,7 @@ export function addZone(
     let pieces: { pts: V2[]; cut: boolean[] }[] | null = null;
     if (steps.length) {
       try {
-        pieces = splitAtSteps(poly, steps, axis);
+        pieces = splitAtSteps(poly, steps, ad);
       } catch {
         pieces = null;
       }
@@ -356,14 +369,14 @@ export function addZone(
     try {
       if (!pieces || pieces.length < 2) throw e;
       for (const pc of pieces) {
-        const xs = pc.pts.map((p) => (axis === "v" ? p[1] : p[0]));
+        const xs = pc.pts.map((p) => (ad ? toWork(ad, p)[0] : p[0]));
         const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
         const lo = Math.max(-Infinity, ...steps.filter((x) => x <= mid));
         const hi = Math.min(Infinity, ...steps.filter((x) => x > mid));
         made.push(makeSlab(pc, [lo, hi]));
       }
       slabs = made;
-      split = `; made in ${made.length} pieces split at the swell's step(s) at ${steps.map((x) => fmt(x)).join(", ")} m along ${axis}`;
+      split = `; made in ${made.length} pieces split at the swell's step(s) at ${steps.map((x) => fmt(x)).join(", ")} m along ${alongWord(along)}`;
     } catch (e2) {
       for (const m of made) m.dispose();
       const m = (e2 as Error).message;
@@ -381,11 +394,11 @@ export function addZone(
 function splitAtSteps(
   poly: V2[],
   steps: number[],
-  axis: "u" | "v",
+  ad: AxisDir | null,
 ): { pts: V2[]; cut: boolean[] }[] {
-  // work with the axis as x (turned a quarter for v, as the border body does)
-  const to = (p: V2): V2 => (axis === "v" ? [p[1], -p[0]] : p);
-  const back = (p: V2): V2 => (axis === "v" ? [-p[1], p[0]] : p);
+  // work with the axis as x (turned as the border body does)
+  const to = (p: V2): V2 => (ad ? toWork(ad, p) : p);
+  const back = (p: V2): V2 => (ad ? fromWork(ad, p[0], p[1]) : p);
   let pieces: V2[][] = [poly.map(to)];
   for (const st of steps) pieces = pieces.flatMap((p) => splitByLine(p, st));
   return pieces.map((pts) => {

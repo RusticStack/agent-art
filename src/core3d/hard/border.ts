@@ -326,8 +326,11 @@ export interface BorderBuild {
   word: string;
   /** The middle's offset along the normal at x (a swell with centres). */
   centreAt?: (x: number) => number;
-  /** The axis the thickness changes along: the outline plane's u (default) or v. */
-  along?: "u" | "v";
+  /**
+   * The axis the thickness changes along: the outline plane's u (default), v, or a stated
+   * direction from a point (the work's x is metres along it from that point).
+   */
+  along?: SwellAlong;
   /** More places (along the axis) where the thickness may bend: stations, both sides of a step. */
   extraCuts?: number[];
   /** Rings as [inset fraction, height fraction] pairs from the edge (0, 0) to the middle (1, 1). */
@@ -351,6 +354,30 @@ export interface ClipRun {
 }
 
 type WorkLoop = { pts: V2[]; names: string[]; w: number[] };
+
+/** A direction in the side view (unit) and the point its distances count from. */
+export interface AxisDir {
+  d: V2;
+  o: V2;
+}
+export type SwellAlong = "u" | "v" | AxisDir;
+
+/** The direction of an axis: null for u (the work is the side view itself). */
+export function axisDir(a: SwellAlong | undefined): AxisDir | null {
+  if (a === undefined || a === "u") return null;
+  if (a === "v") return { d: [0, 1], o: [0, 0] };
+  return a;
+}
+/** Side view point to work point (x along the axis from its point, y a quarter turn on). */
+export const toWork = (a: AxisDir, p: V2): V2 => [
+  (p[0] - a.o[0]) * a.d[0] + (p[1] - a.o[1]) * a.d[1],
+  (p[0] - a.o[0]) * -a.d[1] + (p[1] - a.o[1]) * a.d[0],
+];
+/** Work point back to the side view. */
+export const fromWork = (a: AxisDir, x: number, y: number): V2 => [
+  a.o[0] + x * a.d[0] + y * -a.d[1],
+  a.o[1] + x * a.d[1] + y * a.d[0],
+];
 
 /** The loops cut to lo <= x <= hi: one outer piece, holes inside kept; the cut edges upright, named. */
 function clipLoops(work: WorkLoop[], c: ClipRun): WorkLoop[] {
@@ -455,10 +482,10 @@ function borderBodyAt(
   const { loops: drawn } = sectionPolylines(b.outline, b.holes ?? []);
   // thickness along v: the work is done turned a quarter (x = v, y = -u), which keeps the
   // loops' turning; points go back through `P`
-  const rot = b.along === "v";
+  const rot = axisDir(b.along);
   const loops = rot
     ? drawn.map((l) => ({
-        pts: l.pts.map((p) => [p[1], -p[0]] as V2),
+        pts: l.pts.map((p) => toWork(rot, p)),
         names: l.names,
       }))
     : drawn;
@@ -588,8 +615,7 @@ function borderBodyAt(
   const index = new Map<string, number>();
   const P = (x: number, y: number, n0: number): number => {
     // turned work goes back to the plane's u and v; a centre offset follows the cut strips
-    const u = rot ? -y : x;
-    const v = rot ? x : y;
+    const [u, v] = rot ? fromWork(rot, x, y) : [x, y];
     const nn = b.centreAt ? n0 + Cpl(x) : n0;
     const p: Vec3 = [
       ax.u[0] * u + ax.v[0] * v + ax.n[0] * (c0 + nn),
@@ -754,8 +780,7 @@ function borderBodyAt(
         const u0 = dot3(f.centre, ax.u);
         const v0 = dot3(f.centre, ax.v);
         // in the work's own coordinates (turned when the thickness runs along v)
-        const u = rot ? v0 : u0;
-        const v = rot ? -u0 : v0;
+        const [u, v] = rot ? toWork(rot, [u0, v0]) : [u0, v0];
         const fn = b.faceName;
         if (Math.abs(a) < 0.02) return fn ? fn("wall") : nearestSide(u, v);
         const s = a > 0 ? 1 : -1;
@@ -1022,7 +1047,7 @@ export function buildBordered(
     widthAt: (u: number) => number;
     changes: [number, number] | null;
     centreAt?: (x: number) => number;
-    along?: "u" | "v";
+    along?: SwellAlong;
     extraCuts?: number[];
     /** Hard steps of the swell (metres along its axis): ramps here, said in the reply. */
     steps?: number[];
@@ -1096,13 +1121,13 @@ export function buildBordered(
     line += `. Stands ${fmt(spec.proud)} m proud: the face behind at ${fmt(spec.width / 2 - spec.proud)} m from the centre, the wall ${fmt(spec.proud - border.drop)} m above it`;
   if (stepped) {
     const m = stepped.measure();
-    line += `. Each hard step of the swell (at ${shape.steps!.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a true step, the border round each run; faces ${id}:swell.step<k>; ${m.faces} faces, one closed solid`;
+    line += `. Each hard step of the swell (at ${shape.steps!.map((s) => fmt(s)).join(", ")} m along ${alongWord(shape.along)}) is a true step, the border round each run; faces ${id}:swell.step<k>; ${m.faces} faces, one closed solid`;
     part.dispose();
     addRefLine(stepped, line);
     return stepped;
   }
   if (shape.steps?.length)
-    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a ramp 0.02 mm long, not a true step (the border follows it${stepWhy ? `; a true step was not made: ${stepWhy}` : ""}); leave border out for a true step`;
+    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${alongWord(shape.along)}) is a ramp 0.02 mm long, not a true step (the border follows it${stepWhy ? `; a true step was not made: ${stepWhy}` : ""}); leave border out for a true step`;
   line += `; ${info.faces} faces, one closed solid`;
   addRefLine(part, line);
   return part;
@@ -1171,6 +1196,13 @@ function steppedBorder(
     throw new SweepError(`the runs joined into ${m.solids} solid(s)`);
   }
   return acc!;
+}
+
+/** "u", "v" or the stated direction in words. */
+export function alongWord(a: SwellAlong | undefined): string {
+  if (a === undefined || typeof a === "string") return a ?? "u";
+  const deg = (Math.atan2(a.d[1], a.d[0]) * 180) / Math.PI;
+  return `the direction ${fmt(Math.round(deg * 100) / 100)} deg from u, from (${fmt(a.o[0])}, ${fmt(a.o[1])}) m`;
 }
 
 export function middleLine(info: BorderInfo): string {
