@@ -50,6 +50,10 @@ export type EnvironmentSpec =
       space?: "camera" | "model";
       /** The studio's lights beside it: "key" (default: only the key light; fill, rim, bounce, ambient and the look's light from above are off, the surround is the soft light) or "all" (every light as without it). */
       lights?: "key" | "all";
+      /** What the tiles show behind the model (default unchanged: the studio's own backdrop): a colour "#rrggbb", or "surround" (the surround itself, blurred by `backdrop_blur`). */
+      backdrop?: string;
+      /** How blurred the surround behind the model is, 0 sharp to 1 (default 0.5); only with backdrop "surround". */
+      backdrop_blur?: number;
     };
 
 type Full = {
@@ -60,12 +64,13 @@ type Full = {
   strength: number;
   space: "camera" | "model";
   lights: "key" | "all";
+  backdrop: { colour: string } | { blur: number } | null;
 };
 
 /** The presets: only defaults. */
 export const ENVIRONMENTS: Record<
   EnvironmentPreset,
-  Omit<Full, "space" | "strength" | "lights">
+  Omit<Full, "space" | "strength" | "lights" | "backdrop">
 > = {
   // a product shot on black: two tall strips at the sides a little behind, a narrow strip overhead
   "dark-room": {
@@ -152,6 +157,8 @@ export type WireEnvironment = {
   floor: V3;
   sky: V3;
   horizon: { rgb: V3; width: number } | null;
+  /** Only when stated: a colour behind the model, or the surround itself blurred. */
+  backdrop?: { colour: string } | { blur: number };
 };
 
 function hex(c: string, what: string): V3 {
@@ -189,7 +196,7 @@ export function environmentOf(spec: EnvironmentSpec): Full {
   const o = typeof spec === "string" ? { preset: spec } : spec;
   if (typeof o !== "object" || o === null)
     throw new Error(
-      `look: environment must be a preset (${ENVIRONMENT_NAMES.join(", ")}) or { preset?, boxes?, add?, floor?, sky?, horizon?, strength?, space? }`,
+      `look: environment must be a preset (${ENVIRONMENT_NAMES.join(", ")}) or { preset?, boxes?, add?, floor?, sky?, horizon?, strength?, space?, lights?, backdrop?, backdrop_blur? }`,
     );
   if (o.preset !== undefined && !ENVIRONMENTS[o.preset])
     throw new Error(
@@ -249,7 +256,30 @@ export function environmentOf(spec: EnvironmentSpec): Full {
       );
     horizon = { ...t, width };
   }
-  return { boxes, floor, sky, horizon, strength, space, lights };
+  let backdrop: Full["backdrop"] = null;
+  if (o.backdrop !== undefined) {
+    if (o.backdrop === "surround") {
+      const blur = o.backdrop_blur ?? 0.5;
+      if (!(typeof blur === "number" && blur >= 0 && blur <= 1))
+        throw new Error(
+          `look: environment backdrop_blur ${String(blur)} must be 0 (sharp) to 1 (default 0.5)`,
+        );
+      backdrop = { blur };
+    } else {
+      try {
+        hex(o.backdrop, "backdrop");
+      } catch {
+        throw new Error(
+          `look: environment backdrop ${JSON.stringify(o.backdrop)} must be a colour "#rrggbb" or "surround" (the surround itself, blurred); leave it out for the studio's own backdrop`,
+        );
+      }
+      backdrop = { colour: o.backdrop };
+    }
+  } else if (o.backdrop_blur !== undefined)
+    throw new Error(
+      `look: environment backdrop_blur needs backdrop: "surround"`,
+    );
+  return { boxes, floor, sky, horizon, strength, space, lights, backdrop };
 }
 
 function checkBox(b: SoftBox, i: number): SoftBox {
@@ -319,6 +349,7 @@ export function wireEnvironment(spec: EnvironmentSpec): WireEnvironment {
           width: e.horizon.width * DEG,
         }
       : null,
+    ...(e.backdrop ? { backdrop: e.backdrop } : {}),
   };
 }
 
@@ -380,7 +411,12 @@ export function environmentText(spec: EnvironmentSpec): string {
     `${e.horizon ? `horizon ${e.horizon.colour} x ${r2(e.horizon.strength)}, ${e.horizon.width} deg wide` : "no horizon band"}${e.strength !== 1 ? `; all times ${r2(e.strength)}` : ""}; ` +
     (e.lights === "key"
       ? 'the studio keeps only its key light (fill, rim, bounce, ambient and light from above off: lights: "all" keeps them)'
-      : "the studio keeps every light")
+      : "the studio keeps every light") +
+    (e.backdrop
+      ? "colour" in e.backdrop
+        ? `; backdrop ${e.backdrop.colour} behind the model`
+        : `; backdrop the surround itself, blurred ${e.backdrop.blur} (0 sharp, 1 most)`
+      : "")
   );
 }
 

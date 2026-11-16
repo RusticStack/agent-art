@@ -49,20 +49,28 @@ const line = (r: Awaited<ReturnType<typeof run>>) =>
   r.f.effects.find((s) => s.startsWith('lettering "word"')) ?? "";
 
 test("engraved lettering: darker on a light face, a paint fill on a dark one, keep leaves it", async () => {
-  const light = await run({ effect: "engraved" }, "#d0d0d0", "#a8acb0");
+  const light = await run(
+    { effect: "engraved", contrast: "auto" },
+    "#d0d0d0",
+    "#a8acb0",
+  );
   assert.match(
     line(light),
-    /engraved contrast 1\.\d of ink #d0d0d0 .* is under 3: a darker ink #[0-9a-f]{6} chosen \(contrast [3-9]\.\d\)/,
+    /engraved contrast 1\.\d of ink #d0d0d0 .* is under 3: COLOUR CHANGED, a darker ink #[0-9a-f]{6} chosen \(contrast [3-9]\.\d\)/,
   );
-  const dark = await run({ effect: "engraved" }, "#3c3c3c");
+  const dark = await run({ effect: "engraved", contrast: "auto" }, "#3c3c3c");
   assert.match(
     line(dark),
-    /no darker ink reaches it on a face this dark \(black gives 1\.\d\): the cut is filled with paint #[0-9a-f]{6} \(contrast [3-9]\.\d\)/,
+    /no darker ink reaches it on a face this dark \(black gives 1\.\d\): COLOUR CHANGED, the cut is filled with paint #[0-9a-f]{6} \(contrast [3-9]\.\d\)/,
   );
   // the filled cut shows light letters on the dark face
   assert.ok(count(dark, (c, i) => c[i * 4] > 120) > 500);
-  const keep = await run({ effect: "engraved", contrast: "keep" }, "#3c3c3c");
-  assert.match(line(keep), /kept \(contrast: "keep"\)/);
+  // the default keeps the stated ink and says it may not read
+  const keep = await run({ effect: "engraved" }, "#3c3c3c");
+  assert.match(
+    line(keep),
+    /kept as stated \(contrast: "keep", the default.*\); under 3 it may not read: contrast: "auto"/,
+  );
   assert.equal(
     count(keep, (c, i) => c[i * 4] > 120),
     0,

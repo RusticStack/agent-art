@@ -207,13 +207,19 @@ function statedEnvironment(spec, q) {
 // Every lit material of the model reflects the stated surround, turned for this view: in camera
 // space it stays with the camera (orthographic views turn the model, so no turn; a perspective
 // camera turns it by its own turn), in model space with the model.
-function applyStatedEnvironment(req, model, view, cam) {
+function applyStatedEnvironment(req, model, view, cam, scene) {
   const spec = req.environment;
   const q = new THREE.Quaternion();
   if (spec.space === "camera") {
     if (view.camera) q.copy(cam.quaternion);
   } else if (!view.camera) q.copy(model.mesh.quaternion);
   const tex = statedEnvironment(spec, q);
+  // a stated backdrop "surround": the surround itself behind the model, blurred, turned as the
+  // reflections are
+  if (spec.backdrop && spec.backdrop.blur !== undefined) {
+    scene.background = tex;
+    scene.backgroundBlurriness = spec.backdrop.blur;
+  }
   model.mesh.traverse((o) => {
     if (!o.isMesh || !o.material) return;
     for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
@@ -1807,7 +1813,7 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
   r.setSize(w, h, false);
   const { cam, mpp } = placeCamera(model, rig, view, w, h, opt);
   if (model.look) syncLook(model.look, rig, model);
-  if (req.environment) applyStatedEnvironment(req, model, view, cam);
+  if (req.environment) applyStatedEnvironment(req, model, view, cam, scene);
   r.render(scene, cam);
   ctx.drawImage(r.domElement, 0, 0, w, h, x, y, w, h);
   const placed = [];
@@ -2208,6 +2214,13 @@ async function sheet(req) {
   // a dark surround: light parts and highlights read against it
   if (req.surround === "dark")
     scene.background = new THREE.Color(DARK_SURROUND);
+  // a stated backdrop colour (the surround itself is set per view); none stated: as before
+  if (
+    req.environment &&
+    req.environment.backdrop &&
+    req.environment.backdrop.colour
+  )
+    scene.background = new THREE.Color(req.environment.backdrop.colour);
   const views = req.views;
   const rows = Math.ceil(views.length / cols);
   const focus = req.focus || null;
@@ -2539,10 +2552,13 @@ async function sheet(req) {
     }
   });
   if (model.regionGeo) model.regionGeo.dispose();
+  const stated = req.environment && req.environment.backdrop;
   const backdrop =
-    model.look || req.surround === "dark"
-      ? `#${scene.background.getHexString()}`
-      : BACKDROP;
+    stated && stated.blur !== undefined
+      ? `the surround, blurred ${stated.blur}`
+      : model.look || req.surround === "dark" || stated
+        ? `#${scene.background.getHexString()}`
+        : BACKDROP;
   const values =
     model.look && req.look.check && req.look.check.length
       ? valueProbe(scene, rig, model, req.look.check)
