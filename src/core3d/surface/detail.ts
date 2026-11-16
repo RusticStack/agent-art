@@ -17,7 +17,7 @@ import path from "node:path";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { cornerNormals } from "./bake.ts";
 import { Bvh } from "./bvh.ts";
-import { tangentFrame, uvAxes } from "./normalmap.ts";
+import { statedFrame, tangentFrame, uvAxes } from "./normalmap.ts";
 import { cover, padFrom, padSources } from "./raster.ts";
 import { bodyOf, opOfName } from "./select.ts";
 import { readStore, writeStore } from "./store.ts";
@@ -54,6 +54,12 @@ export interface DetailOptions {
   seed?: number;
   /** A folder to keep the result in (a new process reuses it); default memory only. */
   store?: string;
+  /**
+   * Stated corner normals of the low mesh (9 per triangle) and their tangents (12 per triangle):
+   * rays run along them and the normal map is drawn in their frame, the one the export writes.
+   */
+  normals?: Float32Array;
+  tangents?: Float32Array;
 }
 
 export interface DetailFeature {
@@ -154,6 +160,16 @@ export function detailKey(
       ho: o.highOwners ? [...o.highOwners] : null,
     }),
   );
+  // stated normals (and so their tangents) are part of the key; without them the key is as before
+  if (o.normals)
+    h.update(
+      new Uint8Array(
+        o.normals.buffer,
+        o.normals.byteOffset,
+        o.normals.byteLength,
+      ),
+    );
+  if (o.tangents) h.update("tangents");
   return h.digest("hex");
 }
 
@@ -295,7 +311,12 @@ function run(
   const cov = cover(layout);
   const tri = cov.tri;
   const lt = topology(low);
-  const lcn = cornerNormals(low, lt);
+  if (o.normals && o.normals.length !== (low.triangles.length / 3) * 9)
+    throw new Error(
+      `bakeDetail: stated normals hold ${o.normals.length / 9} triangles, the low mesh ${low.triangles.length / 3}; make them for the low mesh`,
+    );
+  const lcn = o.normals ?? cornerNormals(low, lt);
+  const ltg = o.normals && o.tangents ? o.tangents : null;
   const lowOwners = o.owners;
   const highOwners = o.highOwners ?? o.owners;
   const lowBody = low.regions.map((r) => bodyOf(r.name, lowOwners));
@@ -569,7 +590,9 @@ function run(
       ],
       i * 3,
     );
-    const fr = tangentFrame(axes.subarray(t * 9, t * 9 + 9), n);
+    const fr = ltg
+      ? statedFrame(lcn, ltg, t, w0, w1, w2)
+      : tangentFrame(axes.subarray(t * 9, t * 9 + 9), n);
     if (!fr) continue;
     let tx = m[0] * fr.tg[0] + m[1] * fr.tg[1] + m[2] * fr.tg[2],
       ty = m[0] * fr.bt[0] + m[1] * fr.bt[1] + m[2] * fr.bt[2],

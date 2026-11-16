@@ -87,6 +87,158 @@ export function tangentFrame(
   return { tg, bt };
 }
 
+/**
+ * Tangents per triangle corner for stated corner normals (12 numbers per triangle: x, y, z and the
+ * handedness w): the UV direction +u made square to the corner's normal, averaged over the corners
+ * that share a place, a normal, a UV and a handedness (weighted by corner angle), so a smooth
+ * surface gets one tangent per vertex. The bitangent is cross(normal, tangent) x w and points up
+ * the image (toward -v), as glTF reads a normal map. The bake, the studio and the export all use
+ * these: at a texel the frame is the corners' normals and tangents interpolated (`statedFrame`).
+ */
+export function cornerTangents(
+  mesh: RegionMesh,
+  layout: UVLayout,
+  normals: ArrayLike<number>,
+): Float32Array {
+  const P = mesh.positions,
+    TR = mesh.triangles,
+    UV = layout.uv;
+  const T = TR.length / 3;
+  const axes = uvAxes(mesh, layout, layout.size);
+  const out = new Float32Array(T * 12);
+  const acc = new Map<string, number[]>();
+  const keyOf = new Array<string | null>(T * 3).fill(null);
+  const own = new Float64Array(T * 9); // each corner's own tangent
+  const hand = new Int8Array(T);
+  const f = new Float32Array(1);
+  const bits = (x: number) => ((f[0] = x), new Uint32Array(f.buffer)[0]);
+  for (let t = 0; t < T; t++) {
+    const A = axes.subarray(t * 9, t * 9 + 9);
+    const has = !(A[6] === 0 && A[8] === 0);
+    // the corner angles (weights)
+    const p = [0, 1, 2].map((k) => {
+      const v = TR[t * 3 + k] * 3;
+      return [P[v], P[v + 1], P[v + 2]];
+    });
+    for (let k = 0; k < 3; k++) {
+      const c = t * 3 + k;
+      const n = [normals[c * 3], normals[c * 3 + 1], normals[c * 3 + 2]];
+      let tg: number[];
+      let w = 1;
+      const fr = has ? tangentFrame(A, n) : null;
+      if (fr) {
+        tg = fr.tg;
+        const cx = [
+          n[1] * tg[2] - n[2] * tg[1],
+          n[2] * tg[0] - n[0] * tg[2],
+          n[0] * tg[1] - n[1] * tg[0],
+        ];
+        w =
+          cx[0] * fr.bt[0] + cx[1] * fr.bt[1] + cx[2] * fr.bt[2] >= 0 ? 1 : -1;
+      } else {
+        // no UV area: any direction square to the normal keeps a file valid
+        const o = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const d = o[0] * n[0] + o[1] * n[1] + o[2] * n[2];
+        tg = [0, 1, 2].map((q) => o[q] - d * n[q]);
+        const l = Math.hypot(tg[0], tg[1], tg[2]) || 1;
+        tg = tg.map((v) => v / l);
+      }
+      if (k === 0) hand[t] = w;
+      own.set(tg, c * 3);
+      if (!fr) continue;
+      const a = p[k],
+        b = p[(k + 1) % 3],
+        cc = p[(k + 2) % 3];
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const v = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+      const ang = Math.acos(
+        Math.max(
+          -1,
+          Math.min(
+            1,
+            (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) /
+              (Math.hypot(u[0], u[1], u[2]) * Math.hypot(v[0], v[1], v[2]) ||
+                1),
+          ),
+        ),
+      );
+      const vi = TR[t * 3 + k] * 3;
+      const key = [
+        Math.round(P[vi] * 1e6),
+        Math.round(P[vi + 1] * 1e6),
+        Math.round(P[vi + 2] * 1e6),
+        bits(normals[c * 3]),
+        bits(normals[c * 3 + 1]),
+        bits(normals[c * 3 + 2]),
+        bits(UV[c * 2]),
+        bits(UV[c * 2 + 1]),
+        w,
+      ].join(",");
+      keyOf[c] = key;
+      let s = acc.get(key);
+      if (!s) acc.set(key, (s = [0, 0, 0]));
+      for (let q = 0; q < 3; q++) s[q] += tg[q] * ang;
+    }
+  }
+  for (let t = 0; t < T; t++)
+    for (let k = 0; k < 3; k++) {
+      const c = t * 3 + k;
+      const n = [normals[c * 3], normals[c * 3 + 1], normals[c * 3 + 2]];
+      let tg = [own[c * 3], own[c * 3 + 1], own[c * 3 + 2]];
+      const key = keyOf[c];
+      if (key) {
+        const s = acc.get(key)!;
+        const d = s[0] * n[0] + s[1] * n[1] + s[2] * n[2];
+        const g = [s[0] - d * n[0], s[1] - d * n[1], s[2] - d * n[2]];
+        const l = Math.hypot(g[0], g[1], g[2]);
+        if (l > 1e-9) tg = g.map((v) => v / l);
+      }
+      out.set([tg[0], tg[1], tg[2], hand[t]], t * 12 + k * 4);
+    }
+  return out;
+}
+
+/**
+ * The tangent frame at a point of triangle `t` with barycentric weights w0..w2, from stated corner
+ * normals and tangents: the normal and tangent interpolated, the tangent made square to the
+ * normal, the bitangent cross(normal, tangent) x w (up the image). What a glTF viewer computes
+ * per pixel from the file's NORMAL and TANGENT.
+ */
+export function statedFrame(
+  normals: ArrayLike<number>,
+  tangents: ArrayLike<number>,
+  t: number,
+  w0: number,
+  w1: number,
+  w2: number,
+): { n: number[]; tg: number[]; bt: number[] } {
+  const n = [0, 0, 0],
+    g = [0, 0, 0];
+  for (let q = 0; q < 3; q++) {
+    n[q] =
+      normals[t * 9 + q] * w0 +
+      normals[t * 9 + 3 + q] * w1 +
+      normals[t * 9 + 6 + q] * w2;
+    g[q] =
+      tangents[t * 12 + q] * w0 +
+      tangents[t * 12 + 4 + q] * w1 +
+      tangents[t * 12 + 8 + q] * w2;
+  }
+  const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+  for (let q = 0; q < 3; q++) n[q] /= nl;
+  const d = g[0] * n[0] + g[1] * n[1] + g[2] * n[2];
+  for (let q = 0; q < 3; q++) g[q] -= d * n[q];
+  const gl = Math.hypot(g[0], g[1], g[2]) || 1;
+  for (let q = 0; q < 3; q++) g[q] /= gl;
+  const w = tangents[t * 12 + 3] < 0 ? -1 : 1;
+  const bt = [
+    (n[1] * g[2] - n[2] * g[1]) * w,
+    (n[2] * g[0] - n[0] * g[2]) * w,
+    (n[0] * g[1] - n[1] * g[0]) * w,
+  ];
+  return { n, tg: g, bt };
+}
+
 export function reliefNormal(
   mesh: RegionMesh,
   layout: UVLayout,
@@ -183,7 +335,20 @@ export function reliefNormal(
     if (gl > steep) steep = gl;
     const m = [0, 1, 2].map((k) => n[k] - grad[k]);
     const ml = Math.hypot(m[0], m[1], m[2]);
-    const fr = tangentFrame(A, n);
+    // with stated normals the bake carries the export's own frame per texel
+    const fr = b.tangent
+      ? {
+          tg: [b.tangent[i * 4], b.tangent[i * 4 + 1], b.tangent[i * 4 + 2]],
+          bt: [
+            (n[1] * b.tangent[i * 4 + 2] - n[2] * b.tangent[i * 4 + 1]) *
+              b.tangent[i * 4 + 3],
+            (n[2] * b.tangent[i * 4] - n[0] * b.tangent[i * 4 + 2]) *
+              b.tangent[i * 4 + 3],
+            (n[0] * b.tangent[i * 4 + 1] - n[1] * b.tangent[i * 4]) *
+              b.tangent[i * 4 + 3],
+          ],
+        }
+      : tangentFrame(A, n);
     if (!fr) continue;
     const { tg, bt } = fr;
     const tx = (m[0] * tg[0] + m[1] * tg[1] + m[2] * tg[2]) / ml,

@@ -1,5 +1,5 @@
 // The baked detail in the layer stack and in the document: a `baked` layer lays the detail's normal
-// map (relief layers over it), multiplies its occlusion in and keeps its height for export; a fill
+// map (relief layers over it), puts its occlusion in place of the plain bake's and keeps its height for export; a fill
 // with a `baked` mask colours a groove floor; a stack without a baked layer is byte for byte what
 // it was; one document gives the detailed and the plain build (`plainDoc`), and evaluating the
 // plain mesh with the detailed one bakes it.
@@ -54,7 +54,7 @@ const BASE: LayerSpec[] = [
   { id: "all", kind: "fill", colour: "#808080", roughness: 0.5 },
 ];
 
-test("baked layer: normal, occlusion multiplied, height kept, colour and roughness per baked face", () => {
+test("baked layer: normal, occlusion in place, height kept, colour and roughness per baked face", () => {
   const { low, layout, b, detail, at } = setup();
   const layers: LayerSpec[] = [
     ...BASE,
@@ -97,7 +97,7 @@ test("baked layer: normal, occlusion multiplied, height kept, colour and roughne
   for (let i = 0; i < f.size * f.size; i++)
     if (f.baseColor[i * 4 + 2] === 192 && f.baseColor[i * 4] === 0) blue++;
   assert.ok(blue > 10, `${blue} wall texels`);
-  // the normal map is the baked one; occlusion multiplied in (no low occlusion: 255 times the detail's)
+  // the normal map is the baked one; the detail's occlusion in place of the plain bake's
   assert.ok(f.normal, "no normal map");
   let tilted = 0;
   for (let i = 0; i < f.size * f.size; i++)
@@ -112,7 +112,7 @@ test("baked layer: normal, occlusion multiplied, height kept, colour and roughne
   const line = f.effects.find((e) => e.startsWith("baked detail"))!;
   assert.match(
     line,
-    /baked detail \(detail\): its normal map on \d+ tilted texels; its occlusion multiplied into the occlusion map; its height kept for export in Flattened\.bakedHeight \(up to 2\.00 mm\)/,
+    /baked detail \(detail\): its normal map on \d+ tilted texels; its occlusion in place of the plain bake's where it applies \(cast against the whole detailed mesh\); its height kept for export in Flattened\.bakedHeight \(up to 2\.00 mm\)/,
   );
 });
 
@@ -269,4 +269,37 @@ test("one document, two builds: plainDoc drops the detail statements, the build 
   const again = evaluateSurface(d, low, { high });
   assert.match(again.reply, /bake detail: cached \(memory\)/);
   void createDoc;
+});
+
+test("baked layer: the detail's occlusion replaces the plain bake's, never multiplied (a cavity counted once)", () => {
+  const { low, layout, detail, at } = setup();
+  // the plain bake with occlusion: the detailed mesh already holds what closes the plain surface in
+  const lo = bake(low, layout, { occlusion: { rays: 16 } });
+  const f = compose(
+    low,
+    layout,
+    lo,
+    [...BASE, { id: "detail", kind: "baked" }],
+    { detail },
+  );
+  const half = compose(
+    low,
+    layout,
+    lo,
+    [...BASE, { id: "detail", kind: "baked", baked: { occlusion: 0.5 } }],
+    { detail },
+  );
+  for (const i of [at(0.004, 0), at(-0.004, 0), at(0, 0.003)]) {
+    const d = 255 * detail.occlusion![i];
+    assert.ok(
+      Math.abs(f.metallicRoughness[i * 4] - d) <= 1,
+      `full strength: the detail's ${d.toFixed(1)}, got ${f.metallicRoughness[i * 4]}`,
+    );
+    const l = 255 * lo.occlusion![i];
+    const want = l * 0.5 + d * 0.5;
+    assert.ok(
+      Math.abs(half.metallicRoughness[i * 4] - want) <= 1.5,
+      `half strength: ${want.toFixed(1)}, got ${half.metallicRoughness[i * 4]}`,
+    );
+  }
 });

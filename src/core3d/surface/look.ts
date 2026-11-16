@@ -18,6 +18,11 @@ export interface TexturedOptions {
   occlusion?: number;
   /** The studio environment for reflections (default true). */
   environment?: boolean;
+  /**
+   * The stated shading the maps were baked in (`SurfaceResult.shading`): the sheet shades with its
+   * corner normals and reads the normal map in its tangents. Default: flat facets, as before.
+   */
+  shading?: { normals: Float32Array; tangents?: Float32Array };
 }
 
 export function texturedMesh(
@@ -35,10 +40,17 @@ export function texturedMesh(
     if (k >= 0 && maps.materials[k].material.glass)
       regionMaterials[m.regions[r].name] = "glass";
   });
+  const sh = opts.shading;
+  if (sh && sh.normals.length !== (m.triangles.length / 3) * 9)
+    throw new Error(
+      `textured: shading normals hold ${sh.normals.length / 9} triangles, the mesh ${m.triangles.length / 3}; pass the SurfaceResult.shading of this mesh`,
+    );
   return {
     ...fromRegionMesh(m, "clay"),
     regionMaterials,
+    ...(sh ? { normals: sh.normals } : {}),
     texture: {
+      ...(sh?.tangents ? { tangents: sh.tangents } : {}),
       uv: layout.uv,
       baseColor: encodePNG(S, S, opts.baseColor ?? maps.baseColor),
       metallicRoughness: encodePNG(S, S, maps.metallicRoughness),

@@ -47,6 +47,12 @@ export type Mesh = {
     heightRange?: number;
     /** The relief as a tangent-space normal map PNG (glTF: X +u, Y toward -v): drawn instead of the bump. */
     normal?: Uint8Array;
+    /**
+     * Tangents per triangle corner (12 numbers per triangle: x, y, z, w) for the stated normals in
+     * `normals`: the normal map is read in this frame (the one the bake and the export use) instead
+     * of the studio's screen-derivative frame.
+     */
+    tangents?: Float32Array | number[];
   };
 };
 

@@ -281,9 +281,10 @@ function physicalOf(w, smooth, reflect) {
 
 // A material takes the surface's normal map (glTF tangent space, Y up the image: normalScale y -1
 // with flipY off) and the occlusion in the metallic-roughness map's R at the stated strength.
-function withDetail(m, d) {
+function withDetail(m, d, ownTangents) {
   m.normalMap = d.maps.normal || null;
-  m.normalScale = new THREE.Vector2(1, -1);
+  // with the bake's own tangents (a tangent attribute) Y is already up the image
+  m.normalScale = new THREE.Vector2(1, ownTangents ? 1 : -1);
   if (d.maps.metallicRoughness && d.occlusion > 0) {
     m.aoMap = d.maps.metallicRoughness;
     m.aoMapIntensity = d.occlusion;
@@ -1049,6 +1050,14 @@ function buildMesh(req) {
       new THREE.BufferAttribute(new Float32Array(f32(req.normals)), 3),
     );
   else geo.computeVertexNormals(); // non-indexed: one normal per facet
+  // stated shading: the bake's tangents per corner (x, y, z, w), so the normal map reads as the
+  // export writes it (three's tangent path: bitangent cross(normal, tangent) x w, up the image)
+  const ownTangents = !!(smooth && req.tangents);
+  if (ownTangents)
+    geo.setAttribute(
+      "tangent",
+      new THREE.BufferAttribute(new Float32Array(f32(req.tangents)), 4),
+    );
   let material;
   const useColors = req.useColors && req.faceColors;
   if (req.texture && req.texture.maps) {
@@ -1077,7 +1086,7 @@ function buildMesh(req) {
       // slope (glTF tangent space, Y up the image, hence normalScale y -1 with flipY off); without
       // one, a bump over the height map's range
       normalMap: t.normal || null,
-      normalScale: new THREE.Vector2(1, -1),
+      normalScale: new THREE.Vector2(1, ownTangents ? 1 : -1),
       bumpMap: t.normal ? null : t.height || null,
       bumpScale: t.height ? 1.5 : 1,
     });
@@ -1116,7 +1125,7 @@ function buildMesh(req) {
         "uv",
         new THREE.BufferAttribute(new Float32Array(f32(dm.uv)), 2),
       );
-    withDetail(material, dm);
+    withDetail(material, dm, ownTangents);
   }
   material.side = THREE.DoubleSide;
   material.polygonOffset = true;
@@ -1137,7 +1146,7 @@ function buildMesh(req) {
         g,
         physicalOf(w, smooth, req.materials.reflect),
       );
-      if (dm) withDetail(mesh.material, dm);
+      if (dm) withDetail(mesh.material, dm, ownTangents);
       // see-through after the solid parts, so what is behind shows through
       if (w.transmission > 0) {
         mesh.renderOrder = 2;
