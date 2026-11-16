@@ -142,7 +142,7 @@ test("recipe: freeze a skin; later kinds that change connectivity are refused wi
     },
   ]).doc;
   const r = await rb.rebuild(doc);
-  assert.ok(r.ok, r.error?.message);
+  assert.ok(r.ok, r.error?.message ?? "");
   const frz = r.results.get("frz");
   const shaped = r.results.get("shape");
   assert.ok(isFixed(frz) && isFixed(shaped));
@@ -197,5 +197,5 @@ test("recipe: freeze a skin; later kinds that change connectivity are refused wi
     ),
   };
   const r4 = await rb.rebuild(resized as typeof doc);
-  assert.ok(r4.ok, r4.error?.message);
+  assert.ok(r4.ok, r4.error?.message ?? "");
 });

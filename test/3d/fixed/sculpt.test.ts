@@ -13,6 +13,7 @@ import {
   ringAt,
   toRegionMesh,
 } from "../../../src/core3d/soft/fixed/index.ts";
+import type { SculptStatement } from "../../../src/core3d/soft/fixed/index.ts";
 import { headMesh, limbMesh } from "./shapes.ts";
 
 const head = headMesh();
@@ -45,7 +46,7 @@ test("an upper-lip move does not drag the lower lip (falloff over the surface)",
 });
 
 test("each operation keeps connectivity and the surface valid; symmetric by default", () => {
-  const ops = [
+  const ops: SculptStatement[] = [
     {
       sculpt: "inflate",
       where: { point: head.at.left_cheek },
@@ -82,7 +83,7 @@ test("each operation keeps connectivity and the surface valid; symmetric by defa
       radius: 0.04,
       by: [0.004, 0, 0],
     },
-  ] as const;
+  ];
   for (const s of ops) {
     const r = applyFixed(base, [s]);
     const f = r.fixed;
