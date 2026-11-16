@@ -14,7 +14,7 @@ import { closestOnSurface } from "../../../../../src/core3d/soft/fixed/mesh.ts";
 import { makeMesh } from "../../../../../src/core3d/kernel/mesh/types.ts";
 import { createDoc } from "../../../../../src/core3d/doc/edit.ts";
 import { LEAF_REGIONS, groupRegions, leafOfBone, FINGERS } from "../../../../../src/core3d/human/regions.ts";
-import { HEIGHTS, FACE, TORSO, TORSO_LEAVES, FACE_BOXES, FACE_LINES, RINGS, RING_CHAINS, RING_ONLY, FACETING, sizeOf } from "../../../../../src/core3d/human/statement.ts";
+import { HEIGHTS, FACE, TORSO_FRONT, TORSO_BACK, FACE_BOXES, FACE_LINES, RINGS, RING_CHAINS, RING_ONLY, FACETING, sizeOf } from "../../../../../src/core3d/human/statement.ts";
 import type { Pt, Patch, PatchPt } from "../../../../../src/core3d/human/statement.ts";
 import { triangulatePolygon } from "../../../../../src/core3d/soft/cdt.ts";
 import type { P2 } from "../../../../../src/core3d/soft/cdt.ts";
@@ -413,7 +413,7 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
       for (const [s, x] of b) c.set(s, (c.get(s) ?? 0) + x * t);
       return [...c.entries()].filter(([, x]) => Math.abs(x) > 1e-9);
     };
-    const frontHit = (x: number, y: number) => {
+    const frontHit = (x: number, y: number, sz = 1) => {
       let best = -1;
       let bz = -Infinity;
       let bw = [0, 0, 0];
@@ -425,7 +425,7 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
         const w2 = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / d;
         const w0 = 1 - w1 - w2;
         if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
-        const z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+        const z = sz * (w0 * a[2] + w1 * b[2] + w2 * c[2]);
         if (z > bz) ((bz = z), (best = t), (bw = [w0, w1, w2]));
       }
       if (best < 0) throw new Error(`${name}: no surface in front at (${x}, ${y})`);
@@ -441,8 +441,9 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
     const isMid = (n: string): boolean => {
       const p = spec.points[n];
       if ("front" in p) return p.front[0] === 0;
+      if ("back" in p) return p.back[0] === 0;
       if ("near" in p) return p.near[0] === 0;
-      const ends = p.between.slice(0, 2).map((e) => (typeof e === "string" ? isMid(e) : "front" in e ? e.front[0] === 0 : "near" in e ? e.near[0] === 0 : false));
+      const ends = p.between.slice(0, 2).map((e) => (typeof e === "string" ? isMid(e) : "front" in e ? e.front[0] === 0 : "back" in e ? e.back[0] === 0 : "near" in e ? e.near[0] === 0 : false));
       return ends.every(Boolean);
     };
     const pointOf = (p: PatchPt | string, sx: number): { combo: Combo; near: number } => {
@@ -452,7 +453,7 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
         const B = pointOf(p.between[1], sx);
         return { combo: mix(A.combo, B.combo, p.between[2]), near: p.between[2] < 0.5 ? A.near : B.near };
       }
-      const h = "front" in p ? frontHit(sx * p.front[0], p.front[1]) : nearHit([sx * p.near[0], p.near[1], p.near[2]]);
+      const h = "front" in p ? frontHit(sx * p.front[0], p.front[1]) : "back" in p ? frontHit(sx * p.back[0], p.back[1], -1) : nearHit([sx * p.near[0], p.near[1], p.near[2]]);
       const k = h.w.indexOf(Math.max(...h.w));
       return { combo: comboAt(h.t, h.w), near: Tf[h.t + k] };
     };
@@ -527,7 +528,7 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
     for (let i = 0; i < loop.length; i++) loopE.add(ek2(loop[i], loop[(i + 1) % loop.length]));
     const fe = edgeFaces();
     const mp = spec.points[spec.midline[Math.floor(spec.midline.length / 2)]];
-    const seedT = "front" in mp ? frontHit(0, mp.front[1]).t : 0;
+    const seedT = "front" in mp ? frontHit(0, mp.front[1]).t : "back" in mp ? frontHit(0, mp.back[1], -1).t : 0;
     const inF = new Set<number>([seedT]);
     const st = [seedT];
     while (st.length) {
@@ -581,12 +582,15 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
     P = S.evalCombos(combos, frame);
     // left half, seen from the centre: azimuth and elevation
     const [cx, cy, cz] = spec.centre;
+    const fz = spec.facing === "back" ? -1 : 1; // forward axis (0, 0, fz); right axis (fz, 0, 0)
     const leftNames = all;
     const ids = leftNames.map((n) => idOf.get(key(n, 1))!);
     const uv: P2[] = ids.map((v) => {
       const p = at(v);
       const h = Math.hypot(p[0] - cx, p[2] - cz);
-      return [Math.atan2(p[0] - cx, p[2] - cz), Math.atan2(p[1] - cy, h)];
+      const az = Math.atan2(fz * (p[0] - cx), fz * (p[2] - cz));
+      // a cylinder (arc length round the vertical axis, true height) for tall patches, else a sphere
+      return spec.projection === "cylinder" ? [az * h, p[1] - cy] : [az, Math.atan2(p[1] - cy, h)];
     });
     const idx = (n: string) => leftNames.indexOf(n);
     const poly = [...spec.outline.slice().reverse().map(idx), ...spec.midline.map(idx)];
@@ -598,6 +602,17 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
     }
     if (area < 0) poly.reverse();
     const res = triangulatePolygon(uv, ids.map((v) => at(v)), [poly], { goal: 0, budget: 0, segments: spec.edges.map(([a, b]) => [idx(a), idx(b)] as [number, number]) });
+    if (!res) {
+      const segs: [number, number][] = [...spec.edges.map(([a, b]) => [idx(a), idx(b)] as [number, number]), ...poly.map((a, i) => [a, poly[(i + 1) % poly.length]] as [number, number])];
+      const o = (a: P2, b: P2, c: P2) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+      const bad: string[] = [];
+      for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
+        const [a, b] = segs[i], [c, d] = segs[j];
+        if (new Set([a, b, c, d]).size < 4) continue;
+        if (o(uv[a], uv[b], uv[c]) * o(uv[a], uv[b], uv[d]) < 0 && o(uv[c], uv[d], uv[a]) * o(uv[c], uv[d], uv[b]) < 0) bad.push(`${leftNames[a]}-${leftNames[b]} x ${leftNames[c]}-${leftNames[d]}`);
+      }
+      out(`${name}: crossing ${bad.join("; ") || "none found"}`);
+    }
     if (!res || res.tris.some((t) => t.some((i) => i >= uv.length))) throw new Error(`${name}: the patch did not triangulate (${res ? "points added" : "crossing edges"})`);
     const tris: number[][] = [];
     for (const [a, b, c] of res.tris) {
@@ -618,6 +633,8 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
     out(`patch ${name}: ${inF.size} dense faces replaced by ${tris.length} planes over ${pc.size} corners (outline ${nl} -> ${corners.size}); smallest angle ${small.toFixed(1)} (frame)`);
   };
   statedPatch("face", FACE);
+  statedPatch("torso_front", TORSO_FRONT);
+  statedPatch("torso_back", TORSO_BACK);
   // compact
   const used = new Int32Array(combos.length).fill(-1);
   const keep: number[] = [];
@@ -792,30 +809,8 @@ for (const l of FACE_LINES) {
   if (l.some((p) => ("front" in p ? p.front[0] !== 0 : true))) lines.push(l.map((p) => resolve(p, true)));
 }
 const noSeed = new Uint8Array(combos.length);
-for (let i = 0; i < combos.length; i++) if (RING_ONLY.test(label[i]) || TORSO_LEAVES.test(label[i])) noSeed[i] = 1;
-// torso points: the surface vertex nearest each (x, y) on the front (largest z) or the back (smallest z)
-const torsoPts: number[] = [];
-{
-  const ids: number[] = [];
-  for (let i = 0; i < combos.length; i++) if (TORSO_LEAVES.test(label[i]) || /^(neck|left_hip|right_hip|left_shoulder|right_shoulder)$/.test(label[i])) ids.push(i);
-  for (const pt of TORSO)
-    for (const s of pt[("front" in pt ? "front" : "back") as "front"][0] === 0 ? [1] : [1, -1]) {
-      const [x, y] = "front" in pt ? pt.front : pt.back;
-      const sign = "front" in pt ? 1 : -1;
-      let best = -1;
-      for (const r of [0.006, 0.012, 0.02])
-        if (best < 0)
-          for (const i of ids) {
-            const p = at(i);
-            if (Math.hypot(p[0] - s * x, p[1] - y) > r) continue;
-            if (best < 0 || sign * p[2] > sign * P[best * 3 + 2]) best = i;
-          }
-      if (best < 0) throw new Error(`torso point ${JSON.stringify(pt)}: no surface`);
-      torsoPts.push(best);
-    }
-  out(`torso points: ${torsoPts.length}`);
-}
-
+for (let i = 0; i < combos.length; i++) if (RING_ONLY.test(label[i])) noSeed[i] = 1;
+const torsoPts: number[] = []; // the torso is stated by its two patches
 // ---------- facet ----------
 const size = Float64Array.from(label.map(sizeOf));
 const checkShapes = sexes.map((s) => S.evalCombos(combos, shape[s]));

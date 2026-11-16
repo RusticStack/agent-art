@@ -121,6 +121,7 @@ export const FACE_BOXES: {
  */
 export type PatchPt =
   | { front: [number, number] }
+  | { back: [number, number] }
   | { near: [number, number, number] }
   | { between: [string | PatchPt, string | PatchPt, number] };
 
@@ -134,6 +135,14 @@ export type PatchPt =
  */
 export interface Patch {
   centre: [number, number, number];
+  /** Which way the patch faces (default front); a back patch is seen from behind. */
+  facing?: "front" | "back";
+  /**
+   * How the patch is laid flat for its triangulation: azimuth and elevation from the centre
+   * (default), or a cylinder round the vertical axis through it (arc length and height) for tall
+   * patches such as the torso.
+   */
+  projection?: "sphere" | "cylinder";
   points: Record<string, PatchPt>;
   outline: string[];
   midline: string[];
@@ -288,67 +297,165 @@ export const FACE: Patch = {
 };
 
 /**
- * Torso planes (left side, mirrored; x = 0 is on the midline): the only corners of the torso
- * leaves besides the rings. Front points sit on the front surface, back points on the back, both
- * by their (x, y) in the statement frame. Their size follows the target pictures: chest plates either
- * side of the sternum, rib-cage sides, an abdomen block, shoulder blades, a spine groove, buttocks.
+ * The front of the torso (statement frame, metres): the pit of the neck and the clavicles, the
+ * pectoral or breast plate with a clean lower fold, the sternum, the rib cage's lower edge, the
+ * abdomen block either side of the midline with the navel, the obliques, the iliac crest and the
+ * groin down to the pubis. The flanks between the front and the back are faceted.
  */
-export const TORSO: (
-  { front: [number, number] } | { back: [number, number] }
-)[] = [
-  // sternum and clavicle line
-  { front: [0, 1.335] },
-  { front: [0, 1.2] },
-  { front: [0, 1.1] },
-  { front: [0.05, 1.33] },
-  { front: [0.11, 1.32] },
-  // pectoral or breast: top, outer, apex, under-fold, inner
-  { front: [0.07, 1.26] },
-  { front: [0.135, 1.21] },
-  { front: [0.098, 1.167] },
-  { front: [0.08, 1.1] },
-  { front: [0.025, 1.165] },
-  // rib-cage side, waist and flank
-  { front: [0.125, 1.08] },
-  { front: [0.1, 0.99] },
-  { front: [0.125, 0.94] },
-  // abdomen block and navel
-  { front: [0.045, 1.05] },
-  { front: [0, 0.986] },
-  { front: [0.05, 0.96] },
-  { front: [0.045, 0.885] },
-  { front: [0, 0.88] },
-  // iliac crest, groin, pubis
-  { front: [0.115, 0.89] },
-  { front: [0.075, 0.81] },
-  { front: [0, 0.8] },
-  // spine groove
-  { back: [0, 1.34] },
-  { back: [0, 1.24] },
-  { back: [0, 1.12] },
-  { back: [0, 1.0] },
-  { back: [0, 0.9] },
-  // shoulder blade: top inner, top outer, outer, lower tip, inner
-  { back: [0.05, 1.3] },
-  { back: [0.12, 1.29] },
-  { back: [0.14, 1.2] },
-  { back: [0.085, 1.1] },
-  { back: [0.045, 1.18] },
-  // back side and lower back
-  { back: [0.125, 1.04] },
-  { back: [0.055, 1.02] },
-  { back: [0.105, 0.95] },
-  { back: [0.135, 0.93] },
-  // buttock: top, outer, centre, cleft top
-  { back: [0.07, 0.885] },
-  { back: [0.15, 0.83] },
-  { back: [0.085, 0.8] },
-  { back: [0.02, 0.84] },
-];
+export const TORSO_FRONT: Patch = {
+  centre: [0, 1.06, -0.1],
+  projection: "cylinder",
+  points: {
+    pit_m: { front: [0, 1.318] },
+    st1_m: { front: [0, 1.27] },
+    st2_m: { front: [0, 1.2] },
+    st3_m: { front: [0, 1.15] },
+    xiph_m: { front: [0, 1.11] },
+    ab1_m: { front: [0, 1.05] },
+    navel_m: { front: [0, 0.97] },
+    ab2_m: { front: [0, 0.905] },
+    ab3_m: { front: [0, 0.845] },
+    pubis_m: { front: [0, 0.795] },
+    // outline
+    clav_in: { front: [0.04, 1.322] },
+    clav_out: { front: [0.11, 1.31] },
+    arm_f: { front: [0.125, 1.245] },
+    side2: { front: [0.112, 1.08] },
+    waist: { front: [0.1, 1.0] },
+    flank: { front: [0.108, 0.93] },
+    iliac: { front: [0.112, 0.87] },
+    groin_o: { front: [0.088, 0.83] },
+    groin: { front: [0.055, 0.806] },
+    // pectoral or breast
+    pec_top: { front: [0.07, 1.258] },
+    pec_out: { front: [0.106, 1.2] },
+    apex: { front: [0.095, 1.165] },
+    pec_in: { front: [0.03, 1.165] },
+    uf_in: { front: [0.045, 1.115] },
+    uf_mid: { front: [0.088, 1.103] },
+    uf_out: { front: [0.1, 1.115] },
+    // rib cage edge, abdomen, obliques
+    rc_mid: { front: [0.055, 1.065] },
+    rc_out: { front: [0.098, 1.035] },
+    ra1: { front: [0.045, 1.02] },
+    ra2: { front: [0.05, 0.955] },
+    ra3: { front: [0.045, 0.885] },
+    obl: { front: [0.088, 0.96] },
+    low_ab: { front: [0.06, 0.845] },
+  },
+  outline: [
+    "pit_m",
+    "clav_in",
+    "clav_out",
+    "arm_f",
+    "side2",
+    "waist",
+    "flank",
+    "iliac",
+    "groin_o",
+    "groin",
+    "pubis_m",
+  ],
+  midline: [
+    "st1_m",
+    "st2_m",
+    "st3_m",
+    "xiph_m",
+    "ab1_m",
+    "navel_m",
+    "ab2_m",
+    "ab3_m",
+  ],
+  edges: [
+    ["clav_in", "pec_top"],
+    ["pec_top", "pec_out"],
+    ["pec_in", "uf_in"],
+    ["uf_in", "uf_mid"],
+    ["uf_mid", "uf_out"],
+    ["xiph_m", "rc_mid"],
+    ["rc_mid", "rc_out"],
+    ["ra1", "ra2"],
+    ["ra2", "ra3"],
+    ["ra3", "low_ab"],
+    ["low_ab", "groin"],
+    ["iliac", "low_ab"],
+  ],
+};
 
-/** Torso leaves that get no seeds (their corners are the TORSO points and the rings). */
-export const TORSO_LEAVES =
-  /^(chest|upper_back|belly|lower_back|pelvis|(left|right)_(breast|buttock))$/;
+/**
+ * The back of the torso: the trapezius from the nape to the shoulder, the shoulder blade (top,
+ * outer, lower tip, inner border), the spine groove, the back's sides, the lower back with its two
+ * dimples, and the buttocks with the cleft. Seen from behind.
+ */
+export const TORSO_BACK: Patch = {
+  centre: [0, 1.06, 0.1],
+  facing: "back",
+  projection: "cylinder",
+  points: {
+    nape_m: { back: [0, 1.335] },
+    sp1_m: { back: [0, 1.28] },
+    sp2_m: { back: [0, 1.21] },
+    sp3_m: { back: [0, 1.13] },
+    sp4_m: { back: [0, 1.05] },
+    sp5_m: { back: [0, 0.97] },
+    sac_m: { back: [0, 0.915] },
+    cleft_m: { back: [0, 0.875] },
+    cleft_b: { back: [0, 0.815] },
+    // outline
+    trap: { back: [0.06, 1.33] },
+    sh_top: { back: [0.125, 1.302] },
+    arm_b: { back: [0.135, 1.225] },
+    bside1: { back: [0.122, 1.14] },
+    bside2: { back: [0.113, 1.05] },
+    bwaist: { back: [0.108, 0.99] },
+    bflank: { back: [0.118, 0.93] },
+    butt_o: { back: [0.132, 0.86] },
+    butt_lo: { back: [0.1, 0.805] },
+    butt_li: { back: [0.04, 0.8] },
+    // shoulder blade
+    sc_ti: { back: [0.045, 1.285] },
+    sc_to: { back: [0.105, 1.28] },
+    sc_o: { back: [0.118, 1.2] },
+    sc_tip: { back: [0.08, 1.125] },
+    sc_i: { back: [0.04, 1.2] },
+    // back's side, lower back, buttock
+    lat: { back: [0.098, 1.07] },
+    lb1: { back: [0.04, 1.04] },
+    lb2: { back: [0.045, 0.965] },
+    dimple: { back: [0.03, 0.912] },
+    bt_top: { back: [0.08, 0.895] },
+    bt_c: { back: [0.08, 0.84] },
+    bt_in: { back: [0.022, 0.845] },
+  },
+  outline: [
+    "nape_m",
+    "trap",
+    "sh_top",
+    "arm_b",
+    "bside1",
+    "bside2",
+    "bwaist",
+    "bflank",
+    "butt_o",
+    "butt_lo",
+    "butt_li",
+    "cleft_b",
+  ],
+  midline: ["sp1_m", "sp2_m", "sp3_m", "sp4_m", "sp5_m", "sac_m", "cleft_m"],
+  edges: [
+    ["sc_ti", "sc_to"],
+    ["sc_to", "sc_o"],
+    ["sc_o", "sc_tip"],
+    ["sc_tip", "sc_i"],
+    ["sc_i", "sc_ti"],
+    ["lb1", "lb2"],
+    ["lb2", "dimple"],
+    ["dimple", "sac_m"],
+    ["bt_top", "butt_o"],
+    ["dimple", "bt_top"],
+    ["cleft_m", "bt_in"],
+  ],
+};
 
 /**
  * Crease lines of the head outside the face patch (left side; mirrored). A `patch` point is the
