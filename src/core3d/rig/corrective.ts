@@ -40,6 +40,11 @@ import { crossings, resolveContacts } from "./measure.ts";
 export interface CorrectiveDriver {
   bone: string;
   angles: { x?: number; y?: number; z?: number };
+  /**
+   * Compare the bone's direction only (a ball joint: shoulder, hip), so the bone's own twist
+   * does not move its weight.
+   */
+  swing?: boolean;
 }
 
 export interface Corrective {
@@ -79,6 +84,8 @@ export interface MakeCorrectiveOptions {
    * exported body keeps the toolset's thickness at the bend.
    */
   target?: "fold" | "volume";
+  /** Key the corrective on the bone's direction only (see CorrectiveDriver.swing). */
+  swing?: boolean;
 }
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -214,7 +221,10 @@ export function makeCorrective(
   // onto the upper arm too), and the upper bone with its own parent
   const sides = new Set<number>([pi, ci]);
   if (opts.target === "volume") {
-    if (sk.bones[pi].parent >= 0) sides.add(sk.bones[pi].parent);
+    // the upper bone's parent too, unless the upper bone is a limb's own (a clavicle above the
+    // shoulder: the chest behind it is not the arm's to reshape)
+    if (sk.bones[pi].parent >= 0 && !/\.[LR]$/.test(sk.bones[pi].name))
+      sides.add(sk.bones[pi].parent);
     // the upper bone's other children on the same side or the midline (the belly's spine bone
     // beside a thigh), not the other limb
     const other = child.name.endsWith(".L")
@@ -389,6 +399,7 @@ export function makeCorrective(
   const driver: CorrectiveDriver = {
     bone: child.name,
     angles: { x: r1(key.x), y: r1(key.y), z: r1(key.z) },
+    ...(opts.swing ? { swing: true } : {}),
   };
   const name =
     opts.name ??
@@ -430,7 +441,12 @@ export function correctiveWeights(
   });
   for (const [i, ks] of byBone) {
     const cur = qOfAngles(pose.angles[i]);
-    const d = (q: Quat) => qAngle(qMul(qConj(cur), q));
+    const swing = ks.every((k) => list[k].driver.swing);
+    const along = qRot(cur, [0, 1, 0]);
+    const d = (q: Quat) =>
+      swing
+        ? Math.acos(Math.max(-1, Math.min(1, dot(along, qRot(q, [0, 1, 0])))))
+        : qAngle(qMul(qConj(cur), q));
     const cand = [
       { k: -1, d: d([0, 0, 0, 1]) },
       ...ks.map((k) => ({ k, d: d(qOfAngles(list[k].driver.angles)) })),
@@ -502,7 +518,11 @@ export function mirrorCorrective(
     ...c,
     name,
     offsets: o,
-    driver: { bone, angles: { x: a.x ?? 0, y: -(a.y ?? 0), z: -(a.z ?? 0) } },
+    driver: {
+      bone,
+      angles: { x: a.x ?? 0, y: -(a.y ?? 0), z: -(a.z ?? 0) },
+      ...(c.driver.swing ? { swing: true } : {}),
+    },
     at: [-c.at[0], c.at[1], c.at[2]],
   };
 }
