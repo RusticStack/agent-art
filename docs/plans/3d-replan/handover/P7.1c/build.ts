@@ -818,6 +818,17 @@ for (const l of FACE_LINES) {
 const noSeed = new Uint8Array(combos.length);
 for (let i = 0; i < combos.length; i++) if (RING_ONLY.test(label[i])) noSeed[i] = 1;
 const torsoPts: number[] = []; // the torso is stated by its two patches
+// ear corners: the ear leaf is small and thin, and dart throwing can leave it with a handful of
+// corners that fold it into a wedge; so its corners are forced, spread at EAR_STEP over the left
+// ear (mirrored), which keeps the rim, bowl and lobe as a few planes
+const EAR_STEP = Number(process.env.P71C_EAR ?? 0.008);
+const earPts: number[] = [];
+{
+  const cand = label.map((l, i) => (l === "left_ear" ? i : -1)).filter((i) => i >= 0);
+  for (const i of cand) if (earPts.every((j) => S.len(S.sub(at(i), at(j))) >= EAR_STEP)) earPts.push(i);
+  for (const i of [...earPts]) if (mirror[i] >= 0) earPts.push(mirror[i]);
+  out(`ear: ${earPts.length / 2} forced corners per ear at ${EAR_STEP * 1000} mm`);
+}
 // ---------- facet ----------
 const size = Float64Array.from(label.map(sizeOf));
 const checkShapes = sexes.map((s) => S.evalCombos(combos, shape[s]));
@@ -832,7 +843,7 @@ const facetWith = (seed: number) => facetDense({
   check: checkShapes,
   size,
   noSeed,
-  forced: [...ringCorners, ...tips, ...handAnchors.filter((a) => a >= 0), ...eyeCorners, ...torsoPts],
+  forced: [...ringCorners, ...tips, ...handAnchors.filter((a) => a >= 0), ...eyeCorners, ...torsoPts, ...earPts],
   lines,
   creaseChains: [...ringChains, ...strip],
   creaseDegrees: FACETING.creaseDegrees,
