@@ -1,0 +1,514 @@
+[
+  {
+    "id": "d_hg_warn",
+    "kind": "decal",
+    "colour": "#141414",
+    "decal": {
+      "faces": [
+        "handguard:panel_top#0",
+        "handguard:panel_top#1",
+        "handguard:panel_top#2",
+        "handguard:panel_top#3",
+        "handguard:panel_top#4",
+        "handguard:panel_top#5",
+        "handguard:panel_top#6",
+        "handguard:panel_top#7",
+        "handguard:panel_top#8",
+        "handguard:panel_top#9",
+        "handguard:panel_top#10",
+        "handguard:panel_top#11",
+        "handguard:panel_top#12",
+        "handguard:panel_top#13",
+        "handguard:panel_top#14",
+        "handguard:panel_top#15",
+        "handguard:panel_top#16",
+        "handguard:panel_top#17"
+      ],
+      "text": "CAUTION HOT",
+      "height_mm": 3.2,
+      "box": {
+        "colour": "#f2c21b",
+        "padding_mm": 1.2
+      },
+      "at": {
+        "point": [0.0206, -0.0145, -0.05]
+      }
+    }
+  },
+  {
+    "id": "d_hg_stripe",
+    "kind": "decal",
+    "colour": "#ff5418",
+    "decal": {
+      "faces": [
+        "handguard:panel_top#0",
+        "handguard:panel_top#1",
+        "handguard:panel_top#2",
+        "handguard:panel_top#3",
+        "handguard:panel_top#4",
+        "handguard:panel_top#5",
+        "handguard:panel_top#6",
+        "handguard:panel_top#7",
+        "handguard:panel_top#8",
+        "handguard:panel_top#9",
+        "handguard:panel_top#10",
+        "handguard:panel_top#11",
+        "handguard:panel_top#12",
+        "handguard:panel_top#13",
+        "handguard:panel_top#14",
+        "handguard:panel_top#15",
+        "handguard:panel_top#16",
+        "handguard:panel_top#17"
+      ],
+      "symbol": "bar",
+      "size_mm": [46, 2.5],
+      "at": {
+        "point": [0.0206, -0.0165, -0.085]
+      }
+    }
+  },
+  {
+    "id": "d_hg_model",
+    "kind": "decal",
+    "colour": "#d6cfbd",
+    "decal": {
+      "face": "stock:side_left",
+      "text": "NK-9",
+      "height_mm": 6,
+      "weight": 0.8,
+      "at": {
+        "point": [0.013, 0.0075, -0.345]
+      }
+    }
+  },
+  {
+    "id": "d_maker",
+    "kind": "decal",
+    "colour": "#3a3b3e",
+    "decal": {
+      "face": "cheek:shoulder-side~cbone",
+      "text": "NEMURA KINETIC",
+      "height_mm": 3.4,
+      "at": {
+        "point": [0.015, 0.02, -0.365]
+      }
+    }
+  },
+  {
+    "id": "d_cal",
+    "kind": "decal",
+    "colour": "#141414",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "text": ["9X19", "AUTO"],
+      "height_mm": 3,
+      "box": {
+        "colour": "#f2c21b",
+        "padding_mm": 1
+      },
+      "at": {
+        "point": [0.018, -0.004, -0.135]
+      }
+    }
+  },
+  {
+    "id": "d_drum_rnd",
+    "kind": "decal",
+    "colour": "#e8e2d2",
+    "decal": {
+      "faces": ["drum_face:floor"],
+      "text": "50",
+      "height_mm": 4.2,
+      "at": {
+        "point": [0.019, -0.1225, -0.069]
+      }
+    }
+  },
+  {
+    "id": "d_drum_count",
+    "kind": "decal",
+    "colour": "#16e0d0",
+    "decal": {
+      "faces": ["drum_face:floor"],
+      "symbol": "bars",
+      "size_mm": [10, 3],
+      "rotate": 0,
+      "effect": "emissive",
+      "at": {
+        "point": [0.019, -0.0635, -0.069]
+      }
+    }
+  },
+  {
+    "id": "d_stock_haz",
+    "kind": "decal",
+    "colour": "#f2c21b",
+    "decal": {
+      "face": "stock:side_left",
+      "stripes": {
+        "stripe_mm": 4,
+        "angle": 45,
+        "colour2": "#151515"
+      },
+      "size_mm": [10, 48],
+      "at": {
+        "point": [0.013, -0.036, -0.447]
+      }
+    }
+  },
+  {
+    "id": "d_cheek",
+    "kind": "decal",
+    "colour": "#d6cfbd",
+    "decal": {
+      "face": "stock:side_left",
+      "text": "STREETWIRE",
+      "height_mm": 3.6,
+      "at": {
+        "point": [0.013, -0.058, -0.372]
+      },
+      "rotate": -21
+    }
+  },
+  {
+    "id": "d_fire",
+    "kind": "decal",
+    "colour": "#e8e2d2",
+    "decal": {
+      "face": "lower:side_left",
+      "text": "S  A",
+      "height_mm": 3.2,
+      "at": {
+        "point": [0.017, -0.022, -0.197]
+      }
+    }
+  },
+  {
+    "id": "d_sup",
+    "kind": "decal",
+    "colour": "#c9c9c9",
+    "decal": {
+      "face": "sup:seg4.round",
+      "text": "NK SUP-9  DO NOT FIRE DRY",
+      "height_mm": 3,
+      "at": {
+        "point": [0.022, 0, 0.08]
+      }
+    }
+  },
+  {
+    "id": "d_grip_mark",
+    "kind": "decal",
+    "colour": "#2c3138",
+    "decal": {
+      "face": "grip:side_f-side_m~gpoly",
+      "text": "NK",
+      "height_mm": 4.5,
+      "weight": 0.8,
+      "effect": "raised",
+      "at": {
+        "point": [0.0172, -0.1157, -0.1989]
+      }
+    }
+  },
+  {
+    "id": "d_reticle",
+    "kind": "decal",
+    "colour": "#ff3b2e",
+    "decal": {
+      "faces": ["sight_glass:pane#4", "sight_glass:pane#5"],
+      "symbol": "ring_broken",
+      "size_mm": [13, 13],
+      "effect": "emissive",
+      "at": {
+        "point": [0, 0.0497, -0.1615]
+      }
+    }
+  },
+  {
+    "id": "d_reticle_dot",
+    "kind": "decal",
+    "colour": "#ff3b2e",
+    "decal": {
+      "faces": ["sight_glass:pane#4", "sight_glass:pane#5"],
+      "symbol": "disc",
+      "size_mm": [2.6, 2.6],
+      "effect": "emissive",
+      "at": {
+        "point": [0, 0.0497, -0.1615]
+      }
+    }
+  },
+  {
+    "id": "d_screw_plate_a",
+    "kind": "decal",
+    "colour": "#2a2d31",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "symbol": "disc",
+      "size_mm": [3.4, 3.4],
+      "effect": "raised",
+      "at": {
+        "point": [0.0185, 0.012, -0.124]
+      }
+    }
+  },
+  {
+    "id": "d_screwx_plate_a",
+    "kind": "decal",
+    "colour": "#0d0e10",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "symbol": "plus",
+      "size_mm": [2, 2],
+      "effect": "engraved",
+      "at": {
+        "point": [0.0185, 0.012, -0.124]
+      }
+    }
+  },
+  {
+    "id": "d_screw_plate_b",
+    "kind": "decal",
+    "colour": "#2a2d31",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "symbol": "disc",
+      "size_mm": [3.4, 3.4],
+      "effect": "raised",
+      "at": {
+        "point": [0.0185, -0.007, -0.124]
+      }
+    }
+  },
+  {
+    "id": "d_screwx_plate_b",
+    "kind": "decal",
+    "colour": "#0d0e10",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "symbol": "plus",
+      "size_mm": [2, 2],
+      "effect": "engraved",
+      "at": {
+        "point": [0.0185, -0.007, -0.124]
+      }
+    }
+  },
+  {
+    "id": "d_screw_plate_c",
+    "kind": "decal",
+    "colour": "#2a2d31",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "symbol": "disc",
+      "size_mm": [3.4, 3.4],
+      "effect": "raised",
+      "at": {
+        "point": [0.0185, -0.005, -0.237]
+      }
+    }
+  },
+  {
+    "id": "d_screwx_plate_c",
+    "kind": "decal",
+    "colour": "#0d0e10",
+    "decal": {
+      "faces": [
+        "plate:side_left#0",
+        "plate:side_left#1",
+        "plate:side_left#2",
+        "plate:side_left#3",
+        "plate:side_left#4",
+        "plate:side_left#5",
+        "plate:side_left#6",
+        "plate:side_left#7",
+        "plate:side_left#8",
+        "plate:side_left#9"
+      ],
+      "symbol": "plus",
+      "size_mm": [2, 2],
+      "effect": "engraved",
+      "at": {
+        "point": [0.0185, -0.005, -0.237]
+      }
+    }
+  },
+  {
+    "id": "d_screw_lower_a",
+    "kind": "decal",
+    "colour": "#2a2d31",
+    "decal": {
+      "face": "lower:side_left",
+      "symbol": "disc",
+      "size_mm": [3.4, 3.4],
+      "effect": "raised",
+      "at": {
+        "point": [0.017, -0.018, -0.06]
+      }
+    }
+  },
+  {
+    "id": "d_screwx_lower_a",
+    "kind": "decal",
+    "colour": "#0d0e10",
+    "decal": {
+      "face": "lower:side_left",
+      "symbol": "plus",
+      "size_mm": [2, 2],
+      "effect": "engraved",
+      "at": {
+        "point": [0.017, -0.018, -0.06]
+      }
+    }
+  },
+  {
+    "id": "d_screw_lower_b",
+    "kind": "decal",
+    "colour": "#2a2d31",
+    "decal": {
+      "face": "lower:side_left",
+      "symbol": "disc",
+      "size_mm": [3.4, 3.4],
+      "effect": "raised",
+      "at": {
+        "point": [0.017, -0.018, -0.244]
+      }
+    }
+  },
+  {
+    "id": "d_screwx_lower_b",
+    "kind": "decal",
+    "colour": "#0d0e10",
+    "decal": {
+      "face": "lower:side_left",
+      "symbol": "plus",
+      "size_mm": [2, 2],
+      "effect": "engraved",
+      "at": {
+        "point": [0.017, -0.018, -0.244]
+      }
+    }
+  },
+  {
+    "id": "d_screw_sbody_a",
+    "kind": "decal",
+    "colour": "#2a2d31",
+    "decal": {
+      "face": "sight_body:side_left",
+      "symbol": "disc",
+      "size_mm": [2.8, 2.8],
+      "effect": "raised",
+      "at": {
+        "point": [0.012, 0.0385, -0.1985]
+      }
+    }
+  },
+  {
+    "id": "d_screwx_sbody_a",
+    "kind": "decal",
+    "colour": "#0d0e10",
+    "decal": {
+      "face": "sight_body:side_left",
+      "symbol": "plus",
+      "size_mm": [1.7, 1.7],
+      "effect": "engraved",
+      "at": {
+        "point": [0.012, 0.0385, -0.1985]
+      }
+    }
+  },
+  {
+    "id": "d_serial",
+    "kind": "decal",
+    "colour": "#101113",
+    "decal": {
+      "face": "lower:side_left",
+      "text": "NK9-04172  9MM",
+      "height_mm": 2.8,
+      "effect": "engraved",
+      "at": {
+        "point": [0.017, -0.037, -0.07]
+      }
+    }
+  },
+  {
+    "id": "d_sight_mark",
+    "kind": "decal",
+    "colour": "#d6cfbd",
+    "decal": {
+      "face": "sight_body:side_left",
+      "text": "NK",
+      "height_mm": 2.6,
+      "at": {
+        "point": [0.012, 0.0385, -0.1815]
+      }
+    }
+  }
+]
