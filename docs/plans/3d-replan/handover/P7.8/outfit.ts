@@ -3,25 +3,33 @@
 // node outfit.ts <out-prefix> <sex> <outfit> [morph=value ...]   env NOFIX=1 skips fixFit
 import { wearBody } from "../../../../../src/core3d/human/wear/body.ts";
 import { dress } from "../../../../../src/core3d/human/wear/dress.ts";
-import { OUTFITS } from "../../../../../src/core3d/human/wear/outfits.ts";
+import { OUTFITS, PAINTS } from "../../../../../src/core3d/human/wear/outfits.ts";
+import { dressedGlb } from "../../../../../src/core3d/human/wear/paint.ts";
 import { poseBody, posePiece, solveFitPose } from "../../../../../src/core3d/human/wear/fit.ts";
 import { restPose } from "../../../../../src/core3d/rig/pose.ts";
 import { renderItems, sheet, viewAt } from "../P7.7/render.ts";
 import type { Item } from "../P7.7/render.ts";
-import { SKIN, pieceItem } from "./family.ts";
+
 
 const [prefix, sex = "female", name = "ranger", ...rest] = process.argv.slice(2);
 const morphs = Object.fromEntries(rest.map((s) => s.split("=")).map(([k, v]) => [k, Number(v)]));
 const body = wearBody(sex as "female" | "male", { morphs });
 const d = dress(body, OUTFITS[name], { fix: !process.env.NOFIX });
 console.log(d.reply);
-const paint = (process.env.PAINT ?? "") as string;
-const colourOf = (globalThis as { __paint?: (i: number) => number })?.__paint;
-void paint;
-void colourOf;
+// painted and exported: the sets written to the glb are what the pictures show
+const g = dressedGlb(d, PAINTS[name], { file: `${prefix}.glb` });
+console.log(g.reply.split("\n").slice(0, 3).join("\n"));
+console.log(g.reply.split("\n").slice(-1)[0]);
+console.log(g.painted.join("\n"));
+const texOf = (k: number) => {
+  const inp = g.inputs[k];
+  const S = inp.maps.size;
+  return { uv: inp.layout.uv, tex: { size: S, rgba: inp.maps.baseColor } };
+};
+const bodyTex = texOf(0);
 const itemsFor = (P: (i: number) => ArrayLike<number>, bodyP: ArrayLike<number>, marks?: Set<number>[]): Item[] => [
-  { P: bodyP, T: body.triangles, colour: SKIN, hidden: d.mask.hidden },
-  ...d.pieces.map((p, i) => ({ ...pieceItem(p, P(i), i), marked: marks?.[i] })),
+  { P: bodyP, T: g.inputs[0].mesh.triangles, ...bodyTex },
+  ...d.pieces.map((p, i) => ({ P: P(i), T: p.triangles, ...texOf(i + 1), marked: marks?.[i] })),
 ];
 const rest0 = itemsFor((i) => d.pieces[i].positions, body.positions);
 const six = [0, 60, 120, 180, 240, 300].map((az) => renderItems(rest0, viewAt(az, 5), 300, 560, [0, 0.88, 0], 300));

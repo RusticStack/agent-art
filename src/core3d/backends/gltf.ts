@@ -156,8 +156,9 @@ export interface GlbOptions {
   doubleSided?: boolean;
   /**
    * A skeleton, skin weights and clips (rig/ `glbRig` builds this): written as joint nodes, a
-   * skin with inverse bind matrices, JOINTS_0 and WEIGHTS_0, and rotation channels. One map set,
-   * merged nodes, nothing turned.
+   * skin with inverse bind matrices, JOINTS_0 and WEIGHTS_0, and rotation channels. Merged nodes,
+   * nothing turned; with several map sets (a body and its wearables) the weights run over the
+   * sets' mesh vertices in order and every set shares the one skin.
    */
   rig?: GlbRig;
 }
@@ -768,20 +769,26 @@ export function writeGlb(
         ])
       : frame.rot(v, o);
   const rig = opts.rig;
+  // a rig's weights run over the sets' mesh vertices in order (a dressed person: the body, then
+  // each piece with its own maps, sharing one skin)
+  const rigBase: number[] = [];
+  let rigVertices = 0;
+  for (const s of sets) {
+    rigBase.push(rigVertices);
+    rigVertices += s.input.mesh.positions.length / 3;
+  }
   if (rig) {
-    const nv = sets[0].input.mesh.positions.length / 3;
+    const nv = rigVertices;
     const why =
       mode !== "merged"
         ? `nodes "${typeof mode === "string" ? mode : "groups"}" (a skinned body is one mesh: leave nodes merged)`
-        : multi
-          ? "several map sets (pass one)"
-          : turned
-            ? "turned axes (keep the toolset's axes for a skinned file)"
-            : !rig.bones.length
-              ? "no bones"
-              : rig.joints.length !== nv * 4 || rig.shares.length !== nv * 4
-                ? `${rig.joints.length / 4} vertices of weights for a mesh of ${nv}`
-                : "";
+        : turned
+          ? "turned axes (keep the toolset's axes for a skinned file)"
+          : !rig.bones.length
+            ? "no bones"
+            : rig.joints.length !== nv * 4 || rig.shares.length !== nv * 4
+              ? `${rig.joints.length / 4} vertices of weights for a mesh of ${nv}`
+              : "";
     if (why)
       throw new Error(
         `glb: a rig is written with one map set, merged nodes and the toolset's axes; here: ${why}`,
@@ -1396,16 +1403,14 @@ export function writeGlb(
             if (cw) col.push(f[W0], f[W0], f[W0], 1);
             if (tl) tex2.push(f[WT], f[WT + 1]);
             if (rig) {
+              const rv = (rigBase[p.set] + v / 3) * 4;
               let sum = 0;
               for (let j = 0; j < 4; j++)
-                if (rig.joints[(v / 3) * 4 + j] >= 0)
-                  sum += rig.shares[(v / 3) * 4 + j];
+                if (rig.joints[rv + j] >= 0) sum += rig.shares[rv + j];
               for (let j = 0; j < 4; j++) {
-                const b = rig.joints[(v / 3) * 4 + j];
+                const b = rig.joints[rv + j];
                 jnt.push(b >= 0 ? b : 0);
-                wgt.push(
-                  b >= 0 && sum > 0 ? rig.shares[(v / 3) * 4 + j] / sum : 0,
-                );
+                wgt.push(b >= 0 && sum > 0 ? rig.shares[rv + j] / sum : 0);
               }
             }
           }

@@ -4,6 +4,7 @@
 import type { CutSpec, FoldSpec, SoftSpec, ZoneSpec } from "./soft.ts";
 import type { CaseSpec, GearSpec, PlateSpec, StrapSpec } from "./gear.ts";
 import type { WearPoint } from "./body.ts";
+import type { PatchSpec } from "./detail.ts";
 import { both, mirrored } from "./pieces.ts";
 
 const up = (bone: string): { from: WearPoint; to: WearPoint } => ({
@@ -69,7 +70,8 @@ const glove = (fingers: "full" | "cut"): SoftSpec => ({
 const boot = (high: boolean): SoftSpec => ({
   name: high ? "boot_high" : "boot",
   kind: "soft",
-  layer: "outer",
+  // a low boot goes under the trouser leg; a high boot over it
+  layer: high ? "outer" : "mid",
   regions: ["left_whole_foot", "left_shin"],
   cuts: [
     {
@@ -82,13 +84,13 @@ const boot = (high: boolean): SoftSpec => ({
   ],
   clearance: 0.004,
   zones: [
-    { near: { landmark: "left_toe_2_tip" }, radius: 0.06, clearance: 0.01 },
+    { near: { landmark: "left_toe_2_tip" }, radius: 0.08, clearance: 0.016 },
     { near: { landmark: "left_heel" }, radius: 0.05, clearance: 0.007 },
   ],
   thickness: 0.004,
   facet: 0.02,
   stiffness: 0.5,
-  smooth: 4,
+  smooth: 8,
   drape: false,
   edges: [{ cut: "top", kind: "band", height: 0.022, thickness: 0.005 }],
   ridges: [
@@ -103,7 +105,7 @@ const boot = (high: boolean): SoftSpec => ({
   patches: [
     {
       name: "tongue",
-      at: { landmark: "left_ankle", offset: [-0.01, 0.03, 0.25] },
+      at: { landmark: "left_ankle", offset: [-0.01, 0.0, 0.07] },
       size: [0.04, high ? 0.15 : 0.09],
       up: { dir: "up", tilt: ["back", 25] },
       thickness: 0.004,
@@ -221,14 +223,14 @@ const jacket: SoftSpec = {
       thickness: 0.003,
       cells: [2, 16],
     },
-    ...both({
+    ...both<PatchSpec>({
       name: "chest_pocket",
       at: { landmark: "left_nipple", offset: [-0.005, 0.03, 0.15] },
       size: [0.1, 0.12],
       thickness: 0.004,
       lip: 0.004,
     }),
-    ...both({
+    ...both<PatchSpec>({
       name: "pocket_flap",
       at: { landmark: "left_nipple", offset: [-0.005, 0.085, 0.16] },
       size: [0.108, 0.04],
@@ -483,8 +485,9 @@ const helmet: PlateSpec = {
     },
     {
       name: "face",
+      // the face opening: in front of the cheeks and below the brow, never the forehead
       at: { landmark: "left_eye", offset: [-0.033, 0, -0.035] },
-      out: "front",
+      out: { dir: "front", tilt: ["down", 50] },
     },
   ],
   clearance: 0.022,
@@ -554,16 +557,13 @@ const glasses: PlateSpec = {
     },
     {
       name: "back",
-      at: { landmark: "left_eye", offset: [0, 0, -0.03] },
+      at: { landmark: "left_eye", offset: [0, 0, -0.012] },
       out: "back",
     },
   ],
-  clearance: 0.016,
+  clearance: 0.008,
   thickness: 0.0025,
-  edges: [
-    { cut: "top", kind: "rim", height: 0.004, thickness: 0.004 },
-    { cut: "low", kind: "rim", height: 0.003, thickness: 0.003 },
-  ],
+  edges: [],
 };
 
 const belt = (y: number): StrapSpec => ({
@@ -754,8 +754,7 @@ export const GEAR: Record<string, GearSpec> = {
     name: "holster",
     kind: "case",
     bone: "upper_leg.R",
-    at: { bone: "upper_leg.R", t: 0.32, offset: [-0.12, 0, 0] },
-    out: { dir: "right", tilt: ["front", 15] },
+    at: { bone: "upper_leg.R", t: 0.32, offset: [-0.1, 0, 0] },
     up: up("upper_leg.R"),
     size: [0.055, 0.19, 0.05],
     round: 0.012,
@@ -778,7 +777,7 @@ export const GEAR: Record<string, GearSpec> = {
     name: "backpack",
     kind: "case",
     bone: "upper_chest",
-    at: { bone: "upper_chest", offset: [0, -0.06, -0.3] },
+    at: { bone: "upper_chest", offset: [0, -0.13, -0.3] },
     out: "back",
     size: [0.28, 0.4, 0.13],
     round: 0.04,
@@ -830,11 +829,11 @@ export const GEAR: Record<string, GearSpec> = {
       at: {
         between: [{ landmark: "left_heel" }, { landmark: "left_toe_2_tip" }],
         t: 0.5,
-        offset: [0, -0.042, 0.005],
+        offset: [0, -0.041, 0.005],
       },
       out: "down",
       up: "front",
-      size: [0.105, 0.28, 0.016],
+      size: [0.105, 0.28, 0.02],
       round: 0.007,
       free: true,
       cells: 6,
@@ -845,7 +844,12 @@ export const GEAR: Record<string, GearSpec> = {
       name: "heel",
       kind: "case",
       bone: "foot.L",
-      at: { landmark: "left_heel", offset: [0, -0.068, 0.045] },
+      // under the sole's back end, from the same point as the sole so the two meet on any foot
+      at: {
+        between: [{ landmark: "left_heel" }, { landmark: "left_toe_2_tip" }],
+        t: 0.5,
+        offset: [0, -0.06, -0.075],
+      },
       out: "down",
       up: "front",
       size: [0.08, 0.08, 0.018],

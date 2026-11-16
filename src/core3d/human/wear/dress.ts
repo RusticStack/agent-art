@@ -148,6 +148,9 @@ export function dress(
     totals,
     poses,
     ms,
-    reply: `dressed ${body.sex} in ${built.length} pieces (${faces} faces), ${mask.count} body faces hidden, ${ms} ms\ncrossings per pose (body / layers / contact): ${totals.map((t) => `${t.pose} ${t.body}/${t.layers}/${t.contact}`).join(", ")}\n${lines.join("\n")}`,
+    reply: `dressed ${body.sex} in ${built.length} pieces (${faces} faces), ${mask.count} body faces hidden, ${ms} ms\ncrossings per pose (body / layers / contact): ${totals.map((t) => `${t.pose} ${t.body}/${t.layers}/${t.contact}`).join(", ")}\n${lines.join("\n")}${poses
+      .filter((p) => p.note)
+      .map((p) => `\npose ${p.name}: ${p.note}`)
+      .join("")}`,
   };
 }

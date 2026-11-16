@@ -29,7 +29,7 @@ import { landmarkAt } from "../../soft/fixed/mesh.ts";
 const pointOfLandmark = (body: WearBody, name: string): V3 =>
   landmarkAt(body.base, name, body.positions) as V3;
 import type { WearBody } from "./body.ts";
-import { dot3, len3, scale3, sub3, unit3 } from "./body.ts";
+import { dot3, len3, scale3, sub3, unit3, wearBody } from "./body.ts";
 import { corner } from "./anchor.ts";
 import type { WearPiece } from "./soft.ts";
 import { ROLE, resolveRest } from "./soft.ts";
@@ -39,6 +39,8 @@ export interface FitPose {
   pose: PoseSpec;
   /** The bone whose rotation drives a fix made in this pose (its mirror takes the other side). */
   driver: string;
+  /** How the pose was made when it differs from the statement (a stand-in). */
+  note?: string;
 }
 
 /** The test poses (left side stated, mirrored where the pose is two-sided). */
@@ -184,7 +186,21 @@ export function rifleHold(body: WearBody): FitPose {
 
 /** Every test pose of a dressed person: the five, kneel and the rifle hold. */
 export function allPoses(body: WearBody): FitPose[] {
-  return [...FIT_POSES, KNEEL, rifleHold(body)];
+  let hold: FitPose;
+  try {
+    hold = rifleHold(body);
+  } catch (e) {
+    // the hold solver can miss the shoulder pocket on some shapes (a lean build): the angles
+    // solved on the unmorphed base of the same sex stand in, and the pose says so
+    if (!Object.values(body.morphs).some((x) => x)) throw e;
+    const h = rifleHold(wearBody(body.sex));
+    hold = {
+      ...h,
+      name: "rifle hold",
+      note: `solved on the unmorphed ${body.sex} base: ${(e as Error).message}`,
+    };
+  }
+  return [...FIT_POSES, KNEEL, hold];
 }
 
 export interface PosedPiece {

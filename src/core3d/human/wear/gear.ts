@@ -108,13 +108,59 @@ function toRigid(p: WearPiece, bone: string, body: WearBody): WearPiece {
   };
 }
 
-function anchorsByClosest(body: WearBody, P: ArrayLike<number>) {
+function anchorsByClosest(
+  body: WearBody,
+  P: ArrayLike<number>,
+  leaves?: Set<number>,
+) {
   const nv = P.length / 3;
   const a = makeAnchors(nv);
+  // a strap rides only on its own regions: a belt by the hanging hands must not follow the hands
+  let allowed: number[] | null = null;
   for (let v = 0; v < nv; v++) {
-    const c = body.tree.closest(corner(P, v), 2);
-    a.tri[v] = Math.max(0, c.tri);
-    a.bary.set(c.bary, 3 * v);
+    const q = corner(P, v);
+    const c = body.tree.closest(q, 2);
+    if (!leaves || c.tri < 0 || leaves.has(body.leafOfFace[c.tri])) {
+      a.tri[v] = Math.max(0, c.tri);
+      a.bary.set(c.bary, 3 * v);
+      continue;
+    }
+    if (!allowed) {
+      allowed = [];
+      for (let t = 0; t < body.triangles.length / 3; t++)
+        if (leaves.has(body.leafOfFace[t])) allowed.push(t);
+    }
+    // nearest face of the regions (by its centroid), the point projected into it
+    let bt = allowed[0],
+      bd = Infinity;
+    for (const t of allowed) {
+      let d = 0;
+      for (let j = 0; j < 3; j++) {
+        let m = 0;
+        for (let k = 0; k < 3; k++)
+          m += body.positions[3 * body.triangles[3 * t + k] + j] / 3;
+        d += (m - q[j]) ** 2;
+      }
+      if (d < bd) ((bd = d), (bt = t));
+    }
+    const A = corner(body.positions, body.triangles[3 * bt]),
+      B = corner(body.positions, body.triangles[3 * bt + 1]),
+      C = corner(body.positions, body.triangles[3 * bt + 2]);
+    const e0 = sub3(B, A),
+      e1 = sub3(C, A),
+      e2 = sub3(q, A);
+    const d00 = dot3(e0, e0),
+      d01 = dot3(e0, e1),
+      d11 = dot3(e1, e1),
+      d20 = dot3(e2, e0),
+      d21 = dot3(e2, e1);
+    const den = d00 * d11 - d01 * d01 || 1e-12;
+    let w1 = Math.max(0, (d11 * d20 - d01 * d21) / den),
+      w2 = Math.max(0, (d00 * d21 - d01 * d20) / den);
+    const s = w1 + w2;
+    if (s > 1) ((w1 /= s), (w2 /= s));
+    a.tri[v] = bt;
+    a.bary.set([1 - w1 - w2, w1, w2], 3 * v);
   }
   return a;
 }
@@ -208,10 +254,39 @@ export function bodyLine(
       if (l < bd) ((bd = l), (best = r));
     }
   }
-  return {
-    points: best.keys.map((k) => pointOfEdge.get(k)!),
-    closed: best.closed,
-  };
+  if (best.closed)
+    return { points: best.keys.map((k) => pointOfEdge.get(k)!), closed: true };
+  // a line broken where the plane leaves the regions for a moment (a seam between two leaves, a
+  // fold of the mesh): runs whose ends meet within 4 cm are joined, and the line closes when its
+  // own ends meet
+  const pts = (r: { keys: string[] }) => r.keys.map((k) => pointOfEdge.get(k)!);
+  let line = pts(best);
+  const rest = runs.filter((r) => r !== best && r.keys.length >= 2).map(pts);
+  const GAP = 0.04;
+  for (let grown = true; grown;) {
+    grown = false;
+    for (let i = 0; i < rest.length; i++) {
+      const r = rest[i];
+      const a = line[0],
+        b = line[line.length - 1];
+      const opts: [number, () => V3[]][] = [
+        [len3(sub3(b, r[0])), () => [...line, ...r]],
+        [len3(sub3(b, r[r.length - 1])), () => [...line, ...[...r].reverse()]],
+        [len3(sub3(a, r[r.length - 1])), () => [...r, ...line]],
+        [len3(sub3(a, r[0])), () => [...[...r].reverse(), ...line]],
+      ];
+      const [dmin, join] = opts.reduce((m, o) => (o[0] < m[0] ? o : m));
+      if (dmin < GAP) {
+        line = join();
+        rest.splice(i, 1);
+        grown = true;
+        break;
+      }
+    }
+  }
+  const closed =
+    line.length > 6 && len3(sub3(line[0], line[line.length - 1])) < GAP;
+  return { points: line, closed };
 }
 
 /** A polyline resampled to a spacing (closed: the loop). */
@@ -432,12 +507,27 @@ function buildStrap(
   const occ = occupancy(body, under);
   const gap = s.gap ?? 0.0015;
   const L = pts.length;
+  // only the stated regions push the strap: a belt passes a hanging hand, it is not lifted by it
+  // (the stated regions and the parts that touch them: a belt's edge on the hip still counts)
+  const own = new Set(leafSet(body, s.regions));
+  {
+    const BT = body.triangles;
+    const onOwn = new Uint8Array(body.positions.length / 3);
+    for (let t = 0; t < BT.length / 3; t++)
+      if (own.has(body.leafOfFace[t]))
+        for (let k = 0; k < 3; k++) onOwn[BT[3 * t + k]] = 1;
+    for (let t = 0; t < BT.length / 3; t++)
+      if (onOwn[BT[3 * t]] || onOwn[BT[3 * t + 1]] || onOwn[BT[3 * t + 2]])
+        own.add(body.leafOfFace[t]);
+  }
+  const mine = (tri: number) => tri < 0 || own.has(body.leafOfFace[tri]);
   const at = (i: number) =>
     line.closed ? (i + L) % L : Math.max(0, Math.min(L - 1, i));
   // off the body and what is under it; calmed along the line, never back in
   const lift = () =>
     pts.map((p) => {
       const c = body.tree.closest(p, 0.5);
+      if (!mine(c.tri)) return p;
       const nn = anchorNormal(body.normals, body.triangles, c.tri, c.bary);
       const want = occAtPoint(body, occ, c.point) + gap + s.thickness / 2;
       const bd = bodyDistance(body, p);
@@ -462,7 +552,7 @@ function buildStrap(
     const t = unit3(sub3(pts[at(i + 1)], pts[at(i - 1)]));
     let u = unit3(sub3(n, scale3(t, dot3(n, t))));
     const c = body.tree.closest(pts[i], 0.5);
-    let nn = sub3(pts[i], c.point);
+    let nn = mine(c.tri) ? sub3(pts[i], c.point) : ([0, 0, 0] as V3);
     nn = sub3(nn, scale3(t, dot3(nn, t)));
     nn = sub3(nn, scale3(u, dot3(nn, u)));
     nn = len3(nn) > 1e-9 ? unit3(nn) : cross3(t, u);
@@ -471,10 +561,27 @@ function buildStrap(
     us.push(u);
     ns.push(nn);
   }
-  const add: Added = { P: [], T: [], host: [] };
   const hw = s.width / 2,
     ht = s.thickness / 2,
     ch = Math.min(ht, 0.0012);
+  // a wide strap on a sloping body (waist into hip, chest into shoulder): its edges must clear too,
+  // so the line steps out by what its inner edges lack
+  for (let i = 0; i < L; i++) {
+    let lack = 0;
+    for (const sgn of [-1, 1])
+      for (const f of [0.5, 0.8, 1.06]) {
+        const q = add3(
+          add3(pts[i], scale3(us[i], sgn * hw * f)),
+          scale3(ns[i], -ht),
+        );
+        const c = body.tree.closest(q, 0.5);
+        if (!mine(c.tri)) continue;
+        const want = occAtPoint(body, occ, c.point) + gap;
+        lack = Math.max(lack, want - bodyDistance(body, q).d);
+      }
+    if (lack > 0) pts[i] = add3(pts[i], scale3(ns[i], lack));
+  }
+  const add: Added = { P: [], T: [], host: [] };
   const prof: [number, number][] = [
     [-hw, -ht],
     [hw, -ht],
@@ -493,6 +600,16 @@ function buildStrap(
     add,
   );
   const strapFaces = add.T.length / 3;
+  // last word: no strap corner left in the body (a tight bend the probes missed)
+  for (let v = 0; v < add.P.length / 3; v++) {
+    const q: V3 = [add.P[3 * v], add.P[3 * v + 1], add.P[3 * v + 2]];
+    if (!mine(body.tree.closest(q, 0.5).tri)) continue;
+    const bd = bodyDistance(body, q);
+    if (bd.d < gap * 0.5) {
+      const m = gap * 0.5 - bd.d;
+      for (let k = 0; k < 3; k++) add.P[3 * v + k] += bd.n[k] * m;
+    }
+  }
   let buckleInfo = "";
   if (s.buckle) {
     const bq = pointOf(body, s.buckle.at);
@@ -574,7 +691,7 @@ function buildStrap(
     role,
     panel: new Uint16Array(role.length),
     panels: ["main"],
-    anchors: anchorsByClosest(body, P),
+    anchors: anchorsByClosest(body, P, leafSet(body, s.regions)),
     ...(s.bone ? { bone: s.bone } : {}),
     t0,
   });

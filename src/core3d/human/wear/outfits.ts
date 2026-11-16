@@ -6,6 +6,7 @@ import type { PieceSpec } from "./dress.ts";
 import type { SoftSpec } from "./soft.ts";
 import { PIECES } from "./pieces.ts";
 import { GEAR, KIT } from "./kit.ts";
+import type { PaintSpec } from "./paint.ts";
 
 const tunicBelted: SoftSpec = {
   ...KIT.tunic,
@@ -21,6 +22,45 @@ const tunicBelted: SoftSpec = {
       depth: 0.006,
     },
   ],
+};
+
+/** Paint per piece name (a mirrored `_r` piece takes its side's paint). */
+export const PAINTS: Record<string, Record<string, PaintSpec>> = {
+  ranger: {
+    trousers: { material: "canvas", colour: "#5a5440" },
+    tunic: { material: "cloth", colour: "#6f6a4c" },
+    boot_high: { material: "leather", colour: "#4a3424" },
+    glove_fingerless: { material: "leather", colour: "#5c4330" },
+    cloak_hood_up: { material: "cloth", colour: "#3f5236", wear: 0.3 },
+    sole: { material: "rubber", colour: "#2a2622" },
+    heel: { material: "rubber", colour: "#2a2622" },
+    pouch: { material: "leather", colour: "#5c4330" },
+    belt: { material: "leather", colour: "#3e2c1e" },
+    quiver: { material: "leather", colour: "#6b4a30" },
+    quiver_strap: { material: "leather", colour: "#3e2c1e" },
+  },
+  shooter: {
+    trousers: { material: "canvas", colour: "#7a7462", dirt: 0.1 },
+    jacket: { material: "cloth", colour: "#3b4148", wear: 0.1, dirt: 0.05 },
+    boot: { material: "leather", colour: "#2e2a26" },
+    glove: { material: "leather", colour: "#26282b" },
+    sole: { material: "rubber", colour: "#1d1e20" },
+    heel: { material: "rubber", colour: "#1d1e20" },
+    chest_rig: { material: "canvas", colour: "#5b5a4c" },
+    mag_pouch_0: { material: "canvas", colour: "#55543f" },
+    mag_pouch_1: { material: "canvas", colour: "#55543f" },
+    mag_pouch_2: { material: "canvas", colour: "#55543f" },
+    shoulder_strap: { material: "webbing", colour: "#4a493d" },
+    rig_waist: { material: "webbing", colour: "#4a493d" },
+    pouch: { material: "canvas", colour: "#55543f" },
+    belt: { material: "webbing", colour: "#25262a" },
+    holster: { material: "polymer", colour: "#1f2023" },
+    thigh_strap: { material: "webbing", colour: "#25262a" },
+    ear_cup: { material: "polymer", colour: "#2f4a3a" },
+    ear_band: { material: "polymer", colour: "#202124" },
+    glasses: { material: "lens", colour: "#9a7a34" },
+    glasses_band: { material: "polymer", colour: "#202124" },
+  },
 };
 
 export const OUTFITS: Record<string, PieceSpec[]> = {
@@ -42,10 +82,11 @@ export const OUTFITS: Record<string, PieceSpec[]> = {
     GEAR.quiver_strap,
   ],
   shooter: [
-    PIECES.trousers,
-    KIT.jacket,
+    // low boots first: the trouser legs hang over them
     KIT.boot,
     KIT.boot_r,
+    PIECES.trousers,
+    KIT.jacket,
     KIT.glove,
     KIT.glove_r,
     GEAR.sole,
