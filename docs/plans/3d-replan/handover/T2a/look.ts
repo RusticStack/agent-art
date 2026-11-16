@@ -1052,7 +1052,8 @@ async function writeGameGlb(
     (await sharp(Buffer.from(data.buffer, data.byteOffset, data.byteLength), {
       raw: { width: maps.size, height: maps.size, channels: 4 },
     })
-      .png({ compressionLevel: 9 })
+      .removeAlpha()
+      .png({ compressionLevel: 9, adaptiveFiltering: true })
       .toBuffer()) as Buffer;
   // base colour as JPEG (the glb stays under 12 MB), the data maps as PNG
   const jpg = async (data: Uint8ClampedArray) =>
@@ -1062,11 +1063,15 @@ async function writeGameGlb(
       .removeAlpha()
       .jpeg({ quality: 92, chromaSubsampling: "4:4:4" })
       .toBuffer()) as Buffer;
+  // every map as RGB PNG (the toolset's reader takes PNG only); the base colour falls back to
+  // JPEG only when the PNGs would pass the 12 MB budget
   const images = [
-    await jpg(maps.baseColor),
+    await png(maps.baseColor),
     await png(maps.metallicRoughness),
     await png(maps.normal),
   ];
+  const baseJpeg = images.reduce((a, b) => a + b.length, 0) > 10.8e6;
+  if (baseJpeg) images[0] = await jpg(maps.baseColor);
   const bufs: Buffer[] = [];
   let len = 0;
   const views: any[] = [];
@@ -1246,7 +1251,7 @@ async function writeGameGlb(
     ],
     images: imgViews.map((bv, i) => ({
       bufferView: bv,
-      mimeType: i === 0 ? "image/jpeg" : "image/png",
+      mimeType: i === 0 && baseJpeg ? "image/jpeg" : "image/png",
       name: ["base_colour", "occlusion_roughness_metallic", "normal"][i],
     })),
     textures: [0, 1, 2].map((i) => ({ sampler: 0, source: i })),
