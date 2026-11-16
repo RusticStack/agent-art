@@ -713,7 +713,9 @@ export function baseRig(
         pose: k.pose,
         target: opts.target ?? defaultTarget(k.joint),
         ...((opts.keep ?? opts.target === undefined) &&
-        DEFAULTS.keepJoints.includes(k.joint.replace(/\.[LR]$/, ""))
+        DEFAULTS.keepJoints.includes(k.joint.replace(/\.[LR]$/, "")) &&
+        // the elbow's deeper keys keep their fold (a forearm guard or sleeve rides there)
+        !/^elbow 1[24]0/.test(k.pose.name)
           ? { keep: 1 }
           : {}),
         ...(acc ? { with: acc } : {}),
