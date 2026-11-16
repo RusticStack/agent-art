@@ -41,13 +41,19 @@ const unit2 = (d: V2): V2 => {
   return [d[0] / l, d[1] / l];
 };
 
-export const materials = G.materials;
+export const materials: Record<string, any> = {
+  ...G.materials,
+  // the band in the side picture is near black brown (g8)
+  band_dark: { colour: "#1f120e", roughness: 0.92, metallic: 0 },
+};
 const GRIP_ROUND = "r8";
 
 // ---------------------------------------------------------------- the context
 export const context = {
-  // P2.32's bodies round the frame; its frame, upright and clips are restated here
+  // P2.32's bodies round the frame; its frame, upright and clips are restated here. From g8 the
+  // cable (it hides the band's front top run in the side picture) is context too.
   bodies: [
+    "cable",
     "pad_bracket",
     "receiver",
     "trigger_housing",
@@ -117,11 +123,19 @@ type FrameSpec = {
   /** a stepped-down region of the plate's faces (px loop), mm deep */
   step: { loop: V2[]; depth: number } | null;
   /** a raised pad over the plate (px outline), mm proud of each face, border mm */
-  pad: { outline: V2[]; proud: number; border: number } | null;
+  pad: {
+    outline: V2[];
+    proud: number;
+    border: number;
+    drop?: number;
+    lower?: number;
+  } | null;
   /** a stitch line along the band's middle on both faces (baked): mm wide and deep */
   stitch: [number, number] | null;
   /** bolt washers bright (the pictures' bright rings) */
   brightBolts?: boolean;
+  /** the band near black brown */
+  bandDark?: boolean;
   finish: number;
   /** edge look overrides (lookLayers) */
   edge: any;
@@ -372,6 +386,69 @@ const ROUNDS: Record<string, Partial<FrameSpec>> = {
       [782, 425],
     ],
   },
+  // g8 (g7's sheet): the band a mid brown where the side picture's is near black brown (the
+  // obliques' a dark brown); the band's front top run drawn bare where the side picture's cable
+  // hides it (the cable now in the context).
+  g8: { bandDark: true },
+  // g9 (g8's sheet): in the second oblique the arm's top (under the band) is broader than the
+  // plate, and in the side picture its lower edge is a broad lit bevel where ours is a thin line:
+  // the arm pad 2.2 mm proud each side (the arm 22.4 mm across, P2.33a read 17.6 to 26), its lower
+  // edge a 3.5 mm bevel falling 1.2 mm.
+  g9: {
+    pad: {
+      outline: [
+        [1340, 451],
+        [1350, 478],
+        [1356, 492],
+        [1412, 503],
+        [1416, 510],
+        [1452, 510],
+        [1452, 527],
+        [1418, 527],
+        [1414, 517],
+        [1335, 517],
+        [1320, 507],
+        [1025, 578],
+        [962, 600],
+        [940, 580],
+        [948, 557],
+      ],
+      proud: 2.2,
+      border: 1.5,
+      drop: 1.2,
+      lower: 3.5,
+    },
+  },
+  // g10 (g9's arm crops): the broad bevel reads in the side view, but the 2.2 mm pad ends at the
+  // grip as a block standing out of the grip's back in the second oblique (a box stuck on) and
+  // swallows the band's lower edge: the pad back to 1.2 mm proud, its lower bevel kept, its front
+  // end run further into the grip.
+  g10: {
+    pad: {
+      outline: [
+        [1340, 451],
+        [1350, 478],
+        [1356, 492],
+        [1412, 503],
+        [1416, 510],
+        [1452, 510],
+        [1452, 527],
+        [1418, 527],
+        [1414, 517],
+        [1335, 517],
+        [1320, 507],
+        [1025, 578],
+        [962, 600],
+        [928, 590],
+        [925, 568],
+        [948, 557],
+      ],
+      proud: 1.2,
+      border: 1.2,
+      drop: 0.9,
+      lower: 3.5,
+    },
+  },
 };
 
 export function statements(round: string) {
@@ -383,7 +460,11 @@ export function statements(round: string) {
   Object.assign(g, JSON.parse(process.env.FRAMEJ ?? "{}"));
   const assign = [
     { id: "f_all", material: "plate", name: ["*"] },
-    { id: "f_band", material: "lining", name: ["band:*"] },
+    {
+      id: "f_band",
+      material: g.bandDark ? "band_dark" : "lining",
+      name: ["band:*"],
+    },
     {
       id: "f_clip",
       material: g.pad ? "metal" : "metal_dark",
@@ -403,7 +484,9 @@ export function statements(round: string) {
     },
   ];
   const layers = [
-    G.weave("f_weave", { name: ["band:*"] }),
+    g.bandDark
+      ? G.weave("f_weave", { name: ["band:*"] }, "#1f120e", "#0a0504")
+      : G.weave("f_weave", { name: ["band:*"] }),
     ...G.lookLayers(["frame", "upright", "seat_0", "seat_1"], {
       line: 0.12,
       wornOn: ["frame", "upright"],
@@ -619,7 +702,11 @@ export async function build(g: ReturnType<typeof statements>) {
       width: W + (2 * g.pad.proud) / 1000,
       border: {
         width: g.pad.border / 1000,
-        drop: (g.pad.border * 0.7) / 1000,
+        drop: (g.pad.drop ?? g.pad.border * 0.7) / 1000,
+        // side_11: the arm's lower edge (from the rear kink toward the foot)
+        ...(g.pad.lower
+          ? { stretches: [{ sides: ["side_11"], width: g.pad.lower / 1000 }] }
+          : {}),
       },
     });
 
