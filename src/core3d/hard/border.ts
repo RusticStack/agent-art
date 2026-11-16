@@ -132,10 +132,13 @@ export function ringAt(
   return [Math.sin(th), 1 - Math.cos(th)];
 }
 
-/** Splits a simple polygon by the line x = c into the pieces on each side. */
-export function splitByLine(poly: V2[], c: number): V2[][] {
+/**
+ * Splits a simple polygon by the line x = c into the pieces on each side. Points may carry more
+ * values after x and y (a facet's ring fraction): a new point takes them in proportion.
+ */
+export function splitByLine<P extends number[]>(poly: P[], c: number): P[][] {
   const eps = 1e-12;
-  const side = (p: V2) => (p[0] > c + eps ? 1 : p[0] < c - eps ? -1 : 0);
+  const side = (p: P) => (p[0]! > c + eps ? 1 : p[0]! < c - eps ? -1 : 0);
   const n = poly.length;
   if (poly.every((p) => side(p) >= 0) || poly.every((p) => side(p) <= 0))
     return [poly];
@@ -146,7 +149,7 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
     }
     return 0;
   };
-  const A: { p: V2; x: boolean }[] = [];
+  const A: { p: P; x: boolean }[] = [];
   for (let i = 0; i < n; i++) {
     const p = poly[i]!;
     const q = poly[(i + 1) % n]!;
@@ -154,12 +157,15 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
     A.push({ p, x: s === 0 && nb(i, -1) * nb(i, 1) < 0 });
     const sq = side(q);
     if (s * sq < 0) {
-      const t = (c - p[0]) / (q[0] - p[0]);
-      A.push({ p: [c, p[1] + (q[1] - p[1]) * t], x: true });
+      const t = (c - p[0]!) / (q[0]! - p[0]!);
+      A.push({
+        p: p.map((x, k) => (k === 0 ? c : x + (q[k]! - x) * t)) as P,
+        x: true,
+      });
     }
   }
   const xs = A.map((_, i) => i).filter((i) => A[i]!.x);
-  xs.sort((a, b) => A[a]!.p[1] - A[b]!.p[1]);
+  xs.sort((a, b) => A[a]!.p[1]! - A[b]!.p[1]!);
   const partner = new Map<number, number>();
   for (let k = 0; k + 1 < xs.length; k += 2) {
     partner.set(xs[k]!, xs[k + 1]!);
@@ -167,10 +173,10 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
   }
   const m = A.length;
   const seen = new Array<boolean>(m).fill(false);
-  const out: V2[][] = [];
+  const out: P[][] = [];
   for (let s = 0; s < m; s++) {
     if (seen[s] || A[s]!.x) continue;
-    const piece: V2[] = [];
+    const piece: P[] = [];
     let k = s;
     for (let guard = 0; guard < 4 * m; guard++) {
       piece.push(A[k]!.p);
@@ -182,7 +188,7 @@ export function splitByLine(poly: V2[], c: number): V2[][] {
       } else k = (k + 1) % m;
       if (k === s) break;
     }
-    if (Math.abs(loopArea(piece)) > 1e-14) out.push(piece);
+    if (Math.abs(loopArea(piece as unknown as V2[])) > 1e-14) out.push(piece);
   }
   return out;
 }
@@ -328,6 +334,8 @@ export interface BorderBuild {
   rings?: [number, number][];
   /** Face names by kind instead of the side, middle and facet names. */
   faceName?: (kind: "wall" | "plus" | "minus" | "facet") => string;
+  /** Facets split at every cut into flat pieces (a swell with hard steps); else bent there. */
+  splitFacets?: boolean;
 }
 
 export interface BorderInfo {
@@ -612,10 +620,18 @@ function borderBodyAt(
     }
     if (!bordered) continue;
     for (const f of sw.facets) {
-      const q = atCuts(f.pts).map((p) =>
-        P(p[0], p[1], s * half(s, p[2] / sc, p[0])),
-      );
-      polys.push(s > 0 ? q : q.reverse());
+      // split at the cuts: each piece lies between two cuts, where the height is linear in u and
+      // in the ring fraction, so it is flat (bending one face across a step made faces whose
+      // projection folded over itself)
+      const pieces = b.splitFacets
+        ? cuts.reduce((ps, c) => ps.flatMap((p) => splitByLine(p, c)), [
+            f.pts,
+          ] as [number, number, number][][])
+        : [atCuts(f.pts)];
+      for (const piece of pieces) {
+        const q = piece.map((p) => P(p[0], p[1], s * half(s, p[2] / sc, p[0])));
+        polys.push(s > 0 ? q : q.reverse());
+      }
     }
   }
   const faces = closeFaces(points, polys);
