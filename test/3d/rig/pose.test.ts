@@ -48,6 +48,20 @@ test("pose: reach puts the hand on the target with the elbow where stated; out o
     far.reply,
     /reach hand\.L: \d+\.\d mm from the target \(out of reach or held by a limit\)/,
   );
+  // straight ahead at shoulder height: the same turn has a second set of angles far outside the
+  // limits; the solve takes the set inside them
+  const ahead = solvePose(sk, {
+    name: "ahead",
+    reach: [
+      { bone: "hand.L", target: [0.12, 1.42, 0.48], pole: [0.3, -1, -0.2] },
+    ],
+  });
+  assert.equal(ahead.held.length, 0, ahead.reply);
+  assert.ok(
+    dist(ahead.posed.world[sk.byName.get("hand.L")!].t, [0.12, 1.42, 0.48]) <
+      0.002,
+    ahead.reply,
+  );
   // a foot target: the knee bends backward (its limit keeps it from bending forward)
   const step = solvePose(sk, {
     name: "step",

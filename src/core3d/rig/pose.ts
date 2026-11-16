@@ -163,7 +163,27 @@ function anglesForWorld(
           posed.world[b.parent].q,
           qMul(qConj(sk.bones[b.parent].rest.q), b.rest.q),
         );
-  return anglesOfQ(qNorm(qMul(qConj(base), qw)));
+  const q = qNorm(qMul(qConj(base), qw));
+  const a = anglesOfQ(q);
+  // the same turn has a second set of angles (x to 180 - x, y and z half a turn on); take the
+  // one that breaks the bone's limits least, then the smaller
+  const wrap = (v: number) => ((((v + 180) % 360) + 360) % 360) - 180;
+  const alt = { x: wrap(180 - a.x), y: wrap(a.y + 180), z: wrap(a.z + 180) };
+  const qa = qOfAngles(alt);
+  if (
+    Math.abs(qa[0] * q[0] + qa[1] * q[1] + qa[2] * q[2] + qa[3] * q[3]) <
+    1 - 1e-9
+  )
+    return a;
+  const cost = (s: { x: number; y: number; z: number }) => {
+    let out = 0;
+    for (const ax of AX) {
+      const lim = b.limits[ax];
+      if (lim) out += Math.max(0, lim[0] - s[ax], s[ax] - lim[1]);
+    }
+    return out * 1000 + Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z);
+  };
+  return cost(alt) < cost(a) ? alt : a;
 }
 
 function clampAngles(
