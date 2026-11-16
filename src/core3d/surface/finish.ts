@@ -102,9 +102,7 @@ export interface RustSpec {
   };
   /** Gravity: runs flow this way (default [0, -1, 0]). */
   down?: V3;
-  runs?:
-    | { length_mm?: number; width_mm?: number; strength?: number }
-    | false;
+  runs?: { length_mm?: number; width_mm?: number; strength?: number } | false;
   pits?: { depth_mm?: number; size_mm?: number } | false;
   /** Patch size, mm (default 6). */
   scale_mm?: number;
@@ -370,7 +368,7 @@ class Acc {
   where(name: string): string {
     const p = this.parts.find((x) => x.name === name);
     if (!p || !p.n) return `${name} on 0 texels`;
-    return `${name} on ${p.n} texels round [${p.c.map((x) => (x * 1000).toFixed(0)).join(", ")}] mm`;
+    return `${name} on ${p.n} texels round [${p.c.map((x) => Math.round(x * 1000) || 0).join(", ")}] mm`;
   }
   done(line: string, warnings: string[]): FinishOut {
     let texels = 0;
@@ -450,8 +448,7 @@ const faceFrame = (n: V3, dir: V3): [V3, V3] | null => {
   return [uu, cross(n, uu)];
 };
 const mm = (v: number) => v / 1000;
-const fmt = (v: number[]) =>
-  `[${v.map((x) => +(+x).toFixed(3)).join(", ")}]`;
+const fmt = (v: number[]) => `[${v.map((x) => +(+x).toFixed(3)).join(", ")}]`;
 
 /** A count of seeded points on the layer's own texels. */
 function seededPoints(host: FinishHost, count: number, seed: number): V3[] {
@@ -554,8 +551,12 @@ export function wood(
     w.pores === false
       ? null
       : {
-          depth: mm(num(w.pores?.depth_mm, 0.03, 0, 1, `${what}: pores.depth_mm`)),
-          size: mm(num(w.pores?.size_mm, 0.25, 0.05, 5, `${what}: pores.size_mm`)),
+          depth: mm(
+            num(w.pores?.depth_mm, 0.03, 0, 1, `${what}: pores.depth_mm`),
+          ),
+          size: mm(
+            num(w.pores?.size_mm, 0.25, 0.05, 5, `${what}: pores.size_mm`),
+          ),
         };
   const oil = w.oil ? host.mask(w.oil.mask, `${what} oil`) : null;
   const oilDark = num(w.oil?.darken, 0.35, 0, 1, `${what}: oil.darken`);
@@ -565,14 +566,18 @@ export function wood(
       ? null
       : {
           amount: num(w.chips?.amount, 0.4, 0, 1, `${what}: chips.amount`),
-          size: mm(num(w.chips?.size_mm, 2.5, 0.2, 50, `${what}: chips.size_mm`)),
+          size: mm(
+            num(w.chips?.size_mm, 2.5, 0.2, 50, `${what}: chips.size_mm`),
+          ),
         };
   const dents =
     w.dents === false
       ? null
       : {
           amount: num(w.dents?.amount, 0.3, 0, 1, `${what}: dents.amount`),
-          size: mm(num(w.dents?.size_mm, 1.5, 0.2, 50, `${what}: dents.size_mm`)),
+          size: mm(
+            num(w.dents?.size_mm, 1.5, 0.2, 50, `${what}: dents.size_mm`),
+          ),
         };
   const ed = chips
     ? host.edges(chips.size * 1.5, (i) => cover[i] > 0).convex
@@ -617,7 +622,15 @@ export function wood(
     const X = p[0] / mm(14),
       Y = p[1] / mm(14),
       Z = p[2] / mm(14);
-    r += warp * ring * (1.8 * fbm3(X, Y, Z, seed) + 0.5 * noise3(s / mm(5), r / mm(9), 0, seed + 3));
+    // the rings wander slowly along the grain and a little across it, so the sides show long,
+    // nearly straight grain lines and the broad faces long arches
+    const ax1 = norm(rad);
+    const ax2 = cross(dir, ax1);
+    r +=
+      warp *
+      ring *
+      (1.6 * fbm3(s / mm(45), dot(p, ax1) / mm(9), dot(p, ax2) / mm(9), seed) +
+        0.3 * noise3(s / mm(12), r / mm(4), 0, seed + 3));
     let core = 0;
     for (const k of knots) {
       const d = Math.hypot(p[0] - k.at[0], p[1] - k.at[1], p[2] - k.at[2]);
@@ -654,7 +667,8 @@ export function wood(
     acc.set(i, col);
     acc.rough(i, rough0);
     acc.metal(i, 0);
-    let h = mm(0.03) * sp.raised * (lw - 0.5) - (pores ? pores.depth * pore : 0);
+    let h =
+      mm(0.03) * sp.raised * (lw - 0.5) - (pores ? pores.depth * pore : 0);
     if (endGrain > 0) {
       // end grain soaks up more: darker, rings sharper, rougher
       acc.mul(i, 1 - 0.22 * endGrain);
@@ -663,7 +677,11 @@ export function wood(
       mEnd[i] = endGrain;
     }
     if (core > 0.02) {
-      acc.mix(i, late.map((v) => v * 0.55), core * 0.9);
+      acc.mix(
+        i,
+        late.map((v) => v * 0.55),
+        core * 0.9,
+      );
       h -= mm(0.05) * core;
       mKnot[i] = core;
     }
@@ -674,12 +692,27 @@ export function wood(
       mOil[i] = o;
     }
     if (chips && ed) {
-      const edge = ed[i] === Infinity ? 0 : 1 - smooth(0, chips.size * 1.2, ed[i]);
+      const edge = Math.max(
+        ed[i] === Infinity ? 0 : 1 - smooth(0, chips.size * 1.2, ed[i]),
+        clamp01(b.curvature[i] * 1.5),
+      );
       const v =
         edge * 0.85 +
-        0.55 * fbm3(p[0] / chips.size, p[1] / chips.size, p[2] / chips.size, seed + 11) +
-        0.15 * noise3(p[0] / (chips.size * 0.2), p[1] / (chips.size * 0.2), p[2] / (chips.size * 0.2), seed + 13);
-      const t = 1.15 - 0.5 * chips.amount;
+        0.55 *
+          fbm3(
+            p[0] / chips.size,
+            p[1] / chips.size,
+            p[2] / chips.size,
+            seed + 11,
+          ) +
+        0.15 *
+          noise3(
+            p[0] / (chips.size * 0.2),
+            p[1] / (chips.size * 0.2),
+            p[2] / (chips.size * 0.2),
+            seed + 13,
+          );
+      const t = 1.02 - 0.5 * chips.amount;
       const chip = smooth(t, t + 0.06, v);
       if (chip > 0) {
         acc.mix(i, bare, chip * 0.9);
@@ -711,7 +744,7 @@ export function wood(
     acc.part("end_grain", mEnd),
   ];
   void parts;
-  const line = `wood "${w.species ?? "pale"}": rings ${(ring * 1000).toFixed(1)} mm ${pithText}, warp ${warp}; ${knots.length} knot(s); pores ${pores ? `${(pores.depth * 1000).toFixed(2)} mm deep` : "off"}; ${acc.where("end_grain")}; ${acc.where("oil")}; ${acc.where("chips")}; ${acc.where("dents")}; ${acc.where("knots")}; metalness 0 (wood is not a metal)`;
+  const line = `wood: species ${w.species ?? "pale"}, rings ${(ring * 1000).toFixed(1)} mm ${pithText}, warp ${warp}; ${knots.length} knot(s); pores ${pores ? `${(pores.depth * 1000).toFixed(2)} mm deep` : "off"}; ${acc.where("end_grain")}; ${acc.where("oil")}; ${acc.where("chips")}; ${acc.where("dents")}; ${acc.where("knots")}; metalness 0 (wood is not a metal)`;
   return acc.done(line, []);
 }
 
@@ -746,10 +779,19 @@ export function rust(
   const dSeam = sd.seams ? host.distance(sd.seams, reach, what) : null;
   let ex: Float32Array | null = null;
   if (sd.exposure) {
-    const xd = unit(sd.exposure.direction ?? [], `${what}: seeds.exposure.direction`);
+    const xd = unit(
+      sd.exposure.direction ?? [],
+      `${what}: seeds.exposure.direction`,
+    );
     ex = host.mask({ exposure: { direction: xd } }, what);
   }
-  const wEx = num(sd.exposure?.weight, 0.5, 0, 3, `${what}: seeds.exposure.weight`);
+  const wEx = num(
+    sd.exposure?.weight,
+    0.5,
+    0,
+    3,
+    `${what}: seeds.exposure.weight`,
+  );
   const near = (d: number) => (d === Infinity ? 0 : 1 - smooth(0, reach, d));
   const mSeed = new Float32Array(N),
     mRust = new Float32Array(N),
@@ -761,17 +803,24 @@ export function rust(
     const p = P(b, i);
     let v = wEdge * near(ed.convex[i]) * 0.9;
     v = Math.max(v, wEdge * 0.8 * near(Math.min(ed.concave[i], ed.rim[i])));
-    if (b.occlusion.length) v = Math.max(v, wRec * smooth(0.85, 0.35, b.occlusion[i]));
+    if (b.occlusion.length)
+      v = Math.max(v, wRec * smooth(0.85, 0.35, b.occlusion[i]));
     if (dFast) v = Math.max(v, 1.2 * near(dFast[i]));
     if (dSeam) v = Math.max(v, 1.1 * near(dSeam[i]));
     for (const q of sd.points ?? [])
-      v = Math.max(v, 1.2 * near(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])));
+      v = Math.max(
+        v,
+        1.2 * near(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])),
+      );
     if (ex) v = Math.max(v, wEx * ex[i]);
     mSeed[i] = Math.min(1, v);
     const X = p[0] / scale,
       Y = p[1] / scale,
       Z = p[2] / scale;
-    const f = v * 0.8 + 0.5 * fbm3(X, Y, Z, seed) + 0.15 * noise3(X * 4, Y * 4, Z * 4, seed + 1);
+    const f =
+      v * 0.8 +
+      0.5 * fbm3(X, Y, Z, seed) +
+      0.15 * noise3(X * 4, Y * 4, Z * 4, seed + 1);
     const t = 1.05 - 0.6 * amount;
     const r = smooth(t, t + 0.1, f);
     if (!(r > 0)) continue;
@@ -786,7 +835,10 @@ export function rust(
     acc.rough(i, 0.92, Math.min(1, r * 2));
     acc.metal(i, 0, Math.min(1, r * 2));
     // flaking: a rough raised crust over the deeper rust
-    acc.lift(i, mm(0.03) * deep * (0.5 + 0.5 * fbm3(X * 8, Y * 8, Z * 8, seed + 4)));
+    acc.lift(
+      i,
+      mm(0.03) * deep * (0.5 + 0.5 * fbm3(X * 8, Y * 8, Z * 8, seed + 4)),
+    );
   }
   // pits in the rust
   if (s.pits !== false) {
@@ -798,9 +850,14 @@ export function rust(
       const wv = worley(p[0], p[1], p[2], ps * 1.6, seed + 21);
       if (wv.id > 0.55) continue;
       const rr = ps * (0.35 + 0.5 * wv.id);
-      const pit = (1 - smooth(rr * 0.2, rr, wv.d1)) * smooth(0.4, 0.7, mRust[i]);
+      const pit =
+        (1 - smooth(rr * 0.2, rr, wv.d1)) * smooth(0.4, 0.7, mRust[i]);
       if (pit > 0) {
-        acc.mix(i, dark.map((v) => v * 0.7), pit * 0.7);
+        acc.mix(
+          i,
+          dark.map((v) => v * 0.7),
+          pit * 0.7,
+        );
         acc.lift(i, -pd * pit);
         mPit[i] = pit;
       }
@@ -809,11 +866,17 @@ export function rust(
   // runs: down from the rust across faces and chart seams (in space, below each seed)
   let runSeeds = 0;
   if (s.runs !== false) {
-    const len = mm(num(s.runs?.length_mm, 25, 1, 500, `${what}: runs.length_mm`));
-    const wid = mm(num(s.runs?.width_mm, 1.6, 0.1, 50, `${what}: runs.width_mm`));
+    const len = mm(
+      num(s.runs?.length_mm, 25, 1, 500, `${what}: runs.length_mm`),
+    );
+    const wid = mm(
+      num(s.runs?.width_mm, 1.6, 0.1, 50, `${what}: runs.width_mm`),
+    );
     const str = num(s.runs?.strength, 0.7, 0, 1, `${what}: runs.strength`);
     // horizontal axes across `down`
-    const h1 = norm(cross(down, Math.abs(down[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]));
+    const h1 = norm(
+      cross(down, Math.abs(down[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]),
+    );
     const h2 = cross(down, h1);
     const cell = Math.max(wid * 3, texel * 4);
     const fine = Math.max(texel, wid * 0.5);
@@ -829,7 +892,12 @@ export function rust(
       seen.add(k);
       // not every spot weeps: about a third of the sources run (more from thick rust)
       if (
-        hash3(Math.floor(p[0] / fine), Math.floor(p[1] / fine), Math.floor(p[2] / fine), seed + 29) >
+        hash3(
+          Math.floor(p[0] / fine),
+          Math.floor(p[1] / fine),
+          Math.floor(p[2] / fine),
+          seed + 29,
+        ) >
         0.2 + 0.25 * mRust[i]
       )
         continue;
@@ -841,7 +909,8 @@ export function rust(
       l.push(o);
     }
     runSeeds = seeds.length / 5;
-    for (const l of grid.values()) l.sort((a, c) => seeds[c + 4] - seeds[a + 4]);
+    for (const l of grid.values())
+      l.sort((a, c) => seeds[c + 4] - seeds[a + 4]);
     for (let i = 0; i < N; i++) {
       if (!allow(i) || b.face[i] < 0) continue;
       const nn = Nrm(b, i);
@@ -861,7 +930,11 @@ export function rust(
             const dh = seeds[o + 4] - hp; // how far above this texel the seed is
             if (dh > len) continue;
             if (dh < texel) break; // sorted from high to low: the rest are below
-            const dq = [seeds[o] - p[0], seeds[o + 1] - p[1], seeds[o + 2] - p[2]];
+            const dq = [
+              seeds[o] - p[0],
+              seeds[o + 1] - p[1],
+              seeds[o + 2] - p[2],
+            ];
             // the seed on this face or its rim, not behind a wall
             if (Math.abs(dot(dq, nn)) > Math.max(mm(4), wid * 2)) continue;
             const id = (o / 5) | 0;
@@ -872,8 +945,16 @@ export function rust(
             const ac = Math.abs(dot(dq, across) + wob);
             const ww = wid * (0.6 + 0.7 * t);
             if (ac > ww * 2.5) continue;
-            const streak = smooth(-0.6, 0.6, noise3(ac / mm(0.35), dh / mm(3), id, seed + 33));
-            const v = Math.exp(-((ac / ww) ** 2)) * (1 - t) ** 0.8 * streak * seeds[o + 3];
+            const streak = smooth(
+              -0.6,
+              0.6,
+              noise3(ac / mm(0.35), dh / mm(3), id, seed + 33),
+            );
+            const v =
+              Math.exp(-((ac / ww) ** 2)) *
+              (1 - t) ** 0.8 *
+              streak *
+              seeds[o + 3];
             if (v > best) best = v;
           }
         }
@@ -925,8 +1006,16 @@ export function coat(
     return {
       name: c.name ?? (c.clear ? "clear" : `coat ${k + 1}`),
       colour: c.clear ? null : host.rgbOf(c.colour!, what),
-      rough: num(c.roughness, c.clear ? 0.12 : 0.55, 0, 1, `${what}: coat ${k + 1} roughness`),
-      thick: mm(num(c.thickness_mm, 0.05, 0, 2, `${what}: coat ${k + 1} thickness_mm`)),
+      rough: num(
+        c.roughness,
+        c.clear ? 0.12 : 0.55,
+        0,
+        1,
+        `${what}: coat ${k + 1} roughness`,
+      ),
+      thick: mm(
+        num(c.thickness_mm, 0.05, 0, 2, `${what}: coat ${k + 1} thickness_mm`),
+      ),
     };
   });
   if (coats[0].colour === null)
@@ -954,7 +1043,7 @@ export function coat(
     mScr = new Float32Array(N),
     mFade = new Float32Array(N),
     mOver = new Float32Array(N);
-  const ch = s.chips === false ? null : s.chips ?? {};
+  const ch = s.chips === false ? null : (s.chips ?? {});
   let impacts: V3[] = [];
   let rim = 0;
   if (ch) {
@@ -968,16 +1057,24 @@ export function coat(
         ? seededPoints(host, ch.impacts, seed + 41)
         : [];
     const ed = host.edges(size * 1.4, (i) => cover[i] > 0).convex;
-    const t = 1.12 - 0.55 * amount;
+    const t = 1.0 - 0.6 * amount;
     for (let i = 0; i < N; i++) {
       if (!(cover[i] > 0) || b.face[i] < 0) continue;
       const p = P(b, i);
-      const edge = ed[i] === Infinity ? 0 : 1 - smooth(0, size * 1.3, ed[i]);
+      const edge = Math.max(
+        ed[i] === Infinity ? 0 : 1 - smooth(0, size * 1.3, ed[i]),
+        clamp01(b.curvature[i] * 1.5),
+      );
       let imp = 0;
       for (const q of impacts)
         imp = Math.max(
           imp,
-          1 - smooth(0, size * 1.6, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])),
+          1 -
+            smooth(
+              0,
+              size * 1.6,
+              Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]),
+            ),
         );
       const X = p[0] / size,
         Y = p[1] / size,
@@ -998,12 +1095,18 @@ export function coat(
   const sc = s.scratches;
   if (sc) {
     const dir = unit(sc.direction ?? [], `${what}: scratches.direction`);
-    const len = mm(num(sc.length_mm, 10, 0.5, 500, `${what}: scratches.length_mm`));
+    const len = mm(
+      num(sc.length_mm, 10, 0.5, 500, `${what}: scratches.length_mm`),
+    );
     const dens = num(sc.density, 0.3, 0, 1, `${what}: scratches.density`);
-    const wd = mm(num(sc.width_mm, 0.12, 0.02, 5, `${what}: scratches.width_mm`));
+    const wd = mm(
+      num(sc.width_mm, 0.12, 0.02, 5, `${what}: scratches.width_mm`),
+    );
     const toBase = (sc.depth ?? "base") === "base";
     if (sc.depth && sc.depth !== "base" && sc.depth !== "coat")
-      throw new Error(`${what}: scratches.depth "${sc.depth}" is not coat or base`);
+      throw new Error(
+        `${what}: scratches.depth "${sc.depth}" is not coat or base`,
+      );
     const row = Math.max(wd * 4, mm(0.5));
     for (let i = 0; i < N; i++) {
       if (!(cover[i] > 0) || b.face[i] < 0) continue;
@@ -1020,11 +1123,11 @@ export function coat(
         const cu = Math.floor((u + ph) / (len * 1.5));
         for (let du = -1; du <= 0; du++) {
           const c = cu + du;
-          if (hash3(r, c, 7, seed) > dens * 0.45) continue;
+          if (hash3(r, c, 7, seed) > dens * 0.3) continue;
           const u0 = c * len * 1.5 - ph + hash3(r, c, 11, seed) * len * 0.5;
-          const l = len * (0.4 + 0.6 * hash3(r, c, 13, seed));
+          const l = len * (0.2 + 0.8 * hash3(r, c, 13, seed) ** 2);
           if (u < u0 || u > u0 + l) continue;
-          const slope = (hash3(r, c, 17, seed) - 0.5) * 0.12;
+          const slope = (hash3(r, c, 17, seed) - 0.5) * 0.3;
           const line = (r + hash3(r, c, 19, seed)) * row + slope * (u - u0);
           const d = Math.abs(v - line);
           const taper = Math.sin((Math.PI * (u - u0)) / l) ** 0.5;
@@ -1032,6 +1135,12 @@ export function coat(
           val = Math.max(val, (1 - smooth(w, w + texel * 0.6, d)) * taper);
         }
       }
+      // scratches come in patches (where things rub), not evenly
+      val *= smooth(
+        -0.15,
+        0.35,
+        fbm3(p[0] / mm(25), p[1] / mm(25), p[2] / mm(25), seed + 23),
+      );
       if (val > 0.02) {
         mScr[i] = val;
         const e = toBase ? nC + 0.5 : 1;
@@ -1039,9 +1148,13 @@ export function coat(
       }
     }
   }
-  const fadeDir = s.fade ? unit(s.fade.toward ?? [], `${what}: fade.toward`) : null;
+  const fadeDir = s.fade
+    ? unit(s.fade.toward ?? [], `${what}: fade.toward`)
+    : null;
   const fadeAmt = num(s.fade?.amount, 0.4, 0, 1, `${what}: fade.amount`);
-  const fade = fadeDir ? host.mask({ exposure: { direction: fadeDir } }, what) : null;
+  const fade = fadeDir
+    ? host.mask({ exposure: { direction: fadeDir } }, what)
+    : null;
   let bareCount = 0;
   // the bright rim: bare texels within rim_mm of paint
   const rimDist =
@@ -1066,8 +1179,12 @@ export function coat(
     if (gone >= nC) {
       // bare metal; brighter near the chip's border (fresh, abraded)
       bareCount++;
-      const nearRim = rimDist[i] < Infinity ? 1 - smooth(0, rim, rimDist[i]) : 0;
-      acc.set(i, base.colour.map((v) => Math.min(255, v * (1 + 0.35 * nearRim))));
+      const nearRim =
+        rimDist[i] < Infinity ? 1 - smooth(0, rim, rimDist[i]) : 0;
+      acc.set(
+        i,
+        base.colour.map((v) => Math.min(255, v * (1 + 0.35 * nearRim))),
+      );
       acc.rough(i, base.rough * (1 - 0.4 * nearRim));
       acc.metal(i, base.metal);
     } else {
@@ -1085,9 +1202,15 @@ export function coat(
       if (fade && gone === 0 && fade[i] > 0) {
         const lum = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
         const f =
-          fadeAmt * fade[i] *
-          (0.75 + 0.25 * fbm3(p[0] / mm(20), p[1] / mm(20), p[2] / mm(20), seed + 61));
-        c = lerp(c, [lum, lum, lum].map((v) => Math.min(255, v * 1.25 + 30)), f * 0.7);
+          fadeAmt *
+          fade[i] *
+          (0.9 +
+            0.1 * fbm3(p[0] / mm(30), p[1] / mm(30), p[2] / mm(30), seed + 61));
+        c = lerp(
+          c,
+          [lum, lum, lum].map((v) => Math.min(255, v * 1.25 + 30)),
+          f * 0.7,
+        );
         rgh = Math.min(1, rgh + 0.2 * f);
         mFade[i] = f;
       }
@@ -1099,8 +1222,16 @@ export function coat(
   }
   // overspray past the mask's edge
   if (s.overspray) {
-    const wd = mm(num(s.overspray.width_mm, 4, 0.2, 100, `${what}: overspray.width_mm`));
-    const dens = num(s.overspray.density, 0.4, 0, 1, `${what}: overspray.density`);
+    const wd = mm(
+      num(s.overspray.width_mm, 4, 0.2, 100, `${what}: overspray.width_mm`),
+    );
+    const dens = num(
+      s.overspray.density,
+      0.4,
+      0,
+      1,
+      `${what}: overspray.density`,
+    );
     const inside = (i: number) => cover[i] > 0.5;
     const dist = distanceFromCover(b, inside, wd, texel);
     const col = shown[top];
@@ -1131,7 +1262,14 @@ export function coat(
   acc.part("scratches", mScr);
   acc.part("fade", mFade);
   acc.part("overspray", mOver);
-  const line = `coat: ${coats.map((c) => c.name).join(" under ").split(" under ").reverse().join(" over ")} over ${base.metal >= 0.5 ? "metal" : "a non-metal base"}; ${acc.where("chips")} (${bareCount} texels down to the base${rim > 0 ? `, a bright rim ${(rim * 1000).toFixed(2)} mm` : ""}${impacts.length ? `, ${impacts.length} impact(s)` : ""}); ${acc.where("scratches")}${sc ? ` along ${fmt(unit(sc.direction, what))}` : ""}; ${acc.where("fade")}; ${acc.where("overspray")}; paint metalness 0, base ${base.metal}`;
+  const line = `coat: ${coats
+    .map((c) => c.name)
+    .join(" under ")
+    .split(" under ")
+    .reverse()
+    .join(
+      " over ",
+    )} over ${base.metal >= 0.5 ? "metal" : "a non-metal base"}; ${acc.where("chips")} (${bareCount} texels down to the base${rim > 0 ? `, a bright rim ${(rim * 1000).toFixed(2)} mm` : ""}${impacts.length ? `, ${impacts.length} impact(s)` : ""}); ${acc.where("scratches")}${sc ? ` along ${fmt(unit(sc.direction, what))}` : ""}; ${acc.where("fade")}; ${acc.where("overspray")}; paint metalness 0, base ${base.metal}`;
   return acc.done(line, warnings);
 }
 
@@ -1175,7 +1313,10 @@ function distanceFromCover(
           const l = grid.get(`${ci + a},${cj + c},${ck + e}`);
           if (!l) continue;
           for (const o of l) {
-            const d = (pts[o] - p[0]) ** 2 + (pts[o + 1] - p[1]) ** 2 + (pts[o + 2] - p[2]) ** 2;
+            const d =
+              (pts[o] - p[0]) ** 2 +
+              (pts[o + 1] - p[1]) ** 2 +
+              (pts[o + 2] - p[2]) ** 2;
             if (d < best) best = d;
           }
         }
@@ -1230,18 +1371,27 @@ export function deposit(
     for (let i = 0; i < N; i++) {
       if (!allow(i)) continue;
       const p = P(b, i);
-      const t = (dot([p[0] - h.from[0], p[1] - h.from[1], p[2] - h.from[2]], d) - start) / len;
-      const u = t + 0.05 * fbm3(p[0] / mm(6), p[1] / mm(6), p[2] / mm(6), seed + 81);
+      const t =
+        (dot([p[0] - h.from[0], p[1] - h.from[1], p[2] - h.from[2]], d) -
+          start) /
+        len;
+      const u =
+        t + 0.05 * fbm3(p[0] / mm(6), p[1] / mm(6), p[2] / mm(6), seed + 81);
       if (u < -0.05 || u > 1.1) continue;
       const a = smooth(-0.05, 0.08, u) * (1 - smooth(0.95, 1.1, u)) * st;
       if (!(a > 0)) continue;
       acc.touch(i);
       if (host.metal[i * 4] < 128) cold++;
-      const tint = ramp(HEAT, u);
+      // hottest at `from`: grey-blue, blue, purple, bronze, then straw where it cools
+      const tint = ramp(HEAT, 0.88 * (1 - clamp01(u)));
       // an oxide film: the metal's own light coloured by it
       const c = acc.rgb.subarray(i * 3, i * 3 + 3);
       const lum = (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 255;
-      acc.mix(i, tint.map((v) => v * (0.55 + 0.6 * lum)), a);
+      acc.mix(
+        i,
+        tint.map((v) => v * (0.55 + 0.6 * lum)),
+        a,
+      );
       acc.rough(i, Math.min(1, acc.r[i] + 0.05), a);
       mHeat[i] = a;
     }
@@ -1251,25 +1401,41 @@ export function deposit(
       );
   }
   for (const [k, g] of (s.grease ?? []).entries()) {
-    const within = mm(num(g.within_mm, 6, 0.2, 200, `${what}: grease ${k + 1} within_mm`));
+    const within = mm(
+      num(g.within_mm, 6, 0.2, 200, `${what}: grease ${k + 1} within_mm`),
+    );
     const st = num(g.strength, 0.7, 0, 1, `${what}: grease ${k + 1} strength`);
     if (!g.near && !g.at)
-      throw new Error(`${what}: grease ${k + 1} needs near (a selector) or at [x, y, z]`);
+      throw new Error(
+        `${what}: grease ${k + 1} needs near (a selector) or at [x, y, z]`,
+      );
     const dist = g.near ? host.distance(g.near, within, what) : null;
     for (let i = 0; i < N; i++) {
       if (!allow(i)) continue;
       const p = P(b, i);
-      const d = dist ? dist[i] : Math.hypot(p[0] - g.at![0], p[1] - g.at![1], p[2] - g.at![2]);
+      const d = dist
+        ? dist[i]
+        : Math.hypot(p[0] - g.at![0], p[1] - g.at![1], p[2] - g.at![2]);
       if (d === Infinity || d > within) continue;
       const occ = b.occlusion.length ? b.occlusion[i] : 1;
       const v =
         (1 - smooth(0, within, d)) *
-        (0.6 + 0.4 * (1 - occ)) *
+        (0.8 + 0.2 * (1 - occ)) *
         st *
-        smooth(-0.4, 0.2, fbm3(p[0] / mm(3), p[1] / mm(3), p[2] / mm(3), seed + 91 + k));
+        smooth(
+          -0.6,
+          0.05,
+          fbm3(p[0] / mm(3), p[1] / mm(3), p[2] / mm(3), seed + 91 + k),
+        );
       if (!(v > 0.01)) continue;
       acc.touch(i);
-      acc.mix(i, acc.rgb.subarray(i * 3, i * 3 + 3).map((x) => x * 0.42) as unknown as RGB, v);
+      acc.mix(
+        i,
+        acc.rgb
+          .subarray(i * 3, i * 3 + 3)
+          .map((x) => x * 0.42) as unknown as RGB,
+        v,
+      );
       acc.mix(i, [46, 36, 18], v * 0.25);
       acc.rough(i, 0.2, v);
       mGrease[i] = Math.max(mGrease[i], v);
@@ -1285,12 +1451,23 @@ export function deposit(
       if (!allow(i)) continue;
       const p = P(b, i);
       const occ = b.occlusion.length ? b.occlusion[i] : 1;
+      const facing = dot(Nrm(b, i), up);
+      // dust settles: on faces up and in cavities, never on a face looking down (a ceiling)
       const f =
-        smooth(0.35, 0.95, dot(Nrm(b, i), up)) * 0.8 +
-        cav * (smooth(0.85, 0.3, occ) + 0.6 * clamp01(-b.curvature[i] * 2));
+        smooth(0.35, 0.95, facing) * 0.8 +
+        cav *
+          smooth(-0.6, 0.1, facing) *
+          (smooth(0.85, 0.3, occ) + 0.6 * clamp01(-b.curvature[i] * 2));
       const v =
-        smooth(0.25, 0.85, f * amount * 1.4 + 0.3 * fbm3(p[0] / mm(4), p[1] / mm(4), p[2] / mm(4), seed + 95)) *
-        (0.75 + 0.25 * noise3(p[0] / mm(0.4), p[1] / mm(0.4), p[2] / mm(0.4), seed + 96));
+        smooth(
+          0.25,
+          0.85,
+          f * amount * 1.4 +
+            0.3 * fbm3(p[0] / mm(4), p[1] / mm(4), p[2] / mm(4), seed + 95),
+        ) *
+        (0.75 +
+          0.25 *
+            noise3(p[0] / mm(0.4), p[1] / mm(0.4), p[2] / mm(0.4), seed + 96));
       if (!(v > 0.01)) continue;
       acc.touch(i);
       acc.mix(i, col, v * 0.85);
@@ -1301,12 +1478,26 @@ export function deposit(
     }
   }
   for (const [k, so] of (s.soot ?? []).entries()) {
-    const R = mm(num(so.radius_mm, 8, 0.2, 500, `${what}: soot ${k + 1} radius_mm`));
+    const R = mm(
+      num(so.radius_mm, 8, 0.2, 500, `${what}: soot ${k + 1} radius_mm`),
+    );
     const st = num(so.strength, 0.85, 0, 1, `${what}: soot ${k + 1} strength`);
-    const dir = so.direction ? unit(so.direction, `${what}: soot ${k + 1} direction`) : null;
-    const len = mm(num(so.length_mm, (R * 1000) * 3, 0.5, 2000, `${what}: soot ${k + 1} length_mm`));
+    const dir = so.direction
+      ? unit(so.direction, `${what}: soot ${k + 1} direction`)
+      : null;
+    const len = mm(
+      num(
+        so.length_mm,
+        R * 1000 * 3,
+        0.5,
+        2000,
+        `${what}: soot ${k + 1} length_mm`,
+      ),
+    );
     if (!so.at && !so.near)
-      throw new Error(`${what}: soot ${k + 1} needs at [x, y, z] or near (the opening's faces)`);
+      throw new Error(
+        `${what}: soot ${k + 1} needs at [x, y, z] or near (the opening's faces)`,
+      );
     const dist = so.near ? host.distance(so.near, R * 3 + len, what) : null;
     // the opening's centre, for the direction of the fade
     let c: V3 | null = so.at ?? null;
@@ -1331,7 +1522,11 @@ export function deposit(
       if (dist) d = dist[i];
       else {
         const perp = dir
-          ? Math.hypot(q[0] - along * dir[0], q[1] - along * dir[1], q[2] - along * dir[2])
+          ? Math.hypot(
+              q[0] - along * dir[0],
+              q[1] - along * dir[1],
+              q[2] - along * dir[2],
+            )
           : Math.hypot(q[0], q[1], q[2]);
         d = perp;
       }
@@ -1340,14 +1535,16 @@ export function deposit(
       const ax = dir ? (along > 0 ? along / len : -along / (R * 0.35)) : 0;
       const v0 = Math.exp(-2 * ((d / R) ** 2 + ax * ax));
       const v =
-        v0 * st *
-        (0.7 + 0.3 * fbm3(p[0] / mm(2), p[1] / mm(2), p[2] / mm(2), seed + 101 + k));
+        v0 *
+        st *
+        (0.7 +
+          0.3 * fbm3(p[0] / mm(2), p[1] / mm(2), p[2] / mm(2), seed + 101 + k));
       if (!(v > 0.02)) continue;
       acc.touch(i);
       acc.mix(i, [58, 52, 60], Math.min(1, v * 1.5) * 0.3);
       acc.mix(i, [20, 18, 16], Math.min(1, v * 1.2));
       acc.rough(i, 0.9, v);
-      acc.metal(i, 0, v * 0.95);
+      acc.metal(i, 0, Math.min(1, v * 1.7));
       mSoot[i] = Math.max(mSoot[i], v);
     }
   }
@@ -1356,10 +1553,18 @@ export function deposit(
   acc.part("dust", mDust);
   acc.part("soot", mSoot);
   const line = `deposit: ${[
-    s.heat ? `${acc.where("heat")} (straw, bronze, purple, blue along ${fmt(norm([s.heat.to[0] - s.heat.from[0], s.heat.to[1] - s.heat.from[1], s.heat.to[2] - s.heat.from[2]]))}, metalness kept)` : "",
-    s.grease?.length ? `${acc.where("grease")} (darker, roughness down to 0.2)` : "",
-    s.dust ? `${acc.where("dust")} (on faces up and in cavities, roughness 0.95, metalness 0)` : "",
-    s.soot?.length ? `${acc.where("soot")} from ${s.soot.length} opening(s) (roughness 0.9, metalness 0)` : "",
+    s.heat
+      ? `${acc.where("heat")} (straw, bronze, purple, blue along ${fmt(norm([s.heat.to[0] - s.heat.from[0], s.heat.to[1] - s.heat.from[1], s.heat.to[2] - s.heat.from[2]]))}, metalness kept)`
+      : "",
+    s.grease?.length
+      ? `${acc.where("grease")} (darker, roughness down to 0.2)`
+      : "",
+    s.dust
+      ? `${acc.where("dust")} (on faces up and in cavities, roughness 0.95, metalness 0)`
+      : "",
+    s.soot?.length
+      ? `${acc.where("soot")} from ${s.soot.length} opening(s) (roughness 0.9, metalness 0)`
+      : "",
   ]
     .filter(Boolean)
     .join("; ")}`;
@@ -1386,14 +1591,22 @@ export function polymer(
     s.grain === false
       ? null
       : {
-          scale: mm(num(s.grain?.scale_mm, 0.25, 0.02, 20, `${what}: grain.scale_mm`)),
-          depth: mm(num(s.grain?.depth_mm, 0.012, 0, 1, `${what}: grain.depth_mm`)),
+          scale: mm(
+            num(s.grain?.scale_mm, 0.25, 0.02, 20, `${what}: grain.scale_mm`),
+          ),
+          depth: mm(
+            num(s.grain?.depth_mm, 0.012, 0, 1, `${what}: grain.depth_mm`),
+          ),
         };
   const st = s.stipple
     ? {
         m: s.stipple.mask ? host.mask(s.stipple.mask, `${what} stipple`) : null,
-        size: mm(num(s.stipple.size_mm, 0.9, 0.1, 20, `${what}: stipple.size_mm`)),
-        depth: mm(num(s.stipple.depth_mm, 0.15, 0, 3, `${what}: stipple.depth_mm`)),
+        size: mm(
+          num(s.stipple.size_mm, 0.9, 0.1, 20, `${what}: stipple.size_mm`),
+        ),
+        depth: mm(
+          num(s.stipple.depth_mm, 0.15, 0, 3, `${what}: stipple.depth_mm`),
+        ),
         dens: num(s.stipple.density, 0.85, 0, 1, `${what}: stipple.density`),
       }
     : null;
@@ -1401,16 +1614,25 @@ export function polymer(
     ? {
         p: s.parting.point,
         n: unit(s.parting.normal ?? [], `${what}: parting.normal`),
-        w: mm(num(s.parting.width_mm, 0.25, 0.02, 5, `${what}: parting.width_mm`)),
-        h: mm(num(s.parting.height_mm, 0.04, 0, 1, `${what}: parting.height_mm`)),
+        w: mm(
+          num(s.parting.width_mm, 0.25, 0.02, 5, `${what}: parting.width_mm`),
+        ),
+        h: mm(
+          num(s.parting.height_mm, 0.04, 0, 1, `${what}: parting.height_mm`),
+        ),
       }
     : null;
   const wv = s.weave
     ? {
-        pitch: mm(num(s.weave.pitch_mm, 0.8, 0.05, 20, `${what}: weave.pitch_mm`)),
+        pitch: mm(
+          num(s.weave.pitch_mm, 0.8, 0.05, 20, `${what}: weave.pitch_mm`),
+        ),
         dir: unit(s.weave.direction ?? [1, 0, 0], `${what}: weave.direction`),
         depth: mm(num(s.weave.depth_mm, 0.12, 0, 2, `${what}: weave.depth_mm`)),
-        c2: s.weave.colour2 !== undefined ? host.rgbOf(s.weave.colour2, what) : null,
+        c2:
+          s.weave.colour2 !== undefined
+            ? host.rgbOf(s.weave.colour2, what)
+            : null,
       }
     : null;
   const pol = s.polish ? host.mask(s.polish.mask, `${what} polish`) : null;
@@ -1429,7 +1651,12 @@ export function polymer(
     acc.metal(i, 0);
     let h = 0;
     if (grain) {
-      const g = fbm3(p[0] / grain.scale, p[1] / grain.scale, p[2] / grain.scale, seed);
+      const g = fbm3(
+        p[0] / grain.scale,
+        p[1] / grain.scale,
+        p[2] / grain.scale,
+        seed,
+      );
       h += grain.depth * g;
       acc.mul(i, 1 + 0.03 * g);
       acc.rough(i, Math.min(1, acc.r[i] + 0.04 * g));
@@ -1438,7 +1665,13 @@ export function polymer(
       const m = st.m ? st.m[i] : 1;
       // pebbles: round domes of mixed size on jittered cells, the gaps between them low
       const w0 = worley(p[0], p[1], p[2], st.size, seed + 11);
-      const w1 = worley(p[0] + st.size * 0.5, p[1] + st.size * 0.5, p[2] + st.size * 0.5, st.size * 0.71, seed + 12);
+      const w1 = worley(
+        p[0] + st.size * 0.5,
+        p[1] + st.size * 0.5,
+        p[2] + st.size * 0.5,
+        st.size * 0.71,
+        seed + 12,
+      );
       let dome = 0;
       for (const w of [w0, w1]) {
         if (w.id > st.dens) continue;
@@ -1453,7 +1686,9 @@ export function polymer(
       mSt[i] = m * (0.3 + 0.7 * dome);
     }
     if (pt) {
-      const d = Math.abs(dot([p[0] - pt.p[0], p[1] - pt.p[1], p[2] - pt.p[2]], pt.n));
+      const d = Math.abs(
+        dot([p[0] - pt.p[0], p[1] - pt.p[1], p[2] - pt.p[2]], pt.n),
+      );
       const ridge = 1 - smooth(pt.w * 0.5, pt.w * 0.5 + texel * 0.7, d);
       if (ridge > 0) {
         h += pt.h * ridge;
@@ -1472,7 +1707,10 @@ export function polymer(
         const over = (cu + cv) % 2 === 0;
         const t = over ? v - cv : u - cu;
         const thread = Math.sin(Math.PI * t);
-        const fib = 0.85 + 0.15 * noise3((over ? u : v) * 6, (over ? cv : cu) * 1.7, 0, seed + 21);
+        const fib =
+          0.85 +
+          0.15 *
+            noise3((over ? u : v) * 6, (over ? cv : cu) * 1.7, 0, seed + 21);
         h += wv.depth * (0.15 + 0.85 * thread) * fib - wv.depth * 0.5;
         const c = acc.rgb.subarray(i * 3, i * 3 + 3);
         const two = wv.c2 ?? [c[0] * 0.6, c[1] * 0.6, c[2] * 0.6];
@@ -1500,7 +1738,9 @@ export function polymer(
       throw new Error(
         `${what}: tape pitch_mm ${t.pitch_mm} must be under width_mm ${t.width_mm} so the turns overlap`,
       );
-    const th = mm(num(t.thickness_mm, 0.25, 0, 3, `${what}: tape.thickness_mm`));
+    const th = mm(
+      num(t.thickness_mm, 0.25, 0, 3, `${what}: tape.thickness_mm`),
+    );
     const fray = mm(num(t.fray_mm, 1.5, 0, 20, `${what}: tape.fray_mm`));
     const col = host.rgbOf(t.colour ?? L.colour ?? "#3c3a34", what);
     const e1 = norm(cross(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
@@ -1513,6 +1753,8 @@ export function polymer(
       const q = [p[0] - t.from[0], p[1] - t.from[1], p[2] - t.from[2]];
       const s0 = dot(q, d);
       if (s0 < -fray || s0 > span + fray) continue;
+      // a tape lies round the axis: not on a face looking along it
+      if (Math.abs(dot(Nrm(b, i), d)) > 0.6) continue;
       const th0 = Math.atan2(dot(q, e2), dot(q, e1));
       const r = Math.hypot(dot(q, e1), dot(q, e2));
       // helix: each turn starts pitch further along
@@ -1536,8 +1778,17 @@ export function polymer(
       if (!layers) continue;
       // the wrap's two outer edges are cut and frayed
       const ends = Math.min(s0, span - s0);
-      const thr = noise3(th0 * r / mm(0.35), s0 / mm(2.5), 0, seed + 41);
-      const keep = fray > 0 ? smooth(0, fray * 0.25, ends + fray * 0.9 * (thr * 0.5 + 0.5) - fray * 0.6) : ends >= 0 ? 1 : 0;
+      const thr = noise3((th0 * r) / mm(0.35), s0 / mm(2.5), 0, seed + 41);
+      const keep =
+        fray > 0
+          ? smooth(
+              0,
+              fray * 0.25,
+              ends + fray * 0.9 * (thr * 0.5 + 0.5) - fray * 0.6,
+            )
+          : ends >= 0
+            ? 1
+            : 0;
       if (!(keep > 0.02)) continue;
       acc.touch(i);
       const tint = 0.93 + 0.1 * hash3(topK, 5, 9, seed);
@@ -1546,7 +1797,9 @@ export function polymer(
       if (woven) {
         const a = u / mm(0.45),
           bb = (th0 * r) / mm(0.45);
-        const tw = Math.sin(Math.PI * (((Math.floor(a) + Math.floor(bb)) % 2 === 0 ? bb : a) % 1));
+        const tw = Math.sin(
+          Math.PI * (((Math.floor(a) + Math.floor(bb)) % 2 === 0 ? bb : a) % 1),
+        );
         c = c.map((v) => v * (0.9 + 0.12 * tw));
         hh += th * 0.25 * tw;
       }
@@ -1556,7 +1809,11 @@ export function polymer(
       const fr = 1 - keep;
       if (fray > 0 && ends < fray) {
         // loose threads: lighter, thinner
-        c = lerp(c, col.map((v) => Math.min(255, v * 1.35 + 20)), smooth(0.2, 0.8, fr) * 0.6);
+        c = lerp(
+          c,
+          col.map((v) => Math.min(255, v * 1.35 + 20)),
+          smooth(0.2, 0.8, fr) * 0.6,
+        );
         mFray[i] = 1 - smooth(0, fray, ends);
       }
       acc.set(i, c);
@@ -1575,12 +1832,20 @@ export function polymer(
   acc.part("tape", mTape);
   acc.part("fray", mFray);
   const line = `polymer: ${[
-    grain ? `moulding grain ${(grain.scale * 1000).toFixed(2)} mm, ${(grain.depth * 1000).toFixed(3)} mm deep` : "",
-    st ? `${acc.where("stipple")} (pebbles about ${(st.size * 1000).toFixed(2)} mm on a cell layout, ${(st.depth * 1000).toFixed(2)} mm)` : "",
+    grain
+      ? `moulding grain ${(grain.scale * 1000).toFixed(2)} mm, ${(grain.depth * 1000).toFixed(3)} mm deep`
+      : "",
+    st
+      ? `${acc.where("stipple")} (pebbles about ${(st.size * 1000).toFixed(2)} mm on a cell layout, ${(st.depth * 1000).toFixed(2)} mm)`
+      : "",
     pt ? `${acc.where("parting")} (raised ${(pt.h * 1000).toFixed(3)} mm)` : "",
     wv ? `weave pitch ${(wv.pitch * 1000).toFixed(2)} mm` : "",
-    s.tape ? `${acc.where("tape")} (${turns} turns overlapping, ${acc.where("fray")})` : "",
-    pol ? `${acc.where("polish")} (roughness down ${Math.round(55 * polA)} %)` : "",
+    s.tape
+      ? `${acc.where("tape")} (${turns} turns overlapping, ${acc.where("fray")})`
+      : "",
+    pol
+      ? `${acc.where("polish")} (roughness down ${Math.round(55 * polA)} %)`
+      : "",
   ]
     .filter(Boolean)
     .join("; ")}; metalness 0`;
@@ -1609,11 +1874,20 @@ export function marks(
     mStamp = new Float32Array(N);
   for (const [k, w] of (s.welds ?? []).entries()) {
     if (!(w.path?.length >= 2))
-      throw new Error(`${what}: weld ${k + 1} needs path: two or more [x, y, z] points (metres)`);
-    const W = mm(num(w.width_mm, 5, 0.5, 100, `${what}: weld ${k + 1} width_mm`)) / 2;
-    const H = mm(num(w.height_mm, 1.2, 0, 10, `${what}: weld ${k + 1} height_mm`));
-    const rip = mm(num(w.ripple_mm, 1.2, 0.1, 20, `${what}: weld ${k + 1} ripple_mm`));
-    const heat = mm(num(w.heat_mm, 5, 0, 100, `${what}: weld ${k + 1} heat_mm`));
+      throw new Error(
+        `${what}: weld ${k + 1} needs path: two or more [x, y, z] points (metres)`,
+      );
+    const W =
+      mm(num(w.width_mm, 5, 0.5, 100, `${what}: weld ${k + 1} width_mm`)) / 2;
+    const H = mm(
+      num(w.height_mm, 1.2, 0, 10, `${what}: weld ${k + 1} height_mm`),
+    );
+    const rip = mm(
+      num(w.ripple_mm, 1.2, 0.1, 20, `${what}: weld ${k + 1} ripple_mm`),
+    );
+    const heat = mm(
+      num(w.heat_mm, 5, 0, 100, `${what}: weld ${k + 1} heat_mm`),
+    );
     const spat = num(w.spatter, 0.3, 0, 1, `${what}: weld ${k + 1} spatter`);
     const col = host.rgbOf(w.colour ?? "#77736c", what);
     const reach = W + Math.max(heat, W * 2);
@@ -1635,9 +1909,14 @@ export function marks(
           e = w.path[j + 1];
         const v = [e[0] - a[0], e[1] - a[1], e[2] - a[2]];
         const l2 = lens[j] * lens[j];
-        let f = l2 > 0 ? dot([p[0] - a[0], p[1] - a[1], p[2] - a[2]], v) / l2 : 0;
+        let f =
+          l2 > 0 ? dot([p[0] - a[0], p[1] - a[1], p[2] - a[2]], v) / l2 : 0;
         f = f < 0 ? 0 : f > 1 ? 1 : f;
-        const d = Math.hypot(p[0] - a[0] - v[0] * f, p[1] - a[1] - v[1] * f, p[2] - a[2] - v[2] * f);
+        const d = Math.hypot(
+          p[0] - a[0] - v[0] * f,
+          p[1] - a[1] - v[1] * f,
+          p[2] - a[2] - v[2] * f,
+        );
         if (d < best) {
           best = d;
           s0 = acc0 + f * lens[j];
@@ -1655,10 +1934,17 @@ export function marks(
         const ends = smooth(0, W, Math.min(s0, total - s0));
         const hb = H * crown * (0.86 + 0.14 * ripple) * (0.4 + 0.6 * ends);
         acc.lift(i, hb);
-        const temper = ramp(HEAT, clamp01(0.45 + 0.35 * noise3(s0 / mm(3), x * 2, k, seed + 51)));
+        const temper = ramp(
+          HEAT,
+          clamp01(0.45 + 0.35 * noise3(s0 / mm(3), x * 2, k, seed + 51)),
+        );
         let c = lerp(col, temper, 0.25 * crown);
         c = c.map((v) => v * (0.85 + 0.25 * ripple));
-        const slag = smooth(0.55, 0.7, noise3(p[0] / mm(0.8), p[1] / mm(0.8), p[2] / mm(0.8), seed + 53));
+        const slag = smooth(
+          0.55,
+          0.7,
+          noise3(p[0] / mm(0.8), p[1] / mm(0.8), p[2] / mm(0.8), seed + 53),
+        );
         c = lerp(c, [34, 30, 28], slag * 0.8);
         const t = smooth(0.85, 1, x);
         acc.mix(i, c, 1 - t * 0.5);
@@ -1668,7 +1954,10 @@ export function marks(
       } else if (heat > 0 && best < W + heat) {
         // the heat-affected zone: blue next to the bead, purple, straw outside
         const u = (best - W) / heat;
-        const tint = ramp(HEAT, 0.7 - 0.7 * u + 0.05 * noise3(s0 / mm(4), u * 3, k, seed + 57));
+        const tint = ramp(
+          HEAT,
+          0.7 - 0.7 * u + 0.05 * noise3(s0 / mm(4), u * 3, k, seed + 57),
+        );
         const a = 0.7 * (1 - smooth(0.6, 1, u));
         acc.mix(i, tint, a);
         mHeat[i] = a;
@@ -1680,7 +1969,11 @@ export function marks(
           const ball = 1 - smooth(rr * 0.5, rr, wv.d1);
           if (ball > 0) {
             acc.lift(i, mm(0.15) * ball);
-            acc.mix(i, col.map((v) => v * 0.7), ball);
+            acc.mix(
+              i,
+              col.map((v) => v * 0.7),
+              ball,
+            );
             acc.metal(i, 1, ball);
             acc.rough(i, 0.4, ball);
           }
@@ -1689,24 +1982,35 @@ export function marks(
     }
   }
   for (const [k, st] of (s.stamps ?? []).entries()) {
-    const size = mm(num(st.size_mm, 4, 0.3, 200, `${what}: stamp ${k + 1} size_mm`));
-    const dep = mm(num(st.depth_mm, 0.2, 0, 5, `${what}: stamp ${k + 1} depth_mm`));
+    const size = mm(
+      num(st.size_mm, 4, 0.3, 200, `${what}: stamp ${k + 1} size_mm`),
+    );
+    const dep = mm(
+      num(st.depth_mm, 0.2, 0, 5, `${what}: stamp ${k + 1} depth_mm`),
+    );
     const shape = st.shape ?? "disc";
     if (!["disc", "ring", "square", "triangle", "cross"].includes(shape))
-      throw new Error(`${what}: stamp ${k + 1} shape "${shape}" is not disc, ring, square, triangle or cross (for text use a decal with effect: "engraved", depth_mm)`);
+      throw new Error(
+        `${what}: stamp ${k + 1} shape "${shape}" is not disc, ring, square, triangle or cross (for text use a decal with effect: "engraved", depth_mm)`,
+      );
     // the face at the point: the nearest texel's normal
     let best = Infinity,
       bi = -1;
     for (let i = 0; i < N; i++) {
       if (!(cover[i] > 0) || !b.covered[i]) continue;
-      const d = (b.position[i * 3] - st.at[0]) ** 2 + (b.position[i * 3 + 1] - st.at[1]) ** 2 + (b.position[i * 3 + 2] - st.at[2]) ** 2;
+      const d =
+        (b.position[i * 3] - st.at[0]) ** 2 +
+        (b.position[i * 3 + 1] - st.at[1]) ** 2 +
+        (b.position[i * 3 + 2] - st.at[2]) ** 2;
       if (d < best) {
         best = d;
         bi = i;
       }
     }
     if (bi < 0 || Math.sqrt(best) > size)
-      throw new Error(`${what}: stamp ${k + 1} at ${fmt(st.at)} m is ${(Math.sqrt(best) * 1000).toFixed(1)} mm from the layer's surface; place it on a face`);
+      throw new Error(
+        `${what}: stamp ${k + 1} at ${fmt(st.at)} m is ${(Math.sqrt(best) * 1000).toFixed(1)} mm from the layer's surface; place it on a face`,
+      );
     const n = Nrm(b, bi);
     const ref: V3 = Math.abs(n[1]) > 0.9 ? [0, 0, -Math.sign(n[1])] : [0, 1, 0];
     const up = norm(ref.map((v, q) => v - dot(ref, n) * n[q]));
@@ -1717,7 +2021,11 @@ export function marks(
     const px = texel / (size / 2);
     for (let i = 0; i < N; i++) {
       if (!(cover[i] > 0) || b.face[i] < 0) continue;
-      const q = [b.position[i * 3] - st.at[0], b.position[i * 3 + 1] - st.at[1], b.position[i * 3 + 2] - st.at[2]];
+      const q = [
+        b.position[i * 3] - st.at[0],
+        b.position[i * 3 + 1] - st.at[1],
+        b.position[i * 3 + 2] - st.at[2],
+      ];
       if (Math.abs(dot(q, n)) > size * 0.5 || dot(Nrm(b, i), n) < 0.5) continue;
       const a0 = dot(q, right),
         b0 = dot(q, up);
@@ -1740,8 +2048,12 @@ export function marks(
   acc.part("heat", mHeat);
   acc.part("stamps", mStamp);
   const line = `marks: ${[
-    s.welds?.length ? `${s.welds.length} weld bead(s), ${acc.where("welds")} (rippled, raised as height, steel), ${acc.where("heat")}` : "",
-    s.stamps?.length ? `${s.stamps.length} stamp(s), ${acc.where("stamps")} (sunk as height, darker and rougher, a raised burr)` : "",
+    s.welds?.length
+      ? `${s.welds.length} weld bead(s), ${acc.where("welds")} (rippled, raised as height, steel), ${acc.where("heat")}`
+      : "",
+    s.stamps?.length
+      ? `${s.stamps.length} stamp(s), ${acc.where("stamps")} (sunk as height, darker and rougher, a raised burr)`
+      : "",
   ]
     .filter(Boolean)
     .join("; ")}`;
