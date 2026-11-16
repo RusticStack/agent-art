@@ -687,8 +687,6 @@ export function buildSoft(
     const n = dirOf(body, c.out);
     const scope = c.within ? leafSet(body, c.within) : null;
     cutPlane(w, body, o, n, scope, ci, true);
-    if (process.env.WEAR_DEBUG)
-      console.log(`cut ${c.name}: ${w.F.length / 3} faces`);
   });
   compact(w, spec.keep ?? 0.02);
   spec.cuts.forEach((c, ci) => {
