@@ -54,7 +54,7 @@ const trunk = {
 test("a trunk with thin fins and a root: one closed body, fins, joint and dive in the reply", () => {
   const r = craft([trunk]);
   const m = r.mesh;
-  assert.ok(m.check?.ok, m.check?.message);
+  assert.ok(m.check?.ok, m.check?.message ?? "");
   const head = r.report.join("\n");
   assert.match(head, /branches tree: 2 branches \(trunk, root1\), 2 fins/);
   assert.match(head, /thinnest wall 0\.08 m \(fin 0 of trunk\)/);
