@@ -7,6 +7,7 @@ import type { MeshKernel } from "../kernel/mesh/index.ts";
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";
 import { cleanData } from "../kernel/mesh/solid.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
+import { collapseTo } from "./collapse.ts";
 
 export interface FieldPart {
   /** Region name (`<op>:<part>`, with `~<material>` when it has one). */
@@ -163,6 +164,25 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
       n++
     ) {
       const b = Math.round(budget * steps[n]);
+      if (n >= 1 && n <= 6) {
+        // the library's reduction folded: our own collapse (closed by construction) is tried at
+        // this budget before the library's is
+        const c = collapseTo(P, out, b);
+        let ok = edgesClosed(c.triangles) && clean(c.positions, c.triangles);
+        if (!ok && edgesClosed(c.triangles)) {
+          const u2 = untangle(c.positions, c.triangles, 8);
+          ok = !!u2.crossed && !u2.left && clean(c.positions, c.triangles);
+        }
+        if (ok) {
+          P = c.positions;
+          out = c.triangles;
+          if (n > 1)
+            raised = `facet budget raised ${steps[n]} times (${budget} to ${b}) to keep it closed`;
+          fallback = null;
+          accepted = true;
+          break;
+        }
+      }
       const red0 = kernel.lib.simplify(P, out, b, 0.012);
       const use2 = new Int32Array(P.length / 3).fill(-1);
       const pos2: number[] = [];
@@ -321,7 +341,7 @@ function strictBody(
     untangled: string;
     crumbs: number;
   } | null = null;
-  for (const k of [12, 6, 3, 1.8, 1.2, 0.8]) {
+  for (const k of [12, 6, 3, 1.8, 1.2, 0.8, 0.55]) {
     const res = f.resolution * Math.sqrt(Math.max(1, dense / (k * budget)));
     const g = res === f.resolution ? first : compact(sample(res));
     if (!g.T.length) continue;
@@ -342,9 +362,12 @@ function strictBody(
         : "",
       crumbs: g.crumbs,
     };
-    // the least surface left out wins; a grid that loses under 3 % of it ends the search
-    if (!best || cand.lost < best.lost - 1e-9) best = cand;
-    if (cand.lost < 0.03) break;
+    // within the budget first, then the least surface left out; a grid that keeps the budget and
+    // loses under 3 % of the surface ends the search
+    const score = (c: { lost: number; T: Uint32Array }) =>
+      c.lost + (c.T.length / 3 > budget ? 2 : 0);
+    if (!best || score(cand) < score(best) - 1e-9) best = cand;
+    if (score(cand) < 0.03) break;
   }
   const P = best!.P,
     out = best!.T;
@@ -390,7 +413,7 @@ const PIECE_MIN = 20;
  * Faceting that keeps a triangle budget: the surface split into its closed pieces, each reduced
  * on its own to its share of the budget (by surface area, at least PIECE_MIN); when the shares do
  * not fit, the smallest pieces are left out. A piece whose reduction does not stay closed and
- * clean is tried with a looser error, then with up to twice its share; what that overspends is
+ * clean is tried with a looser error, then with up to a quarter over its share; what that overspends is
  * taken back by leaving out more of the smallest pieces. The words state the budget, the count
  * and what was left out.
  */
@@ -492,9 +515,10 @@ export function facetByPiece(
     const P0 = Float64Array.from(pp);
     let best: { P: Float64Array; T: Uint32Array } | null = null;
     if (tt.length / 3 <= shares[i]) best = { P: P0, T: tt };
+    // the library's reduction first (quick); then our own collapse that keeps the surface closed
     const tries: [number, number][] = [];
-    for (const grow of [1, 1.25, 1.6, 2])
-      for (const err of [0.03, 0.12, 0.4]) tries.push([grow, err]);
+    for (const grow of [1, 1.12, 1.25])
+      for (const err of [0.03, 0.12, -1, 0.4]) tries.push([grow, err]);
     for (const [grow, err] of tries) {
       if (best) break;
       const target = Math.round(shares[i] * grow);
@@ -502,36 +526,45 @@ export function facetByPiece(
         best = { P: P0, T: tt };
         break;
       }
-      const red0 = kernel.lib.simplify(P0, tt, target, err);
-      if (red0.length / 3 > target * 1.08) continue;
-      const use = new Int32Array(P0.length / 3).fill(-1);
-      const p2: number[] = [];
-      for (let k = 0; k < red0.length; k++) {
-        const v = red0[k];
-        if (use[v] < 0) {
-          use[v] = p2.length / 3;
-          p2.push(P0[v * 3], P0[v * 3 + 1], P0[v * 3 + 2]);
+      let P2: Float64Array, red: Uint32Array;
+      if (err < 0) {
+        const c = collapseTo(P0, tt, target);
+        P2 = c.positions;
+        red = c.triangles;
+      } else {
+        const red0 = kernel.lib.simplify(P0, tt, target, err);
+        if (red0.length / 3 > target * 1.08) continue;
+        const use = new Int32Array(P0.length / 3).fill(-1);
+        const p2: number[] = [];
+        for (let k = 0; k < red0.length; k++) {
+          const v = red0[k];
+          if (use[v] < 0) {
+            use[v] = p2.length / 3;
+            p2.push(P0[v * 3], P0[v * 3 + 1], P0[v * 3 + 2]);
+          }
+          red0[k] = use[v];
         }
-        red0[k] = use[v];
+        red = dropTwins(red0);
+        if (!edgesClosed(red)) red = red0;
+        P2 = Float64Array.from(p2);
       }
-      let red: Uint32Array = dropTwins(red0);
-      if (!edgesClosed(red)) red = red0;
+      if (red.length / 3 > target * 1.08) continue;
       if (red.length < 12 || !edgesClosed(red)) continue;
-      const P2 = Float64Array.from(p2);
+      const R = red;
       const ok = () => {
         const c = checkMesh({
           positions: P2,
-          triangles: red,
-          region: new Uint32Array(red.length / 3),
+          triangles: R,
+          region: new Uint32Array(R.length / 3),
           regions: [{ name: "piece", op: "piece" }],
           hardEdges: new Uint32Array(0),
         });
         return !!c && (c.ok || /separate piece/.test(c.message ?? ""));
       };
-      if (ok()) best = { P: P2, T: red };
+      if (ok()) best = { P: P2, T: R };
       else {
-        const u = untangle(P2, red, 4);
-        if (u.crossed && !u.left && ok()) best = { P: P2, T: red };
+        const u = untangle(P2, R, 4);
+        if (u.crossed && !u.left && ok()) best = { P: P2, T: R };
       }
     }
     if (!best) {
