@@ -320,19 +320,42 @@ export function addZone(
         : null,
     { merge: true },
   );
+  const miss = (e: unknown) =>
+    (e as { code?: string }).code === "boolean.miss" ||
+    /leaves nothing|does not touch/.test((e as Error).message ?? "");
+  let none = "";
   try {
     if (sink) {
-      slab.cut(moved);
+      // the slab may lie wholly above the moved face (a region where the face already falls,
+      // as on a border): nothing to take off it
+      try {
+        slab.cut(moved);
+      } catch (e) {
+        if (!miss(e)) throw e;
+      }
       moved.dispose();
-      body.cut(slab);
+      try {
+        body.cut(slab);
+      } catch (e) {
+        if (!miss(e)) throw e;
+        none = "it takes nothing off: the face there already lies deeper";
+      }
     } else {
-      slab.intersect(moved);
+      try {
+        slab.intersect(moved);
+      } catch (e) {
+        if (!miss(e)) throw e;
+        none = "it adds nothing: the region lies off the body";
+      }
       moved.dispose();
-      body.join(slab);
+      if (!none) body.join(slab);
+      else slab.dispose();
     }
   } catch (e) {
     slab.dispose();
     throw e;
   }
+  if (none)
+    return `panel ${what}: ${sink ? `sunk ${fmt(k)} m` : `raised ${fmt(k)} m`}, edge ${er.word}: ${none}; check the region against the outline and the border`;
   return `panel ${what}: ${sink ? `sunk ${fmt(k)} m` : `raised ${fmt(k)} m`}, edge ${er.word}; faces ${c.id}:${word}_${sink ? "floor" : "top"}, ${c.id}:${word}_wall${er.word === "sharp" ? "" : `, ${c.id}:${word}_edge`}`;
 }
