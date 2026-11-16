@@ -480,6 +480,7 @@ export const PATTERNS = [
   "ribs",
   "weave",
   "knurl",
+  "bark",
 ] as const;
 export type PatternType = (typeof PATTERNS)[number];
 
@@ -499,8 +500,25 @@ export interface PatternSpec {
   /** camo: the patch colours over the layer's colour. */
   colours?: string[];
   seed?: number;
-  /** ribs, weave, knurl: relief depth, mm (default 0.4); 0: value only. */
+  /** ribs, weave, knurl, bark: relief depth, mm (default 0.4); 0: value only. */
   depth_mm?: number;
+  /**
+   * Where the pattern's coordinates come from. "face" (default): the direction laid onto each face.
+   * "body": along the body and round it, from the texel's own position, so the pattern runs on
+   * across facets and chart seams and follows a flare (u round the body, v along it: ribs become
+   * furrows along it). "radial": rings round the axis through `origin` (u out from it, v round it:
+   * ribs become annual rings on a cut face).
+   */
+  frame?: "face" | "body" | "radial";
+  /** body, radial: the axis (default [0, 1, 0]) and a point on it (default [0, 0, 0]). */
+  axis?: V3;
+  origin?: V3;
+  /** body: centre lines instead of one axis (a trunk and its roots): each texel follows the nearest. */
+  paths?: V3[][];
+  /** body: the radius the round pitch is measured at, metres (default the texels' mean distance). */
+  radius?: number;
+  /** bark: furrow length over spacing (default 6). */
+  stretch?: number;
 }
 
 /** The pattern frame: direction and origin (the edge's start when aligned to an edge). */
@@ -532,7 +550,11 @@ export function patternField(
   const value = new Float32Array(N);
   const camo = p.type === "camo";
   const index = camo ? new Uint8Array(N) : null;
-  const relief = p.type === "ribs" || p.type === "weave" || p.type === "knurl";
+  const relief =
+    p.type === "ribs" ||
+    p.type === "weave" ||
+    p.type === "knurl" ||
+    p.type === "bark";
   const height = relief ? new Float32Array(N) : null;
   const ang = ((p.angle ?? 0) * Math.PI) / 180;
   const W = (p.width_mm ?? 4) / 1000,
@@ -540,6 +562,11 @@ export function patternField(
   const P = (p.scale_mm ?? (camo ? 25 : 2)) / 1000;
   const seed = p.seed ?? 1;
   const nC = camo ? (p.colours?.length ?? 2) + 1 : 0;
+  // a body or radial frame: coordinates from each texel's position, the same across faces
+  const bf =
+    p.frame === "body" || p.frame === "radial" || p.type === "bark"
+      ? bodyCoords(b, p, f, allow, P)
+      : null;
   for (let i = 0; i < N; i++) {
     if (b.face[i] < 0 || !(allow[i] > 0)) continue;
     const x = b.position[i * 3] - f.origin[0],
@@ -557,6 +584,29 @@ export function patternField(
       );
       index![i] = t;
       value[i] = 1;
+      continue;
+    }
+    if (bf && p.type === "bark") {
+      // plates between long furrows: the zero lines of a stretched noise are the furrows
+      const st = p.stretch ?? 6;
+      const g = Math.abs(
+        fbm3(bf.x[i] / P, bf.y[i] / P, bf.s[i] / (P * st), seed),
+      );
+      const plate =
+        0.12 *
+        noise3(bf.x[i] / (P * 0.4), bf.y[i] / (P * 0.4), bf.s[i] / P, seed + 7);
+      const t = Math.min(1, Math.max(0, g / 0.2));
+      const hb = Math.min(1, Math.max(0, t * t * (3 - 2 * t) * (0.88 + plate)));
+      height![i] = hb;
+      value[i] = hb;
+      continue;
+    }
+    if (bf && p.frame !== "face") {
+      const u = bf.u[i] * Math.cos(ang) + bf.v[i] * Math.sin(ang),
+        v = -bf.u[i] * Math.sin(ang) + bf.v[i] * Math.cos(ang);
+      const r = patternAt(p.type, u, v, W, G, P, texel);
+      if (height) height[i] = r;
+      value[i] = r;
       continue;
     }
     const nx = b.normal[i * 3],
@@ -625,4 +675,178 @@ export function patternField(
     value[i] = h;
   }
   return { value, index, height };
+}
+
+/** One pattern's value at (u, v) metres: stripe coverage, or relief height 0..1 (ribs, weave, knurl). */
+function patternAt(
+  type: PatternType,
+  u: number,
+  v: number,
+  W: number,
+  G: number,
+  P: number,
+  texel: number,
+): number {
+  if (type === "stripes" || type === "chevrons") {
+    const s = type === "chevrons" ? u + Math.abs(v) : u;
+    const t = fr(s / (W + G)) * (W + G);
+    const inS = Math.min(t, W - t);
+    return t < W
+      ? Math.min(1, 0.5 + inS / texel)
+      : Math.max(0, 0.5 - Math.min(t - W, W + G - t) / texel);
+  }
+  if (type === "ribs") {
+    const t = fr(u / P);
+    return Math.min(1, 1.6 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t)));
+  }
+  if (type === "weave") {
+    const cu = Math.floor(u / P),
+      cv = Math.floor(v / P);
+    const h =
+      (cu + cv) % 2 === 0
+        ? Math.sin(Math.PI * fr(v / P))
+        : Math.sin(Math.PI * fr(u / P));
+    return 0.15 + 0.85 * h;
+  }
+  const a = fr((u + v) / P),
+    c = fr((u - v) / P);
+  return Math.min(1, 2 * Math.min(Math.min(a, 1 - a), Math.min(c, 1 - c)) * 2);
+}
+
+type BV = [number, number, number];
+const bsub = (a: BV, b: BV): BV => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const bdot = (a: BV, b: BV) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const bcross = (a: BV, b: BV): BV => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const bunit = (a: BV): BV => {
+  const l = Math.hypot(a[0], a[1], a[2]);
+  return l > 1e-15 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 0];
+};
+
+/**
+ * Body coordinates per texel from its position: `s` along the nearest centre line (one axis, or
+ * the nearest of `paths`), `x`, `y` across it (metres), and the pattern's (u, v): body: u round
+ * the body (the angle times a radius chosen so a whole number of pitches goes round: no seam),
+ * v along it; radial: u out from the axis, v round it.
+ */
+function bodyCoords(
+  b: Bake,
+  p: PatternSpec,
+  f: PatternFrame,
+  allow: Float32Array,
+  P: number,
+): {
+  u: Float32Array;
+  v: Float32Array;
+  x: Float32Array;
+  y: Float32Array;
+  s: Float32Array;
+} {
+  const N = b.size * b.size;
+  const out = {
+    u: new Float32Array(N),
+    v: new Float32Array(N),
+    x: new Float32Array(N),
+    y: new Float32Array(N),
+    s: new Float32Array(N),
+  };
+  // the centre lines as runs with frames carried along without twist
+  const lines: BV[][] =
+    p.paths && p.paths.length
+      ? p.paths
+      : (() => {
+          const a = bunit((p.axis ?? (p.frame ? [0, 1, 0] : f.dir)) as BV);
+          const o = (p.origin ?? (p.frame ? [0, 0, 0] : f.origin)) as BV;
+          return [
+            [
+              [o[0] - a[0] * 1e4, o[1] - a[1] * 1e4, o[2] - a[2] * 1e4],
+              [o[0] + a[0] * 1e4, o[1] + a[1] * 1e4, o[2] + a[2] * 1e4],
+            ] as BV[],
+          ];
+        })();
+  const runs: {
+    a: BV;
+    d: BV;
+    L: number;
+    U: BV;
+    V: BV;
+    s0: number;
+    line: number;
+  }[] = [];
+  lines.forEach((pts, li) => {
+    let U: BV | null = null;
+    let s0 = p.paths ? 0 : -1e4;
+    for (let j = 0; j + 1 < pts.length; j++) {
+      const dv = bsub(pts[j + 1], pts[j]);
+      const L = Math.hypot(...dv);
+      if (L < 1e-9) continue;
+      const d: BV = [dv[0] / L, dv[1] / L, dv[2] / L];
+      if (!U) {
+        const ref: BV = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        U = bunit(bcross(ref, d));
+      } else {
+        const k = bdot(U, d);
+        U = bunit([U[0] - d[0] * k, U[1] - d[1] * k, U[2] - d[2] * k]);
+      }
+      runs.push({ a: pts[j], d, L, U, V: bcross(d, U), s0, line: li });
+      s0 += L;
+    }
+  });
+  const rho = new Float32Array(N);
+  const th = new Float32Array(N);
+  const which = new Int32Array(N);
+  const sum = new Float64Array(lines.length),
+    cnt = new Float64Array(lines.length);
+  for (let i = 0; i < N; i++) {
+    if (b.face[i] < 0 || !(allow[i] > 0)) continue;
+    const q: BV = [
+      b.position[i * 3],
+      b.position[i * 3 + 1],
+      b.position[i * 3 + 2],
+    ];
+    let best = Infinity;
+    for (const r of runs) {
+      const w0 = bsub(q, r.a);
+      const h = Math.min(r.L, Math.max(0, bdot(w0, r.d)));
+      const w: BV = [
+        w0[0] - r.d[0] * h,
+        w0[1] - r.d[1] * h,
+        w0[2] - r.d[2] * h,
+      ];
+      const dd = Math.hypot(...w);
+      if (dd < best) {
+        best = dd;
+        const x = bdot(w, r.U),
+          y = bdot(w, r.V);
+        out.x[i] = x;
+        out.y[i] = y;
+        out.s[i] = r.s0 + h;
+        rho[i] = dd;
+        th[i] = Math.atan2(y, x);
+        which[i] = r.line;
+      }
+    }
+    sum[which[i]] += rho[i];
+    cnt[which[i]]++;
+  }
+  // the round pitch: a whole number of pitches round each line at its radius
+  const R = lines.map((_, li) => p.radius ?? (cnt[li] ? sum[li] / cnt[li] : 1));
+  const k = R.map((r) => {
+    const n = Math.max(1, Math.round((2 * Math.PI * r) / P));
+    return (n * P) / (2 * Math.PI);
+  });
+  for (let i = 0; i < N; i++) {
+    if (b.face[i] < 0 || !(allow[i] > 0)) continue;
+    if (p.frame === "radial") {
+      out.u[i] = rho[i];
+      out.v[i] = th[i] * k[which[i]];
+    } else {
+      out.u[i] = th[i] * k[which[i]];
+      out.v[i] = out.s[i];
+    }
+  }
+  return out;
 }

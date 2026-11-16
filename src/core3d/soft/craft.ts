@@ -18,6 +18,10 @@ import { KernelError } from "../kernel/exact/errors.ts";
 import type { MeshKernel } from "../kernel/mesh/index.ts";
 import { makeMesh, type RegionMesh, type Vec3 } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
+import { buildBranches, type BranchesSpec } from "./branches.ts";
+import { displaceMesh, type DisplaceSpec } from "./displace.ts";
+import { buildFoliage, type FoliageSpec } from "./foliage.ts";
+import { buildSheets, type SheetSpec } from "./sheet.ts";
 import {
   outlineNumbers,
   type OutlineGap,
@@ -157,7 +161,10 @@ export interface CraftBody {
     | "planform"
     | "canopy"
     | "rails"
-    | "tube";
+    | "tube"
+    | "branches"
+    | "sheet"
+    | "foliage";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -206,6 +213,12 @@ export interface CraftBody {
    * whose spec has `on` (from_views, canopy) is seated on that body by default; `false` turns it off.
    */
   seat?: false | { on?: string; near?: number; overlap?: number; dir?: Vec3 };
+  /**
+   * Move this body's surface along its normals by a stated pattern, real metres (soft/displace.ts):
+   * `{ "kind": "furrows", "depth": 0.08, "wavelength": 0.35 }`. A branches or foliage body takes it
+   * in its own spec (in its field, before faceting); any other body is split and moved.
+   */
+  displace?: DisplaceSpec;
 }
 
 /** A body moved so its silhouette's middle in one view meets an outline's (see CraftBody.place). */
@@ -953,9 +966,23 @@ export function buildCraft(
       case "tube":
         b = buildTube(it.name, s as unknown as TubeSpec);
         break;
+      case "branches":
+        b = buildBranches(it.name, s as unknown as BranchesSpec, opts.kernel);
+        break;
+      case "sheet":
+        b = buildSheets(it.name, s as unknown as SheetSpec);
+        break;
+      case "foliage":
+        b = buildFoliage(
+          it.name,
+          s as unknown as FoliageSpec,
+          opts.kernel,
+          built,
+        );
+        break;
       default:
         throw fail(
-          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps, rails, tube`,
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps, rails, tube, branches, sheet, foliage`,
           it.name,
           '{ "kind": "from_views" }',
         );
@@ -974,6 +1001,11 @@ export function buildCraft(
         ...b.report,
         `material: every triangle ${mat} (carried in the region names as ~${mat})`,
       ];
+    }
+    if (it.displace) {
+      const r = displaceMesh(it.name, b.mesh, it.displace);
+      b.mesh = r.mesh;
+      b.report = [...b.report, r.words];
     }
     if (it.lines) {
       try {
@@ -1113,7 +1145,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?))/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?)|branches |not blended: |joints blended: |ground at |displaced?:? |sheet |one sheet |a slab |array: |foliage |grid coarsened|the thinnest wall)/.test(
           l,
         ),
       ))
