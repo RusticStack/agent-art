@@ -191,6 +191,66 @@ export function resolveContacts(
 }
 
 /**
+ * Unfolds a crease that pushing cannot reach (deep corners of large triangles folded through each
+ * other in a groin or an elbow pit): the corners of the crossing triangles, and `ring` rings of
+ * neighbours round them, move part way toward their neighbours' mean, a pass at a time, kept only
+ * while the crossings go down. Only vertices `movable` allows move.
+ */
+export function relaxCrossings(
+  positions: ArrayLike<number>,
+  triangles: ArrayLike<number>,
+  opts: {
+    neighbours: Int32Array[];
+    movable?: (v: number) => boolean;
+    passes?: number;
+    ring?: number;
+    rate?: number;
+  },
+): { positions: Float64Array; before: number; after: number; moved: number } {
+  const P = Float64Array.from(positions);
+  const T = triangles;
+  const nb = opts.neighbours;
+  const ok = opts.movable ?? (() => true);
+  const rate = opts.rate ?? 0.5;
+  let c = crossings(P, T);
+  const before = c.count;
+  const touched = new Set<number>();
+  let best = Float64Array.from(P),
+    bestCount = c.count,
+    still = 0;
+  for (let it = 0; it < (opts.passes ?? 12) && c.count; it++) {
+    let set = new Set<number>();
+    for (const t of c.triangles)
+      for (let k = 0; k < 3; k++) set.add(T[3 * t + k]);
+    for (let r = 0; r < (opts.ring ?? 1); r++) {
+      const grow = new Set(set);
+      for (const v of set) for (const u of nb[v]) grow.add(u);
+      set = grow;
+    }
+    const next = Float64Array.from(P);
+    for (const v of set) {
+      if (!ok(v) || !nb[v].length) continue;
+      const m = [0, 0, 0];
+      for (const u of nb[v]) for (let q = 0; q < 3; q++) m[q] += P[3 * u + q];
+      for (let q = 0; q < 3; q++)
+        next[3 * v + q] += rate * (m[q] / nb[v].length - P[3 * v + q]);
+    }
+    const cn = crossings(next, T);
+    // a pass that adds crossings ends it; one that holds the count may open the next (three)
+    if (cn.count > c.count) break;
+    for (const v of set) if (ok(v)) touched.add(v);
+    P.set(next);
+    c = cn;
+    if (c.count < bestCount) {
+      best = Float64Array.from(P);
+      bestCount = c.count;
+      still = 0;
+    } else if (++still >= 3) break;
+  }
+  return { positions: best, before, after: bestCount, moved: touched.size };
+}
+
+/**
  * Thickness kept at a joint: over the vertices with at least 0.1 share on both the joint's bone
  * and its parent, the mean (and the least) of the posed distance to the two posed bones over the
  * rest distance to the two rest bones. 1 is kept, under 1 thinner.
