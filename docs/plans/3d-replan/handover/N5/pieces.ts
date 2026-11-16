@@ -38,24 +38,24 @@ export interface Family {
 
 // ---------------------------------------------------------------- palette (target look: rust floor)
 export const P = {
-  rustLit: "#a5532b",
-  rust: "#86401f",
-  rustDeep: "#6a3019",
+  rustLit: "#94472a",
+  rust: "#76361c",
+  rustDeep: "#5a2816",
   maroon: "#4a2116",
-  tan: "#a77a4c",
+  tan: "#9a5e36",
   dun: "#7b5a3c",
   dark: "#2b150d",
   bark: "#5e4535",
   barkGrey: "#6e6258",
   wood: "#9a7652",
-  earth: "#a38a6c",
-  earthDark: "#6f5843",
+  earth: "#8e6c50",
+  earthDark: "#5e4434",
   stone: "#8a857b",
   moss: "#4b6a22",
   mossLit: "#7d9a32",
   mossDeep: "#2e4618",
   fern: "#3f6e22",
-  fernLit: "#8fb03c",
+  fernLit: "#6e9634",
   fernDeep: "#28471a",
   dead: "#8a4a24",
   leaf: "#4f7f2a",
@@ -87,9 +87,10 @@ export function mound(o: {
   const prof: [number, number][] = o.prof ?? [
     [-0.25, 1.04],
     [0.0, 1.0],
-    [0.3, 0.82],
-    [0.62, 0.55],
-    [0.88, 0.26],
+    [0.1, 0.88],
+    [0.32, 0.68],
+    [0.62, 0.44],
+    [0.88, 0.2],
     [1.0, 0.05],
   ];
   const at = o.at ?? [0, 0];
@@ -151,7 +152,7 @@ function leaf(
       droop: (rnd() * 2 - 1) * 35,
       fold: 15 + rnd() * 30,
       twist: (rnd() * 2 - 1) * 12,
-      stations: 3,
+      stations: 2,
       material: "leaf",
     },
   };
@@ -177,7 +178,7 @@ function needles(
       twist: (rnd() * 2 - 1) * 20,
       stations: 2,
       leaflets: {
-        count: 9,
+        count: 6,
         length: [
           [0, len * 0.35],
           [0.6, len * 0.3],
@@ -262,8 +263,8 @@ function stick(
         ...side,
       ],
       ground: { y: 0, depth: r * 0.4 },
-      resolution: Math.max(0.004, r * 0.35),
-      facets: { size: Math.max(0.006, r * 0.9) },
+      resolution: Math.max(0.004, r * 0.3),
+      facets: { size: Math.max(0.01, r * 1.6) },
       material: "bark",
     },
   };
@@ -420,15 +421,15 @@ function litterPatch(v: string, size: number, seed: number): Variant {
     n: size > 1.4 ? 16 : 12,
     jitter: 0.16,
   });
-  const leaves = Math.round(60 * size * size + 20);
+  const leaves = Math.round(32 * size * size + 12);
   return {
     name: v,
     bodies: litterOn(v, m, {
       rx,
       rz,
       count: leaves,
-      len: [0.05, 0.1],
-      needles: Math.round(6 * size),
+      len: [0.06, 0.12],
+      needles: Math.round(4 * size),
       seed: seed * 13,
       twigs: size > 1 ? 2 : 0,
     }),
@@ -544,7 +545,7 @@ function lump(
       ground: { y: 0, depth: o.sink ?? r * 0.3 },
       ...(o.disp ? { displace: o.disp } : {}),
       resolution: Math.max(0.002, r / 4),
-      facets: { size: o.facets ?? Math.max(0.006, r * 0.45) },
+      facets: { size: o.facets ?? Math.max(0.006, r * 0.9) },
       material: o.material,
     },
   };
@@ -624,23 +625,23 @@ function fern(
       leaflets: {
         count: o.pinnae,
         length: [
-          [0, L0 * 0.05],
-          [0.25, L0 * 0.11],
-          [0.6, L0 * 0.1],
-          [1, L0 * 0.03],
+          [0, L0 * 0.06],
+          [0.25, L0 * 0.12],
+          [0.65, L0 * 0.1],
+          [1, L0 * 0.035],
         ],
-        width: 0.24,
-        angle: 74,
-        droop: 14,
-        fold: 18,
+        width: 0.3,
+        angle: 72,
+        droop: 16,
+        fold: 22,
+        // one triangle a pinna (broad base on the rib, pointed tip): the faceted look at 1 triangle
         shape: [
           [0, 1],
-          [0.35, 0.85],
           [1, 0],
         ],
         base: "broad",
         alternate: true,
-        stations: 2,
+        stations: 1,
         from: 0.1,
         to: 0.98,
       },
@@ -648,8 +649,8 @@ function fern(
       ...(crown
         ? {
             crown: {
-              height: 0.05,
-              radius: 0.05,
+              height: 0.02,
+              radius: 0.035,
               sides: 6,
               fiddleheads: o.curls,
               curl_length: L0 * 0.25,
@@ -660,7 +661,7 @@ function fern(
     },
   });
   return [
-    frond(`${name}_live`, o.count, [8, 52], 70, o.seed, [0.7, 1.08], true),
+    frond(`${name}_live`, o.count, [14, 60], 85, o.seed, [0.7, 1.08], true),
     ...(o.dead
       ? [
           frond(
@@ -683,7 +684,7 @@ const plantLayers =
       id: "lit",
       kind: "fill",
       colour: lit,
-      opacity: 0.75,
+      opacity: 0.45,
       mask: {
         facing: {
           direction: [0, 1, 0],
@@ -706,12 +707,12 @@ const plantLayers =
           {
             id: "dead",
             kind: "fill",
-            colour: P.dead,
+            colour: P.rust,
             on: onBodies(b, /_dead|_dry/),
           },
           tones(
             "deadv",
-            P.tan,
+            P.rustDeep,
             60,
             0.2,
             0.5,
@@ -1110,7 +1111,7 @@ const cones = (v: string, n: number, seed: number) => {
           wavelength: 0.012,
           seed: i + seed,
         },
-        facets: 0.008,
+        facets: 0.014,
       },
     ),
   );
@@ -1347,8 +1348,8 @@ const trefoils = (v: string, rx: number, n: number, seed: number) => {
       kind: "sheet",
       spec: {
         base: [x, h, z],
-        length: 0.022 + rnd() * 0.012,
-        width: 0.026,
+        length: 0.03 + rnd() * 0.016,
+        width: 0.034,
         shape: "heart",
         fold: 20,
         droop: -10,
@@ -1389,24 +1390,24 @@ fam("clover_carpet", {
   variants: [
     {
       name: "v1",
-      bodies: trefoils("v1", 0.3, 40, 61),
+      bodies: trefoils("v1", 0.3, 70, 61),
       catcher: 0.4,
       size: 512,
     },
     {
       name: "v2",
-      bodies: trefoils("v2", 0.5, 80, 62),
+      bodies: trefoils("v2", 0.5, 150, 62),
       catcher: 0.6,
       size: 512,
     },
     {
       name: "v3",
-      bodies: trefoils("v3", 0.7, 120, 63),
+      bodies: trefoils("v3", 0.7, 240, 63),
       catcher: 0.8,
       size: 1024,
     },
   ],
-  budget: "1200",
+  budget: "1000 / 2200 / 3500",
   sheetContact: 0.04,
   sway: SWAY(0.4),
   gap: 1.6,
@@ -1471,7 +1472,7 @@ function sapling(
   for (let i = 0; i < leaves; i++) {
     const k = i % (twigs + 1);
     let p: V3, a: number;
-    const s = 0.35 + rnd() * 0.65;
+    const s = 0.45 + rnd() * 0.6;
     if (k < twigs) {
       const { a: ta, l, q } = tips[k];
       p = [
@@ -1485,7 +1486,7 @@ function sapling(
       p = [lean[0] * t * t, h * t, lean[1] * t * t];
       a = rnd() * 6.28;
     }
-    const len = 0.03 + h * 0.03 + rnd() * 0.02;
+    const len = 0.035 + h * 0.035 + rnd() * 0.025;
     lv.push({
       name: `${v}_lf${i}`,
       kind: "sheet",
@@ -1516,11 +1517,11 @@ fam("sapling", {
   def: { colour: "#5a8a2e", roughness: 0.55, metallic: 0 },
   layers: plantLayers("#a8c858", "#4a7a26", "#284a1a"),
   variants: [
-    sapling("seedling", 0.2, 0, 7, 71),
-    sapling("young", 0.7, 4, 36, 72),
-    sapling("tall", 1.5, 7, 70, 73),
+    sapling("seedling", 0.2, 0, 10, 71),
+    sapling("young", 0.7, 6, 80, 72),
+    sapling("tall", 1.5, 11, 170, 73),
   ],
-  budget: "120 / 500 / 1000",
+  budget: "150 / 900 / 2000",
   sheetContact: 0.08,
   sway: SWAY(1.5),
   gap: 1.2,
@@ -1538,8 +1539,8 @@ fam("sword_fern", {
       name: "young",
       bodies: fern("young", {
         length: 0.55,
-        count: 12,
-        pinnae: 14,
+        count: 10,
+        pinnae: 15,
         seed: 81,
         dead: 0,
         curls: 3,
@@ -1551,10 +1552,10 @@ fam("sword_fern", {
       name: "grown",
       bodies: fern("grown", {
         length: 0.9,
-        count: 20,
-        pinnae: 18,
+        count: 15,
+        pinnae: 20,
         seed: 82,
-        dead: 4,
+        dead: 3,
         curls: 2,
       }),
       catcher: 0.7,
@@ -1564,17 +1565,17 @@ fam("sword_fern", {
       name: "old",
       bodies: fern("old", {
         length: 1.3,
-        count: 26,
-        pinnae: 22,
+        count: 19,
+        pinnae: 24,
         seed: 83,
-        dead: 7,
+        dead: 5,
         curls: 0,
       }),
       catcher: 1.0,
       size: 1024,
     },
   ],
-  budget: "1200 / 2800 / 5000",
+  budget: "600 / 1200 / 2000",
   sheetContact: 0.15,
   sway: SWAY(1.2),
   gap: 2.4,
@@ -1734,7 +1735,7 @@ const shroom = (name: string, at: V3, h: number, cap: number) => ({
     ],
     ground: { y: 0, depth: 0.01 },
     resolution: Math.max(0.0015, cap * 0.08),
-    facets: { size: Math.max(0.004, cap * 0.25) },
+    facets: { size: Math.max(0.006, cap * 0.45) },
     material: "fungus",
   },
 });
@@ -1913,8 +1914,8 @@ function runner(v: string, climb: boolean, seed: number) {
         { name: "stem", path: pts, radius: pts.map(() => 0.006), end: "taper" },
       ],
       ground: { y: 0, depth: 0.004 },
-      resolution: 0.002,
-      facets: { size: 0.006 },
+      resolution: 0.003,
+      facets: { size: 0.014 },
       material: "plant",
     },
   };
@@ -2018,7 +2019,7 @@ function root(v: string, len: number, r: number, forks: number, seed: number) {
         seed,
       },
       resolution: Math.max(0.01, r * 0.18),
-      facets: { size: Math.max(0.03, r * 0.35) },
+      facets: { size: Math.max(0.04, r * 0.7) },
       seed,
       material: "bark",
     },
@@ -2188,7 +2189,7 @@ const pebbles = (
           wavelength: r * 1.2,
           seed: i + seed,
         },
-        facets: r * 0.5,
+        facets: r * 0.9,
       },
     );
   });
@@ -2306,7 +2307,7 @@ const ring = (
         seed,
       },
       resolution: Math.max(0.006, tube * 0.18),
-      facets: { size: Math.max(0.015, tube * 0.4) },
+      facets: { size: Math.max(0.03, tube * 1.0) },
       material,
     },
   };

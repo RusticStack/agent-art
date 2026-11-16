@@ -7,7 +7,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as L from "./lib.ts";
-import { groundGlb, placeGlb, type Placement } from "./scene-lib.ts";
+import {
+  groundGlbMulti,
+  placeGlb,
+  trianglesOf,
+  type Placement,
+} from "./scene-lib.ts";
 
 type V3 = [number, number, number];
 const round = process.argv[2] ?? "s1";
@@ -17,61 +22,110 @@ const root = new URL("../../../../../", import.meta.url);
 const S = (p: string) => new URL(`src/core3d/${p}`, root).href;
 const { bakeTileDoc, tilePngs } = await import(S("surface/tile/index.ts"));
 
-// ---------------------------------------------------------------- the floor material (tile tool)
+// ---------------------------------------------------------------- the floor materials (tile tool)
+// Three litter tiles in the same colours (rust leaves and needles), each its own seed, tile size and
+// turn, laid over the ground in broad patches: no 2 m repeat lines up across the floor, and where
+// one tile meets the next there is no step in tone (an earlier round's darker damp tile showed its
+// borders). The broad tone shifts come from the vertex tint below.
 const MAT = path.join(L.KIT, "mat");
 fs.mkdirSync(MAT, { recursive: true });
-const matFile = (k: string) => path.join(MAT, `litter_rust_${k}.png`);
-if (!fs.existsSync(matFile("c")) || process.env.REBAKE) {
-  const r = bakeTileDoc({
-    size: 4,
-    resolution: 2048,
+const FLOORS = [
+  {
+    name: "litter_rust",
     seed: 11,
+    tile: 2,
+    turn: 0,
+    leaves: [
+      "#8a3c1c",
+      "#a24a22",
+      "#6e2e16",
+      "#b0602e",
+      "#5a2614",
+      "#94502a",
+      "#7a3a1e",
+      "#c07038",
+    ],
+    needles: ["#9a4422", "#7e3518", "#b25a2c", "#6a2c14"],
+    soil: ["#2a120a", "#3a1a0e", "#4a2412"],
+    macro: ["#6a2e16", "#8a4422"],
+    share: [0.45, 0.45],
+  },
+  {
+    name: "litter_rust_b",
+    seed: 14,
+    tile: 2.3,
+    turn: 2.1,
+    leaves: [
+      "#8a3c1c",
+      "#a24a22",
+      "#6e2e16",
+      "#b0602e",
+      "#5a2614",
+      "#94502a",
+      "#7a3a1e",
+      "#c07038",
+    ],
+    needles: ["#9a4422", "#7e3518", "#b25a2c", "#6a2c14"],
+    soil: ["#2a120a", "#3a1a0e", "#4a2412"],
+    macro: ["#6a2e16", "#8a4422"],
+    share: [0.5, 0.4],
+  },
+  {
+    name: "litter_rust_c",
+    seed: 15,
+    tile: 1.7,
+    turn: 4,
+    leaves: [
+      "#8a3c1c",
+      "#a24a22",
+      "#6e2e16",
+      "#b0602e",
+      "#5a2614",
+      "#94502a",
+      "#7a3a1e",
+      "#c07038",
+    ],
+    needles: ["#9a4422", "#7e3518", "#b25a2c", "#6a2c14"],
+    soil: ["#2a120a", "#3a1a0e", "#4a2412"],
+    macro: ["#6a2e16", "#8a4422"],
+    share: [0.4, 0.5],
+  },
+];
+const matFile = (n: string, k: string) => path.join(MAT, `${n}_${k}.png`);
+for (const f of FLOORS) {
+  if (fs.existsSync(matFile(f.name, "c")) && !process.env.REBAKE) continue;
+  const r = bakeTileDoc({
+    size: 2,
+    resolution: 2048,
+    seed: f.seed,
     layers: [
       {
         id: "floor",
         kind: "litter",
         cover: 0.96,
-        soil: { depth_mm: 14, colours: ["#2a120a", "#3a1a0e", "#4a2412"] },
-        leaves: {
-          share: 0.45,
-          size_mm: [35, 90],
-          colours: [
-            "#8a3c1c",
-            "#a24a22",
-            "#6e2e16",
-            "#b0602e",
-            "#5a2614",
-            "#94502a",
-            "#7a3a1e",
-            "#c07038",
-          ],
-        },
-        needles: {
-          share: 0.45,
-          colours: ["#9a4422", "#7e3518", "#b25a2c", "#6a2c14"],
-        },
+        soil: { depth_mm: 14, colours: f.soil },
+        leaves: { share: f.share[0], size_mm: [35, 90], colours: f.leaves },
+        needles: { share: f.share[1], colours: f.needles },
         twigs: { share: 0.06 },
         stones: { share: 0.01 },
         patches: { scale_mm: 600, from: 0.05, to: 0.2 },
       },
     ],
-    macro: {
-      tone: 0.1,
-      height_mm: 10,
-      colours: ["#6a2e16", "#8a4422"],
-      tint: 0.25,
-    },
+    macro: { tone: 0.1, height_mm: 10, colours: f.macro, tint: 0.25 },
     bake: { occlusion: { radius_mm: 30, strength: 0.8 }, even: 1 },
   });
   for (const l of r.lines.slice(0, 12)) L.say(`  ${l.slice(0, 240)}`);
   const png = tilePngs(r.maps);
-  fs.writeFileSync(matFile("c"), png.base);
-  fs.writeFileSync(matFile("n"), png.normal);
-  fs.writeFileSync(matFile("orm"), png.orm);
-  L.say(`litter_rust tile: ${matFile("c")}`);
+  fs.writeFileSync(matFile(f.name, "c"), png.base);
+  fs.writeFileSync(matFile(f.name, "n"), png.normal);
+  fs.writeFileSync(matFile(f.name, "orm"), png.orm);
+  L.say(`${f.name} tile: ${matFile(f.name, "c")}`);
 }
 
 // ---------------------------------------------------------------- the ground (craft, rolling)
+// The field surface stair-steps on its grid (rows of ridges seen at eye height), so it is faceted
+// at 1 m (well above the 0.3 m grid, which irons the steps out), rolling 0.2 m over 7 m; normals
+// averaged at shared corners so it shades smooth.
 const g = L.craft("scene_ground", [
   {
     name: "ground",
@@ -89,25 +143,28 @@ const g = L.craft("scene_ground", [
           end: "cut",
         },
       ],
-      displace: { kind: "lumps", depth: 0.12, wavelength: 5, seed: 4 },
-      facets: { size: 0.45 },
+      resolution: 0.3,
+      displace: { kind: "lumps", depth: 0.2, wavelength: 7, seed: 4 },
+      facets: { size: 1 },
       material: "litter_rust",
     },
   },
 ]);
 const GP = g.mesh.positions as Float64Array,
-  GT = g.mesh.triangles as Uint32Array;
-// the top surface's triangles (facing up) for height look-ups
+  GT0 = g.mesh.triangles as Uint32Array;
+// the top surface's triangles (facing up) only: the ground file and the height look-ups
 const up: number[] = [];
-for (let t = 0; t < GT.length / 3; t++) {
-  const [a, b, c] = [GT[t * 3], GT[t * 3 + 1], GT[t * 3 + 2]];
+for (let t = 0; t < GT0.length / 3; t++) {
+  const [a, b, c] = [GT0[t * 3], GT0[t * 3 + 1], GT0[t * 3 + 2]];
   const ny =
     (GP[b * 3 + 2] - GP[a * 3 + 2]) * (GP[c * 3] - GP[a * 3]) -
     (GP[b * 3] - GP[a * 3]) * (GP[c * 3 + 2] - GP[a * 3 + 2]);
   if (ny > 0 && GP[a * 3 + 1] > -0.4) up.push(t);
 }
+const GT = new Uint32Array(up.length * 3);
+up.forEach((t, i) => GT.set(GT0.subarray(t * 3, t * 3 + 3), i * 3));
 const cell = new Map<string, number[]>();
-for (const t of up) {
+for (let t = 0; t < GT.length / 3; t++) {
   const a = GT[t * 3];
   const k = `${Math.floor(GP[a * 3] / 1)},${Math.floor(GP[a * 3 + 2] / 1)}`;
   (cell.get(k) ?? cell.set(k, []).get(k)!).push(t);
@@ -137,16 +194,51 @@ function heightAt(x: number, z: number) {
       }
   return -0.05;
 }
+// broad smooth fields (sums of waves 6 to 14 m long) for where each tile lies and the tint
+const wave = (seed: number) => {
+  const r = L.rng(seed);
+  const w = Array.from({ length: 4 }, () => ({
+    k: (2 * Math.PI) / (6 + r() * 8),
+    a: r() * Math.PI,
+    p: r() * 6.28,
+  }));
+  return (x: number, z: number) =>
+    w.reduce(
+      (s, q) =>
+        s + Math.sin(q.k * (x * Math.cos(q.a) + z * Math.sin(q.a)) + q.p),
+      0,
+    ) / 4;
+};
+const wA = wave(21),
+  wB = wave(22),
+  wT = wave(23);
 const groundFile = path.join(L.WORK, "scene-ground.glb");
-groundGlb(
-  g.mesh,
-  {
-    base: fs.readFileSync(matFile("c")),
-    normal: fs.readFileSync(matFile("n")),
-    orm: fs.readFileSync(matFile("orm")),
+const jpg = (f: string) =>
+  L.sharp(f).resize(1024, 1024).jpeg({ quality: 88 }).toBuffer();
+const gr = groundGlbMulti(
+  { positions: GP, triangles: GT },
+  // the scene file carries each tile as JPEG at 1024 (2 mm a texel) to keep the render light
+  await Promise.all(
+    FLOORS.map(async (f) => ({
+      name: f.name,
+      tile: f.tile,
+      turn: f.turn,
+      maps: {
+        base: await jpg(matFile(f.name, "c")),
+        normal: await jpg(matFile(f.name, "n")),
+        orm: await jpg(matFile(f.name, "orm")),
+      },
+    })),
+  ),
+  (x, z) => (wA(x, z) > 0.2 ? 1 : wB(x, z) > 0.15 ? 2 : 0),
+  (x, z) => {
+    const t = 1 + wT(x, z) * 0.18;
+    return [t, t * 0.97, t * 0.95];
   },
-  2,
   groundFile,
+);
+L.say(
+  `ground: ${gr.triangles} triangles (smooth), tiles ${FLOORS.map((f, i) => `${f.name} ${gr.perMaterial[i]}`).join(", ")}`,
 );
 
 // ---------------------------------------------------------------- layout
@@ -219,7 +311,7 @@ const SCATTER: {
   {
     file: "litter_patch_s",
     nodes: ["v1", "v2", "v3"],
-    perM2: 0.35,
+    perM2: 0.2,
     near: 2,
     sink: 0.012,
     scale: [0.85, 1.2],
@@ -228,7 +320,7 @@ const SCATTER: {
   {
     file: "litter_patch_m",
     nodes: ["v1", "v2", "v3"],
-    perM2: 0.2,
+    perM2: 0.12,
     near: 2,
     sink: 0.015,
     scale: [0.85, 1.2],
@@ -237,7 +329,7 @@ const SCATTER: {
   {
     file: "litter_patch_l",
     nodes: ["v1", "v2", "v3"],
-    perM2: 0.08,
+    perM2: 0.05,
     near: 1.5,
     sink: 0.02,
     scale: [0.9, 1.15],
@@ -482,6 +574,53 @@ for (const [cx, cz, n] of DRIFTS)
       { scale: 0.85 + rnd() * 0.3 },
     );
   }
+// the trunk feet dressed, not kept clear: in each foot's bays (between its flanges, 3.2 to 5.5 m
+// out) a fern drift of 4 to 7, litter patches, a fallen branch and bark slabs shed from the trunk
+for (const t of TRUNKS)
+  for (let b = 0; b < 4; b++) {
+    const a = t.turn + b * 1.57 + 0.4 + rnd() * 0.5;
+    const n = 4 + Math.floor(rnd() * 4);
+    for (let i = 0; i < n; i++) {
+      const r = 3.3 + rnd() * 2.2,
+        aa = a + (rnd() - 0.5) * 0.6;
+      const x = t.at[0] + Math.cos(aa) * r,
+        z = t.at[1] + Math.sin(aa) * r;
+      if (trailDist(x, z) < 1.2) continue;
+      put("sword_fern", ["grown", "old", "young"][i % 3], x, z, {
+        scale: 0.9 + rnd() * 0.3,
+      });
+    }
+    const pa = a + 0.7;
+    put(
+      "litter_patch_l",
+      ["v1", "v2", "v3"][b % 3],
+      t.at[0] + Math.cos(pa) * 3.6,
+      t.at[1] + Math.sin(pa) * 3.6,
+      { sink: 0.02 },
+    );
+    put(
+      "litter_patch_m",
+      ["v1", "v2", "v3"][(b + 1) % 3],
+      t.at[0] + Math.cos(pa + 0.3) * 4.6,
+      t.at[1] + Math.sin(pa + 0.3) * 4.6,
+      { sink: 0.015 },
+    );
+    put(
+      "bark_slab",
+      ["slab", "long", "flake"][b % 3],
+      t.at[0] + Math.cos(pa - 0.2) * 3.2,
+      t.at[1] + Math.sin(pa - 0.2) * 3.2,
+      { sink: 0.004, turn: -pa },
+    );
+    if (b % 2 === 0)
+      put(
+        "branch_piece",
+        b ? "mid" : "long",
+        t.at[0] + Math.cos(a + 0.4) * 4.4,
+        t.at[1] + Math.sin(a + 0.4) * 4.4,
+        { sink: 0.02, turn: -a + 1.2 },
+      );
+  }
 // clover carpet in the damp corner by the puddle, saplings, ivy at the trunk feet
 for (let i = 0; i < 9; i++)
   put(
@@ -570,10 +709,66 @@ const VIEWS: { name: string; pos: V3; at: V3 }[] = [
 const studio = L.getStudio();
 const W = 1200,
   H = 675;
-async function render(file: string) {
-  const m = await studio.readMesh(file);
+// The studio renders about 350 000 triangles at most, so each view gets its own file: the pieces
+// in its sight (inside the view's width plus a margin, not behind the camera), small litter only
+// within 9 m (patches, earth and clover 16 m), as a game culls and drops small things with distance. The big things
+// and the grounding pieces are always in.
+const TRI_CAP = 320000;
+const SMALL =
+  /leaf_scatter|twig_scatter|cone|stone_scatter|mushroom|dead_stem|grass_tuft/;
+const PATCH = /litter_patch/;
+function inSight(v: { pos: V3; at: V3 }, p: Placement, close: boolean) {
+  const dx = p.at[0] - v.pos[0],
+    dz = p.at[2] - v.pos[2];
+  const fx = v.at[0] - v.pos[0],
+    fz = v.at[2] - v.pos[2];
+  const fl = Math.hypot(fx, fz) || 1;
+  const ahead = (dx * fx + dz * fz) / fl;
+  const side = Math.abs(dx * fz - dz * fx) / fl;
+  const d = Math.hypot(dx, dz);
+  if (ahead < -2.5) return false;
+  if (side > Math.max(0, ahead) * 1.35 + 3) return false; // 70 deg across 16:9, plus a margin
+  const far = SMALL.test(p.file)
+    ? close
+      ? 5
+      : 9
+    : PATCH.test(p.file) || /earth_patch|clover/.test(p.file)
+      ? close
+        ? 8
+        : 16
+      : Infinity;
+  return d <= far;
+}
+async function render(withPieces: boolean) {
   const out: Buffer[] = [];
-  for (const v of VIEWS) {
+  for (const [i, v] of VIEWS.entries()) {
+    const close = v.name.startsWith("close");
+    let parts = withPieces ? P.filter((p) => inSight(v, p, close)) : [];
+    // still over the studio's reach: the farthest pieces go first (as a game's far cull)
+    const base =
+      trianglesOf(groundFile) +
+      big.reduce((s, p) => s + trianglesOf(p.file, p.node), 0);
+    const dist = (p: Placement) =>
+      Math.hypot(p.at[0] - v.pos[0], p.at[2] - v.pos[2]);
+    parts.sort((a, b) => dist(a) - dist(b));
+    let sum = base;
+    const kept: Placement[] = [];
+    for (const p of parts) {
+      const t = trianglesOf(p.file, p.node);
+      if (sum + t > TRI_CAP) break;
+      sum += t;
+      kept.push(p);
+    }
+    if (withPieces)
+      L.say(
+        `view ${i + 1}: ${kept.length} of ${parts.length} in sight kept, ${sum} triangles${kept.length < parts.length ? `, cut beyond ${dist(parts[kept.length]).toFixed(1)} m` : ""}`,
+      );
+    parts = kept;
+    const f = placeGlb(
+      [{ file: groundFile, at: [0, 0, 0] }, ...big, ...parts],
+      path.join(L.WORK, `scene-${withPieces ? "full" : "bare"}-v${i + 1}.glb`),
+    );
+    const m = await studio.readMesh(f.out);
     const png = await L.shotCam(
       m,
       { name: v.name, camera: { position: v.pos, target: v.at, fov: 70 } },
@@ -588,8 +783,8 @@ async function render(file: string) {
   }
   return out;
 }
-const withP = await render(full.out);
-const without = await render(bare.out);
+const withP = await render(true);
+const without = await render(false);
 const tiles: Buffer[] = [];
 for (let i = 0; i < VIEWS.length; i++) {
   tiles.push(await L.label(without[i], `without the pieces: ${VIEWS[i].name}`));

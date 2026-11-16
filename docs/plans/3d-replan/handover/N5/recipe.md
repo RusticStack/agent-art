@@ -79,5 +79,5 @@ The scene proof (`scene.ts`) uses exactly these numbers for the deep-forest spot
 
 ### Light and occlusion the game must give
 
-- Every piece carries its own contact darkening (ORM occlusion and base colour). Under the pieces, the ground needs either a screen-space ambient occlusion pass (preferred: it also darkens trunk feet and fern undersides) or a dark ground decal (radius 1.1 times the piece's footprint, 40 % darker at the centre, soft edge).
+- Every piece carries its own contact darkening: solid pieces in ORM occlusion and base colour (baked over a ground plane), one-sheet plants (grass, ferns, clover, saplings, ivy, dead stems, single leaves) as a dark ramp in the base colour over their lowest few centimetres. Under the pieces, the ground needs either a screen-space ambient occlusion pass (preferred: it also darkens trunk feet and fern undersides) or a dark ground decal (radius 1.1 times the piece's footprint, 40 % darker at the centre, soft edge).
 - A low warm key (elevation 20 to 35 degrees) with shadows on every piece; the shadow map must resolve 3 cm at the camera to keep twigs and leaves from floating.

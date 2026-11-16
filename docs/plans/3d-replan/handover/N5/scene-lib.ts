@@ -138,11 +138,11 @@ export function groundGlb(
     samplers: [
       { magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 },
     ],
-    images: [
-      { bufferView: 3, mimeType: "image/png" },
-      { bufferView: 4, mimeType: "image/png" },
-      { bufferView: 5, mimeType: "image/png" },
-    ],
+    // PNG or JPEG, read from the bytes
+    images: [maps.base, maps.normal, maps.orm].map((b, i) => ({
+      bufferView: 3 + i,
+      mimeType: b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : "image/png",
+    })),
     textures: [0, 1, 2].map((i) => ({ source: i, sampler: 0 })),
     accessors: [
       {
@@ -170,6 +170,220 @@ export function groundGlb(
   });
   writeOut(J, bins, out);
   return out;
+}
+
+/**
+ * The ground mesh (indexed, smooth: normals averaged at shared corners) with several baked tile
+ * materials: each triangle takes the material `pick` names at its centre, each material with its
+ * own tile size and turn so their repeats never line up; COLOR_0 carries a broad tint `tint`
+ * (multiplied with the base colour), as a terrain's macro variation. Format work only.
+ */
+export function groundGlbMulti(
+  m: { positions: ArrayLike<number>; triangles: ArrayLike<number> },
+  mats: {
+    name: string;
+    maps: { base: Buffer; normal: Buffer; orm: Buffer };
+    tile: number;
+    turn: number;
+  }[],
+  pick: (x: number, z: number) => number,
+  tint: (x: number, z: number) => [number, number, number],
+  out: string,
+) {
+  const nV = m.positions.length / 3,
+    nT = m.triangles.length / 3;
+  const N = new Float32Array(nV * 3);
+  for (let t = 0; t < nT; t++) {
+    const v = [0, 1, 2].map((k) => m.triangles[t * 3 + k]);
+    const p = v.map((i) => [0, 1, 2].map((c) => m.positions[i * 3 + c]));
+    const e1 = [0, 1, 2].map((k) => p[1][k] - p[0][k]),
+      e2 = [0, 1, 2].map((k) => p[2][k] - p[0][k]);
+    const n = [
+      e1[1] * e2[2] - e1[2] * e2[1],
+      e1[2] * e2[0] - e1[0] * e2[2],
+      e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    for (const i of v) for (let c = 0; c < 3; c++) N[i * 3 + c] += n[c];
+  }
+  for (let i = 0; i < nV; i++) {
+    const l = Math.hypot(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]) || 1;
+    for (let c = 0; c < 3; c++) N[i * 3 + c] /= l;
+  }
+  // per material its own vertex copies (its own UVs)
+  const bins: Uint8Array[] = [];
+  const views: any[] = [];
+  const accessors: any[] = [];
+  const prims: any[] = [];
+  let off = 0;
+  const addView = (b: Uint8Array) => {
+    const pad = (4 - (off % 4)) % 4;
+    off += pad;
+    views.push({ buffer: 0, byteOffset: off, byteLength: b.length });
+    bins.push(b);
+    off += b.length;
+    return views.length - 1;
+  };
+  const byMat: number[][] = mats.map(() => []);
+  for (let t = 0; t < nT; t++) {
+    let cx = 0,
+      cz = 0;
+    for (let k = 0; k < 3; k++) {
+      const i = m.triangles[t * 3 + k];
+      cx += m.positions[i * 3] / 3;
+      cz += m.positions[i * 3 + 2] / 3;
+    }
+    byMat[Math.max(0, Math.min(mats.length - 1, pick(cx, cz)))].push(t);
+  }
+  for (const [mi, tris] of byMat.entries()) {
+    if (!tris.length) continue;
+    const mt = mats[mi];
+    const map = new Map<number, number>();
+    const P: number[] = [],
+      NN: number[] = [],
+      UV: number[] = [],
+      C: number[] = [],
+      I: number[] = [];
+    const c = Math.cos(mt.turn),
+      s = Math.sin(mt.turn);
+    const lo = [Infinity, Infinity, Infinity],
+      hi = [-Infinity, -Infinity, -Infinity];
+    for (const t of tris)
+      for (let k = 0; k < 3; k++) {
+        const i = m.triangles[t * 3 + k];
+        let j = map.get(i);
+        if (j === undefined) {
+          j = P.length / 3;
+          map.set(i, j);
+          const x = m.positions[i * 3],
+            y = m.positions[i * 3 + 1],
+            z = m.positions[i * 3 + 2];
+          P.push(x, y, z);
+          NN.push(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]);
+          UV.push((x * c - z * s) / mt.tile, (x * s + z * c) / mt.tile);
+          C.push(...tint(x, z), 1);
+          lo[0] = Math.min(lo[0], x);
+          lo[1] = Math.min(lo[1], y);
+          lo[2] = Math.min(lo[2], z);
+          hi[0] = Math.max(hi[0], x);
+          hi[1] = Math.max(hi[1], y);
+          hi[2] = Math.max(hi[2], z);
+        }
+        I.push(j);
+      }
+    const n = P.length / 3;
+    const a = accessors.length;
+    accessors.push(
+      {
+        bufferView: addView(new Uint8Array(new Float32Array(P).buffer)),
+        componentType: 5126,
+        count: n,
+        type: "VEC3",
+        min: lo,
+        max: hi,
+      },
+      {
+        bufferView: addView(new Uint8Array(new Float32Array(NN).buffer)),
+        componentType: 5126,
+        count: n,
+        type: "VEC3",
+      },
+      {
+        bufferView: addView(new Uint8Array(new Float32Array(UV).buffer)),
+        componentType: 5126,
+        count: n,
+        type: "VEC2",
+      },
+      {
+        bufferView: addView(new Uint8Array(new Float32Array(C).buffer)),
+        componentType: 5126,
+        count: n,
+        type: "VEC4",
+      },
+      {
+        bufferView: addView(new Uint8Array(new Uint32Array(I).buffer)),
+        componentType: 5125,
+        count: I.length,
+        type: "SCALAR",
+      },
+    );
+    prims.push({
+      attributes: {
+        POSITION: a,
+        NORMAL: a + 1,
+        TEXCOORD_0: a + 2,
+        COLOR_0: a + 3,
+      },
+      indices: a + 4,
+      material: mi,
+    });
+  }
+  const images: any[] = [];
+  const materials = mats.map((mt, mi) => {
+    for (const b of [mt.maps.base, mt.maps.normal, mt.maps.orm])
+      images.push({
+        bufferView: addView(b),
+        mimeType: b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : "image/png",
+      });
+    return {
+      name: mt.name,
+      pbrMetallicRoughness: {
+        baseColorTexture: { index: mi * 3 },
+        metallicRoughnessTexture: { index: mi * 3 + 2 },
+        metallicFactor: 1,
+        roughnessFactor: 1,
+      },
+      normalTexture: { index: mi * 3 + 1 },
+      occlusionTexture: { index: mi * 3 + 2 },
+    };
+  });
+  const J: any = {
+    asset: { version: "2.0", generator: "n5 ground" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ name: "ground", mesh: 0 }],
+    meshes: [{ primitives: prims }],
+    materials,
+    samplers: [
+      { magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 },
+    ],
+    images,
+    textures: images.map((_, i) => ({ source: i, sampler: 0 })),
+    accessors,
+    bufferViews: views,
+  };
+  writeOut(J, bins, out);
+  return { out, triangles: nT, perMaterial: byMat.map((b) => b.length) };
+}
+
+const triCache = new Map<string, number>();
+/** Triangles of a file (or one node of it and its children), read from its accessors. */
+export function trianglesOf(file: string, node?: string): number {
+  const key = `${file}|${node ?? ""}`;
+  const hit = triCache.get(key);
+  if (hit !== undefined) return hit;
+  const { j } = glbParts(file);
+  const meshTris = (m: number) =>
+    j.meshes[m].primitives.reduce(
+      (s: number, p: any) =>
+        s +
+        (p.indices !== undefined
+          ? j.accessors[p.indices].count
+          : j.accessors[p.attributes.POSITION].count) /
+          3,
+      0,
+    );
+  const nodeTris = (n: number): number =>
+    (j.nodes[n].mesh !== undefined ? meshTris(j.nodes[n].mesh) : 0) +
+    (j.nodes[n].children ?? []).reduce(
+      (s: number, c: number) => s + nodeTris(c),
+      0,
+    );
+  const roots = node
+    ? [j.nodes.findIndex((n: any) => n.name === node)].filter((k) => k >= 0)
+    : j.scenes[j.scene ?? 0].nodes;
+  const t = roots.reduce((s: number, r: number) => s + nodeTris(r), 0);
+  triCache.set(key, t);
+  return t;
 }
 
 export interface Placement {

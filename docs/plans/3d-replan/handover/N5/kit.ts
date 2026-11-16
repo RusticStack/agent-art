@@ -46,20 +46,18 @@ async function family(slot: string) {
       mesh: r.mesh,
       materials: { [f.material]: f.def },
       assign: [{ id: "m", material: f.material, body: bnames }],
-      layers: f
-        .layers(v, bnames)
-        .map((l: any) =>
-          l.id === "contact" && f.sheetContact
-            ? {
-                ...l,
-                opacity: 0.75,
-                mask: {
-                  height: { axis: "y", from: -1, to: 0 },
-                  soft: f.sheetContact,
-                },
-              }
-            : l,
-        ),
+      layers: f.layers(v, bnames).map((l: any) =>
+        l.id === "contact" && f.sheetContact
+          ? {
+              ...l,
+              opacity: 0.75,
+              mask: {
+                height: { axis: "y", from: -1, to: 0 },
+                soft: f.sheetContact,
+              },
+            }
+          : l,
+      ),
       size: v.size ?? f.size ?? 512,
       ...(useCatcher ? { catcher: `${v.name}_gnd` } : {}),
     });
