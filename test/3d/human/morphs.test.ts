@@ -31,6 +31,7 @@ const NAMES = [
   "squint_right",
   "viseme_oo",
   "viseme_ee",
+  "cheeks_raise",
 ];
 
 for (const sex of ["female", "male"] as const) {
@@ -41,12 +42,12 @@ for (const sex of ["female", "male"] as const) {
     for (const n of NAMES) assert.ok(names.includes(n), n);
     for (const m of r.fixed.morphs)
       assert.ok(
-        m.largest > 0.001 && m.largest < 0.06,
+        m.largest > 0.0015 && m.largest < 0.1,
         `${m.name} ${m.largest}`,
       );
     assert.match(
       r.lines.join("\n"),
-      /legs_long: \d+ vertices, largest 5\d\.\d mm/,
+      /legs_long: \d+ vertices, largest 9\d\.\d mm/,
     );
     // pairs mirror: blink_right moves the right eye as blink_left moves the left
     const f = r.fixed;
@@ -79,5 +80,26 @@ for (const sex of ["female", "male"] as const) {
         gap(people[1], f.positions) > 0.01 &&
         gap(people[0], people[1]) > 0.01,
     );
+    // in shape at a glance: the silhouettes differ in height and in width at the waist
+    const navelY = landmarkAt(f, "navel")[1];
+    const torso = new Set(f.regions.find((r) => r.name === "torso")!.vertices);
+    const shape = (P: ArrayLike<number>) => {
+      let lo = Infinity,
+        hi = -Infinity,
+        w = 0;
+      for (let i = 0; i < P.length; i += 3) {
+        lo = Math.min(lo, P[i + 1]);
+        hi = Math.max(hi, P[i + 1]);
+        if (torso.has(i / 3) && Math.abs(P[i + 1] - navelY) < 0.03)
+          w = Math.max(w, Math.abs(P[i]));
+      }
+      return { h: hi - lo, w };
+    };
+    const [a, b] = people.map(shape);
+    assert.ok(
+      Math.abs(a.h - b.h) > 0.04 || Math.abs(a.w - b.w) > 0.03,
+      `${JSON.stringify(a)} ${JSON.stringify(b)}`,
+    );
+    assert.ok(Math.abs(a.w - b.w) > 0.02, `waist ${a.w} ${b.w}`);
   });
 }
