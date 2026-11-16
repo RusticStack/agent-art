@@ -147,6 +147,14 @@ export interface Patch {
   outline: string[];
   midline: string[];
   edges: [string, string][];
+  /**
+   * Midline points split into a mirror pair at x = +-`splitHalf` metres, joined across the plane by
+   * a row of mirror-symmetric planes (trapezoids and end triangles, normal x = 0). Where the
+   * source has no ridge on the midline (forehead, sternum), a single midline edge would be a crease
+   * with a tone step between the halves; the row removes it. Only `front`, `back` and `near` points.
+   */
+  split?: string[];
+  splitHalf?: number;
 }
 
 /**
@@ -159,7 +167,9 @@ export const FACE: Patch = {
   centre: [0, 1.46, 0.03],
   points: {
     // midline, top to bottom
-    fore_m: { front: [0, 1.515] },
+    fore_m: { front: [0, 1.572] },
+    fh_m: { front: [0, 1.543] },
+    fl_m: { front: [0, 1.518] },
     glab_m: { front: [0, 1.5005] },
     root_m: { front: [0, 1.4855] },
     dors_m: { front: [0, 1.469] },
@@ -174,7 +184,12 @@ export const FACE: Patch = {
     fold_m: { front: [0, 1.4105] },
     chin_m: { front: [0, 1.4] },
     chinlow_m: { front: [0, 1.389] },
-    // outline, top to bottom
+    // outline, top to bottom: the forehead up to the hairline, so its midline is stated too
+    fo1: { front: [0.027, 1.569] },
+    fo2: { front: [0.05, 1.553] },
+    fo3: { front: [0.06, 1.525] },
+    // the forehead's planes
+    fh1: { front: [0.03, 1.542] },
     fore1: { front: [0.022, 1.515] },
     fore2: { front: [0.044, 1.5105] },
     temple: { front: [0.057, 1.4955] },
@@ -239,8 +254,9 @@ export const FACE: Patch = {
   },
   outline: [
     "fore_m",
-    "fore1",
-    "fore2",
+    "fo1",
+    "fo2",
+    "fo3",
     "temple",
     "ck_out",
     "ck_low",
@@ -251,6 +267,8 @@ export const FACE: Patch = {
     "uc_m",
   ],
   midline: [
+    "fh_m",
+    "fl_m",
     "glab_m",
     "root_m",
     "dors_m",
@@ -294,6 +312,9 @@ export const FACE: Patch = {
     ["lob_m", "lb"],
     ["cb1", "cb2"],
   ],
+  // the forehead is one plate across the midline; the nose keeps its ridge
+  split: ["fh_m", "fl_m"],
+  splitHalf: 0.008,
 };
 
 /**
@@ -340,6 +361,9 @@ export const TORSO_FRONT: Patch = {
     pec_out: { front: [0.106, 1.2] },
     apex: { front: [0.095, 1.165] },
     pec_in: { front: [0.03, 1.165] },
+    // a row between the apex and the fold, so the underside turns in two planes, not one dark band
+    ub_in: { front: [0.05, 1.135] },
+    ub_mid: { front: [0.09, 1.133] },
     uf_in: { front: [0.045, 1.115] },
     uf_mid: { front: [0.088, 1.103] },
     uf_out: { front: [0.1, 1.115] },
@@ -375,6 +399,10 @@ export const TORSO_FRONT: Patch = {
     "ab2_m",
     "ab3_m",
   ],
+  // the sternum and the abdomen are flat plates across the midline, not a crease (the navel stays
+  // on the plane: it is a landmark)
+  split: ["st1_m", "st2_m", "st3_m", "xiph_m", "ab1_m", "ab2_m", "ab3_m"],
+  splitHalf: 0.012,
   edges: [
     ["clav_in", "pec_top"],
     ["pec_top", "pec_out"],
@@ -515,6 +543,7 @@ const ring = (
   within: string[],
   radius: number,
 ): RingSpec => ({ name, bone, t, n, offset, ref, within, radius });
+const MID_RING = ["middle", "ring"];
 const fingerRings: RingSpec[] = F.flatMap((f, i) => {
   const b = (k: number) => `finger${i + 1}-${k}.L`;
   const w = [1, 2, 3].map((k) => `left_${f}_${k}`);
@@ -530,6 +559,8 @@ const fingerRings: RingSpec[] = F.flatMap((f, i) => {
     : [
         at("base", b(1), 0.5, [...w, "left_palm", "left_hand_back"]),
         at("knuckle_2", b(2), 0),
+        // the long middle segments get a ring halfway, so their strips stay above 15 degrees
+        ...(MID_RING.includes(f) ? [at("mid_2", b(2), 0.5)] : []),
         at("knuckle_3", b(3), 0),
         at("nail", b(3), 0.5),
         at("end", b(3), 0.85),
@@ -546,14 +577,14 @@ const toeRings: RingSpec[] = [1, 2, 3, 4, 5].flatMap((k) => {
     ? [
         at("base", b(1), 0.35, [...w, "left_foot"]),
         at("knuckle", b(2), 0.05),
-        at("end", b(2), 0.6),
+        at("end", b(2), 0.8),
       ]
     : k === 5
-      ? [at("knuckle", b(3), 0, [...w, "left_foot"]), at("end", b(3), 0.5)]
+      ? [at("knuckle", b(3), 0, [...w, "left_foot"]), at("end", b(3), 0.7)]
       : [
           at("base", b(2), 0.1, [...w, "left_foot"]),
           at("knuckle", b(3), 0),
-          at("end", b(3), 0.3),
+          at("end", b(3), 0.55),
         ];
 });
 const ARM = ["left_shoulder", "left_upper_arm", "left_forearm"];
@@ -565,7 +596,9 @@ export const RINGS: RingSpec[] = [
     "neck01",
     0.5,
     10,
-    0,
+    // corners at +-18 degrees: a chord crosses the midline front and back, so no ring corner
+    // starts a crease down the throat
+    18,
     "front",
     ["neck", "jaw", "scalp", "chest", "upper_back"],
     0.12,
@@ -660,9 +693,14 @@ export const RING_CHAINS: { rings: string[]; tip?: number }[] = [
     tip: 1,
   },
   ...F.slice(1).map((f, i) => ({
-    rings: ["base", "knuckle_2", "knuckle_3", "nail", "end"].map(
-      (r) => `left_${f}_${r}`,
-    ),
+    rings: [
+      "base",
+      "knuckle_2",
+      ...(MID_RING.includes(f) ? ["mid_2"] : []),
+      "knuckle_3",
+      "nail",
+      "end",
+    ].map((r) => `left_${f}_${r}`),
     tip: i + 2,
   })),
   ...[1, 2, 3, 4, 5].map((k) => ({
@@ -682,7 +720,7 @@ export const FACETING = {
   /** Thin faces: an edge is flipped only between faces meeting at under this many degrees. */
   flipDegrees: 20,
   uneven: 0.6,
-  seed: 11,
+  seed: 15,
   creaseDegrees: 0,
   minAngle: 15,
 } as const;
