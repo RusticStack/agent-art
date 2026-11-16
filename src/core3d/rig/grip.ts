@@ -35,6 +35,7 @@ import { forward, solvePose } from "./pose.ts";
 import type { Corrective } from "./corrective.ts";
 import { skinWithCorrectives } from "./corrective.ts";
 import { crossings } from "./measure.ts";
+import { thumbTo } from "./thumb.ts";
 
 export const FINGER_NAMES = [
   "thumb",
@@ -244,6 +245,20 @@ function ownedBy(h: HandBody, bones: Set<number>, least = 0.5): Uint8Array {
   return out;
 }
 
+/** The triangles of one hand (any corner a third on the hand or its fingers), as a triangle list. */
+function handTriangles(h: HandBody, side: "L" | "R"): Uint32Array {
+  const bones = new Set<number>([boneIndex(h.sk, `hand.${side}`, "hand")]);
+  for (const f of FINGER_NAMES)
+    for (const b of fingerBones(h.sk, f, side)) bones.add(b);
+  const v = ownedBy(h, bones, 0.3);
+  const T = h.mesh.triangles;
+  const out: number[] = [];
+  for (let t = 0; t < T.length; t += 3)
+    if (v[T[t]] || v[T[t + 1]] || v[T[t + 2]])
+      out.push(T[t], T[t + 1], T[t + 2]);
+  return Uint32Array.from(out);
+}
+
 function skinned(h: HandBody, pose: Pose): Float64Array {
   return skinWithCorrectives(h.mesh, h.sk, h.w, pose, h.correctives ?? [])
     .positions;
@@ -281,6 +296,8 @@ export function closeFingers(
     amount?: Partial<Record<FingerName, number>>;
     tolerance?: number;
     steps?: number;
+    /** Which of the finger's three joints move (0 base .. 2 end); default all. */
+    joints?: number[];
   } = {},
 ): { pose: Pose; contacts: Contact[]; reply: string } {
   const pose = clonePose(base);
@@ -367,6 +384,14 @@ export function closeFingers(
           out.push({ seg: Math.max(0, triSeg(b)), what: "palm" });
         else if (ownTri[a] && ownTri[b] && Math.abs(triSeg(a) - triSeg(b)) >= 2)
           out.push({ seg: 2, what: "itself" });
+        // an outer segment entering any other part of the hand (the palm's edge by the finger
+        // bases, a curled neighbour) touches it; only the base segments may rub at the web
+        else if (
+          f !== "thumb" &&
+          ownTri[a] !== ownTri[b] &&
+          triSeg(ownTri[a] ? a : b) >= 1
+        )
+          out.push({ seg: triSeg(ownTri[a] ? a : b), what: "hand" });
         // the thumb closes over the fingers: any other part of the hand stops it
         else if (f === "thumb" && ownTri[a] !== ownTri[b])
           out.push({
@@ -385,7 +410,8 @@ export function closeFingers(
       Math.max(pose.angles[b].x, (h.sk.bones[b].limits.x?.[1] ?? 90) * amount),
     );
     // all joints close together; a segment that touches holds its joint and the ones before it
-    const frozen = [false, false, false];
+    const moving = opts.joints ?? [0, 1, 2];
+    const frozen = [0, 1, 2].map((k) => !moving.includes(k));
     const steps = opts.steps ?? 24;
     let first: { seg: number; what: string } | null = null;
     for (let s = 1; s <= steps && frozen.some((x) => !x); s++) {
@@ -432,6 +458,152 @@ export function closeFingers(
     `remaining: ${cr} crossings in the hand${depth ? `, ${inside} hand vertices more than 1 mm inside the object` : ""}`,
   ].join("\n");
   return { pose, contacts, reply };
+}
+
+/** Smallest distance, metres, from the skin of one bone to the skin of another (posed positions). */
+export function skinGap(
+  h: HandBody,
+  P: ArrayLike<number>,
+  boneA: string,
+  boneB: string,
+): number {
+  const a = ownedBy(h, new Set([boneIndex(h.sk, boneA, "gap")]), 0.5);
+  const b = ownedBy(h, new Set([boneIndex(h.sk, boneB, "gap")]), 0.3);
+  const T = h.mesh.triangles;
+  const sub: number[] = [];
+  for (let t = 0; t < T.length; t += 3)
+    if (b[T[t]] && b[T[t + 1]] && b[T[t + 2]])
+      sub.push(T[t], T[t + 1], T[t + 2]);
+  if (!sub.length) return Infinity;
+  const tree = new TriTree({ positions: P, triangles: Uint32Array.from(sub) });
+  let best = Infinity;
+  for (let v = 0; v < a.length; v++)
+    if (a[v])
+      best = Math.min(
+        best,
+        tree.closest([P[3 * v], P[3 * v + 1], P[3 * v + 2]], 0.05).dist,
+      );
+  return best;
+}
+
+/**
+ * Closes the thumb in opposition: its base bone swings along the stated opposition path and the
+ * outer joints curl (searched on bone capsules toward the goal: round the object from the side
+ * opposite the fingers, over the curled fingers, or onto the index tip's pad), then the two outer
+ * joints close on the skin to contact.
+ */
+export function closeThumb(
+  h: HandBody,
+  base: Pose,
+  side: "L" | "R",
+  opts: {
+    object?: GripObject;
+    toward?: "fingers" | "index_tip";
+    moveIndex?: boolean;
+  } = {},
+): { pose: Pose; contacts: Contact[]; reply: string; gap: number } {
+  const toward = opts.toward ?? "fingers";
+  const depth = opts.object ? objectDepth(opts.object) : undefined;
+  const t = fingerBones(h.sk, "thumb", side);
+  const handT = handTriangles(h, side);
+  const own3 = ownedBy(h, new Set([t[2]]), 0.5);
+  const gapOf = (P: Float64Array) => {
+    if (toward === "index_tip")
+      return skinGap(h, P, `thumb_3.${side}`, `index_3.${side}`);
+    if (depth) {
+      let g = Infinity;
+      for (let v = 0; v < own3.length; v++)
+        if (own3[v])
+          g = Math.min(g, -depth([P[3 * v], P[3 * v + 1], P[3 * v + 2]]));
+      return g;
+    }
+    return Math.min(
+      skinGap(h, P, `thumb_3.${side}`, `index_2.${side}`),
+      skinGap(h, P, `thumb_3.${side}`, `middle_2.${side}`),
+    );
+  };
+  const judge = (p: Pose) => {
+    const P = skinned(h, p);
+    return { cross: crossings(P, handT).count, gap: gapOf(P) };
+  };
+  const startCross = judge(base).cross;
+  // walk the opposition path no further than the hand allows: the thenar flesh that swings with
+  // the base bone may not run into the curled fingers
+  let found: {
+    r: ReturnType<typeof thumbTo>;
+    c: ReturnType<typeof closeFingers>;
+    j: { cross: number; gap: number };
+  } | null = null;
+  for (const cap of [1, 0.75, 0.5, 0.25, 0]) {
+    const r = thumbTo(h, base, side, {
+      toward,
+      maxAmount: cap,
+      ...(depth ? { depth } : {}),
+      ...(opts.moveIndex ? { moveIndex: true } : {}),
+    });
+    const backed = clonePose(r.pose);
+    for (const k of [1, 2]) {
+      const lo = h.sk.bones[t[k]].limits.x?.[0] ?? 0;
+      backed.angles[t[k]].x = Math.max(lo, backed.angles[t[k]].x - 12);
+    }
+    const c = closeFingers(h, backed, side, {
+      fingers: ["thumb"],
+      joints: [1, 2],
+      ...(opts.object ? { object: opts.object } : {}),
+    });
+    const j = judge(c.pose);
+    if (!found || j.cross < found.j.cross) found = { r, c, j };
+    if (j.cross <= startCross) break;
+  }
+  const { r, c } = found!;
+  // on the skin: small turns of the thumb's joints that bring the tip to contact without new
+  // crossings and without sinking more than 1 mm into the object
+  let best = found!.j;
+  const pose = c.pose;
+  for (let it = 0; it < 14 && best.gap > 0.001; it++) {
+    let pick: { p: Pose; j: { cross: number; gap: number } } | null = null;
+    for (const [k, ax, d] of [
+      [0, "x", 3],
+      [0, "x", -3],
+      [0, "z", 3],
+      [0, "z", -3],
+      [1, "x", 4],
+      [1, "x", -4],
+      [2, "x", 4],
+      [2, "x", -4],
+    ] as const) {
+      const p = clonePose(pose);
+      const lim = h.sk.bones[t[k]].limits[ax] ?? [-90, 90];
+      p.angles[t[k]][ax] = Math.min(
+        lim[1],
+        Math.max(lim[0], p.angles[t[k]][ax] + d),
+      );
+      const j = judge(p);
+      if (j.cross > best.cross || j.gap < -0.001) continue;
+      if (!pick || j.gap < pick.j.gap) pick = { p, j };
+    }
+    if (!pick || pick.j.gap >= best.gap - 1e-5) break;
+    pose.angles = pick.p.angles;
+    best = pick.j;
+  }
+  const gap = best.gap;
+  const what =
+    toward === "index_tip"
+      ? "the index tip's skin"
+      : depth
+        ? (opts.object?.name ?? "the object")
+        : "the index finger's skin";
+  return {
+    pose: c.pose,
+    contacts: c.contacts,
+    gap,
+    reply: `thumb (${side}) opposed: path ${r.path.amount} of the way across the palm (base joint x ${Math.round(pose.angles[t[0]].x)}, y ${Math.round(pose.angles[t[0]].y)}, z ${Math.round(pose.angles[t[0]].z)}), outer joints ${t
+      .slice(1)
+      .map((b) => Math.round(c.pose.angles[b].x))
+      .join(
+        ", ",
+      )} degrees${r.path.index !== undefined ? `, index curl ${r.path.index}` : ""}; thumb tip ${(Math.max(0, gap) * 1000).toFixed(1)} mm from ${what}${gap < 0 ? ` (${(-gap * 1000).toFixed(1)} mm inside)` : ""}`,
+  };
 }
 
 /**
@@ -557,8 +729,8 @@ export function handPose(
     const r = closeFingers(h, pose, side, { fingers });
     if (name === "point")
       for (const b of fingerBones(h.sk, "index", side)) r.pose.angles[b].x = 0;
-    // the thumb closes over the curled fingers
-    const t = closeFingers(h, r.pose, side, { fingers: ["thumb"] });
+    // the thumb opposes and closes over the curled fingers
+    const t = closeThumb(h, r.pose, side, { toward: "fingers" });
     t.pose.name = name;
     return {
       pose: t.pose,
@@ -566,48 +738,24 @@ export function handPose(
       contacts: [...r.contacts, ...t.contacts],
     };
   }
-  // pinch: thumb tip to index tip, found by search over the thumb's and the index finger's angles
-  const thumb = fingerBones(h.sk, "thumb", side);
-  const index = fingerBones(h.sk, "index", side);
-  const tipOf = (posed: ReturnType<typeof forward>, b: number) =>
-    rApply(posed.world[b], [0, h.sk.bones[b].length, 0]);
-  let best = { d: Infinity, a: [0, 0, 0, 0] };
-  const lim = (b: number, ax: "x" | "z") =>
-    h.sk.bones[b].limits[ax] ?? [-30, 90];
-  for (let i = 0; i <= 6; i++)
-    for (let j = 0; j <= 6; j++)
-      for (let k = 0; k <= 5; k++)
-        for (let c = 0; c <= 6; c++) {
-          const tx =
-            lim(thumb[0], "x")[0] +
-            ((lim(thumb[0], "x")[1] - lim(thumb[0], "x")[0]) * i) / 6;
-          const tz =
-            lim(thumb[0], "z")[0] +
-            ((lim(thumb[0], "z")[1] - lim(thumb[0], "z")[0]) * j) / 6;
-          const t2 = (lim(thumb[1], "x")[1] * k) / 5;
-          const ic = c / 6;
-          pose.angles[thumb[0]].x = tx;
-          pose.angles[thumb[0]].z = tz;
-          pose.angles[thumb[1]].x = t2;
-          pose.angles[thumb[2]].x = t2 * 0.6;
-          index.forEach((b, q) => (pose.angles[b].x = ic * [60, 70, 40][q]));
-          const fw = forward(h.sk, pose);
-          const d = dist(tipOf(fw, thumb[2]), tipOf(fw, index[2]));
-          if (d < best.d) best = { d, a: [tx, tz, t2, ic] };
-        }
-  pose.angles[thumb[0]].x = best.a[0];
-  pose.angles[thumb[0]].z = best.a[1];
-  pose.angles[thumb[1]].x = best.a[2];
-  pose.angles[thumb[2]].x = best.a[2] * 0.6;
-  index.forEach((b, q) => (pose.angles[b].x = best.a[3] * [60, 70, 40][q]));
-  (["middle", "ring", "little"] as const).forEach((f, i) =>
-    set(f, [20 + 8 * i, 30 + 8 * i, 20], spread[f] * 0.3),
+  if (name === "pinch") {
+    (["middle", "ring", "little"] as const).forEach((f, i) =>
+      set(f, [20 + 8 * i, 30 + 8 * i, 20], spread[f] * 0.3),
+    );
+    const t = closeThumb(h, pose, side, {
+      toward: "index_tip",
+      moveIndex: true,
+    });
+    t.pose.name = name;
+    return {
+      pose: t.pose,
+      reply: `hand pinch: ${t.reply}`,
+      contacts: t.contacts,
+    };
+  }
+  throw new Error(
+    `hand pose "${String(name)}": use relaxed, flat, fist, point or pinch`,
   );
-  return {
-    pose,
-    reply: `hand pinch: thumb and index tips ${(best.d * 1000).toFixed(1)} mm apart (bone ends)`,
-    contacts: [],
-  };
 }
 
 /** A world frame from two directions (the first kept, the second made square to it). */

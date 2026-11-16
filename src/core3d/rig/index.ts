@@ -100,6 +100,8 @@ export {
   FINGER_NAMES,
   boxMesh,
   closeFingers,
+  closeThumb,
+  skinGap,
   cylinderMesh,
   fingerBones,
   handPose,
@@ -119,4 +121,6 @@ export type {
   HandTarget,
 } from "./grip.ts";
 export { cutOffsets, cutPart, cutWeights } from "./cut.ts";
+export { handShape, opposeThumb, oppositionAngles, thumbTo } from "./thumb.ts";
+export type { HandShape, ThumbGoal, ThumbResult } from "./thumb.ts";
 export type { CutPart } from "./cut.ts";
