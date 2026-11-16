@@ -17,8 +17,19 @@ import {
 } from "../../rig/corrective.ts";
 import { crossPairs } from "./cross.ts";
 import { INFLUENCES } from "../../rig/weights.ts";
+import { solveHold } from "../../rig/hold.ts";
+import {
+  boxMesh,
+  cylinderMesh,
+  joinMeshes,
+  pistolGripMesh,
+} from "../../rig/grip.ts";
+import { landmarkAt } from "../../soft/fixed/mesh.ts";
+
+const pointOfLandmark = (body: WearBody, name: string): V3 =>
+  landmarkAt(body.base, name, body.positions) as V3;
 import type { WearBody } from "./body.ts";
-import { dot3, len3, scale3, sub3, unit3 } from "./body.ts";
+import { dot3, len3, scale3, sub3, unit3, wearBody } from "./body.ts";
 import { corner } from "./anchor.ts";
 import type { WearPiece } from "./soft.ts";
 import { ROLE, resolveRest } from "./soft.ts";
@@ -28,6 +39,8 @@ export interface FitPose {
   pose: PoseSpec;
   /** The bone whose rotation drives a fix made in this pose (its mirror takes the other side). */
   driver: string;
+  /** How the pose was made when it differs from the statement (a stand-in). */
+  note?: string;
 }
 
 /** The test poses (left side stated, mirrored where the pose is two-sided). */
@@ -97,6 +110,99 @@ export const FIT_POSES: FitPose[] = [
   },
 ];
 
+/** Kneeling on the right knee, the left foot forward. */
+export const KNEEL: FitPose = {
+  name: "kneel",
+  pose: {
+    name: "kneel",
+    bones: {
+      "upper_leg.L": { x: 85 },
+      "lower_leg.L": { x: 95 },
+      "foot.L": { x: 5 },
+      "upper_leg.R": { x: -5 },
+      "lower_leg.R": { x: 115 },
+      "foot.R": { x: -40 },
+      spine: { x: 8 },
+    },
+    root: [0, -0.43, -0.05],
+  },
+  driver: "upper_leg.L",
+};
+
+/** A stand-in carbine for the rifle hold (boxes and a cylinder, metres, its own frames). */
+function standInCarbine() {
+  const gAxis = norm3([0, 1, 0.35]);
+  const grip: V3 = [0, -0.125, 0.1];
+  return {
+    ...joinMeshes([
+      boxMesh([0, -0.035, 0.24], [0.05, 0.07, 0.5]),
+      boxMesh([0, -0.055, -0.14], [0.04, 0.11, 0.27]),
+      pistolGripMesh(grip, gAxis, [0, 0, 1], {
+        width: 0.03,
+        depth: 0.045,
+        height: 0.11,
+      }),
+      cylinderMesh([0, -0.048, 0.33], [0, 0, 1], 0.027, 0.22, 16),
+    ]),
+    name: "carbine",
+    frames: {
+      grip: { at: grip, axis: gAxis, front: [0, 0, 1] as V3 },
+      fore: { at: [0, -0.048, 0.32] as V3, axis: [0, 0, 1] as V3 },
+      butt: [0, -0.055, -0.275] as V3,
+      sight: { rear: [0, 0.012, 0.02] as V3, front: [0, 0.012, 0.46] as V3 },
+    },
+  };
+}
+const norm3 = (a: V3): V3 => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+
+/**
+ * The rig's rifle hold on this body (the hold solver with a stand-in carbine, shouldered), as a
+ * test pose: the solved angles stated per bone.
+ */
+export function rifleHold(body: WearBody): FitPose {
+  const eye = pointOfLandmark(body, "right_eye");
+  const s = solveHold(
+    {
+      mesh: { positions: body.positions, triangles: body.triangles },
+      sk: body.skeleton,
+      w: body.weights,
+      correctives: body.correctives,
+    },
+    { name: "rifle hold", object: standInCarbine(), stance: "shouldered", eye },
+  );
+  const bones: Record<string, { x: number; y: number; z: number }> = {};
+  s.pose.angles.forEach((a, i) => {
+    if (a.x || a.y || a.z) bones[body.skeleton.bones[i].name] = { ...a };
+  });
+  return {
+    name: "rifle hold",
+    pose: { name: "rifle hold", bones, root: s.pose.root },
+    driver: "upper_arm.R",
+  };
+}
+
+/** Every test pose of a dressed person: the five, kneel and the rifle hold. */
+export function allPoses(body: WearBody): FitPose[] {
+  let hold: FitPose;
+  try {
+    hold = rifleHold(body);
+  } catch (e) {
+    // the hold solver can miss the shoulder pocket on some shapes (a lean build): the angles
+    // solved on the unmorphed base of the same sex stand in, and the pose says so
+    if (!Object.values(body.morphs).some((x) => x)) throw e;
+    const h = rifleHold(wearBody(body.sex));
+    hold = {
+      ...h,
+      name: "rifle hold",
+      note: `solved on the unmorphed ${body.sex} base: ${(e as Error).message}`,
+    };
+  }
+  return [...FIT_POSES, KNEEL, hold];
+}
+
 export interface PosedPiece {
   positions: Float64Array;
   triangles: Uint32Array;
@@ -141,8 +247,13 @@ export interface PoseFit {
   clearanceMin: number;
   /** Inner vertices inside the body. */
   inside: number;
-  /** Triangle pairs crossing the body. */
+  /** Triangle pairs crossing the body where the piece lies on it. */
   crossBody: number;
+  /**
+   * Pairs crossing another part of the body or of a lower layer that comes onto the piece in this
+   * pose (a hand pressed to the face through a glove): a contact, not counted as a crossing.
+   */
+  contact: number;
   /** Triangle pairs crossing the pieces under it, by piece. */
   crossLower: Record<string, number>;
   /** Piece faces in a crossing (for marking). */
@@ -211,6 +322,24 @@ export function fitCheck(
   for (let f = 0; f < piece.role.length; f++)
     if (piece.kind === "rigid" || piece.role[f] === ROLE.inner)
       for (let k = 0; k < 3; k++) innerV[piece.triangles[3 * f + k]] = 1;
+  // the body faces the piece lies on (within 5 cm of it at rest): a crossing there is the piece's;
+  // a crossing with another part of the body (a hand pressed to the face through a glove, an arm
+  // across the chest through a chest rig and the sleeve under it) is a contact, counted apart
+  const pieceTree = new TriTree({
+    positions: piece.positions,
+    triangles: piece.triangles,
+  });
+  const BT = body.triangles;
+  const own = new Uint8Array(BT.length / 3);
+  for (let t = 0; t < own.length; t++) {
+    const c: V3 = [0, 0, 0];
+    for (let k = 0; k < 3; k++)
+      for (let j = 0; j < 3; j++)
+        c[j] += body.positions[3 * BT[3 * t + k] + j] / 3;
+    if (pieceTree.closest(c, 0.05).tri >= 0) own[t] = 1;
+  }
+  const ownFace = (u: WearPiece, f: number) =>
+    own[u.anchors.tri[u.triangles[3 * f]]] === 1;
   for (const { name, pose } of all) {
     const bp = poseBody(body, pose);
     const pp = posePiece(body, piece, pose);
@@ -224,13 +353,23 @@ export function fitCheck(
       if (d < 0) inside++;
       if (d < cmin) ((cmin = d), (worst = corner(pp, v)));
     }
-    const cb = crossPairs(pp, piece.triangles, bp, body.triangles);
+    const cb = crossPairs(
+      pp,
+      piece.triangles,
+      bp,
+      body.triangles,
+      (t) => own[t] === 1,
+    );
+    let contact = cb.other;
     const crossLower: Record<string, number> = {};
     const marked = new Set(cb.a);
     for (const u of under) {
       const up = posePiece(body, u, pose);
-      const c = crossPairs(pp, piece.triangles, up, u.triangles);
+      const c = crossPairs(pp, piece.triangles, up, u.triangles, (f) =>
+        ownFace(u, f),
+      );
       crossLower[u.name] = c.count;
+      contact += c.other;
       for (const t of c.a) marked.add(t);
     }
     out.push({
@@ -238,6 +377,7 @@ export function fitCheck(
       clearanceMin: cmin,
       inside,
       crossBody: cb.count,
+      contact,
       crossLower,
       marked,
       bodyMarked: cb.b,
@@ -247,7 +387,7 @@ export function fitCheck(
   const mm = (x: number) => `${(x * 1000).toFixed(1)} mm`;
   const lines = out.map((p) => {
     const low = Object.entries(p.crossLower).filter(([, n]) => n > 0);
-    return `  ${p.pose}: clearance min ${mm(p.clearanceMin)}${p.inside ? ` (${p.inside} inner vertices inside)` : ""}, ${p.crossBody} crossings with the body${low.length ? `, with ${low.map(([k, n]) => `${k} ${n}`).join(", ")}` : under.length ? ", none with the layers under it" : ""}`;
+    return `  ${p.pose}: clearance min ${mm(p.clearanceMin)}${p.inside ? ` (${p.inside} inner vertices inside)` : ""}, ${p.crossBody} crossings with the body${low.length ? `, with ${low.map(([k, n]) => `${k} ${n}`).join(", ")}` : under.length ? ", none with the layers under it" : ""}${p.contact ? `; ${p.contact} contact pairs (another body part pressed onto it)` : ""}`;
   });
   const bad = out.filter((p) => p.crossBody > 0 || p.clearanceMin < 0);
   return {
@@ -291,7 +431,7 @@ export function fixFit(
   const nv = piece.positions.length / 3;
   const P = Float64Array.from(piece.positions);
   // pairs: a soft piece's outer vertex v and inner vertex v + N move together
-  const N = piece.kind === "soft" ? nv / 2 : 0;
+  const N = piece.kind === "soft" ? (piece.shell ?? nv / 2) : 0;
   // at rest: faces crossing the body or a piece under it step out (outer and inner together)
   const restLeft = resolveRest(
     body,
@@ -336,7 +476,8 @@ export function fixFit(
       if (!push.size) break;
       const done = new Set<number>();
       for (const v of push) {
-        const key = N ? v % N : v;
+        const paired = N > 0 && v < 2 * N;
+        const key = paired ? v % N : v;
         if (done.has(key)) continue;
         done.add(key);
         const r = signedTo(bp, corner(pp, v));
@@ -345,11 +486,18 @@ export function fixFit(
         // posed push back to rest space through the vertex's main bone
         const d = Math.max(0.0015, gap - r.d);
         const back = qRot(qConj(posed.skin[b].q), scale3(r.n, d));
-        const vs = N ? [key, key + N] : [v];
+        const vs = paired ? [key, key + N] : [v];
         for (const u of vs)
           for (let k = 0; k < 3; k++) off[3 * u + k] += back[k];
         moved++;
       }
+      // details move with the cloth they sit on
+      if (piece.follow)
+        for (let v = 0; v < nv; v++) {
+          const h = piece.follow[v];
+          if (h >= 0)
+            for (let k = 0; k < 3; k++) off[3 * v + k] = off[3 * h + k];
+        }
     }
     if (!moved) {
       lines.push(`  ${fp.name}: nothing within ${gap * 1000} mm`);
