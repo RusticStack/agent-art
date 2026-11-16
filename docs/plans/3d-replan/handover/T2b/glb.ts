@@ -145,12 +145,49 @@ export async function writeGameGlb(o: {
   // materials: per map set an opaque one; the glass (map set A) blended
   const matIndex: { opaque: number; glass: number }[] = [];
   let texBytes = 0;
+  // PNGs through sharp at the highest deflate level without alpha, every map a 256-colour palette
+  // (the normal map undithered; side by side with the full-colour map no difference shows). r1's
+  // plain encoder gave 13.6 MB of maps (a 17 MB file); r2 with the normal maps full colour 12.45 MB.
+  const PAL = new Set(
+    (
+      process.env.GLB_PALETTE ??
+      "basecolor,occlusion_roughness_metallic,emissive,normal"
+    ).split(","),
+  );
+  const pngOf = async (S: number, d: Uint8ClampedArray, k: string) =>
+    new Uint8Array(
+      await o
+        .sharp(Buffer.from(d.buffer, d.byteOffset, d.byteLength), {
+          raw: { width: S, height: S, channels: 4 },
+        })
+        .removeAlpha()
+        .png({
+          compressionLevel: 9,
+          adaptiveFiltering: true,
+          ...(PAL.has(k)
+            ? { palette: true, colours: 256, dither: k === "normal" ? 0 : 0.6 }
+            : {}),
+        })
+        .toBuffer(),
+    );
+  const encoded: Map<string, Uint8Array>[] = [];
+  for (const g of o.groups) {
+    const M = g.maps;
+    const e = new Map<string, Uint8Array>();
+    e.set("basecolor", await pngOf(M.size, M.baseColor, "basecolor"));
+    e.set(
+      "occlusion_roughness_metallic",
+      await pngOf(M.size, M.metallicRoughness, "occlusion_roughness_metallic"),
+    );
+    if (M.normal) e.set("normal", await pngOf(M.size, M.normal, "normal"));
+    e.set("emissive", await pngOf(M.size, M.emissive, "emissive"));
+    encoded.push(e);
+  }
   o.groups.forEach((g, gi) => {
     const M = g.maps;
-    const S = M.size;
     const set = gi === 0 ? "a" : "b";
-    const enc = (d: Uint8ClampedArray, k: string) => {
-      const png = o.encodePNG(S, S, d);
+    const enc = (_d: Uint8ClampedArray, k: string) => {
+      const png = encoded[gi]!.get(k)!;
       texBytes += png.length;
       return image(png, `nk9_${set}_${k}`);
     };

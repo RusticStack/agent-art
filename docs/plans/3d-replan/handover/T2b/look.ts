@@ -87,8 +87,19 @@ const assign: any[] = [
       "sight_base",
       "sight_spine",
       "sight_frame",
+      "sight_body",
+      "sight_elev",
+      "sight_wind",
+      "sight_knob",
     ],
   },
+  // r3: the sight's turret caps and clamp knob orange, its battery cap bare steel
+  {
+    id: "a_sight_caps",
+    material: "orange",
+    name: ["sight_elev:seg1.*", "sight_wind:seg1.*", "sight_knob:*"],
+  },
+  { id: "a_sight_batt", material: "steel", body: ["sight_batt"] },
   {
     id: "a_steel",
     material: "steel",
@@ -125,6 +136,12 @@ const assign: any[] = [
   // the grip slate with a bone backstrap and a rubber front strap and panel; the cheek bone on an
   // orange foot line
   { id: "a_stock", material: "slate", body: ["stock"] },
+  // r3: the drum's front face and its chamfer moulded slate (r2's metal face read as a mirror disc)
+  {
+    id: "a_drum_front",
+    material: "slate",
+    name: ["drum:seg0.end_a", "drum:seg0.chamfer_a"],
+  },
   { id: "a_stock_hole", material: "orange", name: ["stock:hole0.*"] },
   { id: "a_grip", material: "slate", name: ["grip:*~gpoly"] },
   { id: "a_grip_bone", material: "bone", name: ["grip:*~gbone"] },
@@ -264,6 +281,11 @@ const GROUP_A = new Set([
   "sight_glass",
   "sight_win",
   "sight_led",
+  "sight_body",
+  "sight_elev",
+  "sight_wind",
+  "sight_batt",
+  "sight_knob",
   "rx_win_p",
   "pl_win_p",
 ]);
@@ -417,6 +439,11 @@ const hardBodiesAll = [
   ...new Set(low.mesh.regions.map((r) => bodyOfRegion(r.name))),
 ].filter((b) => !["buttpad", "sight_glass", "grip", "cheek"].includes(b));
 const METAL = [
+  "sight_body",
+  "sight_elev",
+  "sight_wind",
+  "sight_batt",
+  "sight_knob",
   "receiver",
   "rail",
   "sup",
@@ -604,11 +631,16 @@ const layersAll = (): any[] => [
     metallic: 0,
     opacity: 0.8,
   },
+  // r2: the cap's soot one smooth fade (r1's smudges read as marble blotches)
   {
     id: "carbon_cap",
-    kind: "wear",
+    kind: "fill",
     on: { name: ["sup:seg17.*", "sup:seg18.*", "sup:seg19.*"] },
-    wear: { strength: 1, cap: 0.35, smudges: { scale_mm: 4 } },
+    mask: [{ height: { axis: "z", from: 0.176, to: 0.19 }, soft: 0.006 }],
+    colour: "#050505",
+    roughness: 0.95,
+    metallic: 0,
+    opacity: 0.6,
   },
   // handling: polish and finger smudges at the controls and on the grip
   ...[
@@ -630,6 +662,45 @@ const layersAll = (): any[] => [
     on: { body: ["plate", "lower", "charging", "selector"] },
     mask: [{ near: { point: Wp(165, -6, 18), radius: 0.06 }, soft: 0.02 }],
     wear: { strength: 0.7, cap: 0.2, smudges: { scale_mm: 5 } },
+  },
+  // r3: the turrets' knurled rings
+  {
+    id: "k_turrets",
+    kind: "pattern",
+    on: { name: ["sight_elev:seg0.round", "sight_wind:seg0.round"] },
+    colour: "#3b3f47",
+    roughness: 0.4,
+    metallic: 0.8,
+    pattern: { type: "ribs", scale_mm: 0.9, depth_mm: 0.2, colour2: "#24272c" },
+  },
+  // r3: large soft tone variation on the bone shells and the slate stock (a moulded part is never
+  // one flat colour), under the wear
+  {
+    id: "mottle_bone",
+    kind: "pattern",
+    on: {
+      body: ["handguard", "plate"],
+      name: ["cheek:*~cbone", "grip:*~gbone"],
+    },
+    colour: "#d8d1bf",
+    opacity: 0.45,
+    pattern: {
+      type: "camo",
+      scale_mm: 28,
+      colours: ["#cfc7b3", "#ddd7c6", "#d3ccb9"],
+    },
+  },
+  {
+    id: "mottle_slate",
+    kind: "pattern",
+    on: { body: ["stock", "lower"], name: ["grip:*~gpoly"] },
+    colour: "#30353c",
+    opacity: 0.4,
+    pattern: {
+      type: "camo",
+      scale_mm: 30,
+      colours: ["#2a2e34", "#363c44", "#2e3339"],
+    },
   },
   // the grip's moulded stipple panel and front strap (relief in the normal map), the pad's grain
   {
@@ -884,7 +955,7 @@ const B = (
 const CLOSES: [string, any, any][] = [
   ["grip", B(150, -128, 240, -24), { az: 62, el: 2 }],
   ["holo sight", B(126, 26, 212, 82), { az: 50, el: 22 }],
-  ["drum face", B(18, -142, 120, -44, 0, 32), { az: 75, el: 8 }],
+  ["drum face", B(40, -142, 120, -44, -50, 50), { az: 150, el: 8 }],
   [
     "receiver and ejection window",
     B(112, -14, 250, 22, 0, 30),
@@ -953,10 +1024,24 @@ if (env.FINAL) {
   } as never);
   const heroFull = path.join(outDir!, "hero-full.png");
   fs.writeFileSync(heroFull, Buffer.from(hero.png));
-  await sharp(heroFull)
-    .trim({ threshold: 6 })
-    .extend({ top: 30, bottom: 30, left: 30, right: 30, background: "#17191c" })
-    .toFile(path.join(outDir!, "hero.png"));
+  // r3: the hero cut from its own tile (below the label) and trimmed to the gun and its shadow
+  {
+    const ti = (hero as any).tiles[0];
+    const tile = await sharp(heroFull)
+      .extract({ left: ti.x, top: ti.y, width: ti.w, height: ti.h })
+      .png()
+      .toBuffer();
+    await sharp(tile)
+      .trim({ threshold: 14 })
+      .extend({
+        top: 40,
+        bottom: 40,
+        left: 40,
+        right: 40,
+        background: "#17191c",
+      })
+      .toFile(path.join(outDir!, "hero.png"));
+  }
   times.hero = secs(th);
 
   // ---------------------------------------------------------------- the game .glb
@@ -981,18 +1066,22 @@ if (env.FINAL) {
 
   // first person: the .glb as loaded, camera 0.25 m behind and 0.08 m above the grip, along -Z
   const tf = now();
-  const glbMesh = {
-    glb: new Uint8Array(fs.readFileSync(glbFile)),
-    textured: true,
-  };
+  const glbMesh = await studio.readMesh(glbFile);
+  // the brief's camera (0.25 m behind, 0.08 m above the grip) and, beside it, the eye on the
+  // sight line (the reticle's centre is 0.108 m above the grip)
   const fp = await studio.sheet(glbMesh, {
     mode: "textured",
-    tile: 1600,
+    tile: 1200,
+    columns: 2,
     edges: false,
     views: [
       {
-        name: "first person (camera 0.25 m behind, 0.08 m above the grip, along -Z)",
+        name: "first person: 0.25 m behind, 0.08 m above the grip, along -Z",
         camera: { fov: 55, position: [0, 0.08, 0.25], target: [0, 0.08, -1] },
+      },
+      {
+        name: "eye on the sight line: 0.25 m behind, 0.108 m above the grip",
+        camera: { fov: 55, position: [0, 0.108, 0.25], target: [0, 0.108, -1] },
       },
     ],
     environment: env.ENV ?? "bench",
@@ -1005,10 +1094,7 @@ if (env.FINAL) {
   // before | after: T1b's .glb and this pass, three matching views and three matching close-ups
   const tb = now();
   if (fs.existsSync(BEFORE)) {
-    const before = {
-      glb: new Uint8Array(fs.readFileSync(BEFORE)),
-      textured: true,
-    };
+    const before = await studio.readMesh(BEFORE);
     const pairs: Buffer[] = [];
     const vs = [
       { az: 52, el: 16, name: "three-quarter" },

@@ -175,7 +175,11 @@ const turned = (
     // round 6: the muzzle bored (round 5 read as a closed octagon face in the close-up)
     segs[19] = ROUND >= 6 ? { facets: 8, bore: { r: m(5.5) } } : { facets: 8 };
   }
-  turned("sup", W(-8, 0), W(-184, 0), st, { segments: segs, ...ROUNDMESH });
+  turned("sup", W(-8, 0), W(-184, 0), st, {
+    segments: segs,
+    // r3: a little coarser round (its rings made it the largest body of the .glb)
+    ...(R2 >= 3 ? { mesh: { tolerance: 0.0002, angle: 0.2 } } : ROUNDMESH),
+  });
 }
 turned(
   "barrel",
@@ -280,7 +284,8 @@ if (ROUND >= 3) {
   st.push([80, 6.5]);
   turned("bolt", W(146, 5), W(226, 5), st, {
     segments: [{ ends: { chamfer_a: m(1) } }],
-    ...ROUNDMESH,
+    // T2b r2: the bolt coarser (r1 gave it 7300 triangles of the plain build)
+    ...(R2 >= 2 ? { mesh: { tolerance: 0.0003, angle: 0.3 } } : ROUNDMESH),
   });
   side(
     "bolt_lugs",
@@ -390,12 +395,18 @@ side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
 // ---------------------------------------------------------------- drum
 {
   const hw = DRUM.w / 2;
+  // T2b r2 (the owner: the drum was sideways): the drum's axis along the barrel, its face (bezel,
+  // hub, key, count window) on the rear face toward the player; DRUM_AXIS=x keeps T1b's side face.
+  // D(a): the point a mm from the drum's centre along its axis, toward the face.
+  const alongU = R2 >= 2 && (env.DRUM_AXIS ?? "u") === "u";
+  const D = (a: number) =>
+    alongU ? W(DRUM.u + a, DRUM.v, 0) : W(DRUM.u, DRUM.v, a);
   // round 3: two grip grooves round the drum (it reads as a turned canister, not a disc)
   const R = DRUM.r;
   turned(
     "drum",
-    W(DRUM.u, DRUM.v, -hw),
-    W(DRUM.u, DRUM.v, hw),
+    D(-hw),
+    D(hw),
     ROUND >= 3
       ? [
           [0, R],
@@ -428,8 +439,8 @@ side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
   );
   turned(
     "drum_bezel",
-    W(DRUM.u, DRUM.v, hw - 0.5),
-    W(DRUM.u, DRUM.v, hw + 2),
+    D(hw - 0.5),
+    D(hw + 2),
     [
       [0, DRUM.r - 1],
       [2.5, DRUM.r - 1],
@@ -441,31 +452,45 @@ side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
     feat("drum_face", "pocket", "drum", {
       face: ROUND >= 3 ? "drum:seg4.end_b" : "drum:seg0.end_b",
       outline: { circle: m(DRUM.r - 7) },
-      at: [{ rel: "offset_from", point: W(DRUM.u, DRUM.v, hw), by: [0, 0] }],
+      at: [{ rel: "offset_from", point: D(hw), by: [0, 0] }],
       depth: m(2),
       symmetry: "none",
     });
   turned(
     "drum_hub",
-    W(DRUM.u, DRUM.v, hw - (ROUND >= 2 ? 2.5 : 0.5)),
-    W(DRUM.u, DRUM.v, hw + 6),
+    D(hw - (ROUND >= 2 ? 2.5 : 0.5)),
+    D(hw + 6),
     [
       [0, 15],
       [6.5, 15],
     ],
     { segments: [{ ends: { chamfer_b: m(1.5) } }], ...ROUNDMESH },
   );
-  side(
-    "drum_key",
-    [
-      [DRUM.u - 3, DRUM.v - 13],
-      [DRUM.u + 3, DRUM.v - 13],
-      [DRUM.u + 3, DRUM.v + 13],
-      [DRUM.u - 3, DRUM.v + 13],
-    ],
-    4,
-    { centre: m(hw + 8), across: { round: m(1.2) } },
-  );
+  if (alongU)
+    body("drum_key", "profile", {
+      outline: frontLoop([
+        [-3, DRUM.v - 13],
+        [3, DRUM.v - 13],
+        [3, DRUM.v + 13],
+        [-3, DRUM.v + 13],
+      ]),
+      plane: "front",
+      width: m(4),
+      centre: -m(DRUM.u + hw + 8),
+      across: { round: m(1.2) },
+    });
+  else
+    side(
+      "drum_key",
+      [
+        [DRUM.u - 3, DRUM.v - 13],
+        [DRUM.u + 3, DRUM.v - 13],
+        [DRUM.u + 3, DRUM.v + 13],
+        [DRUM.u - 3, DRUM.v + 13],
+      ],
+      4,
+      { centre: m(hw + 8), across: { round: m(1.2) } },
+    );
 }
 
 // ---------------------------------------------------------------- stock
@@ -544,38 +569,154 @@ turned(
   { segments: [{ ends: { chamfer_b: m(0.8) } }], ...ROUNDMESH },
 );
 
-// ---------------------------------------------------------------- holo sight
-side("sight_base", O.sightBase, 26, { across: { chamfer: m(1.5) } });
-side("sight_rear", O.sightRear, 30, { across: { chamfer: m(2) } });
-// T2b r1: the spine off the sight line, along the left edge of the frame and the housing
-side("sight_spine", O.sightSpine, 5, {
-  centre: m(15.5),
-  across: { chamfer: m(0.8) },
-});
-body("sight_frame", "profile", {
-  outline: frontLoop(F.frameOuter),
-  plane: "front",
-  width: m(8),
-  centre: -m(144),
-  across: { chamfer: m(1) },
-});
-feat("sight_win", "opening", "sight_frame", {
-  face: "sight_frame:side_front",
-  outline: frontLoop(F.frameInner),
-  depth: "through",
-});
-if (want("sight_frame"))
-  add("sight_glass", "glass", "features", [part("sight_frame")], {
-    opening: "sight_win",
-    face: "sight_frame:side_front",
-    thickness: m(1.5),
-    inset: m(3),
+// ---------------------------------------------------------------- the sight
+// T2b r3 (the owner: the open frame did not read, "make a way better scope"): an enclosed reflex
+// sight of our own design. A hooded tunnel 54 mm long with a domed top over a wide window (30 x 32
+// mm), a cyan-tinted lens 3 mm inside the front with a large lit reticle, an electronics body under
+// it on a rail clamp with a clamp knob, an elevation turret on the dome, a windage turret on the
+// right, a battery cap on the left, a status light at the rear. Before r3: T1b's open frame.
+if (R2 >= 3) {
+  side(
+    "sight_base",
+    [
+      [136, 28],
+      [210, 28],
+      [210, 33],
+      [204, 36],
+      [140, 36],
+      [136, 33],
+    ],
+    26,
+    { across: { chamfer: m(1.5) } },
+  );
+  side(
+    "sight_body",
+    [
+      [144, 34],
+      [204, 34],
+      [204, 42],
+      [198, 47],
+      [144, 47],
+    ],
+    34,
+    { across: { round: m(2.5) } },
+  );
+  // the hood: a front-plane outline (x, v) with a domed top, extruded 54 mm along the bore
+  body("sight_frame", "profile", {
+    outline: frontLoop(
+      [
+        [-19.5, 38],
+        [19.5, 38],
+        [19.5, 70],
+        [-19.5, 70],
+      ],
+      { 3: [0, 85] },
+    ),
+    plane: "front",
+    width: m(54),
+    centre: -m(173),
+    // no across edge: a round over the domed arc is a free-form face, and a part with one is
+    // meshed at half the angle everywhere (P4.13: r3's first build doubled every body); the
+    // library refused a chamfer at the arc's ends. The whole-gun finish chamfers its edges.
   });
-if (want("sight_frame")) head.set("sight_frame", "sight_glass");
-turned("sight_led", W(198, 40.5, 14.6), W(198, 40.5, 16), [
-  [0, 3],
-  [1.4, 3],
-]);
+  feat("sight_win", "opening", "sight_frame", {
+    face: "sight_frame:side_front",
+    outline: frontLoop(
+      [
+        [-15, 47.5],
+        [15, 47.5],
+        [15, 69],
+        [-15, 69],
+      ],
+      { 3: [0, 79.5] },
+    ),
+    depth: "through",
+  });
+  if (want("sight_frame"))
+    add("sight_glass", "glass", "features", [part("sight_frame")], {
+      opening: "sight_win",
+      face: "sight_frame:side_front",
+      thickness: m(1.5),
+      inset: m(4),
+    });
+  if (want("sight_frame")) head.set("sight_frame", "sight_glass");
+  // turrets: knurled bodies with orange caps (seg 1)
+  const turret = (
+    id: string,
+    a: [number, number, number],
+    b: [number, number, number],
+  ) =>
+    turned(
+      id,
+      a,
+      b,
+      [
+        [0, 7.5],
+        [4.5, 7.5],
+        [4.5, 6.6],
+        [7.5, 6.6],
+      ],
+      { segments: [null, { ends: { chamfer_b: m(0.8) } }], ...ROUNDMESH },
+    );
+  turret("sight_elev", W(178, 83, 0), W(178, 90.5, 0));
+  turret("sight_wind", W(178, 58, -16.5), W(178, 58, -25));
+  turned(
+    "sight_batt",
+    W(186, 40.5, 15.5),
+    W(186, 40.5, 20.5),
+    [
+      [0, 5.5],
+      [5, 5.5],
+    ],
+    { segments: [{ ends: { chamfer_b: m(0.8) } }], ...ROUNDMESH },
+  );
+  turned(
+    "sight_knob",
+    W(172, 31.5, 11),
+    W(172, 31.5, 18.5),
+    [
+      [0, 5],
+      [7.5, 5],
+    ],
+    { segments: [{ ends: { chamfer_b: m(1) } }], ...ROUNDMESH },
+  );
+  turned("sight_led", W(204, 40, 6), W(205.2, 40, 6), [
+    [0, 2.2],
+    [1.2, 2.2],
+  ]);
+} else {
+  side("sight_base", O.sightBase, 26, { across: { chamfer: m(1.5) } });
+  side("sight_rear", O.sightRear, 30, { across: { chamfer: m(2) } });
+  // T2b r1: the spine off the sight line, along the left edge of the frame and the housing
+  side("sight_spine", O.sightSpine, 5, {
+    centre: m(15.5),
+    across: { chamfer: m(0.8) },
+  });
+  body("sight_frame", "profile", {
+    outline: frontLoop(F.frameOuter),
+    plane: "front",
+    width: m(8),
+    centre: -m(144),
+    across: { chamfer: m(1) },
+  });
+  feat("sight_win", "opening", "sight_frame", {
+    face: "sight_frame:side_front",
+    outline: frontLoop(F.frameInner),
+    depth: "through",
+  });
+  if (want("sight_frame"))
+    add("sight_glass", "glass", "features", [part("sight_frame")], {
+      opening: "sight_win",
+      face: "sight_frame:side_front",
+      thickness: m(1.5),
+      inset: m(3),
+    });
+  if (want("sight_frame")) head.set("sight_frame", "sight_glass");
+  turned("sight_led", W(198, 40.5, 14.6), W(198, 40.5, 16), [
+    [0, 3],
+    [1.4, 3],
+  ]);
+}
 
 // ---------------------------------------------------------------- union, finish
 const inputs = ALL.map(part);
