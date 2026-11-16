@@ -35,7 +35,7 @@ export interface DetailLayer {
 export interface SkinSpec {
   /** 0 very light to 1 very dark (default 0.35). The undertone follows: pink when light, red-brown when dark. */
   tone?: number;
-  /** Tone change from facet to facet, share of the value (default 0.05). */
+  /** Tone change from facet to facet, share of the value (default 0.08). */
   variation?: number;
   /** Warmth of ears, nose, cheeks, knuckles, elbows, knees, 0 to 1.5 (default 1). */
   flush?: number;
@@ -184,9 +184,9 @@ export function paintSkin(
     throw new Error(
       `skin: tone ${tone} is outside 0 to 1; 0 is very light, 1 very dark (0.35 default)`,
     );
-  const variation = spec.variation ?? 0.05;
+  const variation = spec.variation ?? 0.08;
   const flushK = spec.flush ?? 1;
-  const lipK = spec.lips ?? 0.7;
+  const lipK = spec.lips ?? 1;
   const iris = hexRGB(spec.iris ?? "#5b3b22", "iris");
   const browCol = hexRGB(spec.brows?.colour ?? "#2a1c14", "brow colour");
   const browShape = BROWS[spec.brows?.shape ?? "straight"];
@@ -194,7 +194,7 @@ export function paintSkin(
     throw new Error(
       `skin: brow shape "${spec.brows?.shape}" is not one of straight, soft, arched`,
     );
-  const browW = spec.brows?.thickness ?? 1;
+  const browW = 1.15 * (spec.brows?.thickness ?? 1);
   const closed = (spec.eyes ?? "open") === "closed";
   const seed = spec.seed ?? 1;
   const rough0 = spec.roughness ?? 0.6;
@@ -259,7 +259,7 @@ export function paintSkin(
   const female = isFemale(f, P);
   // the eye's size from the face: half the distance between the eyes, a share of it
   const eyeGap = Math.abs(eyes[0].c[0] - eyes[1].c[0]);
-  const eyeHalf = eyeGap * 0.29;
+  const eyeHalf = eyeGap * 0.32;
   // detail layers resolved
   const layers = (spec.layers ?? []).map((l) => {
     const amount = l.amount ?? 1;
