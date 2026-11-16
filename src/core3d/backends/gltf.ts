@@ -153,6 +153,8 @@ export interface GlbOptions {
     metres: number;
     lines?: { path: V3[]; radius?: number | number[] }[];
     texels?: number;
+    /** Tiling UVs made by another tool (one pair per triangle corner, in metres / `metres`), with its words. */
+    uvOf?: (m: RegionMesh) => { uv: Float32Array; words: string };
   };
   /** true: opaque materials double-sided (default: only when the mesh has one-sheet regions `:sheet.`). */
   doubleSided?: boolean;
@@ -1270,7 +1272,9 @@ export function writeGlb(
     if (!opts.tiling) return null;
     let w = tilings.get(si);
     if (!w) {
-      const r = tilingUVs(sets[si].input.mesh, opts.tiling);
+      const r = opts.tiling.uvOf
+        ? opts.tiling.uvOf(sets[si].input.mesh)
+        : tilingUVs(sets[si].input.mesh, opts.tiling);
       w = r.uv;
       tilings.set(si, w);
       if (!notes.some((n) => n.startsWith("tiling UVs"))) notes.push(r.words);
