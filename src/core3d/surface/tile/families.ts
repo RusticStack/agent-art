@@ -26,7 +26,6 @@ import {
 } from "./doc.ts";
 import { cellsAt } from "./patterns.ts";
 import { scatterShapes, type ScatterSpec } from "./scatter.ts";
-import { stamp, type ShapeInstance } from "./shapes.ts";
 
 type O = Record<string, unknown>;
 const obj = (v: unknown): O => (v && typeof v === "object" ? (v as O) : {});
@@ -101,6 +100,15 @@ registerKind(
     const pegs = l.pegs ? obj(l.pegs) : null;
     const dirt = num(l.dirt, 0.35, `${what} dirt`, 0, 1);
     const weather = num(l.weather, 0.1, `${what} weather`, 0, 1);
+    // hand-split edges wander inward; silvering greys the boards (more at the ends); end checks
+    // split in from the board ends; wear smooths and lightens the middle of each board
+    const edgeWob = num(l.edge_mm, 0, `${what} edge_mm`, 0, 100) / 1000;
+    const sv = obj(l.silver);
+    const silver = num(sv.share, 0, `${what} silver.share`, 0, 1);
+    const silverCol = stops(sv.colour ?? "#8c8a84", what)[0];
+    const checks = num(l.checks, 0, `${what} checks`, 0, 6);
+    const wear = num(l.wear, 0, `${what} wear`, 0, 1);
+    const hueVary = num(l.hue_vary, 0, `${what} hue_vary`, 0, 1);
     const Lweather = lattice(f.size, 0.5, 0.25, alongX ? 0 : 90);
     const r = rng(ctx.seed);
     // rows across, boards along each row; each row starts at its own offset (staggered joints)
@@ -121,13 +129,26 @@ registerKind(
         arch: (r() < 0.6 ? 1 : 0) * (3 + 9 * r()) * (r() < 0.5 ? 1 : -1),
         archAt: 0.2 + 0.6 * r(),
         knots: [] as { a: number; c: number; r: number }[],
+        hue: (r() * 2 - 1) * hueVary,
+        silver: clamp01(silver * (0.4 + 1.2 * r())),
+        checks: [] as { end: 0 | 1; c: number; len: number; w: number }[],
       }));
       return { off, cum: cumsum(lens), lens, boards };
     });
-    // knots per board
+    // knots and end checks per board
     for (let ri = 0; ri < rowsB.length; ri++)
       for (let bi = 0; bi < rowsB[ri].boards.length; bi++) {
         const b = rowsB[ri].boards[bi];
+        for (const end of [0, 1] as const) {
+          const nc = Math.floor(checks + r());
+          for (let k = 0; k < nc; k++)
+            b.checks.push({
+              end,
+              c: rows[ri] * (0.2 + 0.6 * r()),
+              len: 0.04 + 0.14 * r(),
+              w: 0.0012 + 0.002 * r(),
+            });
+        }
         const n = Math.floor(kn + r());
         for (let k = 0; k < n; k++)
           b.knots.push({
@@ -166,7 +187,14 @@ registerKind(
           lc = C - rowCum[ri];
         const L = row.lens[bi],
           Wd = rows[ri];
-        const e = Math.min(la, L - la, lc, Wd - lc);
+        // hand-split: each long edge wanders inward along the board (the gaps vary)
+        const wl = edgeWob
+          ? edgeWob * (0.5 + 0.5 * lnz(la / 0.22, 3.5, b.seed + 11))
+          : 0;
+        const wr2 = edgeWob
+          ? edgeWob * (0.5 + 0.5 * lnz(la / 0.22, 9.5, b.seed + 13))
+          : 0;
+        const e = Math.min(la, L - la, lc - wl, Wd - lc - wr2);
         // the board's face: cupped, its own height, eased down at the edges (bevel)
         const q = (lc / Wd - 0.5) * 2;
         let top = b.top + cup * q * q;
@@ -180,7 +208,8 @@ registerKind(
           lc +
           la * b.slope +
           b.arch * gs * da0 * da0 +
-          gw * gs * 2.5 * lnz(la / (gs * 40), lc / (gs * 6), b.seed);
+          gw * gs * 2.5 * lnz(la / (gs * 40), lc / (gs * 6), b.seed) +
+          gw * gs * 5 * lnz(la / (gs * 220), lc / (gs * 30), b.seed + 7);
         let knot = 0;
         for (const k of b.knots) {
           const da = la - k.a,
@@ -190,13 +219,20 @@ registerKind(
           knot = Math.max(knot, 1 - smooth(k.r * 0.7, k.r, Math.hypot(da, dc)));
         }
         // ring spacing wanders across the board (wide and narrow growth years)
+        // ring spacing wanders: wide and narrow growth years
         const tg =
-          (gc + gs * 1.5 * lnz(lc / (gs * 8), la / (gs * 60), b.seed + 5)) / gs;
+          (gc + gs * 1.5 * lnz(lc / (gs * 8), la / (gs * 60), b.seed + 5)) /
+          (gs * (1 + 0.35 * gw * lnz(la / 0.4, lc / 0.06, b.seed + 9)));
         const fr = tg - Math.floor(tg);
         // late wood: a band a few texels wide (a one-texel line breaks into dashes)
         const lateW = Math.pow(0.5 + 0.5 * Math.cos(2 * Math.PI * fr), 3);
         const pore = 0.5 + 0.5 * lnz(la / 0.05, lc / 0.004, b.seed + 3);
-        let h = top - gd * lateW - gd * 0.4 * pore;
+        // wear along the middle of the board: smoother, lighter, grain flattened
+        const worn = wear
+          ? wear * (1 - q * q) * (0.6 + 0.4 * lnz(la / 0.3, 1.5, b.seed + 17))
+          : 0;
+        const gdx = gd * (1 + 0.8 * b.silver) * (1 - 0.6 * worn);
+        let h = top - gdx * lateW - gdx * 0.4 * pore;
         // weathering over the whole deck (repeats on the tile): breaks up the rows' tones
         const wk =
           1 +
@@ -214,14 +250,43 @@ registerKind(
           b.tone[2] * b.k * wk,
         ];
         const dk = 1 - late * lateW - 0.06 * pore;
-        col = col.map((c) => c * dk);
+        col = col.map(
+          (c, j) =>
+            c * dk * (1 + b.hue * (j === 0 ? 0.08 : j === 2 ? -0.08 : 0)),
+        );
+        // silvering: greyer toward the board ends and along the edges
+        if (b.silver > 0) {
+          const endK = 1 - smooth(0, 0.25, Math.min(la, L - la));
+          const s = clamp01(b.silver * (0.75 + 0.35 * endK + 0.2 * edge));
+          const lum = 0.3 * col[0] + 0.59 * col[1] + 0.11 * col[2];
+          const sl =
+            0.3 * silverCol[0] + 0.59 * silverCol[1] + 0.11 * silverCol[2];
+          col = col.map(
+            (c, j) => c + ((silverCol[j] / sl) * lum * 1.05 - c) * s,
+          );
+        }
+        if (worn > 0) col = col.map((c) => c * (1 + 0.1 * worn));
+        // end checks: splits running in along the grain from a board end, tapering
+        for (const ck of b.checks) {
+          const dEnd = ck.end === 0 ? la : L - la;
+          if (dEnd > ck.len) continue;
+          const wdt = ck.w * (1 - dEnd / ck.len) + texel * 0.5;
+          const off = Math.abs(
+            lc - ck.c - 0.004 * lnz(dEnd / 0.03, ck.c * 50, b.seed),
+          );
+          if (off < wdt) {
+            const g = 1 - off / wdt;
+            h -= 0.003 * g * (1 - dEnd / ck.len);
+            col = col.map((c) => c * (1 - 0.55 * g));
+          }
+        }
         // knots: dark, slightly raised, with a ring
         if (knot > 0) {
           col = col.map((c) => c * (1 - 0.55 * knot));
           h += gd * 2 * knot;
         }
         // nails or pegs near each end, across the width
-        let ro = b.rough;
+        let ro = b.rough - 0.15 * worn;
         if (nails || pegs) {
           const endD = Math.min(la, L - la) - (nails ? nailIn : nailIn || 0.04);
           for (let n = 0; n < (nails ? nailN : 1); n++) {
@@ -229,15 +294,28 @@ registerKind(
             const rr = nails ? nailR : pegR;
             const d = Math.hypot(endD, lc - cc);
             const m = 1 - smooth(rr * 0.85, rr * 1.1, d);
-            if (m > 0) {
-              const c2 = nails ? nailCol : col.map((c) => c * 0.62);
-              col = col.map((c, j) => c + (c2[j] - c) * m);
-              h -= 0.0005 * m;
-              ro = ro + ((nails ? 0.62 : 0.8) - ro) * m;
-            }
             if (nails) {
-              const halo = (1 - smooth(rr, rr * 2.4, d)) * 0.25;
-              col = col.map((c) => c * (1 - halo));
+              // a domed iron head with a bright rim where it is worn, in a rust halo
+              const halo = (1 - smooth(rr, rr * 2.6, d)) * 0.45;
+              col = col.map((c, j) => c + ([0.36, 0.2, 0.11][j] - c) * halo);
+              if (m > 0) {
+                const qd = clamp01(d / rr);
+                const dome = Math.sqrt(Math.max(0, 1 - qd * qd));
+                const rim = smooth(0.5, 0.85, qd) * (1 - smooth(0.85, 1, qd));
+                col = col.map(
+                  (c, j) => c + (nailCol[j] * (0.85 + 0.6 * rim) - c) * m,
+                );
+                h += 0.0008 * dome * m;
+                ro = ro + (0.55 - ro) * m;
+              }
+            } else if (m > 0) {
+              // a wooden peg: end grain rings, a dark split round it, standing a little proud
+              const qd = clamp01(d / rr);
+              const ring = 0.86 + 0.14 * Math.cos(qd * 14);
+              const out = smooth(0.8, 1, qd);
+              col = col.map((c) => c * (0.78 * ring * (1 - 0.6 * out)));
+              h += 0.0006 * (1 - out) * m - 0.0015 * out * m;
+              ro = ro + (0.8 - ro) * m;
             }
           }
         }
@@ -257,7 +335,7 @@ registerKind(
     const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
     const nb = rowsB.reduce((s, rw) => s + rw.boards.length, 0);
     return {
-      line: `${rows.length} rows of boards along ${alongX ? "x" : "y"}, ${nb} boards (${fmm(Math.min(...rows))} to ${fmm(Math.max(...rows))} wide, about ${fmm(meanLen)} long, square-cut, joints staggered); gaps ${fmm(gap)} wide, ${fmm(gapDepth)} deep; grain every ${fmm(gs)}, ${rowsB.reduce((s, rw) => s + rw.boards.reduce((t, bb) => t + bb.knots.length, 0), 0)} knots${nails ? `, ${nailN} nails at each end` : pegs ? ", a peg at each end" : ""}`,
+      line: `${rows.length} rows of boards along ${alongX ? "x" : "y"}, ${nb} boards (${fmm(Math.min(...rows))} to ${fmm(Math.max(...rows))} wide, about ${fmm(meanLen)} long, square-cut, joints staggered); gaps ${fmm(gap)} wide, ${fmm(gapDepth)} deep; grain every ${fmm(gs)}, ${rowsB.reduce((s, rw) => s + rw.boards.reduce((t, bb) => t + bb.knots.length, 0), 0)} knots${nails ? `, ${nailN} nails at each end` : pegs ? ", a peg at each end" : ""}${edgeWob ? `; hand-split edges wander ${fmm(edgeWob)}` : ""}${silver ? `; silvered ${Math.round(silver * 100)} %` : ""}${checks ? `; ${rowsB.reduce((s, rw) => s + rw.boards.reduce((u, bb) => u + bb.checks.length, 0), 0)} end checks` : ""}${wear ? `; worn along the middle ${Math.round(wear * 100)} %` : ""}`,
       cover,
     };
   },
@@ -684,7 +762,10 @@ registerKind(
           ctx.seed,
           0.9,
         );
-        const d = Math.pow(smooth(0, meanC * 0.42, c.border), 0.7);
+        // round domes from the cushion centre, soft valleys where they meet
+        const d =
+          Math.pow(clamp01(1 - (c.f1 / 0.78) ** 2), 0.55) *
+          (0.6 + 0.4 * smooth(0, meanC * 0.25, c.border));
         cushC[y * cw + x] = d * (0.55 + 0.45 * ((c.id & 0xffff) / 65535));
       }
     const p = newProposal(f);
@@ -801,6 +882,11 @@ registerKind(
 
 // ---------------------------------------------------------------- thatch
 
+// Thatch: courses of straw bundles laid across the tile (x), each course a wedge that rises toward
+// its butt ends, which lie over the course below in a ragged line. Bundles are soft round bulges
+// across; straws are stripes along the slope (y), each its own tone and length, drawn
+// anti-aliased per texel (no stamped strokes). Butt ends are darker; each course weathers greyer
+// toward its exposed lower part. Repeats on the tile.
 registerKind(
   "thatch",
   (f, l, ctx) => {
@@ -810,79 +896,122 @@ registerKind(
     const wid = mmr(l.width_mm, [3, 5], `${what} width_mm`);
     const rise = num(l.rise_mm, 30, `${what} rise_mm`, 0, 500) / 1000;
     const rag = num(l.ragged_mm, 40, `${what} ragged_mm`, 0, 500) / 1000;
+    const bundle = mmr(l.bundle_mm, [50, 90], `${what} bundle_mm`);
     const st = stops(
       l.colours ?? ["#8a7444", "#a68c52", "#c2a868", "#6e5a34"],
       what,
     );
+    const age = l.age !== undefined ? stops(l.age, `${what} age`)[0] : null;
+    const ageShare = num(l.age_share, age ? 0.5 : 0, `${what} age_share`, 0, 1);
     const lean = num(l.lean_deg, 5, `${what} lean_deg`, 0, 45);
-    const dens = num(l.density, 1.4, `${what} density`, 0.1, 6);
     if (len[1] > f.size[1] / 2)
       throw new Error(
         `${what}: straw ${len[1] * 1000} mm is over half the tile height; make the tile taller`,
       );
     const n = Math.max(1, Math.round(f.size[1] / course));
     const held = f.size[1] / n;
-    const r = rng(ctx.seed);
-    const cover = new Float32Array(f.w * f.h);
-    const target = { field: f, wrap: true, cover, alpha: false };
+    const texel = Math.max(f.tx, f.ty);
     const meanW = (wid[0] + wid[1]) / 2;
-    const perCourse = Math.round((f.size[0] / meanW) * dens * 2);
-    let total = 0;
-    // each course: straws hang down from its line; their lower ends (the butts) form a ragged edge
-    // that lies over the next course. A straw rises toward its butt, so a course's butts cover the
-    // course below at every row of the tile: the order repeats.
-    for (let c = 0; c < n; c++) {
-      const y0 = c * held;
-      for (let k = 0; k < perCourse; k++) {
-        const L = len[0] + (len[1] - len[0]) * r();
-        const W = wid[0] + (wid[1] - wid[0]) * r();
-        const cx = r() * f.size[0];
-        const butt = y0 + held * 1.15 + rag * (r() - 0.5) * 2; // the lower end
-        const ang = Math.PI / 2 + ((r() * 2 - 1) * lean * Math.PI) / 180;
-        const cy = butt - (Math.sin(ang) * L) / 2;
-        const ccx = cx - (Math.cos(ang) * L) / 2;
-        const inst: ShapeInstance = {
-          shape: "stroke",
-          L,
-          W,
-          thick: W * 0.5,
-          cup: 0,
-          curl: 0,
-          bend: (r() - 0.5) * 0.04,
-          slopeX: rise / L,
-          slopeY: 0,
-          seed: Math.floor(r() * 1e9),
-          rag: 0.04,
+    // straws across: a whole number across the tile so it repeats
+    const ns = Math.max(4, Math.round(f.size[0] / meanW));
+    const sw = f.size[0] / ns;
+    const meanB = (bundle[0] + bundle[1]) / 2;
+    const nb = Math.max(1, Math.round(f.size[0] / meanB));
+    const bw = f.size[0] / nb;
+    const tanL = Math.tan((lean * Math.PI) / 180);
+    // straw stripes narrower than about two texels fade to their mean (no moire)
+    const fine = smooth(1.2, 2.5, sw / texel);
+    const p = newProposal(f);
+    const S = ctx.seed;
+    /** One course's straw at (x, y): present, height, tone. y measured from the course's line. */
+    const strawOf = (c: number, x: number, y: number) => {
+      const cw = ((c % n) + n) % n;
+      // the course is shifted across by its own offset; straws lean a little, each its own way
+      const off = hash01(cw, 0, 1, S) * f.size[0];
+      const xs0 = wrapf(x + off, f.size[0]);
+      const k0 = Math.floor(xs0 / sw);
+      const lk = (hash01(cw, ((k0 % ns) + ns) % ns, 2, S) - 0.5) * 2 * tanL;
+      const xs = wrapf(xs0 + lk * y, f.size[0]);
+      const k = Math.floor(xs / sw) % ns;
+      const fr = xs / sw - Math.floor(xs / sw);
+      const h1 = hash01(cw, k, 3, S),
+        h2 = hash01(cw, k, 4, S),
+        h3 = hash01(cw, k, 5, S);
+      // this straw's butt: the course end, ragged straw by straw (and bundle by bundle)
+      const bi = Math.floor(wrapf(x + off * 0.37, f.size[0]) / bw) % nb;
+      const bRag = (hash01(cw, bi, 6, S) - 0.5) * rag;
+      const butt = held * 1.12 + bRag + (h1 - 0.5) * rag;
+      const L = len[0] + (len[1] - len[0]) * h2;
+      const top = butt - L;
+      if (y > butt || y < top - held) return null;
+      // anti-aliased end: the straw fades over a texel at its butt
+      const endA = clamp01((butt - y) / texel + 0.5);
+      const t = clamp01((y - top) / (butt - top)); // 0 at its upper end, 1 at the butt
+      const across = Math.sin(Math.PI * fr);
+      const bx = wrapf(x + off * 0.37, f.size[0]) / bw;
+      const bulge = Math.sin(Math.PI * (bx - Math.floor(bx)));
+      return { endA, t, across, bulge, h1, h3, butt };
+    };
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const X = (x + 0.5) * f.tx,
+          Y = (y + 0.5) * f.ty;
+        const c0 = Math.floor(Y / held);
+        // this course, then the butts of the course above hanging over it (soft by their ends)
+        const look = (c: number) => {
+          const s = strawOf(c, X, Y - c * held);
+          if (!s) return null;
+          const hh =
+            rise * s.t +
+            rise * 0.25 * s.bulge +
+            meanW * 0.35 * (fine * s.across + (1 - fine) * 0.64);
+          const tone = 0.82 + 0.3 * s.h3;
+          const cc = ramp(st, s.h1);
+          // butt ends darker; strands shaded across; weathered greyer low on the course
+          const butt = smooth(0.82, 1, s.t);
+          const shade =
+            (0.8 + 0.2 * (fine * s.across + (1 - fine) * 0.64)) *
+            (1 - 0.35 * butt) *
+            (0.88 + 0.12 * s.bulge);
+          const ag = ageShare * smooth(0.3, 1, s.t);
+          const v: [number, number, number] = [0, 0, 0];
+          for (let j = 0; j < 3; j++) {
+            let cj = cc[j] * tone * shade;
+            if (age) cj += (age[j] * tone * shade - cj) * ag;
+            v[j] = cj;
+          }
+          return { hh, v, k: s.endA };
         };
-        const tone = 0.85 + 0.3 * r();
-        const col = ramp(st, r()).map((v) => clamp01(v * tone)) as [
-          number,
-          number,
-          number,
-        ];
-        stamp(
-          target,
-          inst,
-          ccx,
-          cy,
-          ang,
-          rise * 0.5 + W * (r() - 0.5),
-          col,
-          0.85,
-          0.0003,
-        );
-        total++;
+        const lo = look(c0),
+          up = look(c0 - 1);
+        let best = lo ? lo.hh : 0;
+        let col: [number, number, number] = lo
+          ? [
+              lo.v[0] * lo.k + 0.12 * (1 - lo.k),
+              lo.v[1] * lo.k + 0.1 * (1 - lo.k),
+              lo.v[2] * lo.k + 0.07 * (1 - lo.k),
+            ]
+          : [0.12, 0.1, 0.07];
+        if (up && up.k > 0) {
+          for (let j = 0; j < 3; j++) col[j] += (up.v[j] - col[j]) * up.k;
+          best += (Math.max(best, up.hh) - best) * up.k;
+        }
+        p.height[i] = best;
+        p.colour[i * 3] = col[0];
+        p.colour[i * 3 + 1] = col[1];
+        p.colour[i * 3 + 2] = col[2];
+        p.rough[i] = 0.85;
+        p.cover[i] = 1;
       }
-    }
-    // weathering: the exposed butt ends darker and greyer toward the bottom of each course
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
     return {
-      line: `${n} courses ${fmm(held)} apart, ${total} straws ${fmm(len[0])} to ${fmm(len[1])} long, ${fmm(wid[0])} to ${fmm(wid[1])} wide, leaning up to ${lean} deg; butts rise ${fmm(rise)} over the course below, ragged over ${fmm(rag)}`,
+      line: `${n} courses ${fmm(held)} apart, bundles ${fmm(bw)} across, ${ns} straws a course ${fmm(sw)} wide${fine < 1 ? ` (stripes faded to ${Math.round(fine * 100)} %: under 2.5 texels)` : ""}, ${fmm(len[0])} to ${fmm(len[1])} long, leaning up to ${lean} deg; butts rise ${fmm(rise)} over the course below, ragged over ${fmm(rag)}; drawn per texel, anti-aliased`,
       cover,
     };
   },
-  `{ id: "roof", kind: "thatch", course_mm: 140, length_mm: [200, 320], width_mm: [3, 5], rise_mm: 30, ragged_mm: 40, colours: ["#8a7444", "#a68c52", "#c2a868"] }`,
+  `{ id: "roof", kind: "thatch", course_mm: 140, length_mm: [200, 320], width_mm: [3, 5], bundle_mm: [50, 90], rise_mm: 30, ragged_mm: 40, colours: ["#8a7444", "#a68c52", "#c2a868"], age: "#5a564c", age_share: 0.5 }`,
 );
-
 // ---------------------------------------------------------------- weave
 
 registerKind(
@@ -919,6 +1048,20 @@ registerKind(
     const phase = (k: number) =>
       pattern === "plain" ? Math.PI * k : (Math.PI / 2) * k + Math.PI / 4;
     const A = th * 0.5;
+    // hand-made: each strand its own width, height and slight waviness (whole waves a tile)
+    const vary = num(l.vary, 0.5, `${what} vary`, 0, 1);
+    const wav = num(l.wave, 0.08, `${what} wave`, 0, 0.5);
+    const sv = (k: number, c: number, s: number) =>
+      1 + vary * (hash01(k, c, s, ctx.seed) - 0.5) * 2;
+    const wave = (k: number, c: number, along: number, size: number) =>
+      wav *
+      Math.sin(
+        2 *
+          Math.PI *
+          (along / size) *
+          (1 + Math.floor(hash01(k, c, 9, ctx.seed) * 3)) +
+          hash01(k, c, 10, ctx.seed) * 6.28,
+      );
     const p = newProposal(f);
     for (let y = 0; y < f.h; y++)
       for (let x = 0; x < f.w; x++) {
@@ -928,8 +1071,10 @@ registerKind(
         const ci = Math.floor(X / px),
           cj = Math.floor(Y / py);
         // warp strand ci runs along y; weft strand cj along x
-        const dx = X - (ci + 0.5) * px,
-          dy = Y - (cj + 0.5) * py;
+        const wci = ((ci % nx) + nx) % nx,
+          wcj = ((cj % ny) + ny) % ny;
+        const dx = X - (ci + 0.5) * px - swx * wave(wci, 0, Y, f.size[1]),
+          dy = Y - (cj + 0.5) * py - swy * wave(wcj, 1, X, f.size[0]);
         const prof = (d: number, w: number) => {
           const q = Math.abs(d) / (w / 2);
           if (q >= 1) return -1;
@@ -937,10 +1082,12 @@ registerKind(
             ? Math.sqrt(Math.max(0, 1 - Math.pow(q, 6)))
             : Math.sqrt(1 - q * q);
         };
-        const pw = prof(dx, swx),
-          pf = prof(dy, swy);
-        const zw = A * Math.cos(omega * (Y / py - 0.5) + phase(ci));
-        const zf = -A * Math.cos(omega * (X / px - 0.5) + phase(cj));
+        const pw = prof(dx, swx * Math.min(1.08, 0.88 + 0.12 * sv(wci, 0, 7))),
+          pf = prof(dy, swy * Math.min(1.08, 0.88 + 0.12 * sv(wcj, 1, 7)));
+        const zw =
+          A * sv(wci, 0, 8) * Math.cos(omega * (Y / py - 0.5) + phase(ci));
+        const zf =
+          -A * sv(wcj, 1, 8) * Math.cos(omega * (X / px - 0.5) + phase(cj));
         const hw = pw >= 0 ? zw + th * 0.5 * pw : -Infinity;
         const hf = pf >= 0 ? zf + th * 0.5 * pf : -Infinity;
         let h: number, col: [number, number, number], fib: number;
@@ -950,8 +1097,11 @@ registerKind(
           fib = 0;
         } else if (hw >= hf) {
           h = hw;
-          const t = hash01(ci, 0, 0, ctx.seed);
-          col = ramp(st, t);
+          const t = hash01(wci, 0, 0, ctx.seed);
+          col = ramp(st, t).map(
+            (v) =>
+              v * (1 + 0.08 * vary * (hash01(wci, 0, 11, ctx.seed) - 0.5) * 2),
+          ) as [number, number, number];
           fib =
             0.5 +
             0.5 *
@@ -964,8 +1114,11 @@ registerKind(
               );
         } else {
           h = hf;
-          const t = hash01(cj, 1, 0, ctx.seed);
-          col = ramp(st2, t);
+          const t = hash01(wcj, 1, 0, ctx.seed);
+          col = ramp(st2, t).map(
+            (v) =>
+              v * (1 + 0.08 * vary * (hash01(wcj, 1, 11, ctx.seed) - 0.5) * 2),
+          ) as [number, number, number];
           fib =
             0.5 +
             0.5 *
@@ -1011,6 +1164,10 @@ registerKind(
     const strandW = circ / N;
     const depth = strandW * 0.35;
     const kf = Math.max(1, Math.round(circ / fibre / N)); // fibre lines per strand width
+    // yarn lines closer than about 2.5 texels would beat in the mips: they fade to their mean
+    const yarnPx = strandW / kf / Math.min(f.tx, f.ty) / Math.SQRT2;
+    const fine = smooth(1.5, 3, yarnPx);
+    const nyarn = N * kf;
     const p = newProposal(f);
     for (let y = 0; y < f.h; y++)
       for (let x = 0; x < f.w; x++) {
@@ -1023,10 +1180,24 @@ registerKind(
         const q = 2 * t - 1;
         const bulge = Math.sqrt(Math.max(0, 1 - q * q));
         // yarns inside a strand twist the other way: lines across the strand's own direction
-        const yv = N * kf * (fy + 3 * k * fx);
-        const yarn = 0.5 + 0.5 * Math.cos(2 * Math.PI * (yv - Math.floor(yv)));
+        const yv = nyarn * (fy + 3 * k * fx);
+        const yi = Math.floor(yv);
+        const yw = ((yi % nyarn) + nyarn) % nyarn;
+        // each yarn its own tone; along it, fibres in short lengths of their own lightness
+        const ya = Math.sin(Math.PI * (yv - yi));
+        const along = (fx * k * 40 + hash01(yw, 0, 1, ctx.seed) * 7) % (k * 40);
+        const sj = Math.floor(along);
+        const fe = along - sj;
+        const e = fe * fe * (3 - 2 * fe);
+        const fl0 = hash01(yw, sj % (k * 40), 2, ctx.seed),
+          fl1 = hash01(yw, (sj + 1) % (k * 40), 2, ctx.seed);
+        const fibreT = fl0 + (fl1 - fl0) * e;
+        const yarn =
+          fine * (0.55 * ya + 0.45 * fibreT * ya) + (1 - fine) * 0.55;
+        const ytone = 1 + 0.1 * fine * (hash01(yw, 0, 3, ctx.seed) - 0.5);
         const c = ramp(st, hash01(((si % N) + N) % N, 0, 0, ctx.seed));
-        const sh = (0.45 + 0.55 * Math.pow(bulge, 0.7)) * (0.88 + 0.12 * yarn);
+        const sh =
+          (0.45 + 0.55 * Math.pow(bulge, 0.7)) * (0.84 + 0.2 * yarn) * ytone;
         p.height[i] = depth * (bulge - 1) - fibre * 0.4 * (1 - yarn);
         p.colour[i * 3] = c[0] * sh;
         p.colour[i * 3 + 1] = c[1] * sh;

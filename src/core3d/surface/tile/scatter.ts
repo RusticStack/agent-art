@@ -378,8 +378,8 @@ export function scatterShapes(
         200,
       ) / 1000,
     );
-    const strength = num(sh.strength, 0.5, `${what} shadow.strength`, 0, 1);
-    const depth = Math.max(meanT * 2, 0.0015);
+    const strength = num(sh.strength, 0.35, `${what} shadow.strength`, 0, 1);
+    const depth = Math.max(meanT * 4, 0.002);
     const rpx = Math.min(
       24,
       Math.max(1, Math.round(reach / Math.min(f.tx, f.ty))),

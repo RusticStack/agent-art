@@ -72,17 +72,11 @@ registerKind(
     const rough = range(l.roughness, [0.8, 0.8], `${what} roughness`);
     const p = newProposal(f);
     keepUnstated(f, p, l);
+    const nf = noiseField(f, L, ctx.seed, oct, gain);
     for (let y = 0; y < f.h; y++)
       for (let x = 0; x < f.w; x++) {
         const i = y * f.w + x;
-        const v = lnoise(
-          L,
-          (x + 0.5) / f.w,
-          (y + 0.5) / f.h,
-          ctx.seed,
-          oct,
-          gain,
-        );
+        const v = nf[i];
         const t = clamp01(0.5 + 0.7 * v * contrast);
         p.height[i] = (t - 0.5) * depth;
         if (st) p.colour.set(ramp(st, t), i * 3);
