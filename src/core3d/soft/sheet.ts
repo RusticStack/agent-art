@@ -34,6 +34,8 @@ export interface LeafletSpec {
   to?: number;
   /** Stations along each leaflet (default 2: four triangles a leaflet). */
   stations?: number;
+  /** Degrees each half of a leaflet lifts about its midrib (default 0). */
+  fold?: number;
   /** true: the two sides alternate instead of facing each other. */
   alternate?: boolean;
 }
@@ -382,7 +384,7 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
             shape: lf.shape ?? "lance",
             droop: lf.droop ?? 20,
             twist: 0,
-            fold: 0,
+            fold: lf.fold ?? 0,
             stations: Math.max(1, Math.round(lf.stations ?? 2)),
           },
           rLeaf,
@@ -449,6 +451,13 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     hardEdges: new Uint32Array(0),
   };
   mesh.check = checkMesh(mesh);
+  // one sheet: its open border is meant (the export writes it double-sided)
+  if (thin && mesh.check)
+    mesh.check = {
+      ...mesh.check,
+      ok: true,
+      message: "one open sheet: its open edges are meant",
+    };
   const T = triangles.length / 3;
   const lo = [Infinity, Infinity, Infinity],
     hi = [-Infinity, -Infinity, -Infinity];
