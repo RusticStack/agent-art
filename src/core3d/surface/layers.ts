@@ -1767,15 +1767,17 @@ export function compose(
       out[i * 4 + 1] = Math.round((r[1] * 0.5 + 0.5) * 255);
       out[i * 4 + 2] = Math.round((r[2] * 0.5 + 0.5) * 255);
       out[i * 4 + 3] = 255;
-      // occlusion multiplied: the low bake's times the detail's at its strength
+      // the detail's occlusion takes the low bake's place at its strength: it was cast against
+      // the whole detailed mesh, which holds what closes the low surface in too, so a product
+      // counted every cavity twice (charts near 0, a hard band where a baked layer's mask ends)
       if (wO[i] > 0 && d.occlusion)
         mr[i * 4] = Math.round(
-          mr[i * 4] * (1 - wO[i] + wO[i] * d.occlusion[i]),
+          mr[i * 4] * (1 - wO[i]) + 255 * d.occlusion[i] * wO[i],
         );
     }
     normal = out;
     effects.push(
-      `baked detail (${bakedLayers.map((l) => l.id).join(", ")}): its normal map on ${normalTexels} tilted texels${under ? `, relief layers laid over it on ${under} (reoriented normal mapping)` : ""}; its occlusion multiplied into the occlusion map${d.occlusion ? "" : " (none baked)"}; its height kept for export in Flattened.bakedHeight (up to ${(hmax * 1000).toFixed(2)} mm); the outline is the plain mesh's`,
+      `baked detail (${bakedLayers.map((l) => l.id).join(", ")}): its normal map on ${normalTexels} tilted texels${under ? `, relief layers laid over it on ${under} (reoriented normal mapping)` : ""}; its occlusion in place of the plain bake's where it applies (cast against the whole detailed mesh)${d.occlusion ? "" : " (none baked)"}; its height kept for export in Flattened.bakedHeight (up to ${(hmax * 1000).toFixed(2)} mm); the outline is the plain mesh's`,
     );
   }
   return {
