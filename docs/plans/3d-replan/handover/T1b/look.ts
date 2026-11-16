@@ -69,8 +69,8 @@ const assign: any[] = [
   { id: "a_rubber", material: "rubber", body: ["buttpad", "grip_panel"] },
   { id: "a_grip_panel", material: "rubber", name: ["grip:panel_*"] },
   { id: "a_cyan", material: "cyan", body: ["sight_led", "drum_win"] },
-  { id: "a_glass", material: "glass", name: ["sight_glass:pane", "*:pane"] },
-  { id: "a_sock", material: "socket", name: ["*_win:*", "*:groove*", "*_seat.*"] },
+  { id: "a_glass", material: "glass", name: ["sight_glass:*"] },
+  { id: "a_sock", material: "socket", name: ["*_win:*", "*_win_p:*", "*:groove*", "*_seat.*", "drum_face:*"] },
   ...JSON.parse(env.ASSIGN ?? "[]"),
 ];
 
@@ -244,8 +244,36 @@ const decals = JSON.parse(
   fs.readFileSync(new URL("./decals.json", import.meta.url), "utf8"),
 ).filter((d: any) => {
   const fs2 = d.decal.faces ?? [d.decal.face];
-  return fs2.some((f: string) => hasName(f));
+  return fs2.some((f: string) => hasName(f) || hasName(f + "#*"));
 });
+// a decal listed on several faces is placed once per face; take the one face its point lies on
+// (the listed face whose triangle is nearest the point)
+for (const d of decals) {
+  const p = d.decal.at?.point;
+  if (!d.decal.faces || !p) continue;
+  const want = new Set<string>(d.decal.faces);
+  const Pm = low.mesh.positions;
+  let best = Infinity,
+    name = "";
+  for (let t = 0; t < low.mesh.region.length; t++) {
+    const n = low.mesh.regions[low.mesh.region[t]!]!.name;
+    if (!want.has(n)) continue;
+    let dd = 0;
+    for (let c = 0; c < 3; c++) {
+      let q = 0;
+      for (let k = 0; k < 3; k++) q += Pm[low.mesh.triangles[t * 3 + k]! * 3 + c]!;
+      dd += (q / 3 - p[c]) ** 2;
+    }
+    if (dd < best) {
+      best = dd;
+      name = n;
+    }
+  }
+  if (name) {
+    delete d.decal.faces;
+    d.decal.face = name;
+  }
+}
 const layers: any[] = [
   // light edge wear: convex and open edges, bright bare metal through the paint
   {
@@ -279,7 +307,7 @@ const layers: any[] = [
   {
     id: "k_grip",
     kind: "pattern",
-    on: { name: ["grip:panel_*", "grip_panel:*"].filter(hasName) },
+    on: { name: ["grip:panel_*", "grip:panel_floor*", "grip_panel:*"].filter(hasName) },
     colour: "#18191b",
     roughness: 0.92,
     pattern: { type: "knurl", scale_mm: 1.6, depth_mm: 0.3, colour2: "#0a0b0c", along: { direction: [0, 1, 0] } },
@@ -362,10 +390,10 @@ if (env.FINAL) {
   times.hero = secs(th);
   // close-ups: six boxes (world metres)
   const tc = now();
-  const B = (u0: number, v0: number, u1: number, v1: number, x0 = -0.03, x1 = 0.03) => ({
-    min: [x0, v0 / 1000, -u1 / 1000],
-    max: [x1, v1 / 1000, -u0 / 1000],
-  });
+  const B = (u0: number, v0: number, u1: number, v1: number, x0 = -0.03, x1 = 0.03) => [
+    [x0, v0 / 1000, -u1 / 1000],
+    [x1, v1 / 1000, -u0 / 1000],
+  ];
   const closes: [string, any, any][] = [
     ["holo sight", B(126, 26, 212, 82), { az: 50, el: 22 }],
     ["drum face", B(18, -142, 120, -44, 0, 0.032), { az: 75, el: 8 }],

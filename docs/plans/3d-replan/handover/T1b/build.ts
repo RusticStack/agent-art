@@ -47,10 +47,15 @@ const W = (u: number, v: number, x = 0): [number, number, number] => [
   -m(u),
 ];
 /** A closed loop in the side ("left") plane from [u, v] mm (arcs: segment index -> through). */
-const sideLoop = (pts: P2[], arcs: Record<number, P2> = {}) => ({
+const sideLoop = (
+  pts: P2[],
+  arcs: Record<number, P2> = {},
+  names: Record<number, string> = {},
+) => ({
   start: [m(pts[0]![0]), m(pts[0]![1])],
   segments: pts.slice(1).map((p, k) => ({
     to: [m(p[0]), m(p[1])],
+    ...(names[k + 1] ? { name: names[k + 1] } : {}),
     ...(arcs[k + 1] ? { through: [m(arcs[k + 1]![0]), m(arcs[k + 1]![1])] } : {}),
   })),
   close: true,
@@ -84,10 +89,28 @@ const feat = (id: string, kind: string, host: string, params: unknown) => {
   add(id, kind, "features", [part(host)], params);
   head.set(host, id);
 };
-/** A side-plane profile body. */
-const side = (id: string, outline: P2[], width: number, extra: object = {}) =>
-  body(id, "profile", {
+/** A window cut through a body across x (a flat prism of the outline, cut away). */
+const windowCut = (id: string, host: string, outline: P2[]) => {
+  if (!want(host)) return;
+  add(`${id}_p`, "profile", "form", [], {
     outline: sideLoop(outline),
+    plane: "left",
+    width: 0.1,
+    across: "flat",
+  });
+  add(id, "cut", "features", [part(host), `${id}_p`], {});
+  head.set(host, id);
+};
+/** A side-plane profile body. */
+const side = (
+  id: string,
+  outline: P2[],
+  width: number,
+  extra: object = {},
+  names: Record<number, string> = {},
+) =>
+  body(id, "profile", {
+    outline: sideLoop(outline, {}, names),
     plane: "left",
     width: m(width),
     ...extra,
@@ -127,9 +150,13 @@ const turned = (
     a += 8;
   }
   st.push([168, 22], [170, 20.5], [170, 18], [176, 18]);
-  turned("sup", W(-8, 0), W(-184, 0), st, {
-    segments: [{ ends: { chamfer_a: 0.0008 } }],
-  });
+  // round 3: the main tube and the front cap faceted (a machined, low-poly look)
+  const segs: any[] = [{ ends: { chamfer_a: 0.0008 } }, null, null, null];
+  if (ROUND >= 3) {
+    segs[4] = { facets: 12 };
+    segs[19] = { facets: 8 };
+  }
+  turned("sup", W(-8, 0), W(-184, 0), st, { segments: segs });
 
 }
 turned("barrel", W(-9, 0), W(110, 0), [
@@ -140,32 +167,122 @@ turned("barrel", W(-9, 0), W(110, 0), [
 // ---------------------------------------------------------------- shells
 side("handguard", O.handguard, 38, {
   border: { width: m(4), drop: m(2), profile: "chamfer" },
-});
-feat("hg_win", "opening", "handguard", {
-  face: "handguard:side_left",
-  outline: sideLoop(O.hgWindow),
-  depth: "through",
-});
+  // round 5: the nose narrower than the body (a wedge from above), linear
+  ...(ROUND >= 5
+    ? {
+        swell: {
+          stations: [
+            { at: m(-10), width: m(30) },
+            { at: m(34), width: m(38) },
+            { at: m(113), width: m(38) },
+          ],
+          blend: "linear",
+        },
+      }
+    : {}),
+  // round 2: a raised belt under v -11 (it carries the stripe), a stepped nose, vents cut down
+  // from the top edge (layered shell, not a slab)
+  ...(ROUND >= 2
+    ? {
+        panel: [
+          {
+            region: { below: [[m(-30), m(-11)], [m(130), m(-11)]] },
+            raise: m(1.6),
+            edge: { chamfer: [m(1.6), m(1.2)] },
+          },
+          {
+            region: sideLoop([
+              [-14, -11],
+              [14, -11],
+              [24, 24],
+              [-14, 24],
+            ]),
+            depth: m(2.2),
+            edge: { chamfer: [m(2), m(1.6)] },
+          },
+        ],
+        ...(ROUND === 2 ? { ridges: {
+          on: "both",
+          along: ["top"],
+          inset: m(26),
+          count: 7,
+          width: m(3.2),
+          height: m(2.5),
+          length: m(7),
+          lean: 25,
+          cut: true,
+        } } : {}),
+      }
+    : {}),
+}, { 1: "top" });
+// round 3: the vents as slanted slots cut down through the handguard's top (round 2's cut ridges
+// landed along the belt line, not the top edge)
+if (ROUND >= 3)
+  for (let k = 0; k < 6; k++) {
+    const u = 40 + k * 11;
+    windowCut(`hg_vent${k}`, "handguard", [
+      [u, 11],
+      [u + 4, 11],
+      [u + 7.5, 19],
+      [u + 3.5, 19],
+    ]);
+  }
+windowCut("hg_win", "handguard", O.hgWindow);
 side("receiver", O.receiver, 30, { across: { chamfer: m(1.5) } });
-feat("rx_win", "opening", "receiver", {
-  face: "receiver:side_left",
-  outline: sideLoop(O.plateWindow),
-  depth: "through",
-});
-side("bolt", [
-  [146, -1],
-  [226, -1],
-  [226, 11],
-  [146, 11],
-], 26, { across: { round: m(3) } });
+windowCut("rx_win", "receiver", O.plateWindow);
+if (ROUND >= 3) {
+  // round 3: the bolt carrier machined: a turned body with rings cut every 7 mm and a lug
+  const st: [number, number][] = [
+    [0, 6.5],
+    [10, 6.5],
+  ];
+  for (let a = 10; a < 70; a += 7) st.push([a, 5.3], [a + 2.5, 5.3], [a + 2.5, 6.5], [a + 7, 6.5]);
+  st.push([80, 6.5]);
+  turned("bolt", W(146, 5), W(226, 5), st, { segments: [{ ends: { chamfer_a: m(1) } }] });
+  side("bolt_lugs", [
+    [196, -1],
+    [214, -1],
+    [214, 11],
+    [196, 11],
+  ], 24, { across: { chamfer: m(1.5) } });
+} else
+  side("bolt", [
+    [146, -1],
+    [226, -1],
+    [226, 11],
+    [146, 11],
+  ], 26, { across: { round: m(3) } });
 side("plate", O.plate, 34, {
   border: { width: m(3), drop: m(1.5), profile: "chamfer" },
+  // round 2: a raised frame round the window (the machined window reads as set in a bezel)
+  ...(ROUND >= 2
+    ? {
+        panel: [
+          {
+            region: sideLoop([
+              [145, -8],
+              [227, -8],
+              [227, 15],
+              [153, 15],
+            ]),
+            raise: m(1.2),
+            edge: { chamfer: [m(1), m(0.9)] },
+          },
+        ],
+      }
+    : {}),
 });
-feat("pl_win", "opening", "plate", {
-  face: "plate:side_left",
-  outline: sideLoop(O.plateWindow),
-  depth: "through",
-});
+windowCut("pl_win", "plate", O.plateWindow);
+// the ejection port: the window through both sides serves (a pocket on the right was refused:
+// the window splits the right face)
+if (ROUND >= 99)
+  feat("eject", "pocket", "plate", {
+    face: "plate:side_right",
+    outline: { rounded: [m(34), m(11), m(2)] },
+    at: [{ rel: "offset_from", point: W(132, 6, -17), by: [0, 0] }],
+    depth: m(2.5),
+    symmetry: "none",
+  });
 {
   // the rail: its top notched across (slots 5 mm wide, 2.5 mm deep, 10.5 mm pitch)
   const pts: P2[] = [
@@ -187,21 +304,65 @@ side("guard", O.guardOuter, 14, {
 side("trigger", O.trigger, 7, { across: { round: m(2) } });
 side("grip", O.grip, 32, {
   across: { pillow: { edge: m(22), reach: m(7) } },
+  // round 2: the rubber panel sunk into the pillow (its own faces take the stipple)
+  ...(ROUND >= 2
+    ? {
+        panel: [
+          {
+            region: sideLoop(O.gripPanel),
+            depth: m(0.9),
+            edge: { chamfer: [m(0.8), m(0.7)] },
+          },
+        ],
+      }
+    : {}),
 });
 side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
 
 // ---------------------------------------------------------------- drum
 {
   const hw = DRUM.w / 2;
-  turned("drum", W(DRUM.u, DRUM.v, -hw), W(DRUM.u, DRUM.v, hw), [
-    [0, DRUM.r],
-    [DRUM.w, DRUM.r],
-  ], { segments: [{ ends: { chamfer: m(2) } }] });
+  // round 3: two grip grooves round the drum (it reads as a turned canister, not a disc)
+  const R = DRUM.r;
+  turned(
+    "drum",
+    W(DRUM.u, DRUM.v, -hw),
+    W(DRUM.u, DRUM.v, hw),
+    ROUND >= 3
+      ? [
+          [0, R],
+          [9, R],
+          [9, R - 1.8],
+          [13, R - 1.8],
+          [13, R],
+          [31, R],
+          [31, R - 1.8],
+          [35, R - 1.8],
+          [35, R],
+          [DRUM.w, R],
+        ]
+      : [
+          [0, R],
+          [DRUM.w, R],
+        ],
+    ROUND >= 3
+      ? { segments: [{ ends: { chamfer_a: m(2) } }, null, null, null, { ends: { chamfer_b: m(2) } }] }
+      : { segments: [{ ends: { chamfer: m(2) } }] },
+  );
   turned("drum_bezel", W(DRUM.u, DRUM.v, hw - 0.5), W(DRUM.u, DRUM.v, hw + 2), [
     [0, DRUM.r - 1],
     [2.5, DRUM.r - 1],
   ], { bore: { r: m(DRUM.r - 8) } });
-  turned("drum_hub", W(DRUM.u, DRUM.v, hw - 0.5), W(DRUM.u, DRUM.v, hw + 6), [
+  // round 2: the drum face sunk inside the bezel (the hub stands on the floor)
+  if (ROUND >= 2)
+    feat("drum_face", "pocket", "drum", {
+      face: ROUND >= 3 ? "drum:seg4.end_b" : "drum:seg0.end_b",
+      outline: { circle: m(DRUM.r - 7) },
+      at: [{ rel: "offset_from", point: W(DRUM.u, DRUM.v, hw), by: [0, 0] }],
+      depth: m(2),
+      symmetry: "none",
+    });
+  turned("drum_hub", W(DRUM.u, DRUM.v, hw - (ROUND >= 2 ? 2.5 : 0.5)), W(DRUM.u, DRUM.v, hw + 6), [
     [0, 15],
     [6.5, 15],
   ], { segments: [{ ends: { chamfer_b: m(1.5) } }] });
@@ -215,7 +376,26 @@ side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
 
 // ---------------------------------------------------------------- stock
 side("stock", O.stock, 24, {
-  loop: { inner: sideLoop(O.stockHole), section: { round: m(4) } },
+  // round 5: wider toward the butt (a brace that fills the shoulder)
+  ...(ROUND >= 5
+    ? {
+        swell: {
+          stations: [
+            { at: m(248), width: m(22) },
+            { at: m(460), width: m(30) },
+          ],
+          blend: "linear",
+        },
+      }
+    : {}),
+  loop: {
+    inner: sideLoop(O.stockHole),
+    // round 2: a broad chamfered border (a machined frame), round 1 a round
+    section:
+      ROUND >= 2
+        ? { border: { width: m(4), drop: m(2.5), profile: "chamfer" } }
+        : { round: m(4) },
+  },
 });
 side("cheek", O.cheek, 28, { across: { round: m(4) } });
 side("buttpad", O.buttpad, 30, { across: { round: m(4) } });
