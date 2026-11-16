@@ -250,7 +250,7 @@ export function hairRig(
         // the body's weights under it
         (near[v].d < NEAR ||
           !(
-            (kind === "lock" || kind === "braid") &&
+            (kind === "lock" || kind === "braid" || kind === "clump") &&
             p[1] < napeY &&
             p[2] < backZ
           ))
@@ -263,7 +263,7 @@ export function hairRig(
         });
         counts.body++;
       } else if (
-        (kind === "lock" || kind === "braid") &&
+        (kind === "lock" || kind === "braid" || kind === "clump") &&
         p[1] < napeY &&
         p[2] < backZ
       ) {
@@ -411,7 +411,16 @@ export function personAtlas(
   const cell = 4;
   const cols = Math.floor(strip / cell),
     rows = Math.floor(S / cell);
-  const need = hairs.reduce((s, h) => s + h.triangles.length / 3, 0);
+  // one cell per distinct facet colour (triangles of one tone share a cell)
+  const keyOf = (h: Hair, t: number) =>
+    [h.colour[t * 3], h.colour[t * 3 + 1], h.colour[t * 3 + 2]]
+      .map((x) => Math.round(clamp(x, 0, 1) * 255))
+      .concat(Math.round(h.roughness * 255))
+      .join(",");
+  const keys = new Set<string>();
+  for (const h of hairs)
+    for (let t = 0; t < h.triangles.length / 3; t++) keys.add(keyOf(h, t));
+  const need = keys.size;
   if (need > cols * rows)
     throw new Error(
       `person atlas: ${need} hair facets do not fit ${cols * rows} cells; use a larger skin map`,
@@ -435,11 +444,15 @@ export function personAtlas(
     );
   const k = S0 / S;
   const bodyUV = Float32Array.from(uv0, (x) => x * k);
-  let n = 0;
+  let next = 0;
+  const cellOf = new Map<string, number>();
   const hairUV = hairs.map((h) => {
     const nt = h.triangles.length / 3;
     const uv = new Float32Array(nt * 6);
-    for (let t = 0; t < nt; t++, n++) {
+    for (let t = 0; t < nt; t++) {
+      const key = keyOf(h, t);
+      let n = cellOf.get(key);
+      if (n === undefined) cellOf.set(key, (n = next++));
       const cx = S0 + (n % cols) * cell,
         cy = Math.floor(n / cols) * cell;
       const c = [h.colour[t * 3], h.colour[t * 3 + 1], h.colour[t * 3 + 2]].map(
