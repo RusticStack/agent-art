@@ -497,10 +497,14 @@ export function compose(
       forms: ctx.forms,
     });
     if (r.missing.length) {
-      const first = r.missing[0];
-      const want = first.slice(first.indexOf('"') + 1, -1);
-      throw new LostError(
-        `${r.missing.join(", ")} in ${what} is gone (${lostHint(first, want)})`,
+      const hint = (m: string) => lostHint(m, m.slice(m.indexOf('"') + 1, -1));
+      if (!r.regions.size)
+        throw new LostError(
+          `${r.missing.join(", ")} in ${what} is gone (${hint(r.missing[0])})`,
+        );
+      // the names that match are kept; each one that does not is said
+      notes.push(
+        `${what}: ${r.missing.map((m) => `${m} matches no face (${hint(m)})`).join("; ")}; kept the ${r.regions.size} face(s) the other names match`,
       );
     }
     const out = new Uint8Array(names.length);
@@ -720,9 +724,17 @@ export function compose(
       const ok = new Uint8Array(d.idNames.length);
       if (named) {
         const r = resolve(d.idNames, want, {});
-        if (r.missing.length)
+        const near = (m: string) =>
+          nearestNames(d.idNames, m.slice(m.indexOf('"') + 1, -1), 3).join(
+            ", ",
+          );
+        if (r.missing.length && !r.regions.size)
           throw new LostError(
-            `${r.missing.join(", ")} in ${what} is not a face of the baked detail (near by spelling: ${nearestNames(d.idNames, String(want.face ?? want.region ?? want.body), 3).join(", ")})`,
+            `${r.missing.join(", ")} in ${what} is not a face of the baked detail (near by spelling: ${near(r.missing[0])})`,
+          );
+        if (r.missing.length)
+          notes.push(
+            `${what}: ${r.missing.map((m) => `${m} is not a face of the baked detail (near by spelling: ${near(m)})`).join("; ")}; kept the ${r.regions.size} face(s) the other names match`,
           );
         for (const k of r.regions) ok[k] = 1;
       } else ok.fill(1);
@@ -1114,10 +1126,16 @@ export function compose(
               mm.id === o.material || mm.name === o.material ? k : -1,
             )
             .filter((k) => k >= 0);
-          if (!ks.length)
-            throw new LostError(
-              `material "${o.material}" in ${what} is not assigned`,
+          if (!ks.length) {
+            // that entry is skipped; the layer and its other entries are kept
+            const assigned = [
+              ...new Set(materials.map((mm) => mm.id ?? mm.name)),
+            ];
+            notes.push(
+              `${what}: by material "${o.material}" is not assigned on this mesh, that entry skipped (assigned: ${nearestNames(assigned, String(o.material), 3).join(", ") || "none"})`,
             );
+            continue;
+          }
           set = new Uint8Array(R);
           for (let r = 0; r < R; r++)
             if (ks.includes(materialOfRegion[r])) set[r] = 1;

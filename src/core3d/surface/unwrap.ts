@@ -20,7 +20,7 @@
 // between charts and half that at the border. Deterministic: no random choice anywhere.
 
 import type { RegionMesh } from "../kernel/mesh/types.ts";
-import { resolve } from "./select.ts";
+import { nearestNames, resolve } from "./select.ts";
 import type { Selector } from "./select.ts";
 import { packRaster, packSkyline } from "./pack.ts";
 import type { Box, Placed, Shape } from "./pack.ts";
@@ -79,6 +79,8 @@ export interface UVLayout {
   charts: Chart[];
   /** Region names of the mesh, by index. */
   regionNames: string[];
+  /** Region rule names that matched nothing while others of the rule did (the rule kept them). */
+  unmatched?: string[];
   stats: {
     charts: number;
     /** Share of the atlas covered by triangles, 0..1. */
@@ -1052,10 +1054,19 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
   const joined = joinedSet.size;
 
   // density factor per region
+  const unmatched: string[] = [];
   const factor = new Float64Array(names.length).fill(1);
   for (const r of opts.regions ?? []) {
     const { regions, missing } = resolve(names, r, opts.owners);
-    if (missing.length)
+    // the names that match are kept; each one that does not is said in `unmatched`
+    if (missing.length && regions.size)
+      unmatched.push(
+        ...missing.map(
+          (m) =>
+            `unwrap region rule: ${m} names no region (near by spelling: ${nearestNames(names, m.slice(m.indexOf('"') + 1, -1), 3).join(", ")}); kept the ${regions.size} region(s) the other names match`,
+        ),
+      );
+    else if (missing.length)
       throw new Error(
         `unwrap: ${missing.join(", ")} names no region; regions start ${[...new Set(names.map((n) => n.split(":")[0]))].slice(0, 10).join(", ")}`,
       );
@@ -1351,6 +1362,7 @@ export function unwrap(m: RegionMesh, opts: UnwrapOptions = {}): UVLayout {
         built.length - clusterOf.filter((k) => k >= 0).length + clusters.length,
       ms: performance.now() - t0,
     },
+    ...(unmatched.length ? { unmatched } : {}),
   };
 }
 
