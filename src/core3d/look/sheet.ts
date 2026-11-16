@@ -1179,7 +1179,10 @@ export class Studio {
     } = {
       ...toWire(mesh),
       normals:
-        mesh.normals && (mode !== "textured" || (sh.text && !mesh.glb))
+        mesh.normals &&
+        (mode !== "textured" ||
+          (sh.text && !mesh.glb) ||
+          (!!mesh.texture?.tangents && !mesh.glb))
           ? b64(mesh.normals, "f32")
           : null,
       glass: glassTris.length ? b64(glassTris, "u32") : null,
@@ -1249,6 +1252,18 @@ export class Studio {
     const detailParts: string[] = [];
     const wantDetail = opts.detail !== undefined && opts.detail !== false;
     const wire = req as unknown as Record<string, unknown>;
+    // stated shading: the normal map read in the bake's own tangents (the file's), not screen ones
+    const tangents = mesh.texture?.tangents;
+    if (tangents && mesh.normals && !mesh.glb) {
+      if (tangents.length !== mesh.indices.length * 4)
+        throw new Error(
+          `look: texture tangents need 12 values per triangle (${mesh.indices.length * 4}), got ${tangents.length}`,
+        );
+      wire.tangents = b64(tangents, "f32");
+      detailParts.push(
+        "stated shading: corner normals and the bake's tangents (the normal map read as the export writes it)",
+      );
+    }
     if (wantDetail) {
       const tex = mesh.texture;
       if (!tex?.normal)

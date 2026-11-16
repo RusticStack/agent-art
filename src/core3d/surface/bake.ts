@@ -5,6 +5,7 @@
 
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Bvh } from "./bvh.ts";
+import { statedFrame } from "./normalmap.ts";
 import { cover, padFrom, padSources } from "./raster.ts";
 import { bodyOf } from "./select.ts";
 import { topology } from "./topology.ts";
@@ -42,6 +43,15 @@ export interface BakeOptions {
   owners?: Map<string, string>;
   /** Seed of the ray directions (default 1). */
   seed?: number;
+  /**
+   * Stated corner normals (9 numbers per triangle, `look/shading.ts`) and their tangents (12 per
+   * triangle, `cornerTangents`): the bake's normal, rays and tangent frame follow them. Without
+   * them the normal is smooth inside each face and sharp across face borders, as before.
+   */
+  normals?: ArrayLike<number>;
+  tangents?: ArrayLike<number>;
+  /** The stated normals' key, carried on the bake (`Bake.shading`). */
+  shading?: string;
 }
 
 export interface Bake {
@@ -74,6 +84,10 @@ export interface Bake {
   overlaps: number;
   /** How the occlusion and curvature were baked: rays per texel, smoothing in texels, curvature reach in millimetres. */
   settings: { rays: number; smooth: number; curvature_mm: number };
+  /** With stated normals: the tangent per texel (x, y, z, w), the frame maps are drawn in. */
+  tangent?: Float32Array;
+  /** With stated normals: their key. A map baked without it was made for the faces' own normals. */
+  shading?: string;
 }
 
 /** Normals per triangle corner: averaged over the corner's neighbours in the same face within 50 degrees. */
@@ -135,7 +149,13 @@ export function bake(
   t0 = performance.now();
   const position = new Float32Array(N * 3);
   const normal = new Float32Array(N * 3);
-  const cn = cornerNormals(m, topo);
+  const stated = opts.normals;
+  if (stated && stated.length !== (m.triangles.length / 3) * 9)
+    throw new Error(
+      `bake: stated normals hold ${stated.length / 9} triangles, the mesh ${m.triangles.length / 3}; make them for this mesh (shadingNormals(mesh, spec))`,
+    );
+  const cn = stated ?? cornerNormals(m, topo);
+  const tangent = stated && opts.tangents ? new Float32Array(N * 4) : undefined;
   const P = m.positions;
   const tr = m.triangles;
   for (let i = 0; i < N; i++) {
@@ -147,6 +167,16 @@ export function bake(
     const a = tr[t * 3] * 3,
       b = tr[t * 3 + 1] * 3,
       c = tr[t * 3 + 2] * 3;
+    if (tangent) {
+      const f = statedFrame(stated!, opts.tangents!, t, w0, w1, w2);
+      for (let k = 0; k < 3; k++) {
+        position[i * 3 + k] = P[a + k] * w0 + P[b + k] * w1 + P[c + k] * w2;
+        normal[i * 3 + k] = f.n[k];
+        tangent[i * 4 + k] = f.tg[k];
+      }
+      tangent[i * 4 + 3] = opts.tangents![t * 12 + 3] < 0 ? -1 : 1;
+      continue;
+    }
     let nl = 0;
     for (let k = 0; k < 3; k++) {
       position[i * 3 + k] = P[a + k] * w0 + P[b + k] * w1 + P[c + k] * w2;
@@ -437,6 +467,7 @@ export function bake(
   }
   const filled = padFrom(position, 3, src);
   padFrom(normal, 3, src);
+  if (tangent) padFrom(tangent, 4, src);
   if (occlusion.length) padFrom(occlusion, 1, src);
   padFrom(curvature, 1, src);
   ms.pad = performance.now() - t0;
@@ -465,6 +496,8 @@ export function bake(
       smooth,
       curvature_mm: +(radius * 1000).toFixed(3),
     },
+    ...(tangent ? { tangent } : {}),
+    ...(stated && opts.shading ? { shading: opts.shading } : {}),
   };
 }
 
