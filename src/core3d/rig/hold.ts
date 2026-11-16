@@ -271,7 +271,11 @@ export function boneRadius(h: HandBody, b: number, quantile: number): number {
 }
 
 /** Half the object's thickness from a point along a direction (where its surface is), metres. */
-function surfaceAlong(depth: (p: V3) => number, from: V3, dir: V3): number {
+export function surfaceAlong(
+  depth: (p: V3) => number,
+  from: V3,
+  dir: V3,
+): number {
   let lo = 0,
     hi = 0.1;
   if (depth(from) <= 0) return 0;
@@ -637,7 +641,7 @@ const padCache = new WeakMap<object, Map<string, { pad: V3 }[]>>();
  * Where the index pad can be, in the hand bone's own frame: a grid over the index finger's three
  * joints and its spread (computed once per skeleton and side).
  */
-function indexPads(h: HandBody, side: "L" | "R"): { pad: V3 }[] {
+export function indexPads(h: HandBody, side: "L" | "R"): { pad: V3 }[] {
   const c = padCache.get(h.sk)?.get(side);
   if (c) return c;
   const sk = h.sk;
@@ -667,7 +671,7 @@ function indexPads(h: HandBody, side: "L" | "R"): { pad: V3 }[] {
 }
 
 /** Places a trigger finger's pad on a point: a search over its three joints and its spread. */
-function triggerOn(
+export function triggerOn(
   h: HandBody,
   pose: Pose,
   side: "L" | "R",

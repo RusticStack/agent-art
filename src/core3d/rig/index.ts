@@ -143,4 +143,33 @@ export type {
   FpWeapon,
 } from "./fp.ts";
 export type { HoldFrames, HoldReport, HoldSpec, HoldStance } from "./hold.ts";
+export {
+  FP_COMPOSITIONS,
+  WRIST_COMFORT,
+  closeHands,
+  fpCompose,
+  fpForward,
+  fpFrame,
+  fpRest,
+  fpRig,
+  fpSkin,
+  frameLine,
+  gripGoals,
+  placeGun,
+  setGun,
+  setRoot,
+  solveArm,
+  toFrame,
+} from "./fparms.ts";
+export type {
+  FpCam,
+  FpComposition,
+  FpFrameReport,
+  FpGun,
+  FpGunFrames,
+  FpPlace,
+  FpPose,
+  FpPresetName,
+  FpRig,
+} from "./fparms.ts";
 export type { CutPart } from "./cut.ts";
