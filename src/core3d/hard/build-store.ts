@@ -5,22 +5,34 @@
 //
 // Folder: <home>/cache/hard-build, home from the argument, else AGENT_ART_HOME, else
 // ~/.agent-art. One file per statement key: `<key>.meta.bin` (always) and `<key>.part.bin` (the
-// part, when kept). Keys hash the statement, its inputs' keys and BUILD_STORE_VERSION, so another
-// version of the tools never reads them. The folder is kept under its limit (default
+// part, when kept). Keys hash the statement, its inputs' keys and BUILD_STORE_VERSION, which
+// holds a hash of the build's own source files, so other code never reads them. The folder is kept under its limit (default
 // BUILD_STORE_LIMIT): the files used longest ago go first. A file that cannot be read is a miss.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { PackedPart } from "../kernel/exact/part.ts";
 import { readStore, trimStore, writeStore } from "../surface/store.ts";
 import type { FinishReport } from "./finish.ts";
 
-/** Changes whenever what a statement's result holds or how it is keyed changes. */
+/**
+ * Changes whenever what a statement's result holds, how it is keyed, or the code that builds it
+ * changes. The last part is a hash of every source file the build reaches by import (from
+ * `build.ts`) and of `package.json` (its library versions): a merge that changes how a statement
+ * builds gives new keys by itself, with no stamp to remember. Records of other code are simply
+ * not matched (nothing is deleted; the folder's limit trims the oldest used files as before).
+ */
 // 2: a finish refuses a result with a loose vertex (parts finished before that may carry one)
 // 3: keys hold the traced outlines, pictures and other statements' faces a statement reads;
 //    a union keeps its bodies separate (records of joined unions are not read)
-export const BUILD_STORE_VERSION = `hard-build-3/${toolVersion()}`;
+// 4: the code hash
+export const BUILD_STORE_VERSION = `hard-build-4/${toolVersion()}/${codeStamp(
+  new URL("./build.ts", import.meta.url),
+  [new URL("../../../package.json", import.meta.url)],
+)}`;
 
 /** The folder is kept under this many bytes (the oldest used files go first). */
 export const BUILD_STORE_LIMIT = 4 * 1024 ** 3;
@@ -37,6 +49,53 @@ function toolVersion(): string {
   } catch {
     return "0";
   }
+}
+
+/**
+ * A short hash of a source file and every file it reaches by relative import (static, dynamic
+ * with a literal path, re-exports), in a fixed order, plus the `extra` files. A file that cannot
+ * be read counts as its path alone. 16 hex characters.
+ */
+export function codeStamp(entry: URL, extra: URL[] = []): string {
+  const h = createHash("sha256");
+  const seen = new Set<string>();
+  const IMPORT_RE =
+    /(?:\bfrom\s+|\bimport\s*\(?\s*|\bexport\s+\*\s+from\s+)["'](\.{1,2}\/[^"']+)["']/g;
+  const root = path.dirname(fileURLToPath(entry));
+  const queue = [entry];
+  const files: { key: string; text: string }[] = [];
+  while (queue.length) {
+    const u = queue.shift()!;
+    const p = fileURLToPath(u);
+    if (seen.has(p)) continue;
+    seen.add(p);
+    let text: string;
+    try {
+      text = fs.readFileSync(p, "utf8");
+    } catch {
+      files.push({ key: path.relative(root, p), text: "" });
+      continue;
+    }
+    files.push({ key: path.relative(root, p), text });
+    for (const m of text.matchAll(IMPORT_RE)) queue.push(new URL(m[1]!, u));
+  }
+  for (const u of extra) {
+    let text = "";
+    try {
+      text = fs.readFileSync(u, "utf8");
+    } catch {
+      // missing: its name alone
+    }
+    files.push({ key: `extra:${path.basename(fileURLToPath(u))}`, text });
+  }
+  files.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const f of files) {
+    h.update(f.key.replace(/\\/g, "/"));
+    h.update("\0");
+    h.update(f.text.replace(/\r\n/g, "\n"));
+    h.update("\0");
+  }
+  return h.digest("hex").slice(0, 16);
 }
 
 /** <home>/cache/hard-build: home from the argument, else AGENT_ART_HOME, else ~/.agent-art. */
