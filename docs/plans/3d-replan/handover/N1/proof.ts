@@ -138,8 +138,8 @@ if (which === "trunk") {
   const fins = [0, 70, 148, 215, 290].map((a) => ({
     angle: a + (rnd() * 2 - 1) * 8,
     reach: [3.2, 1.3, 0.25, 0],
-    thickness: 0.4,
-    edge: 0.2,
+    thickness: 0.5,
+    edge: 0.3,
   }));
   const trunkPath: V3[] = [[0, -0.6, 0], [0, 1.8, 0], [0, 4.5, 0], [0, 8, 0]];
   const roots = [35, 110, 182, 252, 325].map((a, i) => {
@@ -170,7 +170,7 @@ if (which === "trunk") {
           ...roots,
         ],
         ground: { y: 0, depth: 0.4 },
-        displace: { kind: "furrows", depth: 0.09, wavelength: 0.55, stretch: 7, seed: 2 },
+        displace: { kind: "furrows", depth: 0.14, wavelength: 1.0, stretch: 6, seed: 2 },
         facets: { size: 0.32 },
         material: "giant_bark",
       },
@@ -213,13 +213,14 @@ if (which === "fern") {
         stations: 5,
         leaflets: {
           count: 13,
-          length: [[0, 0.13], [0.3, 0.25], [0.75, 0.17], [1, 0.05]],
+          length: [[0, 0.12], [0.3, 0.24], [0.8, 0.2], [1, 0.1]],
           width: 0.34,
           angle: 58,
           droop: 22,
           fold: 18,
-          shape: "lance",
-        },        array: { count: 7, seed: 7, tilt: [25, 58] },
+          shape: "oval",
+        },
+        array: { count: 7, seed: 7, tilt: [32, 60] },
         material: "fern_fronds",
       },
     },
@@ -269,13 +270,13 @@ if (which === "crown") {
       blend: 0.35,
     };
   });
-  const stem: V3[] = [[0, -0.5, 0], [0, 1.5, 0], [0, 3.2, 0]];
+  const stem: V3[] = [[0, -0.5, 0], [0, 1.2, 0], [0, 2.1, 0]];
   const mesh = craft([
     {
       name: "crown",
       kind: "branches",
       spec: {
-        branches: [{ name: "stem", path: stem, radius: [0.55, 0.45, 0.3] }, ...limbs],
+        branches: [{ name: "stem", path: stem, radius: [0.55, 0.45, 0.36] }, ...limbs],
         displace: { kind: "furrows", depth: 0.025, wavelength: 0.22, stretch: 6 },
         facets: { size: 0.22 },
         material: "giant_bark",
@@ -284,7 +285,7 @@ if (which === "crown") {
     {
       name: "foliage",
       kind: "foliage",
-      spec: { on: "crown", clump: { size: 1.0, raggedness: 0.55, gaps: 0.35, underside: "flat", from: 0.3 }, seed: 5, material: "giant_foliage" },
+      spec: { on: "crown", clump: { size: 0.95, count: 5, raggedness: 0.3, gaps: 0.12, underside: "flat", from: 0.35 }, seed: 5, facets: { size: 0.32 }, material: "giant_foliage" },
     },
   ]);
   await finish({
@@ -315,9 +316,9 @@ if (which === "crown") {
 
 if (which === "plate") {
   // a fallen giant's root plate: the trunk lying along +x, a torn disc of roots at its foot
-  const trunk: V3[] = [[0, 1.5, 0], [4, 1.4, 0], [9, 1.3, 0]];
-  const roots = Array.from({ length: 16 }, (_, i) => {
-    const a = (i / 16) * Math.PI * 2 + (rnd() - 0.5) * 0.3;
+  const trunk: V3[] = [[-0.4, 1.6, 0], [0.8, 1.5, 0], [4, 1.4, 0], [9, 1.3, 0]];
+  const roots = Array.from({ length: 22 }, (_, i) => {
+    const a = (i / 22) * Math.PI * 2 + (rnd() - 0.5) * 0.4;
     const c = Math.cos(a),
       s = Math.sin(a);
     const R = 2.4 + rnd() * 1.6;
@@ -328,11 +329,11 @@ if (which === "plate") {
       path: [
         [0.3, y(c * 1.0), s * 1.0],
         [-0.2, y(c * (R * 0.55)), s * (R * 0.55)],
-        [-0.6 - rnd() * 0.5, y(c * R), s * R],
-        [-0.9 - rnd() * 0.8, y(c * (R + 0.8)), s * (R + 0.8)],
+        [-0.7 - rnd() * 0.5, y(c * R) - 0.3, s * R],
+        [-1.4 - rnd() * 0.9, y(c * (R + 0.6)) - 0.9, s * (R + 0.6)],
       ] as V3[],
-      radius: [0.45, 0.3, 0.16, 0.06],
-      blend: 0.7,
+      radius: [0.6, 0.45, 0.3, 0.16],
+      blend: 0.8,
     };
   });
   const mesh = craft([
@@ -344,9 +345,8 @@ if (which === "plate") {
           {
             name: "trunk",
             path: trunk,
-            radius: [1.45, 1.35, 1.25],
+            radius: [2.1, 1.5, 1.35, 1.25],
             flutes: { count: 11, depth: 0.06 },
-            fins: [0, 60, 120, 180, 240, 300].map((a) => ({ angle: a + 15, reach: [2.2, 0, 0], thickness: 0.3, edge: 0.12 })),
           },
           ...roots,
         ],

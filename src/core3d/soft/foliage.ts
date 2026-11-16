@@ -12,7 +12,7 @@ import type { MeshKernel } from "../kernel/mesh/index.ts";
 import type { Vec3 } from "../kernel/mesh/types.ts";
 import { fbm3 } from "../surface/effects.ts";
 import type { BranchLines } from "./branches.ts";
-import { BoxBins, fieldBody, smin } from "./field-body.ts";
+import { BoxBins, edgesClosed, fieldBody, smin } from "./field-body.ts";
 import { withMaterial } from "./rails-paint.ts";
 import type { SoftBody } from "./types.ts";
 
@@ -282,12 +282,25 @@ export function buildFoliage(
         ? { size: Math.max(0.12, size * 0.35) }
         : spec.facets,
   });
+  // clumps are meant as separate masses: separate closed pieces count as valid
+  const ck = out.mesh.check;
+  if (
+    ck &&
+    !ck.ok &&
+    /separate piece/.test(ck.message ?? "") &&
+    edgesClosed(out.mesh.triangles)
+  )
+    out.mesh.check = {
+      ...ck,
+      ok: true,
+      message: `${out.pieces} separate masses, each closed (meant)`,
+    };
   return {
     mesh: out.mesh,
     lines: [],
     landmarks: [],
     report: [
-      `foliage ${op}: ${clumps.length} clumps on ${limbs.length} limbs${spec.on ? ` of ${spec.on}` : ""}, ${out.triangles} triangles (faceted from ${out.dense}), ${out.pieces} piece(s); clump ${size} m, raggedness ${rag}, gaps ${gaps}, underside ${flatUnder ? "flat" : "round"}; grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s`,
+      `foliage ${op}: ${clumps.length} clumps on ${limbs.length} limbs${spec.on ? ` of ${spec.on}` : ""}, ${out.triangles} triangles (faceted from ${out.dense}), ${out.pieces} piece(s); clump ${size} m, raggedness ${rag}, gaps ${gaps}, underside ${flatUnder ? "flat" : "round"}; grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}`,
       ...notes,
     ],
   };

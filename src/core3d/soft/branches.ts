@@ -385,18 +385,25 @@ export function buildBranches(
   const dB = new Float64Array(B);
   const dF = new Float64Array(B);
   const disp = spec.displace;
+  const dispReach = Math.max(0.3, 4 * (disp?.depth ?? 0), 3 * res);
   const dist = (p: V3): number => {
     dB.fill(Infinity);
     dF.fill(Infinity);
-    let near = Infinity;
-    let nf: FramePoint | null = null;
+    // the displacement is a weighted mean over the nearby segments' frames (weight falls with
+    // the distance to each surface), so it runs on smoothly where branches and segments meet
+    let wSum = 0,
+      oSum = 0;
     for (const i of segBins.at(p)) {
       const g = segs[i];
       const r = segDist(g, p);
       if (r.d < dB[g.branch]) dB[g.branch] = r.d;
-      if (disp && Math.abs(r.d) < near) {
-        near = Math.abs(r.d);
-        nf = r.f;
+      if (disp) {
+        const x = Math.abs(r.d) / dispReach;
+        if (x < 1) {
+          const w = (1 - x) * (1 - x) * (1 - x);
+          wSum += w;
+          oSum += w * displaceOffset(disp, r.f);
+        }
       }
     }
     for (const i of finBins.at(p)) {
@@ -412,7 +419,7 @@ export function buildBranches(
       total = total === Infinity ? d : smin(total, d, blendOf[b]);
     }
     if (total === Infinity) return Infinity;
-    if (disp && nf) total -= displaceOffset(disp, nf);
+    if (disp && wSum > 0) total -= oSum / wSum;
     if (ground) total = Math.max(total, ground.y - gDepth - p[1]);
     return total;
   };
@@ -491,7 +498,7 @@ export function buildBranches(
       })()
     : [0, 0, 0];
   const report = [
-    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s`,
+    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}`,
     ...(unjoined.length ? [`not blended: ${unjoined.join("; ")}`] : []),
     ...(joints.length ? [`joints blended: ${joints.join(", ")}`] : []),
     ...(ground
