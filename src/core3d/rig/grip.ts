@@ -502,6 +502,13 @@ export function closeThumb(
       for (let v = 0; v < own3.length; v++)
         if (own3[v])
           g = Math.min(g, -depth([P[3 * v], P[3 * v + 1], P[3 * v + 2]]));
+      // a large hand round a thin object: the curled fingertips come round the far side, and the
+      // thumb closes onto them (that touch is the grip's contact too)
+      for (const fi of ["index", "middle", "ring"])
+        g = Math.min(
+          g,
+          Math.max(0, skinGap(h, P, `thumb_3.${side}`, `${fi}_3.${side}`)),
+        );
       return g;
     }
     return Math.min(
@@ -547,13 +554,18 @@ export function closeThumb(
   // crossings and without sinking more than 1 mm into the object
   let best = found!.j;
   const pose = c.pose;
-  for (let it = 0; it < 14 && best.gap > 0.001; it++) {
+  // the turns halve when none brings the tip nearer (a small hand's last millimetre is finer
+  // than 3 degrees at the base)
+  let sc = 1;
+  for (let it = 0; it < 24 && best.gap > 0.001; it++) {
     let pick: { p: Pose; j: { cross: number; gap: number } } | null = null;
     for (const [k, ax, d] of [
       [0, "x", 3],
       [0, "x", -3],
       [0, "z", 3],
       [0, "z", -3],
+      [0, "y", 3],
+      [0, "y", -3],
       [1, "x", 4],
       [1, "x", -4],
       [2, "x", 4],
@@ -563,13 +575,17 @@ export function closeThumb(
       const lim = h.sk.bones[t[k]].limits[ax] ?? [-90, 90];
       p.angles[t[k]][ax] = Math.min(
         lim[1],
-        Math.max(lim[0], p.angles[t[k]][ax] + d),
+        Math.max(lim[0], p.angles[t[k]][ax] + d * sc),
       );
       const j = judge(p);
       if (j.cross > best.cross || j.gap < -0.001) continue;
       if (!pick || j.gap < pick.j.gap) pick = { p, j };
     }
-    if (!pick || pick.j.gap >= best.gap - 1e-5) break;
+    if (!pick || pick.j.gap >= best.gap - 1e-5) {
+      if (sc <= 0.25) break;
+      sc /= 2;
+      continue;
+    }
     pose.angles = pick.p.angles;
     best = pick.j;
   }
@@ -578,7 +594,7 @@ export function closeThumb(
     toward === "index_tip"
       ? "the index tip's skin"
       : depth
-        ? (opts.object?.name ?? "the object")
+        ? `${opts.object?.name ?? "the object"} or a fingertip wrapped round it`
         : "the index finger's skin";
   return {
     pose: c.pose,
