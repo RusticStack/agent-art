@@ -1025,7 +1025,8 @@ export function applyFeature(
   // body's end face, a bolt off the middle) has none there, and the ray from the twin's centre
   // would meet the body's other end instead: the twin is left out and the reply says so
   let twinNote = "";
-  if (wantMirror) {
+  // (a ring's centre lies in its opening: no surface there on either side, so it is not tested)
+  if (wantMirror && !ring && !spec.ring) {
     const tw0 = hitAt(M(p0), M(n0), null);
     const off = tw0 ? BIG - tw0.t : Infinity;
     if (Math.abs(off) > Math.max(0.001, 0.25 * Math.max(sz[0], sz[1])))
