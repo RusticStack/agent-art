@@ -101,14 +101,14 @@ registerKind(
 // ---------------------------------------------------------------- cells
 
 export interface CellHit {
-  /** Distance to the nearest point and to the border with the second, metres. */
+  /** Distance to the nearest point (cell units) and to the border with the second (metres). */
   f1: number;
   border: number;
   id: number;
 }
 
 /**
- * Periodic cells (Voronoi in metres) on a lattice: the nearest point's id, its distance and the
+ * Periodic cells (Voronoi in cell units, so long cells stay long) on a lattice: the nearest point's id, its distance and the
  * distance to the cell border. (fx, fy) tile fractions.
  */
 export function cellsAt(
@@ -119,14 +119,10 @@ export function cellsAt(
   seed: number,
   jitter: number,
 ): CellHit {
-  // lattice coordinates and the inverse map back to metres
+  // lattice coordinates: one unit is one cell along and across, so the distance in these units
+  // makes cells as long as stated (a round distance in metres keeps them round)
   const u = L.a * fx + L.b * fy,
     v = L.c * fx + L.d * fy;
-  const det = L.a * L.d - L.b * L.c;
-  const toM = (du: number, dv: number): V2 => [
-    ((L.d * du - L.b * dv) / det) * size[0],
-    ((-L.c * du + L.a * dv) / det) * size[1],
-  ];
   const ci = Math.floor(u),
     cj = Math.floor(v);
   let b1 = Infinity,
@@ -134,19 +130,18 @@ export function cellsAt(
     p1: V2 = [0, 0],
     p2: V2 = [0, 0],
     id = 0;
-  const ru = L.heldAlong > L.heldAcross * 1.5 ? 1 : 2;
-  const rv = L.heldAcross > L.heldAlong * 1.5 ? 1 : 2;
-  for (let dj = -rv; dj <= rv; dj++)
-    for (let di = -ru; di <= ru; di++) {
+  for (let dj = -2; dj <= 2; dj++)
+    for (let di = -2; di <= 2; di++) {
       const i = ci + di,
         j = cj + dj;
       const wi = ((i % L.pu) + L.pu) % L.pu,
         wj = ((j % L.pv) + L.pv) % L.pv;
       const hx = hash01(wi, wj, 1, seed),
         hy = hash01(wi, wj, 2, seed);
-      const pu = i + 0.5 + (hx - 0.5) * jitter,
-        pv = j + 0.5 + (hy - 0.5) * jitter;
-      const m = toM(pu - u, pv - v);
+      const m: V2 = [
+        i + 0.5 + (hx - 0.5) * jitter - u,
+        j + 0.5 + (hy - 0.5) * jitter - v,
+      ];
       const d = m[0] * m[0] + m[1] * m[1];
       if (d < b1) {
         b2 = b1;
@@ -159,13 +154,20 @@ export function cellsAt(
         p2 = m;
       }
     }
-  // distance from the texel (origin) to the bisector between p1 and p2
+  // distance from the texel (origin) to the bisector between p1 and p2, in cell units, then in
+  // metres: the line's normal n (cell units) is A^T n in metres, A the map metres -> cells
   const mx = (p1[0] + p2[0]) / 2,
     my = (p1[1] + p2[1]) / 2;
-  const nx = p2[0] - p1[0],
+  let nx = p2[0] - p1[0],
     ny = p2[1] - p1[1];
   const nl = Math.hypot(nx, ny) || 1;
-  const border = Math.abs((mx * nx + my * ny) / nl);
+  nx /= nl;
+  ny /= nl;
+  const bn = Math.abs(mx * nx + my * ny);
+  const gx = (L.a * nx + L.c * ny) / size[0],
+    gy = (L.b * nx + L.d * ny) / size[1];
+  const border = bn / (Math.hypot(gx, gy) || 1);
+  // the nearest point's distance in cell units (0 at the point, about 0.5 to 0.7 at the border)
   return { f1: Math.sqrt(b1), border, id };
 }
 
@@ -360,50 +362,86 @@ export function barkField(
   info: string;
 } {
   const n = f.w * f.h;
-  const L1 = lattice(f.size, b.ridge * b.length, b.ridge * 1.6, b.angle);
-  const L1w = lattice(f.size, b.ridge * b.length * 2, b.ridge * 3, b.angle);
+  // furrows: lines of a warped stripe coordinate across the grain, one per ridge width; the warp
+  // runs along the grain at the stated length so ridges wander, and a depth noise along them
+  // lets neighbouring ridges merge where a furrow fades out
+  const L1 = lattice(f.size, b.ridge * b.length * 4, b.ridge, b.angle);
+  const Lw = lattice(f.size, b.ridge * b.length, b.ridge * 2.5, b.angle);
+  const Ld = lattice(f.size, b.ridge * b.length * 0.8, b.ridge * 1.5, b.angle);
+  // cross breaks: plates split across now and then (cell borders of long cells)
+  const Lc = lattice(f.size, b.ridge * b.length * 0.5, b.ridge, b.angle);
+  // fissures: the same at the small scale, shallow, on the plates
   const L2 = lattice(
     f.size,
-    b.fissureRidge * b.length * 0.7,
-    b.fissureRidge * 1.6,
+    b.fissureRidge * b.length * 4,
+    b.fissureRidge,
     b.angle,
   );
-  const Lp = lattice(f.size, b.ridge * 2, b.ridge * 1.2, b.angle);
+  const L2w = lattice(
+    f.size,
+    b.fissureRidge * b.length,
+    b.fissureRidge * 2,
+    b.angle,
+  );
+  // fibres along the grain and a tone per plate
+  const Lf = lattice(
+    f.size,
+    b.fissureRidge * 6,
+    b.fissureRidge * 0.15,
+    b.angle,
+  );
+  const Lp = lattice(f.size, b.ridge * b.length * 0.6, b.ridge * 1.2, b.angle);
   const height = new Float32Array(n),
     deep = new Float32Array(n),
     plate = new Float32Array(n);
+  // a valley never narrower than about three texels, so it reads as a rounded groove, not a line
+  const texel = Math.max(f.tx, f.ty);
+  // and never with walls steeper than about 60 degrees (half width 0.87 x depth), up to almost
+  // the whole ridge spacing
+  const w1 = Math.min(
+    0.48,
+    Math.max(
+      b.width / 2,
+      (1.5 * texel) / L1.heldAcross,
+      (0.87 * b.depth) / L1.heldAcross,
+    ),
+  );
+  const w2 = Math.max(0.22, (3 * texel) / L2.heldAcross) / 2;
   for (let y = 0; y < f.h; y++)
     for (let x = 0; x < f.w; x++) {
       const i = y * f.w + x;
       const fx = (x + 0.5) / f.w,
         fy = (y + 0.5) / f.h;
-      // warp the coordinate a little so furrows wander and merge
-      const wv = lnoise(L1w, fx, fy, seed + 5, 2);
-      const v1 = lnoise(L1, fx + wv * 0.02, fy, seed, 3, 0.45);
-      // the furrow: where the stretched noise crosses zero; a rounded valley of stated width
-      const a1 = Math.abs(v1);
-      const w1 = b.width; // share of the noise range that is furrow
-      const fur = 1 - smooth(0, w1, a1);
-      const roundFur = fur * fur * (3 - 2 * fur);
-      // plates: a gentle crown across each, and breaks along it
-      const crown = smooth(w1, w1 + 0.35, a1);
+      const s =
+        L1.a * fx + L1.b * fy + 0.9 * lnoise(Lw, fx, fy, seed + 5, 3, 0.5);
+      const t = s - Math.floor(s);
+      const d1 = Math.min(t, 1 - t); // 0 at a furrow, 0.5 mid-ridge (ridge units)
+      const fade = smooth(-0.35, 0.25, lnoise(Ld, fx, fy, seed + 7, 2));
+      // a rounded valley: eased rim, round bottom
+      const valleyF = (1 - smooth(0, w1, d1)) * (0.25 + 0.75 * fade);
+      const crown = smooth(w1, 0.5, d1); // 1 along the middle of a ridge
+      const cb = cellsAt(Lc, f.size, fx, fy, seed + 11, 0.9).border;
+      const brk = (1 - smooth(0, texel * 2.5, cb)) * 0.6;
+      const s2 =
+        L2.a * fx + L2.b * fy + 0.7 * lnoise(L2w, fx, fy, seed + 17, 2, 0.5);
+      const t2 = s2 - Math.floor(s2);
+      const d2 = Math.min(t2, 1 - t2);
+      const fis = (1 - smooth(0, w2, d2)) * smooth(w1, w1 + 0.15, d1);
+      const fib = lnoise(Lf, fx, fy, seed + 23, 2);
       const pv = lnoise(Lp, fx, fy, seed + 9, 2);
-      // the fine fissures, mostly on the plates
-      const v2 = lnoise(L2, fx, fy, seed + 17, 2);
-      const f2 = 1 - smooth(0, 0.16, Math.abs(v2));
-      const fis = f2 * f2 * crown;
       height[i] =
-        -b.depth * roundFur +
-        b.depth * 0.12 * crown * (0.6 + 0.4 * pv) -
-        b.fissureDepth * fis;
-      deep[i] = clamp01(roundFur + 0.5 * fis);
-      plate[i] = clamp01(0.5 + 0.5 * pv);
+        -b.depth * valleyF +
+        b.depth * 0.1 * crown +
+        -b.fissureDepth * Math.max(fis, brk) +
+        b.fissureDepth * 0.15 * fib;
+      deep[i] = clamp01(valleyF + 0.45 * Math.max(fis, brk));
+      plate[i] = clamp01(0.5 + 0.45 * pv + 0.15 * fib);
     }
   return {
     height,
     deep,
     plate,
-    info: `ridges ${fmm(L1.heldAcross)} apart, ${fmm(L1.heldAlong)} long; fissures ${fmm(L2.heldAcross)} apart`,
+    info: `ridges ${fmm(L1.heldAcross)} apart, furrows ${fmm(2 * w1 * L1.heldAcross)} wide${2 * w1 > b.width + 0.01 ? ` (widened from ${fmm(b.width * L1.heldAcross)} so the walls stay under 60 deg and 3 texels wide)` : ""}, wandering over ${fmm(Lw.heldAlong)}; fissures ${fmm(L2.heldAcross)} apart; cross breaks every ${fmm(Lc.heldAlong)} or so`,
   };
 }
 
