@@ -6,6 +6,12 @@ import type { V3 } from "./math.ts";
 import type { TriMesh } from "./geom.ts";
 import { makeMesh } from "../kernel/mesh/types.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
+import { rApply } from "./math.ts";
+import type { Skeleton } from "./skeleton.ts";
+import { boneIndex, segmentPoint } from "./skeleton.ts";
+import type { Weights } from "./weights.ts";
+import { shareOf } from "./weights.ts";
+import type { Posed } from "./pose.ts";
 
 /** Signed volume of a closed triangle mesh, cubic metres. */
 export function meshVolume(m: TriMesh): number {
@@ -182,6 +188,59 @@ export function resolveContacts(
     c = next;
   }
   return { positions: P, before, after: c.count, moved: touched.size };
+}
+
+/**
+ * Thickness kept at a joint: over the vertices with at least 0.1 share on both the joint's bone
+ * and its parent, the mean (and the least) of the posed distance to the two posed bones over the
+ * rest distance to the two rest bones. 1 is kept, under 1 thinner.
+ */
+export function thicknessKept(
+  rest: TriMesh,
+  sk: Skeleton,
+  w: Weights,
+  posed: Posed,
+  positions: ArrayLike<number>,
+  joint: string,
+): { mean: number; least: number; vertices: number } {
+  const ib = boneIndex(sk, joint, "thickness");
+  const ia = sk.bones[ib].parent;
+  if (ia < 0)
+    throw new Error(
+      `thickness: ${joint} has no parent; name the lower bone of a joint, e.g. "forearm.L"`,
+    );
+  const end = (i: number) => ({
+    h: posed.world[i].t,
+    t: rApply(posed.world[i], [0, sk.bones[i].length, 0]),
+  });
+  const ea = end(ia),
+    eb = end(ib);
+  const R = rest.positions;
+  let s = 0,
+    n = 0,
+    lo = Infinity;
+  for (let v = 0; v < R.length / 3; v++) {
+    if (shareOf(w, v, ia) < 0.1 || shareOf(w, v, ib) < 0.1) continue;
+    const p0: V3 = [R[3 * v], R[3 * v + 1], R[3 * v + 2]];
+    const p: V3 = [
+      positions[3 * v],
+      positions[3 * v + 1],
+      positions[3 * v + 2],
+    ];
+    const d0 = Math.min(
+      segmentPoint(p0, sk.bones[ia].head, sk.bones[ia].tail).d,
+      segmentPoint(p0, sk.bones[ib].head, sk.bones[ib].tail).d,
+    );
+    if (d0 < 1e-4) continue;
+    const d1 = Math.min(
+      segmentPoint(p, ea.h, ea.t).d,
+      segmentPoint(p, eb.h, eb.t).d,
+    );
+    s += d1 / d0;
+    lo = Math.min(lo, d1 / d0);
+    n++;
+  }
+  return { mean: n ? s / n : 1, least: n ? lo : 1, vertices: n };
 }
 
 /** Crossings and volume change of a posed shape against the rest shape. */
