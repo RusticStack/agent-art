@@ -161,6 +161,8 @@ export interface GlbRig {
     times: number[];
     rotations: [number, number, number, number][][];
     rootMoves?: V3[][];
+    /** Morph target weights over time (correctives driven by the clip): one row per time, one weight per target in the mesh's order. */
+    morphWeights?: { times: number[]; values: number[][] };
   }[];
   /** Said as a warning (a body skinned in the toolset by a method a file cannot carry). */
   warning?: string;
@@ -2071,6 +2073,31 @@ function writeRig(
         });
       }
     });
+    // corrective weights: one weights channel on the skinned mesh's node
+    const mw = c.morphWeights;
+    const meshNode = nodes.findIndex(
+      (n) => n.skin === 0 && n.mesh !== undefined,
+    );
+    if (mw && mw.times.length && meshNode >= 0) {
+      const wt = new Float32Array(mw.times);
+      samplers.push({
+        input: acc(wt, "SCALAR", 5126, wt.length, {
+          min: [wt[0]],
+          max: [wt[wt.length - 1]],
+        }),
+        output: acc(
+          new Float32Array(mw.values.flat()),
+          "SCALAR",
+          5126,
+          mw.values.flat().length,
+        ),
+        interpolation: "LINEAR",
+      });
+      channels.push({
+        sampler: samplers.length - 1,
+        target: { node: meshNode, path: "weights" },
+      });
+    }
     animations.push({ name: c.name, samplers, channels });
   }
 }
@@ -2101,7 +2128,11 @@ export interface GlbRigRead {
       times: number[];
       values: number[];
     }[];
+    /** The skinned mesh's morph weights over time, when the clip drives them. */
+    morphWeights?: { times: number[]; values: number[] };
   }[];
+  /** The skinned mesh's morph targets, offsets per written vertex (absent: none). */
+  targets?: { name: string; offsets: number[] }[];
 }
 
 export interface GlbRead {
@@ -2264,6 +2295,7 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     weights: number[];
   } = { pos: [], idx: [], joints: [], weights: [] };
   const morphLargest = new Map<string, number>();
+  const skinnedTargets = new Map<string, number[]>();
   nodes.forEach((n, ni) => {
     if (n.mesh === undefined) {
       // a named point: no mesh, no children (a joint is not one)
@@ -2446,6 +2478,15 @@ export function readGlb(bytes: Uint8Array): GlbRead {
               `${what}: ${badJoint} weights name a joint the skin does not have`,
             );
           const base = skinned.pos.length / 3;
+          // morph targets of the skinned mesh, read back so a posed file can apply them
+          tg.forEach((t, ti) => {
+            const d = readAcc(t?.POSITION);
+            if (!d || d.length !== vc * 3) return;
+            const name = tnames[ti] ?? `target${ti}`;
+            let e = skinnedTargets.get(name);
+            if (!e) skinnedTargets.set(name, (e = new Array(base * 3).fill(0)));
+            for (const x of d) e.push(x);
+          });
           for (const x of pos) skinned.pos.push(x);
           for (const i of idx) skinned.idx.push(i + base);
           for (const x of jd) skinned.joints.push(x);
@@ -2555,10 +2596,29 @@ export function readGlb(bytes: Uint8Array): GlbRead {
     const clips: GlbRigRead["clips"] = ((json.animations ?? []) as any[]).map(
       (a, ai) => ({
         name: a.name ?? `clip${ai}`,
+        ...(() => {
+          // a weights channel on the skinned mesh's node: the clip drives its morph targets
+          const c = ((a.channels ?? []) as any[]).find(
+            (x) =>
+              x.target?.path === "weights" &&
+              nodes[x.target?.node]?.skin !== undefined,
+          );
+          const s = c ? a.samplers?.[c.sampler] : null;
+          const times = s ? readAcc(s.input) : null;
+          const values = s ? readAcc(s.output) : null;
+          if (!times || !values) return {};
+          if (values.length !== times.length * skinnedTargets.size)
+            problems.push(
+              `clip "${a.name}": morph weights ${values.length} for ${times.length} keys and ${skinnedTargets.size} targets`,
+            );
+          return { morphWeights: { times, values } };
+        })(),
         channels: ((a.channels ?? []) as any[]).flatMap((c) => {
           const s = a.samplers?.[c.sampler];
           const bone = slot.get(c.target?.node);
           const path = c.target?.path;
+          if (path === "weights" && nodes[c.target?.node]?.skin !== undefined)
+            return [];
           if (
             !s ||
             bone === undefined ||
@@ -2597,6 +2657,20 @@ export function readGlb(bytes: Uint8Array): GlbRead {
       joints: skinned.joints,
       weights: skinned.weights,
       clips,
+      ...(skinnedTargets.size
+        ? {
+            targets: [...skinnedTargets].map(([name, offsets]) => ({
+              name,
+              offsets:
+                offsets.length < skinned.pos.length
+                  ? [
+                      ...offsets,
+                      ...new Array(skinned.pos.length - offsets.length).fill(0),
+                    ]
+                  : offsets,
+            })),
+          }
+        : {}),
     };
   }
   const ex = json.asset?.extras ?? {};
