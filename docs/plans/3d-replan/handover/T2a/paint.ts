@@ -121,10 +121,10 @@ export function paint(p: PaintInput): string[] {
     A[2] + (B[2] - A[2]) * t + gf[2] * fwd,
   ];
   const knots = [
-    // T2a r4: off the wraps (r3: the largest knot lay under the tape)
-    { c: at(0.655, 14.4, -5), r: 3.4 },
-    { c: at(0.15, -14.4, 3), r: 2.6 },
-    { c: at(0.93, 8, -18.5), r: 2.4 },
+    // T2a r5: in the bare wood between ferrule, bolts and wraps (r3, r4: under the tape and rag)
+    { c: at(0.11, 12.8, 4), r: 2.6 },
+    { c: at(0.93, -15.4, -4), r: 3.0 },
+    { c: at(0.52, 12, -10), r: 1.9 },
   ];
   const early = hex("#7e5534"),
     late = hex("#4a2c17"),
