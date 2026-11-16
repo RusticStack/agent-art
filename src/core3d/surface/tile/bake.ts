@@ -15,10 +15,67 @@ export interface TileBakeSpec {
   blur_mm?: number;
   /** Occlusion from the height: the reach, mm (default 4 % of the tile), and strength 0..1 (default 0.8); false: none. */
   occlusion?: { radius_mm?: number; strength?: number } | false;
+  /** Steepest slope the normal map shows, degrees: steeper walls are eased down toward it (default none). A wall near 90 deg in a normal map reads as a glossy grazing edge in the light. */
+  max_slope_deg?: number;
   /** Scale on the normal's slopes (default 1: the slopes of the stated metres). */
   normal_scale?: number;
   /** Even out the lit tile's tile-scale waves (1 and 2 across) in the colour: 0 none, 1 all (default 0). */
   even?: number;
+  /** The base colour's mean lightness (sRGB 0..1) must lie in [floor, ceiling]; the reply flags it outside. */
+  albedo?: [number, number];
+}
+
+/**
+ * The base colour's lightness: its mean and its 5 % and 95 % points (sRGB luma 0..1), and whether
+ * the mean is under the stated floor or over the ceiling. A ground darker than about 0.16 reads
+ * near black at eye height in shade.
+ */
+export function albedoCheck(
+  f: TileField,
+  range?: [number, number],
+): { mean: number; p5: number; p95: number; ok: boolean; line: string } {
+  const n = f.w * f.h;
+  const hist = new Float64Array(256);
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const l = clamp01(
+      0.2126 * f.colour[i * 3] +
+        0.7152 * f.colour[i * 3 + 1] +
+        0.0722 * f.colour[i * 3 + 2],
+    );
+    sum += l;
+    hist[Math.min(255, Math.floor(l * 256))]++;
+  }
+  const at = (q: number) => {
+    let c = 0;
+    for (let k = 0; k < 256; k++) {
+      c += hist[k];
+      if (c >= q * n) return k / 255;
+    }
+    return 1;
+  };
+  const mean = sum / n,
+    p5 = at(0.05),
+    p95 = at(0.95);
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  let ok = true,
+    verdict = "";
+  if (range) {
+    if (mean < range[0]) {
+      ok = false;
+      verdict = `: TOO DARK, under the floor ${range[0]}; lighten the colours (it reads near black in shade)`;
+    } else if (mean > range[1]) {
+      ok = false;
+      verdict = `: TOO LIGHT, over the ceiling ${range[1]}; darken the colours`;
+    } else verdict = `: ok (stated ${range[0]} to ${range[1]})`;
+  }
+  return {
+    mean,
+    p5,
+    p95,
+    ok,
+    line: `albedo: mean lightness ${r2(mean)} (sRGB), 5 % to 95 %: ${r2(p5)} to ${r2(p95)}${verdict}`,
+  };
 }
 
 export interface TileMaps {
@@ -231,6 +288,10 @@ export function bakeTile(
   if (!(max > min)) max = min + 1e-6;
   // normal from central differences, wrapped; steepest slope
   const ns = spec.normal_scale ?? 1;
+  const sMax =
+    spec.max_slope_deg && spec.max_slope_deg > 0
+      ? Math.tan((Math.min(89, spec.max_slope_deg) * Math.PI) / 180)
+      : 0;
   const normal = new Uint8Array(n * 4);
   let steep = 0,
     steepAt = 0;
@@ -248,8 +309,10 @@ export function bakeTile(
         steepAt = i;
       }
       // tangent space: X along +x of the picture, Y up the picture (green up), Z out
-      const nx = -dx * ns,
-        ny = dyDown * ns;
+      // steep walls eased toward the stated limit (tanh: gentle slopes keep their value)
+      const k = sMax > 0 && g > 0 ? (sMax * Math.tanh(g / sMax)) / g : 1;
+      const nx = -dx * ns * k,
+        ny = dyDown * ns * k;
       const L = Math.hypot(nx, ny, 1);
       normal[i * 4] = Math.round((nx / L) * 127.5 + 127.5);
       normal[i * 4 + 1] = Math.round((ny / L) * 127.5 + 127.5);
@@ -290,13 +353,14 @@ export function bakeTile(
   const deg = (Math.atan(steep) * 180) / Math.PI;
   const lines = [
     `baked ${w} x ${h} texels over ${f2(f.size[0])} x ${f2(f.size[1])} m (${mm(tx)} a texel) in ${Math.round(ms)} ms`,
-    `height ${mm(min)} to ${mm(max)} (range ${mm(span)}, 16-bit: ${mm(span / 65535)} a step); steepest slope ${f2(deg)} deg at [${f2(sx)}, ${f2(sy)}] m`,
+    `height ${mm(min)} to ${mm(max)} (range ${mm(span)}, 16-bit: ${mm(span / 65535)} a step); steepest slope ${f2(deg)} deg at [${f2(sx)}, ${f2(sy)}] m${sMax ? ` (the normal map eases slopes toward ${spec.max_slope_deg} deg)` : ""}`,
     ...seams.map(
       (s) =>
         `seam ${s.edge} ${s.channel}: largest step ${s.channel === "height" ? mm(s.largest) : f2(s.largest)}, mean ${s.channel === "height" ? mm(s.mean) : f2(s.mean)}; inside: largest ${s.channel === "height" ? mm(s.insideLargest) : f2(s.insideLargest)}, worst line mean ${s.channel === "height" ? mm(s.insideMean) : f2(s.insideMean)}: ${s.ok ? "ok" : "SEAM: the edge steps more than neighbouring texels"}`,
     ),
     rep.line,
     ...(evenLine ? [evenLine] : []),
+    albedoCheck(f, spec.albedo).line,
   ];
   return {
     repetition: rep,
