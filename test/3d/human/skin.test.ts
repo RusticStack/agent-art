@@ -120,7 +120,7 @@ test("eyes open and closed, brows, lips and nails are painted; same input, same 
   );
   assert.match(
     open.lines[1],
-    /eyes open .* brows straight #2a1c14 \([1-9]\d* texels\), lips [1-9]\d* texels, nails [1-9]\d* texels/,
+    /eyes open painted .* brows straight #2a1c14 \([1-9]\d* texels\), lips [1-9]\d* texels \([1-9]\d* planes\), nostrils [1-9]\d* texels, nails [1-9]\d* texels/,
   );
   assert.match(shut.lines[1], /eyes closed/);
   let diff = 0;
