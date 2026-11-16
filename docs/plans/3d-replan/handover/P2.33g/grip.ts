@@ -231,6 +231,15 @@ type GripSpec = {
   footSoft: boolean;
   edge: any;
   detail: boolean;
+  /** P2.33g: the band a padded roll: its front rail in by lip mm under the plate's edge, its side out by puff mm */
+  bandLip?: number;
+  bandPuff?: number;
+  /** P2.33g: the band's pattern (default P2.33a's weave) and the panel's mottle (camo patches, mm) */
+  bandKnurl?: [number, number];
+  panelMottle?: number;
+  panelMottleColours?: string[];
+  /** P2.33g: the selector's frame and switch materials, the frame's radius mm */
+  selFrame?: { material: string; r: number; a: string; b: string };
 };
 
 const base: GripSpec = {
@@ -657,6 +666,50 @@ const GROUNDS: Record<
       "foot_ledge",
     ],
   },
+  // g7 (g6's sheet): the ledge line was refused (it met the recess cut before it): stated first;
+  // the pin's brass end sits inside the nose's round border where the first oblique shows it
+  // proud at the toe's corner: 18.4 mm a side, 2.3 mm round.
+  // The ledge line and the recess cannot both sit on the rear half's flat face (it is 7 mm tall
+  // between the border and the recess; three placements were refused, see the note): the line is
+  // dropped, the recess 3.5 mm round (the pictures' ring is about 7.3 mm across).
+  g7: {
+    pin: { c: [879, 700], r: 2.3, half: 18.4 },
+    bolt: { c: [998, 613], d: 4.6, h: 0.9, recess: 3.5, depth: 1.2 },
+    ledge: undefined,
+  },
+  // s1, the grip's selector, band and panel (read from the selector and band crops of the three
+  // pictures): the selector's frame is a dark raised frame round the window with a lit top edge,
+  // not a bright ring: plate, 1.4 mm round; the switch two-tone (bright and dark metal); the band
+  // a padded roll whose front edge tucks under the plate's edge: its rail 0.8 mm in, its side
+  // 0.8 mm out, a fine dot texture (knurl 0.6 mm); the panel's pebbles are irregular rounded
+  // patches: a mottle of 1.8 mm patches under the knurl (no rounded-pebble pattern exists).
+  s1: {
+    grip: {
+      selFrame: {
+        material: "plate_light",
+        r: 1.4,
+        a: "bright",
+        b: "metal_dark",
+      },
+      bandLip: 0.8,
+      bandPuff: 0.8,
+      bandKnurl: [0.6, 0.2],
+      panelMottle: 1.8,
+      knurl: 1.6,
+      knurlDepth: 0.25,
+    },
+  },
+  // s2 (s1's sheet): the switch reads as a dark sliver in the window where the pictures show two
+  // light squares filling most of it: both halves light (bright and metal); the panel's mottle does
+  // not read (its patches as dark as the rubber, where the first oblique shows the pebbles lighter
+  // than the border): lighter patches, 2.2 mm.
+  s2: {
+    grip: {
+      selFrame: { material: "plate_light", r: 1.4, a: "bright", b: "metal" },
+      panelMottle: 2.2,
+      panelMottleColours: ["#15171a", "#30353a"],
+    },
+  },
 };
 
 export function statements(round: string) {
@@ -666,7 +719,7 @@ export function statements(round: string) {
     if (k === round) break;
   }
   const foot: FootSpec = structuredClone(footBase);
-  if (round.startsWith("g")) {
+  if (round in GROUNDS) {
     for (const k of Object.keys(GROUNDS)) {
       const { grip, ...fr } = structuredClone(GROUNDS[k]!);
       Object.assign(foot, fr);
@@ -687,7 +740,38 @@ export function statements(round: string) {
     { id: "a_fbolt", material: foot.boltMaterial ?? "metal", name: ["bolt_*"] },
   ];
   const layers = [
-    weave("g_band", { name: ["handle:*~lining"] }),
+    g.bandKnurl
+      ? {
+          id: "g_band",
+          kind: "pattern",
+          on: { name: ["handle:*~lining"] },
+          colour: "#2a1813",
+          roughness: 0.92,
+          pattern: {
+            type: "knurl",
+            scale_mm: g.bandKnurl[0],
+            depth_mm: g.bandKnurl[1],
+            colour2: "#0e0705",
+            along: { direction: [0, 1, 0] },
+          },
+        }
+      : weave("g_band", { name: ["handle:*~lining"] }),
+    ...(g.panelMottle
+      ? [
+          {
+            id: "g_mottle",
+            kind: "pattern",
+            on: { name: ["handle:*~rubber"] },
+            colour: "#1a1c1e",
+            roughness: 0.9,
+            pattern: {
+              type: "camo",
+              scale_mm: g.panelMottle,
+              colours: g.panelMottleColours ?? ["#101112", "#22262a"],
+            },
+          },
+        ]
+      : []),
     {
       id: "g_panel",
       kind: "pattern",
@@ -719,7 +803,10 @@ const half = (B: number, W: number, g: GripSpec) => {
   const f = Math.min(5, B * 0.18);
   const r0 = Math.min(9, B * 0.3) * g.backRound;
   const r = g.bandW > 0 ? Math.min(r0, g.bandW - 2) : r0;
-  const band = g.bandW > 0 ? [p("band_f", W - 0.1, -B + g.bandW, "soft")] : [];
+  const band =
+    g.bandW > 0
+      ? [p("band_f", W - 0.1 - (g.bandLip ?? 0), -B + g.bandW, "soft")]
+      : [];
   return [
     p("front", 0, 0),
     p("front_r", 0.55 * W, -0.5, "soft"),
@@ -727,7 +814,7 @@ const half = (B: number, W: number, g: GripSpec) => {
     p("side_f", W, -f, "soft"),
     p("side_m", W + g.swell, -(f + (B - g.bandW - r)) / 2, "soft"),
     ...band,
-    p("side_b", W, -B + r, "soft"),
+    p("side_b", W + (g.bandPuff ?? 0), -B + r, "soft"),
     p("back_s", 0.86 * W, -B + 0.38 * r, "soft"),
     p("back_r", 0.5 * W, -B + 0.06 * r, "soft"),
     p("back", 0, -B),
@@ -910,9 +997,9 @@ export async function build(g: ReturnType<typeof statements>) {
       spec: {
         path: ring,
         closed: true,
-        radius: sel.ring / 1000,
+        radius: (g.selFrame?.r ?? sel.ring) / 1000,
         facets: 6,
-        material: "metal",
+        material: g.selFrame?.material ?? "metal",
       },
     },
     {
@@ -924,7 +1011,7 @@ export async function build(g: ReturnType<typeof statements>) {
         radius: 0.0019,
         facets: 8,
         ends: "round",
-        material: "metal",
+        material: g.selFrame?.a ?? "metal",
       },
     },
     {
@@ -936,6 +1023,7 @@ export async function build(g: ReturnType<typeof statements>) {
         radius: 0.0019,
         facets: 8,
         ends: "round",
+        ...(g.selFrame ? { material: g.selFrame.b } : {}),
       },
     },
     // P2.33g: the foot's bar, pin and bolt are the hard foot's own bodies
@@ -1104,14 +1192,7 @@ export function footSteps(f: FootSpec) {
         allow_overlap: true,
       });
   }
-  feat("foot_rec", "pocket", "foot", {
-    face: "foot:side_left",
-    outline: { circle: (2 * f.bolt.recess) / 1000 },
-    at: at0(f.bolt.c[0], f.bolt.c[1]),
-    depth: f.bolt.depth / 1000,
-    allow_overlap: true,
-  });
-  // the rear half's lower step: a line along its bottom (both sides)
+  // the rear half's lower step (before the recess: its line passes under it): a line along its bottom (both sides)
   if (f.ledge)
     feat("foot_ledge", "panel_line", "foot", {
       on: ["foot:side_left"],
@@ -1119,6 +1200,13 @@ export function footSteps(f: FootSpec) {
       width: f.split.width / 1000,
       depth: f.split.depth / 1000,
     });
+  feat("foot_rec", "pocket", "foot", {
+    face: "foot:side_left",
+    outline: { circle: (2 * f.bolt.recess) / 1000 },
+    at: at0(f.bolt.c[0], f.bolt.c[1]),
+    depth: f.bolt.depth / 1000,
+    allow_overlap: true,
+  });
   // the parting line: down the flat side (both sides), then across the top and the bottom walls
   feat("foot_split_s", "panel_line", "foot", {
     on: ["foot:side_left"],
