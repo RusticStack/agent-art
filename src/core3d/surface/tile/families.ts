@@ -13,6 +13,7 @@ import {
   sampleWrap,
   smooth,
   wrapf,
+  type TileField,
   type V2,
 } from "./field.ts";
 import {
@@ -956,6 +957,23 @@ registerKind(
     const held = f.size[1] / n;
     const texel = Math.max(f.tx, f.ty);
     const meanW = (wid[0] + wid[1]) / 2;
+    const look = l.look ?? "bundles";
+    if (look !== "bundles" && look !== "straw")
+      throw new Error(`${what}: look must be "straw" or "bundles"`);
+    if (look === "straw")
+      return strawThatch(f, l, ctx.seed, ctx.mask, {
+        n,
+        held,
+        len,
+        wid,
+        rise,
+        rag,
+        st,
+        age,
+        ageShare,
+        lean,
+        what,
+      });
     // straws across: a whole number across the tile so it repeats
     const ns = Math.max(4, Math.round(f.size[0] / meanW));
     const sw = f.size[0] / ns;
@@ -1054,8 +1072,151 @@ registerKind(
       cover,
     };
   },
-  `{ id: "roof", kind: "thatch", course_mm: 140, length_mm: [200, 320], width_mm: [3, 5], bundle_mm: [50, 90], rise_mm: 30, ragged_mm: 40, colours: ["#8a7444", "#a68c52", "#c2a868"], age: "#5a564c", age_share: 0.5 }`,
+  `{ id: "roof", kind: "thatch", look: "straw", course_mm: 140, length_mm: [200, 320], width_mm: [3, 5], rise_mm: 12, ragged_mm: 60, colours: ["#8a7444", "#a68c52", "#c2a868"], age: "#5a564c", age_share: 0.5 }`,
 );
+
+/**
+ * Thatch as straw: long thin stems laid down the slope (y) in thick overlapping courses. Each
+ * course is three sheets of stems, each stem its own place, lean, bow, length and tone; the stems
+ * of a sheet lie over those of the sheet under it, so gaps show stems below and the shadow between.
+ * A course ends where its stems end, each at its own length: a soft ragged lower edge over the
+ * course below, with a slow wave along it, never a stepped line. Repeats on the tile.
+ */
+function strawThatch(
+  f: TileField,
+  l: Record<string, unknown>,
+  seed: number,
+  mask: Float32Array | null,
+  o: {
+    n: number;
+    held: number;
+    len: V2;
+    wid: V2;
+    rise: number;
+    rag: number;
+    st: [number, number, number][];
+    age: [number, number, number] | null;
+    ageShare: number;
+    lean: number;
+    what: string;
+  },
+) {
+  const { n, held, len, wid, rise, rag, st, age, ageShare } = o;
+  const SX = f.size[0];
+  const texel = Math.max(f.tx, f.ty);
+  const meanW = (wid[0] + wid[1]) / 2;
+  // stems a sheet: a whole number across the tile, about 1.4 widths apart (sheets offset)
+  const ns = Math.max(4, Math.round(SX / (meanW * 1.4)));
+  const sp = SX / ns;
+  const tanL = Math.tan((o.lean * Math.PI) / 180);
+  const SHEETS = 3;
+  // stems narrower than about two texels fade into streaks
+  const fine = smooth(1.0, 2.2, meanW / texel);
+  const edgeWave = noiseField(
+    f,
+    lattice(f.size, Math.max(SX / 6, 0.12), held, 0),
+    seed + 3,
+    2,
+  );
+  const p = newProposal(f);
+  type Hit = { h: number; v: [number, number, number]; a: number };
+  const stem = (
+    c: number,
+    s: number,
+    X: number,
+    y: number,
+    ew: number,
+  ): Hit | null => {
+    const cw = ((c % n) + n) % n;
+    const off = hash01(cw, s, 1, seed) * SX;
+    const xs = wrapf(X + off, SX);
+    const k0 = Math.floor(xs / sp);
+    let best: Hit | null = null;
+    for (let dk = -1; dk <= 1; dk++) {
+      const k = (((k0 + dk) % ns) + ns) % ns;
+      const h1 = hash01(cw, k, 2 + s * 8, seed),
+        h2 = hash01(cw, k, 3 + s * 8, seed),
+        h3 = hash01(cw, k, 4 + s * 8, seed),
+        h4 = hash01(cw, k, 5 + s * 8, seed);
+      // its lower end: the course line, the slow wave along it, and its own length
+      const butt = held * 1.15 + ew * rag * 0.5 + (h1 - 0.5) * rag;
+      const L = len[0] + (len[1] - len[0]) * h2;
+      const top = butt - L;
+      if (y > butt + texel || y < top) continue;
+      const t = clamp01((y - top) / L); // 0 at its upper end, 1 at its lower end
+      // its centre line: placed, leaning and bowing a little
+      const cx =
+        (k0 + dk + 0.5 + (h3 - 0.5) * 0.8) * sp +
+        (h4 - 0.5) * 2 * tanL * (y - top) +
+        Math.sin(t * Math.PI) * (h1 - 0.5) * meanW * 1.5;
+      const w =
+        (wid[0] + (wid[1] - wid[0]) * h3) * (1 - 0.55 * smooth(0.75, 1, t));
+      const dx = Math.abs(xs - cx) / (w / 2);
+      if (dx >= 1.3) continue;
+      const cov =
+        (1 - smooth(1 - texel / w, 1 + texel / w, dx)) *
+        clamp01((butt - y) / texel + 0.5);
+      if (cov <= 0) continue;
+      const round = Math.sqrt(clamp01(1 - dx * dx));
+      const hh = (s / SHEETS) * meanW * 1.2 + rise * t + w * 0.45 * round;
+      if (best && best.h >= hh) continue;
+      const cc = ramp(st, h2 * 0.6 + h4 * 0.4);
+      const shade =
+        (0.72 + 0.28 * (fine * round + (1 - fine) * 0.7)) *
+        (0.9 + 0.1 * (s / (SHEETS - 1)));
+      const ag = ageShare * smooth(0.4, 1, t) * (0.6 + 0.4 * h1);
+      const v: [number, number, number] = [0, 0, 0];
+      for (let j = 0; j < 3; j++) {
+        let cj = cc[j] * shade;
+        if (age) cj += (age[j] * shade - cj) * ag;
+        v[j] = cj;
+      }
+      best = { h: hh, v, a: cov };
+    }
+    return best;
+  };
+  const gap = st[0].map((v) => v * 0.3) as [number, number, number];
+  for (let y = 0; y < f.h; y++)
+    for (let x = 0; x < f.w; x++) {
+      const i = y * f.w + x;
+      const X = (x + 0.5) * f.tx,
+        Y = (y + 0.5) * f.ty;
+      const c0 = Math.floor(Y / held);
+      let h = 0;
+      let col: [number, number, number] = [gap[0], gap[1], gap[2]];
+      // this course's sheets from the bottom up, then the course above's ends over them
+      for (const c of [c0, c0 - 1]) {
+        const yy = Y - c * held;
+        const base = c === c0 ? 0 : rise * 0.3;
+        for (let s = 0; s < SHEETS; s++) {
+          const hit = stem(c, s, X, yy, edgeWave[i]);
+          if (!hit) continue;
+          const hh = hit.h + base;
+          if (hh < h - 1e-6 && c === c0) continue;
+          const k = hit.a;
+          for (let j = 0; j < 3; j++) col[j] += (hit.v[j] - col[j]) * k;
+          h += (Math.max(h, hh) - h) * k;
+        }
+      }
+      p.height[i] = h;
+      p.colour[i * 3] = col[0];
+      p.colour[i * 3 + 1] = col[1];
+      p.colour[i * 3 + 2] = col[2];
+      p.rough[i] = 0.88;
+      p.cover[i] = 1;
+    }
+  const cover = combine(
+    f,
+    p,
+    (l.mode as "add") ?? "add",
+    (l.opacity as number) ?? 1,
+    mask,
+  );
+  return {
+    line: `straw: ${n} courses ${fmm(held)} apart, each ${SHEETS} sheets of ${ns} stems ${fmm(wid[0])} to ${fmm(wid[1])} wide${fine < 1 ? ` (faded to streaks ${Math.round(fine * 100)} %: under 2.2 texels)` : ""}, ${fmm(len[0])} to ${fmm(len[1])} long, leaning up to ${o.lean} deg; lower edges ragged over ${fmm(rag)} stem by stem with a slow wave, no steps`,
+    cover,
+  };
+}
 // ---------------------------------------------------------------- weave
 
 registerKind(

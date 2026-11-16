@@ -205,3 +205,50 @@ test("max_slope_deg: the normal map eases steep walls toward the limit", () => {
   assert.ok(raw < Math.cos((65 * Math.PI) / 180), `raw normal z ${raw}`);
   assert.ok(held > Math.cos((48 * Math.PI) / 180), `held normal z ${held}`);
 });
+
+test("thatch look straw: overlapping stems, a ragged lower edge (no straight step), a bad look refused", () => {
+  const doc = (look: string) =>
+    bakeTileDoc({
+      size: 1,
+      resolution: 256,
+      seed: 3,
+      layers: [
+        {
+          id: "t",
+          kind: "thatch",
+          look,
+          course_mm: 200,
+          length_mm: [260, 380],
+          width_mm: [3, 5],
+          rise_mm: 10,
+          ragged_mm: 60,
+        } as never,
+      ],
+      bake: { occlusion: false },
+    });
+  const r = doc("straw");
+  assert.match(
+    lineOf(r, 'thatch "t"'),
+    /straw: 5 courses .* 3 sheets of \d+ stems .* ragged over 60 mm/,
+  );
+  // where each column's course ends: the row of the largest height drop; it wanders down the tile
+  const H = r.field.height,
+    w = r.maps.w,
+    h = r.maps.h;
+  const ends: number[] = [];
+  for (let x = 0; x < w; x += 8) {
+    let best = 0,
+      at = 0;
+    for (let y = 1; y < h / 5; y++) {
+      const d = H[(y - 1) * w + x] - H[y * w + x];
+      if (d > best) ((best = d), (at = y));
+    }
+    ends.push(at);
+  }
+  const mean = ends.reduce((a, b) => a + b, 0) / ends.length;
+  const sd = Math.sqrt(
+    ends.reduce((a, b) => a + (b - mean) ** 2, 0) / ends.length,
+  );
+  assert.ok(sd > 2, `lower edge spread ${sd.toFixed(1)} texels`);
+  assert.throws(() => doc("bales"), /look must be "straw" or "bundles"/);
+});

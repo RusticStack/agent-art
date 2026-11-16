@@ -364,12 +364,13 @@ registerKind(
           v = (-dx * sa + dy * ca) / (W / 2);
         // a heel and a ball: wider at the front
         const vv = v / (0.8 + 0.25 * u);
-        const q = u * u + vv * vv;
-        if (q >= 1.6) return;
-        const bowl =
-          (1 - smooth(0.55, 1.15, q)) * (0.8 + 0.2 * Math.sin(u * 3));
-        const rim = smooth(0.8, 1.05, q) * (1 - smooth(1.05, 1.6, q));
-        p.height[i] += -fpD * bowl + fpD * 0.25 * rim;
+        // a soft-edged print, its outline broken by the soil (no drawn ring)
+        const q =
+          (u * u + vv * vv) * (1 + 0.25 * Math.sin(u * 5 + v * 3 + a * 7));
+        if (q >= 1.8) return;
+        const bowl = (1 - smooth(0.15, 1.2, q)) * (0.8 + 0.2 * Math.sin(u * 3));
+        const rim = smooth(0.9, 1.25, q) * (1 - smooth(1.25, 1.8, q));
+        p.height[i] += -fpD * bowl + fpD * 0.1 * rim;
         p.rough[i] -= 0.08 * bowl;
         for (let j = 0; j < 3; j++) p.colour[i * 3 + j] *= 1 - 0.1 * bowl;
       });
@@ -389,7 +390,7 @@ registerKind(
         tn = R();
       const ca = Math.cos(a),
         sa = Math.sin(a);
-      const proud = r0 * (0.04 + 0.1 * R());
+      const proud = r0 * (0.08 + 0.17 * R());
       around(f, cx, cy, r0 * 1.4, (dx, dy, i) => {
         const u = dx * ca + dy * sa,
           v = (-dx * sa + dy * ca) / el;
@@ -405,7 +406,7 @@ registerKind(
           smooth(rr - texel, rr, d) *
           (1 - smooth(rr + texel, rr + texel * 3 + r0 * 0.06, d));
         if (inS <= 0 && gap <= 0) return;
-        const top = proud * Math.sqrt(clamp01(1 - (d / rr) ** 4));
+        const top = proud * Math.sqrt(clamp01(1 - (d / rr) ** 2));
         const base = p.height[i];
         p.height[i] = base + (top - base * 0.6) * inS - 0.002 * gap;
         const c = ramp(sCol, clamp01(tn * 0.8 + 0.2 * (1 - d / rr)));
@@ -684,7 +685,6 @@ registerKind(
   "clay",
   (f, l, ctx) => {
     const what = `clay "${l.id}"`;
-    const n = f.w * f.h;
     const [SX, SY] = f.size;
     const texel = Math.max(f.tx, f.ty);
     const st = stops(l.colours ?? ["#9a5634", "#ae6a42", "#c08050"], what);
