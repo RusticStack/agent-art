@@ -538,13 +538,23 @@ export function baseWeights(
 }
 
 /**
- * The base rig's defaults: joint smoothing in the weights, and the corrective target ("volume":
- * the toolset's volume-keeping skin with the fold held apart, so a file keeps the thickness).
+ * The base rig's defaults: joint smoothing in the weights, and the corrective target per joint.
+ * "volume" (the toolset's volume-keeping skin with the fold held apart, so a file keeps the
+ * thickness) at the shoulders, hips, knees and wrists, where it measured thicker with no more
+ * crossings; "fold" at the elbows, neck and fingers, where the volume target measured thinner or
+ * crossed more (H4 bends proof). A `target` given to `baseRig` applies to every joint.
  */
-export const DEFAULTS: { smoothing: boolean; target: "fold" | "volume" } = {
+export const DEFAULTS: { smoothing: boolean; volumeJoints: string[] } = {
   smoothing: true,
-  target: "volume",
+  volumeJoints: ["upper_arm", "upper_leg", "lower_leg", "hand"],
 };
+
+/** The corrective target the base rig uses at a joint by default. */
+export function defaultTarget(joint: string): "fold" | "volume" {
+  return DEFAULTS.volumeJoints.includes(joint.replace(/\.[LR]$/, ""))
+    ? "volume"
+    : "fold";
+}
 
 /**
  * The correctives the base makes by default: per side, each stated bend's joint at its key, and
@@ -590,7 +600,6 @@ export function baseRig(
     sk.skeleton,
     opts.smoothing === undefined ? {} : { smoothing: opts.smoothing },
   );
-  const target = opts.target ?? DEFAULTS.target;
   const mesh = baseRegionMesh(f);
   const correctives: Corrective[] = [];
   const lines: string[] = [];
@@ -604,7 +613,7 @@ export function baseRig(
       const r = makeCorrective(mesh, sk.skeleton, bw.weights, {
         joint: k.joint,
         pose: k.pose,
-        target,
+        target: opts.target ?? defaultTarget(k.joint),
         ...(acc ? { with: acc } : {}),
       });
       if (r.corrective.vertices === 0) continue;

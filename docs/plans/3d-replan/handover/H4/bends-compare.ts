@@ -17,7 +17,13 @@ const mesh = { positions: f.positions, triangles: f.triangles };
 for (const v of variants.split(",")) {
   const t0 = performance.now();
   const r = baseRig(f, {
-    target: v.startsWith("fold") ? "fold" : "volume",
+    ...(v.startsWith("default")
+      ? {}
+      : {
+          target: v.startsWith("fold")
+            ? ("fold" as const)
+            : ("volume" as const),
+        }),
     smoothing: !v.endsWith("-nosmooth"),
   });
   const parts: string[] = [];

@@ -4,7 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadBase } from "../../../src/core3d/human/base.ts";
-import { BENDS, DEFAULTS, baseRig } from "../../../src/core3d/human/rig.ts";
+import {
+  BENDS,
+  DEFAULTS,
+  baseRig,
+  defaultTarget,
+} from "../../../src/core3d/human/rig.ts";
 import {
   crossings,
   forward,
@@ -41,8 +46,10 @@ function measure(r: typeof vol, name: string) {
   };
 }
 
-test("the default corrective target is the volume-keeping skin", () => {
-  assert.equal(DEFAULTS.target, "volume");
+test("the default corrective target is the volume-keeping skin at shoulders, hips, knees, wrists", () => {
+  assert.equal(defaultTarget("upper_leg.L"), "volume");
+  assert.equal(defaultTarget("forearm.R"), "fold");
+  assert.ok(DEFAULTS.volumeJoints.includes("upper_arm"));
 });
 
 test("hip 90 and shoulder forward keep more thickness with volume correctives", () => {
