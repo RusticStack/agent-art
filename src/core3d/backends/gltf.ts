@@ -723,7 +723,13 @@ export function writeGlb(
   const coverOf = (s: SetData) => (s.cov ??= cover(s.input.layout));
   const glassCrop = new Map<
     string,
-    { x0: number; y0: number; w: number; h: number; alpha: number }
+    {
+      /** Chart index to its shift in texels from the atlas into the own map. */
+      place: Map<number, number[]>;
+      w: number;
+      h: number;
+      alpha: number;
+    }
   >();
   const maxGlass = Math.max(16, Math.round(opts.glassMap ?? 1024));
   sets.forEach((s, si) => {
@@ -736,20 +742,24 @@ export function writeGlb(
       const S = maps.size;
       const cov = coverOf(s);
       const mesh = s.input.mesh;
+      const chartOf = s.input.layout.chartOf;
       let lit = 0;
-      let x0 = S,
-        y0 = S,
-        x1 = -1,
-        y1 = -1;
+      // each glass chart's own box in the atlas (charts lie anywhere: one box round all is large)
+      const boxes = new Map<number, [number, number, number, number]>();
       for (let i = 0; i < S * S; i++) {
         const t = cov.tri[i];
         if (t < 0 || maps.materialOfRegion[mesh.region[t]] !== k) continue;
         const x = i % S,
           y = (i - x) / S;
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
+        const c = chartOf[t];
+        const b = boxes.get(c);
+        if (!b) boxes.set(c, [x, y, x, y]);
+        else {
+          if (x < b[0]) b[0] = x;
+          if (y < b[1]) b[1] = y;
+          if (x > b[2]) b[2] = x;
+          if (y > b[3]) b[3] = y;
+        }
         if (
           Math.max(
             maps.emissive[i * 4],
@@ -759,37 +769,72 @@ export function writeGlb(
         )
           lit++;
       }
-      if (!lit || x1 < 0) continue;
+      if (!lit || !boxes.size) continue;
       const pad = 2;
-      x0 = Math.max(0, x0 - pad);
-      y0 = Math.max(0, y0 - pad);
-      x1 = Math.min(S - 1, x1 + pad);
-      y1 = Math.min(S - 1, y1 + pad);
-      const w = x1 - x0 + 1,
-        h = y1 - y0 + 1;
+      // shelf packing, tallest first, into a near-square map
+      const rects = [...boxes].map(([c, b]) => {
+        const x0 = Math.max(0, b[0] - pad),
+          y0 = Math.max(0, b[1] - pad);
+        return {
+          c,
+          x0,
+          y0,
+          w: Math.min(S - 1, b[2] + pad) - x0 + 1,
+          h: Math.min(S - 1, b[3] + pad) - y0 + 1,
+          nx: 0,
+          ny: 0,
+        };
+      });
+      rects.sort((a, b) => b.h - a.h || b.w - a.w);
+      const area = rects.reduce((a, r) => a + r.w * r.h, 0);
+      const rowW = Math.max(
+        ...rects.map((r) => r.w),
+        Math.ceil(Math.sqrt(area) * 1.15),
+      );
+      let cx = 0,
+        cy = 0,
+        shelf = 0,
+        w = 0;
+      for (const r of rects) {
+        if (cx + r.w > rowW) {
+          cy += shelf;
+          cx = 0;
+          shelf = 0;
+        }
+        r.nx = cx;
+        r.ny = cy;
+        cx += r.w;
+        if (cx > w) w = cx;
+        if (r.h > shelf) shelf = r.h;
+      }
+      const h = cy + shelf;
+      const place = new Map(
+        rects.map((r) => [r.c, [r.nx - r.x0, r.ny - r.y0]]),
+      );
       const m = maps.materials[k].material;
       const alpha = glassAlpha(m.glass!.transmission);
       const base = new Uint8ClampedArray(w * h * 4);
       const emit = new Uint8ClampedArray(w * h * 4);
-      for (let y = 0; y < h; y++)
-        for (let x = 0; x < w; x++) {
-          const i = (y0 + y) * S + (x0 + x),
-            o = (y * w + x) * 4;
-          const e = Math.max(
-            maps.emissive[i * 4],
-            maps.emissive[i * 4 + 1],
-            maps.emissive[i * 4 + 2],
-          );
-          for (let c = 0; c < 3; c++) {
-            base[o + c] = maps.baseColor[i * 4 + c];
-            emit[o + c] = maps.emissive[i * 4 + c];
+      for (const r of rects)
+        for (let y = 0; y < r.h; y++)
+          for (let x = 0; x < r.w; x++) {
+            const i = (r.y0 + y) * S + (r.x0 + x),
+              o = ((r.ny + y) * w + (r.nx + x)) * 4;
+            const e = Math.max(
+              maps.emissive[i * 4],
+              maps.emissive[i * 4 + 1],
+              maps.emissive[i * 4 + 2],
+            );
+            for (let c = 0; c < 3; c++) {
+              base[o + c] = maps.baseColor[i * 4 + c];
+              emit[o + c] = maps.emissive[i * 4 + c];
+            }
+            // a glowing texel is opaque, so blending does not fade its light
+            base[o + 3] = Math.round(
+              255 * (alpha + (1 - alpha) * Math.min(1, e / 64)),
+            );
+            emit[o + 3] = 255;
           }
-          // a glowing texel is opaque, so blending does not fade its light
-          base[o + 3] = Math.round(
-            255 * (alpha + (1 - alpha) * Math.min(1, e / 64)),
-          );
-          emit[o + 3] = 255;
-        }
       images.push({
         set: si,
         key: "glassBase",
@@ -806,10 +851,10 @@ export function writeGlb(
         w,
         h,
       });
-      glassCrop.set(`${si}|${k}`, { x0, y0, w, h, alpha });
+      glassCrop.set(`${si}|${k}`, { place, w, h, alpha });
       if (Math.max(w, h) > maxGlass)
         warnings.push(
-          `glass "${maps.materials[k].name}" own map is ${w} x ${h} texels (over ${maxGlass}): its charts lie far apart in the atlas; unwrap the pane as one region (unwrap regions) to keep it small`,
+          `glass "${maps.materials[k].name}" own map is ${w} x ${h} texels (over ${maxGlass}): its charts are large at this density; lower the unwrap's density for the glass, or raise glassMap`,
         );
     }
   });
@@ -1084,8 +1129,9 @@ export function writeGlb(
           f[10] = UV[(t * 3 + k) * 2];
           f[11] = UV[(t * 3 + k) * 2 + 1];
           if (own) {
-            f[12] = (UV[(t * 3 + k) * 2] * S - own.x0) / own.w;
-            f[13] = (UV[(t * 3 + k) * 2 + 1] * S - own.y0) / own.h;
+            const d = own.place.get(s.input.layout.chartOf[t]) ?? [0, 0];
+            f[12] = (UV[(t * 3 + k) * 2] * S + d[0]) / own.w;
+            f[13] = (UV[(t * 3 + k) * 2 + 1] * S + d[1]) / own.h;
           }
           const key = u.join(",");
           let id = weld.get(key);

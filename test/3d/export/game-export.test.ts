@@ -182,9 +182,10 @@ test("export: glass with a lit mark gets its own small map, opaque where it glow
   const g = out.facts.materials.find((m) => m.kind === "glass")!;
   assert.ok(g.ownMap, "glass has its own map");
   const [w, h] = g.ownMap!.split(" x ").map(Number);
+  // the glass charts packed on their own (measured 41 x 110; one box round them in the atlas was 129 x 63)
   assert.ok(
-    w * h < (256 * 256) / 4,
-    `own map ${g.ownMap} is a crop of the 256 x 256 atlas`,
+    w * h <= 5000,
+    `own map ${g.ownMap}: the glass charts packed, not a crop of the atlas`,
   );
   assert.match(out.reply, /its own \d+ x \d+ map with the lit mark opaque/);
   const back = readGlb(out.glb);
