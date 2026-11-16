@@ -77,7 +77,7 @@ export function carriedWeights(
       throw new Error(
         `carried weights: the map names bone "${name}", which the skeleton lacks (bones: ${[...sk.byName.keys()].slice(0, 10).join(", ")} ...)`,
       );
-    dense[i] = col;
+    dense[i].set(col);
   }
   const weights = packWeights(dense, nv, floor);
   let empty = 0;

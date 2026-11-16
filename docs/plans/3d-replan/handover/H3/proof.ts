@@ -298,6 +298,124 @@ if (want("glb")) {
   }
   await sheet(path.join(ev, `readback-${tag}.png`), rows, labels, "Export: toolset pose vs the .glb read back and posed from the file alone (skeleton, weights, face morphs, correctives driven by the clip); first-person arms cut");
 }
+if (want("twist")) {
+  // item 3: thickness kept at bent joints and at the forearm under a 90 degree wrist twist
+  const { segmentPoint } = await import("../../../../../src/core3d/rig/skeleton.ts");
+  const { skinPositions, editWeights } = await import("../../../../../src/core3d/rig/index.ts");
+  const { shareOf } = await import("../../../../../src/core3d/rig/weights.ts");
+  for (const sex of SEXES) {
+    const aft = after(sex);
+    const sk = aft.skeleton;
+    const mesh = { positions: aft.f.positions, triangles: aft.f.triangles };
+    /** Mean posed over rest distance to the two bones, over vertices blended between them. */
+    const kept = (P: ArrayLike<number>, pose: ReturnType<typeof solvePose>, a: string, b: string, w = aft.weights) => {
+      const ia = sk.byName.get(a)!,
+        ib = sk.byName.get(b)!;
+      const posed = pose.posed;
+      const end = (i: number) => ({ h: posed.world[i].t as V3, t: add(posed.world[i].t, qRot(posed.world[i].q, [0, sk.bones[i].length, 0])) });
+      const ea = end(ia),
+        eb = end(ib);
+      let s = 0,
+        n = 0,
+        lo = Infinity;
+      for (let v = 0; v < mesh.positions.length / 3; v++) {
+        if (shareOf(w, v, ia) < 0.1 || shareOf(w, v, ib) < 0.1) continue;
+        const p0: V3 = [mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]];
+        const p: V3 = [P[3 * v], P[3 * v + 1], P[3 * v + 2]];
+        const d0 = Math.min(segmentPoint(p0, sk.bones[ia].head, sk.bones[ia].tail).d, segmentPoint(p0, sk.bones[ib].head, sk.bones[ib].tail).d);
+        const d1 = Math.min(segmentPoint(p, ea.h, ea.t).d, segmentPoint(p, eb.h, eb.t).d);
+        if (d0 < 1e-4) continue;
+        s += d1 / d0;
+        lo = Math.min(lo, d1 / d0);
+        n++;
+      }
+      return `${n ? (s / n).toFixed(3) : "-"} (thinnest ${n ? lo.toFixed(2) : "-"}, ${n} vertices)`;
+    };
+    for (const [bend, a, b] of [["elbow 90", "upper_arm.L", "forearm.L"], ["elbow 140", "upper_arm.L", "forearm.L"], ["knee 120", "upper_leg.L", "lower_leg.L"], ["hip 90", "hips", "upper_leg.L"]] as const) {
+      const spec = BENDS.find((x) => x.name === bend)!.pose;
+      const r = solvePose(sk, spec);
+      const lin = skinPositions(mesh, sk, aft.weights, r.posed, { method: "linear" }).positions;
+      const dq = skinPositions(mesh, sk, aft.weights, r.posed, { method: "dual_quaternion", keepVolume: 1 }).positions;
+      const cor = skinWithCorrectives(mesh, sk, aft.weights, r.pose, aft.correctives).positions;
+      say(`${sex} ${bend} thickness kept: linear ${kept(lin, r, a, b)}; dual quaternion + H2 correction (toolset only) ${kept(dq, r, a, b)}; linear + correctives (exported) ${kept(cor, r, a, b)}`);
+    }
+    // wrist twist 90: with the twist bone (default) and with its weight given to the forearm
+    const r = solvePose(sk, { name: "twist", bones: { "hand.L": { y: 90 } } });
+    const noTwist = editWeights(aft.mesh, sk, aft.weights, [{ op: "scale", bone: "forearm_twist.L", factor: 0, where: { side: "left" } }]).weights;
+    const withT = skinWithCorrectives(mesh, sk, aft.weights, r.pose, aft.correctives).positions;
+    const without = skinPositions(mesh, sk, noTwist, r.posed, { method: "linear" }).positions;
+    say(`${sex} wrist twist 90, wrist band (forearm twist bone / hand): with the twist bone ${kept(withT, r, "forearm_twist.L", "hand.L")}; without it (forearm takes its weight) ${kept(without, r, "forearm_twist.L", "hand.L", noTwist)}; crossings ${crossMarks(withT, mesh.triangles).count} / ${crossMarks(without, mesh.triangles).count}`);
+    say(`${sex} wrist twist 90, forearm middle (forearm / twist bone): ${kept(withT, r, "forearm.L", "forearm_twist.L")}`);
+  }
+}
+if (want("hold")) {
+  const { placeHands, closeFingers, cylinderMesh, pistolGripMesh, boxMesh, joinMeshes } = await import("../../../../../src/core3d/rig/grip.ts");
+  const { landmarkAt } = await import("../../../../../src/core3d/soft/fixed/mesh.ts");
+  const rows: Tile[][] = [];
+  const labels: string[][] = [];
+  for (const sex of SEXES) {
+    const t0 = performance.now();
+    const aft = after(sex);
+    const sk = aft.skeleton;
+    const mesh = { positions: aft.f.positions, triangles: aft.f.triangles };
+    const h = { mesh, sk, w: aft.weights, correctives: aft.correctives };
+    const eye = landmarkAt(aft.f, "right_eye") as V3;
+    // the rifle-like stand-in: receiver box, pistol grip, fore-end cylinder, along +Z at the right eye
+    const sightY = eye[1] - 0.06;
+    const x = eye[0] - 0.01;
+    const recv = boxMesh([x, sightY - 0.035, eye[2] + 0.36], [0.05, 0.07, 0.62]);
+    const gAxis = norm([0, -1, -0.35]);
+    const gC: V3 = [x, sightY - 0.07 - 0.06, eye[2] + 0.22];
+    const grip = pistolGripMesh(gC, gAxis, [0, 0, 1], { width: 0.03, depth: 0.05, height: 0.12 });
+    const fC: V3 = [x, sightY - 0.07 - 0.01, eye[2] + 0.4];
+    const fore = cylinderMesh(fC, [0, 0, 1], 0.022, 0.2, 16);
+    const rifle = joinMeshes([recv, grip, fore]);
+    const obj = { kind: "mesh" as const, name: "rifle stand-in", positions: rifle.positions, triangles: rifle.triangles };
+    // the support hand's turn under the fore-end: the across line that the arm reaches best
+    let placed: ReturnType<typeof placeHands> | null = null;
+    for (const acrossL of [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0], norm([-1, 0, 1]), norm([1, 0, 1])] as V3[]) {
+      const p = placeHands(h, { name: "hold", look: { at: [x, sightY + 0.02, 3] } }, [
+        { side: "R", palm: add(gC, [-0.021, 0, 0]), facing: [1, 0, 0], across: scl(gAxis, -1), pole: [-1, -1, 0] },
+        { side: "L", palm: add(fC, [0, -0.027, 0]), facing: [0, 1, 0], across: acrossL, pole: [0.4, -1, -0.2] },
+      ]);
+      const cost = (q: typeof p) => q.misses.reduce((a, m) => a + m.mm + m.degrees, 0);
+      if (!placed || cost(p) < cost(placed)) placed = p;
+    }
+    placed = placed!;
+    say(`${sex} two-hand hold: ${placed.reply.replace(/\n/g, "; ")}`);
+    const cR = closeFingers(h, placed.pose, "R", { object: obj });
+    const cL = closeFingers(h, cR.pose, "L", { object: obj });
+    say(`${sex} hold right: ${cR.reply.replace(/\n/g, " | ")}`);
+    say(`${sex} hold left: ${cL.reply.replace(/\n/g, " | ")}`);
+    const s = skinWithCorrectives(mesh, sk, aft.weights, cL.pose, aft.correctives).positions;
+    const c = crossMarks(s, mesh.triangles);
+    say(`${sex} hold whole body: ${c.count} crossings; ${Math.round(performance.now() - t0)} ms`);
+    const both = joinMeshes([{ positions: s, triangles: mesh.triangles }, rifle]);
+    const nT = mesh.triangles.length / 3;
+    const col = (t: number): V3 => (t >= nT ? [0.45, 0.55, 0.7] : [0.84, 0.68, 0.58]);
+    const ahead: V3 = [x, sightY - 0.1, eye[2] + 0.3];
+    // first person: only what is in front of the eyes (the head and body behind them left out)
+    const front: number[] = [];
+    const frontId: number[] = [];
+    for (let t = 0; t < both.triangles.length; t += 3) {
+      let z = 0;
+      for (let k = 0; k < 3; k++) z += both.positions[3 * both.triangles[t + k] + 2] / 3;
+      if (z > eye[2] + 0.04) {
+        front.push(both.triangles[t], both.triangles[t + 1], both.triangles[t + 2]);
+        frontId.push(t / 3);
+      }
+    }
+    rows.push([
+      tile(both.positions, Uint32Array.from(front), [0.05, 0.03, -1], [0, 1, 0], ahead, 1000, 360, undefined, (t) =>
+        c.marks.has(frontId[t]) ? [0.95, 0.15, 0.1] : col(frontId[t]),
+      ),
+      tile(both.positions, both.triangles, [-1, 0.1, 0.05], [0, 1, 0], add(ahead, [0, 0, -0.1]), 700, 360, c.marks, col),
+      tile(both.positions, both.triangles, [0.3, -0.5, 0.8], [0, 1, 0], ahead, 1000, 360, c.marks, col),
+    ]);
+    labels.push([`${sex} hold from the eye: ${c.count} x`, `${sex} hold, right side`, `${sex} hold from below the front`]);
+  }
+  await sheet(path.join(ev, `hold-${tag}.png`), rows, labels, "Two-hand hold of a rifle-like stand-in (box receiver, pistol grip, fore-end cylinder): hands placed by the H2 reach, fingers closed to contact. Blue = stand-in, red = crossings.");
+}
 void dot;
 void cross;
 void ({} as PoseSpec);

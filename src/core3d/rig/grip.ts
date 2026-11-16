@@ -694,7 +694,7 @@ export function placeHands(
     });
     r = solvePose(h.sk, spec);
     // the hand's own angles that give the wanted world turn
-    targets.forEach((t, k) => {
+    targets.forEach((_, k) => {
       const hi = local[k].hi;
       for (let it = 0; it < 8; it++) {
         const posed = forward(h.sk, r.pose);

@@ -5,13 +5,15 @@
 // base reruns it by one call (`baseRig`).
 import type { FixedMesh } from "../soft/fixed/mesh.ts";
 import { landmarkAt } from "../soft/fixed/mesh.ts";
+import type { SculptStatement } from "../soft/fixed/sculpt.ts";
+import { sculptFixed } from "../soft/fixed/sculpt.ts";
 import type { Sex } from "./base.ts";
 import { baseBones } from "./base.ts";
 import { FINGERS, groupRegions } from "./regions.ts";
 import type { V3 } from "../rig/math.ts";
 import { add, dist, lerp, mirrorX, norm, perp, scl, sub } from "../rig/math.ts";
 import type { Skeleton, SkeletonSpec } from "../rig/skeleton.ts";
-import { buildSkeleton } from "../rig/skeleton.ts";
+import { buildSkeleton, mirrorLimits } from "../rig/skeleton.ts";
 import { humanoidSkeleton } from "../rig/humanoid.ts";
 import type { CarriedWeights } from "../rig/carried.ts";
 import { bandPoint, carriedWeights, namedShares } from "../rig/carried.ts";
@@ -297,6 +299,11 @@ export function baseSkeleton(f: FixedMesh): BaseSkeleton {
   g("upper_leg").head = hipAt;
   setJoint(`upper_leg${S}`, `lower_leg${S}`, kneeJ);
   setJoint(`lower_leg${S}`, `foot${S}`, ankleJ);
+  // the arm crosses the chest when raised forward (a support hand under a rifle's fore-end):
+  // 40 degrees more inward swing than the humanoid default
+  const ua = g("upper_arm");
+  if (ua.limits?.z)
+    ua.limits = { ...ua.limits, z: [ua.limits.z[0] - 40, ua.limits.z[1]] };
   // right side: the mirror of the left
   for (const b of spec.bones) {
     if (!b.name.endsWith(".R")) continue;
@@ -304,6 +311,7 @@ export function baseSkeleton(f: FixedMesh): BaseSkeleton {
     b.head = mirrorX(l.head);
     b.tail = mirrorX(l.tail);
     if (l.bend) b.bend = mirrorX(l.bend);
+    if (l.limits) b.limits = mirrorLimits(l.limits);
   }
   for (const s of spec.sockets ?? [])
     if (s.name === "grip.R" && grip) {
@@ -598,3 +606,50 @@ export function baseRig(
 }
 
 export type { Sex };
+
+/**
+ * Edits a corrective with H1 sculpt statements. The statements work on the body at rest with the
+ * corrective fully applied (its rest-space shape), so a `move` or `inflate` there is what the
+ * player adds at the full bend; the new offsets are the sculpted result minus the plain rest body.
+ * `symmetric` defaults to false here (a corrective belongs to one side).
+ */
+export function editCorrective(
+  f: FixedMesh,
+  c: Corrective,
+  statements: SculptStatement[],
+): { corrective: Corrective; reply: string } {
+  const P = Float64Array.from(f.positions);
+  for (let i = 0; i < P.length; i++) P[i] += c.offsets[i] ?? 0;
+  const g: FixedMesh = { ...f, positions: P };
+  const lines: string[] = [];
+  for (const s of statements)
+    lines.push(...sculptFixed(g, { symmetric: false, ...s }));
+  const offsets = new Float64Array(P.length);
+  const vertices: number[] = [];
+  let largest = 0,
+    at = -1;
+  for (let v = 0; v < P.length / 3; v++) {
+    let d2 = 0;
+    for (let q = 0; q < 3; q++) {
+      const d = g.positions[3 * v + q] - f.positions[3 * v + q];
+      offsets[3 * v + q] = d;
+      d2 += d * d;
+    }
+    if (d2 > 2.5e-9) vertices.push(v);
+    if (d2 > largest * largest) {
+      largest = Math.sqrt(d2);
+      at = v;
+    }
+  }
+  const corrective: Corrective = {
+    ...c,
+    offsets,
+    vertices: vertices.length,
+    largest,
+    at: [f.positions[3 * at], f.positions[3 * at + 1], f.positions[3 * at + 2]],
+  };
+  return {
+    corrective,
+    reply: `corrective ${c.name} edited by ${statements.length} sculpt statement(s): ${vertices.length} vertices offset, largest ${(largest * 1000).toFixed(1)} mm (was ${(c.largest * 1000).toFixed(1)} mm)${lines.length ? "; " + lines.join("; ") : ""}`,
+  };
+}
