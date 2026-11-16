@@ -1,0 +1,1044 @@
+// Built layers for the families a game needs, each a short statement over the scatter and the
+// periodic patterns with stated real sizes: boards, poles, ground litter, pebble bed, moss, mud,
+// thatch, weave, rope, stone (bark is the `bark` pattern kind, with moss in its furrows).
+import {
+  clamp01,
+  hash01,
+  lattice,
+  lnoise,
+  pnoise,
+  ramp,
+  rng,
+  smooth,
+  wrapf,
+  type V2,
+} from "./field.ts";
+import {
+  combine,
+  fmm,
+  newProposal,
+  num,
+  range,
+  registerKind,
+  stops,
+} from "./doc.ts";
+import { cellsAt } from "./patterns.ts";
+import { scatterShapes, type ScatterSpec } from "./scatter.ts";
+import { stamp, type ShapeInstance } from "./shapes.ts";
+
+type O = Record<string, unknown>;
+const obj = (v: unknown): O => (v && typeof v === "object" ? (v as O) : {});
+const mmr = (v: unknown, def: V2, what: string): V2 =>
+  range(v, def, what).map((x) => x / 1000) as V2;
+/** Non-repeating smooth noise for things laid in their own frame (a board, a pole). */
+const lnz = (x: number, y: number, seed: number) =>
+  pnoise(x, y, 65536, 65536, seed);
+
+/** Split `total` into pieces of random sizes in `r`, summing exactly to total. */
+function split(total: number, r: V2, rand: () => number): number[] {
+  const mean = (r[0] + r[1]) / 2;
+  const n = Math.max(1, Math.round(total / mean));
+  const raw = Array.from({ length: n }, () => r[0] + (r[1] - r[0]) * rand());
+  const s = raw.reduce((a, b) => a + b, 0);
+  return raw.map((v) => (v * total) / s);
+}
+
+const find = (cum: number[], v: number) => {
+  let lo = 0,
+    hi = cum.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cum[mid] <= v) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+};
+const cumsum = (a: number[]) => {
+  const c = [0];
+  for (const v of a) c.push(c[c.length - 1] + v);
+  return c;
+};
+
+// ---------------------------------------------------------------- boards
+
+registerKind(
+  "boards",
+  (f, l, ctx) => {
+    const what = `boards "${l.id}"`;
+    const alongX = (l.along ?? "x") === "x";
+    const SA = alongX ? f.size[0] : f.size[1],
+      SC = alongX ? f.size[1] : f.size[0];
+    const wid = mmr(l.width_mm, [120, 180], `${what} width_mm`);
+    const len = mmr(l.length_mm, [600, 1600], `${what} length_mm`);
+    const texel = Math.max(f.tx, f.ty);
+    const gap = Math.max(
+      num(l.gap_mm, 4, `${what} gap_mm`, 0, 200) / 1000,
+      texel * 1.5,
+    );
+    const gapDepth =
+      num(l.gap_depth_mm, 10, `${what} gap_depth_mm`, 0, 500) / 1000;
+    const bevel = Math.max(
+      num(l.bevel_mm, 3, `${what} bevel_mm`, 0, 100) / 1000,
+      texel,
+    );
+    const cup = num(l.cup_mm, 0.8, `${what} cup_mm`, 0, 50) / 1000;
+    const hv = num(l.height_vary_mm, 1, `${what} height_vary_mm`, 0, 50) / 1000;
+    const g = obj(l.grain);
+    const gs =
+      num(g.spacing_mm, 6, `${what} grain.spacing_mm`, 0.5, 100) / 1000;
+    const gw = num(g.warp, 0.8, `${what} grain.warp`, 0, 5);
+    const gd = num(g.depth_mm, 0.4, `${what} grain.depth_mm`, 0, 20) / 1000;
+    const gtilt = num(g.tilt_deg, 2, `${what} grain.tilt_deg`, 0, 30);
+    const st = stops(l.colours ?? ["#9a8468", "#b29a7c", "#857058"], what);
+    const late = num(g.contrast, 0.28, `${what} grain.contrast`, 0, 1);
+    const vary = num(l.tone_vary, 0.1, `${what} tone_vary`, 0, 1);
+    const rough = range(l.roughness, [0.7, 0.85], `${what} roughness`);
+    const kn = num(l.knots, 0.6, `${what} knots`, 0, 5);
+    const nails =
+      l.nails === false || l.nails === undefined ? null : obj(l.nails);
+    const pegs = l.pegs ? obj(l.pegs) : null;
+    const dirt = num(l.dirt, 0.35, `${what} dirt`, 0, 1);
+    const weather = num(l.weather, 0.1, `${what} weather`, 0, 1);
+    const Lweather = lattice(f.size, 0.5, 0.25, alongX ? 0 : 90);
+    const r = rng(ctx.seed);
+    // rows across, boards along each row; each row starts at its own offset (staggered joints)
+    const rows = split(SC, wid, r);
+    const rowCum = cumsum(rows);
+    let off = r() * SA;
+    const meanLen = (len[0] + len[1]) / 2;
+    const rowsB = rows.map(() => {
+      off = wrapf(off + meanLen * (0.3 + 0.4 * r()), SA);
+      const lens = split(SA, len, r);
+      const boards = lens.map(() => ({
+        tone: ramp(st, r()),
+        k: 1 + vary * (r() * 2 - 1),
+        top: hv * (r() - 0.5),
+        slope: Math.tan(((r() * 2 - 1) * gtilt * Math.PI) / 180),
+        seed: Math.floor(r() * 1e9),
+        rough: rough[0] + (rough[1] - rough[0]) * r(),
+        arch: (r() < 0.6 ? 1 : 0) * (3 + 9 * r()) * (r() < 0.5 ? 1 : -1),
+        archAt: 0.2 + 0.6 * r(),
+        knots: [] as { a: number; c: number; r: number }[],
+      }));
+      return { off, cum: cumsum(lens), lens, boards };
+    });
+    // knots per board
+    for (let ri = 0; ri < rowsB.length; ri++)
+      for (let bi = 0; bi < rowsB[ri].boards.length; bi++) {
+        const b = rowsB[ri].boards[bi];
+        const n = Math.floor(kn + r());
+        for (let k = 0; k < n; k++)
+          b.knots.push({
+            a: rowsB[ri].lens[bi] * (0.15 + 0.7 * r()),
+            c: rows[ri] * (0.25 + 0.5 * r()),
+            r: Math.min(rows[ri] * 0.15, 0.008 + 0.014 * r()),
+          });
+      }
+    const nailR = nails
+      ? num(nails.size_mm, 7, `${what} nails.size_mm`, 1, 50) / 2000
+      : 0;
+    const nailN = nails
+      ? Math.round(num(nails.count, 2, `${what} nails.count`, 1, 6))
+      : 0;
+    const nailIn = nails
+      ? num(nails.from_end_mm, 30, `${what} nails.from_end_mm`, 5, 500) / 1000
+      : 0;
+    const nailCol = stops(nails?.colour ?? "#3b3734", what)[0];
+    const pegR = pegs
+      ? num(pegs.size_mm, 18, `${what} pegs.size_mm`, 4, 80) / 2000
+      : 0;
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const px = (x + 0.5) * f.tx,
+          py = (y + 0.5) * f.ty;
+        const A = alongX ? px : py,
+          C = alongX ? py : px;
+        const ri = find(rowCum, C);
+        const row = rowsB[ri];
+        const a = wrapf(A - row.off, SA);
+        const bi = find(row.cum, a);
+        const b = row.boards[bi];
+        const la = a - row.cum[bi],
+          lc = C - rowCum[ri];
+        const L = row.lens[bi],
+          Wd = rows[ri];
+        const e = Math.min(la, L - la, lc, Wd - lc);
+        // the board's face: cupped, its own height, eased down at the edges (bevel)
+        const q = (lc / Wd - 0.5) * 2;
+        let top = b.top + cup * q * q;
+        const edge = 1 - smooth(gap / 2, gap / 2 + bevel, e);
+        top -= bevel * 0.5 * edge * edge;
+        // grain in the board's own frame, slightly turned, wandering round knots
+        // flat-sawn boards show arches (the rings cut at a slant): the grain bends round a point
+        // on the board, plus a slow wander
+        const da0 = (la - b.archAt * L) / (L * 0.5);
+        let gc =
+          lc +
+          la * b.slope +
+          b.arch * gs * da0 * da0 +
+          gw * gs * 2.5 * lnz(la / (gs * 40), lc / (gs * 6), b.seed);
+        let knot = 0;
+        for (const k of b.knots) {
+          const da = la - k.a,
+            dc = lc - k.c;
+          const d = Math.hypot(da * 0.6, dc);
+          gc += k.r * 2.2 * Math.sign(dc) * Math.exp(-((d / (k.r * 2.5)) ** 2));
+          knot = Math.max(knot, 1 - smooth(k.r * 0.7, k.r, Math.hypot(da, dc)));
+        }
+        // ring spacing wanders across the board (wide and narrow growth years)
+        const tg =
+          (gc + gs * 1.5 * lnz(lc / (gs * 8), la / (gs * 60), b.seed + 5)) / gs;
+        const fr = tg - Math.floor(tg);
+        // late wood: a band a few texels wide (a one-texel line breaks into dashes)
+        const lateW = Math.pow(0.5 + 0.5 * Math.cos(2 * Math.PI * fr), 3);
+        const pore = 0.5 + 0.5 * lnz(la / 0.05, lc / 0.004, b.seed + 3);
+        let h = top - gd * lateW - gd * 0.4 * pore;
+        // weathering over the whole deck (repeats on the tile): breaks up the rows' tones
+        const wk =
+          1 +
+          weather *
+            lnoise(
+              Lweather,
+              (x + 0.5) / f.w,
+              (y + 0.5) / f.h,
+              ctx.seed + 41,
+              3,
+            );
+        let col = [
+          b.tone[0] * b.k * wk,
+          b.tone[1] * b.k * wk,
+          b.tone[2] * b.k * wk,
+        ];
+        const dk = 1 - late * lateW - 0.06 * pore;
+        col = col.map((c) => c * dk);
+        // knots: dark, slightly raised, with a ring
+        if (knot > 0) {
+          col = col.map((c) => c * (1 - 0.55 * knot));
+          h += gd * 2 * knot;
+        }
+        // nails or pegs near each end, across the width
+        let ro = b.rough;
+        if (nails || pegs) {
+          const endD = Math.min(la, L - la) - (nails ? nailIn : nailIn || 0.04);
+          for (let n = 0; n < (nails ? nailN : 1); n++) {
+            const cc = ((n + 1) / ((nails ? nailN : 1) + 1)) * Wd;
+            const rr = nails ? nailR : pegR;
+            const d = Math.hypot(endD, lc - cc);
+            const m = 1 - smooth(rr * 0.85, rr * 1.1, d);
+            if (m > 0) {
+              const c2 = nails ? nailCol : col.map((c) => c * 0.62);
+              col = col.map((c, j) => c + (c2[j] - c) * m);
+              h -= 0.0005 * m;
+              ro = ro + ((nails ? 0.62 : 0.8) - ro) * m;
+            }
+            if (nails) {
+              const halo = (1 - smooth(rr, rr * 2.4, d)) * 0.25;
+              col = col.map((c) => c * (1 - halo));
+            }
+          }
+        }
+        // the gap: a groove of stated width and depth, dirt toward the edges
+        if (e < gap / 2) {
+          const t = smooth(0, gap / 2, e);
+          h = -gapDepth + (h + gapDepth) * t * t;
+          col = col.map((c) => c * (0.4 + 0.6 * t * t));
+        } else col = col.map((c) => c * (1 - dirt * edge * 0.5));
+        p.height[i] = h;
+        p.colour[i * 3] = col[0];
+        p.colour[i * 3 + 1] = col[1];
+        p.colour[i * 3 + 2] = col[2];
+        p.rough[i] = ro;
+        p.cover[i] = 1;
+      }
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
+    const nb = rowsB.reduce((s, rw) => s + rw.boards.length, 0);
+    return {
+      line: `${rows.length} rows of boards along ${alongX ? "x" : "y"}, ${nb} boards (${fmm(Math.min(...rows))} to ${fmm(Math.max(...rows))} wide, about ${fmm(meanLen)} long, square-cut, joints staggered); gaps ${fmm(gap)} wide, ${fmm(gapDepth)} deep; grain every ${fmm(gs)}, ${rowsB.reduce((s, rw) => s + rw.boards.reduce((t, bb) => t + bb.knots.length, 0), 0)} knots${nails ? `, ${nailN} nails at each end` : pegs ? ", a peg at each end" : ""}`,
+      cover,
+    };
+  },
+  `{ id: "deck", kind: "boards", along: "x", width_mm: [120, 180], length_mm: [600, 1600], gap_mm: 5, gap_depth_mm: 12, grain: { spacing_mm: 6, warp: 0.8 }, colours: ["#9a8468", "#b29a7c"], nails: { count: 2 } }`,
+);
+
+// ---------------------------------------------------------------- poles
+
+registerKind(
+  "poles",
+  (f, l, ctx) => {
+    const what = `poles "${l.id}"`;
+    const alongY = (l.along ?? "y") === "y";
+    const SA = alongY ? f.size[1] : f.size[0],
+      SC = alongY ? f.size[0] : f.size[1];
+    const dia = mmr(l.diameter_mm, [80, 120], `${what} diameter_mm`);
+    const st = stops(l.colours ?? ["#7a6048", "#94785c", "#6a5038"], what);
+    const vary = num(l.tone_vary, 0.12, `${what} tone_vary`, 0, 1);
+    const sink = num(l.sink_mm, 0, `${what} sink_mm`, 0, 200) / 1000;
+    const r = rng(ctx.seed);
+    const ws = split(SC, dia, r);
+    const cum = cumsum(ws);
+    const poles = ws.map(() => ({
+      tone: ramp(st, r()),
+      k: 1 + vary * (r() * 2 - 1),
+      seed: Math.floor(r() * 1e9),
+      wob: r(),
+    }));
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const A = alongY ? (y + 0.5) * f.ty : (x + 0.5) * f.tx;
+        const C = alongY ? (x + 0.5) * f.tx : (y + 0.5) * f.ty;
+        const pi = find(cum, C);
+        const pl = poles[pi];
+        const R = ws[pi] / 2;
+        const lc = C - cum[pi] - R;
+        const q = clamp01(Math.abs(lc) / R);
+        const round = Math.sqrt(Math.max(0, 1 - q * q));
+        // grain and knots along the pole; periodic along it: a whole number of waves per tile
+        const fa = A / SA;
+        const streak = lnoise(
+          lattice([SA, SA], 0.3, 0.004, 0),
+          fa,
+          (lc + cum[pi]) / SA,
+          pl.seed % 9973,
+          2,
+        );
+        const knot =
+          Math.max(
+            0,
+            lnoise(
+              lattice([SA, SA], 0.25, 0.25, 0),
+              fa,
+              pl.wob,
+              pl.seed % 7919,
+              1,
+            ) - 0.55,
+          ) * 4;
+        const h =
+          R * round -
+          R +
+          sink * 0 -
+          0.0006 * (0.5 + 0.5 * streak) -
+          0.002 * knot;
+        const shade = 0.55 + 0.45 * Math.pow(round, 0.6);
+        const c = pl.tone.map(
+          (v) =>
+            v *
+            pl.k *
+            shade *
+            (1 - 0.12 * (0.5 + 0.5 * streak)) *
+            (1 - 0.35 * clamp01(knot)),
+        );
+        p.height[i] = h;
+        p.colour[i * 3] = c[0];
+        p.colour[i * 3 + 1] = c[1];
+        p.colour[i * 3 + 2] = c[2];
+        p.rough[i] = 0.75 + 0.1 * streak;
+        p.cover[i] = 1;
+      }
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
+    return {
+      line: `${ws.length} round poles along ${alongY ? "y" : "x"}, ${fmm(Math.min(...ws))} to ${fmm(Math.max(...ws))} across, side by side`,
+      cover,
+    };
+  },
+  `{ id: "wall", kind: "poles", along: "y", diameter_mm: [80, 120], colours: ["#7a6048", "#94785c"] }`,
+);
+
+// ---------------------------------------------------------------- litter
+
+type Part = {
+  key: string;
+  shape: ScatterSpec["shape"];
+  size: V2;
+  colours: string[];
+  extra?: Partial<ScatterSpec>;
+};
+
+registerKind(
+  "litter",
+  (f, l, ctx) => {
+    const what = `litter "${l.id}"`;
+    const soil = obj(l.soil);
+    const total = num(l.cover, 0.85, `${what} cover`, 0, 0.99);
+    const parts: Part[] = [
+      {
+        key: "stones",
+        shape: "pebble",
+        size: [25, 60],
+        colours: ["#5e574c", "#6d665a", "#4f4a42"],
+        extra: {
+          rest: "top",
+          sink_mm: 3,
+          width: [0.6, 0.9],
+          roughness: [0.85, 0.95],
+        },
+      },
+      {
+        key: "twigs",
+        shape: "twig",
+        size: [60, 220],
+        colours: ["#3e2c1e", "#5a4130", "#6b513b"],
+        extra: { tilt: 4 },
+      },
+      {
+        key: "needles",
+        shape: "needle",
+        size: [20, 45],
+        colours: ["#6b4a2a", "#8a6238", "#5b3d22"],
+      },
+      {
+        key: "leaves",
+        shape: "leaf",
+        size: [40, 90],
+        colours: [
+          "#4a3524",
+          "#6a4428",
+          "#8a5a30",
+          "#6b5a42",
+          "#9a7038",
+          "#57442f",
+        ],
+        extra: { tilt: 14, width: [0.3, 0.6] },
+      },
+    ];
+    const shares: Record<string, number> = {
+      stones: 0.04,
+      twigs: 0.06,
+      needles: 0.25,
+      leaves: 0.65,
+    };
+    for (const pt of parts)
+      if (l[pt.key] !== undefined) {
+        const o = obj(l[pt.key]);
+        shares[pt.key] = num(
+          o.share,
+          shares[pt.key],
+          `${what} ${pt.key}.share`,
+          0,
+          1,
+        );
+      }
+    const sum = Object.values(shares).reduce((a, b) => a + b, 0) || 1;
+    // soil: base colour, gentle relief, crumbs
+    const sc = stops(soil.colours ?? ["#2f2219", "#4a3626", "#5c4430"], what);
+    const sdepth =
+      num(soil.depth_mm, 8, `${what} soil.depth_mm`, 0, 200) / 1000;
+    const L1 = lattice(f.size, 0.25, 0.25, 0),
+      L2 = lattice(f.size, 0.012, 0.012, 0);
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const fx = (x + 0.5) / f.w,
+          fy = (y + 0.5) / f.h;
+        const big = lnoise(L1, fx, fy, ctx.seed, 4);
+        const crumb = lnoise(L2, fx, fy, ctx.seed + 3, 2);
+        p.height[i] = sdepth * (0.5 * big + 0.12 * crumb);
+        p.colour.set(ramp(sc, clamp01(0.5 + 0.6 * big + 0.25 * crumb)), i * 3);
+        p.rough[i] = 0.95;
+        p.cover[i] = 1;
+      }
+    combine(f, p, "add", 1, null);
+    // bare patches: litter thinner where a slow noise is low
+    const patch = obj(l.patches);
+    const pmask = ctx.maskAt(
+      {
+        noise: {
+          scale_mm: num(
+            patch.scale_mm,
+            280,
+            `${what} patches.scale_mm`,
+            10,
+            10000,
+          ),
+          from: num(patch.from, 0.08, "patches.from", 0, 1),
+          to: num(patch.to, 0.5, "patches.to", 0, 1),
+        },
+      },
+      ctx.seed + 5,
+    );
+    if (ctx.mask)
+      for (let i = 0; i < pmask.length; i++) pmask[i] *= ctx.mask[i];
+    const cover = new Float32Array(f.w * f.h);
+    const lines: string[] = [];
+    const lambda = -Math.log(1 - total);
+    // order: stones, twigs, needles, leaves, then a few needles over the leaves
+    const order = [...parts, { ...parts[2], key: "needles over" }];
+    for (const pt of order) {
+      const base = pt.key === "needles over" ? "needles" : pt.key;
+      const share =
+        (shares[base] / sum) *
+        (pt.key === "needles over" ? 0.25 : pt.key === "needles" ? 0.75 : 1);
+      if (share <= 0) continue;
+      const o = obj(l[base]);
+      const spec: ScatterSpec = {
+        shape: pt.shape,
+        cover: 1 - Math.exp(-lambda * share),
+        size_mm: (o.size_mm as V2) ?? pt.size,
+        colours: (o.colours as string[]) ?? pt.colours,
+        vary: 0.15,
+        roughness: [0.75, 0.9],
+        ...pt.extra,
+        ...(o.width !== undefined ? { width: o.width as V2 } : {}),
+      };
+      const out = scatterShapes(
+        f,
+        spec,
+        ctx.seed + lines.length * 31 + 7,
+        base === "stones" ? ctx.mask : pmask,
+        `${what} ${pt.key}`,
+      );
+      for (let i = 0; i < cover.length; i++)
+        cover[i] = Math.max(cover[i], out.cover[i]);
+      lines.push(`${pt.key} ${out.placed}`);
+    }
+    return {
+      line: `soil with ${fmm(sdepth)} relief; ${lines.join(", ")} (shares stones ${shares.stones}, twigs ${shares.twigs}, needles ${shares.needles}, leaves ${shares.leaves} of ${Math.round(total * 100)} % cover, thinner in patches)`,
+      cover,
+    };
+  },
+  `{ id: "floor", kind: "litter", cover: 0.85, leaves: { share: 0.6, size_mm: [40, 90] }, needles: { share: 0.25 }, twigs: { share: 0.08 }, stones: { share: 0.04 } }`,
+);
+
+// ---------------------------------------------------------------- pebble bed
+
+registerKind(
+  "pebbles",
+  (f, l, ctx) => {
+    const what = `pebbles "${l.id}"`;
+    const sc = stops(l.bed_colours ?? ["#5f574a", "#7a705f"], what);
+    const L2 = lattice(f.size, 0.006, 0.006, 0);
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const n = lnoise(L2, (x + 0.5) / f.w, (y + 0.5) / f.h, ctx.seed, 2);
+        p.height[i] = 0.0008 * n;
+        p.colour.set(ramp(sc, 0.5 + 0.5 * n), i * 3);
+        p.rough[i] = 0.9;
+        p.cover[i] = 1;
+      }
+    combine(f, p, "add", 1, ctx.mask);
+    const size = range(l.size_mm, [15, 70], `${what} size_mm`);
+    const cols = (l.colours as string[]) ?? [
+      "#7d776c",
+      "#9a9283",
+      "#6a5f52",
+      "#a89c88",
+      "#565350",
+    ];
+    const total = num(l.cover, 0.85, `${what} cover`, 0, 0.99);
+    // big stones first, smaller ones fill between them, partly on them
+    const lam = -Math.log(1 - total);
+    const cover = new Float32Array(f.w * f.h);
+    const counts: number[] = [];
+    const bands: V2[] = [
+      [size[0] + (size[1] - size[0]) * 0.5, size[1]],
+      [
+        size[0] + (size[1] - size[0]) * 0.2,
+        size[0] + (size[1] - size[0]) * 0.55,
+      ],
+      [size[0], size[0] + (size[1] - size[0]) * 0.25],
+    ];
+    bands.forEach((b, k) => {
+      const out = scatterShapes(
+        f,
+        {
+          shape: "pebble",
+          cover: 1 - Math.exp(-lam * [0.55, 0.3, 0.25][k]),
+          size_mm: b,
+          colours: cols,
+          vary: 0.18,
+          roughness: [0.55, 0.8],
+          rest: k === 0 ? "ground" : "top",
+          sink_mm: k === 0 ? 0 : b[1] * 0.12,
+          width: [0.6, 0.92],
+        },
+        ctx.seed + k * 13,
+        ctx.mask,
+        `${what} band ${k}`,
+      );
+      counts.push(out.placed);
+      for (let i = 0; i < cover.length; i++)
+        cover[i] = Math.max(cover[i], out.cover[i]);
+    });
+    // wet: below a stated share of the height, darker and glossier (a water film between stones)
+    const wet = l.wet === undefined ? null : obj(l.wet);
+    let wl = "";
+    if (wet) {
+      const share = num(wet.share, 0.4, `${what} wet.share`, 0, 1);
+      const sorted = Float32Array.from(f.height).sort();
+      const level = sorted[Math.floor(share * (sorted.length - 1))];
+      const soft = num(wet.edge_mm, 3, `${what} wet.edge_mm`, 0, 200) / 1000;
+      for (let i = 0; i < f.height.length; i++) {
+        const k = 1 - smooth(level - soft, level + soft, f.height[i]);
+        f.colour[i * 3] *= 1 - 0.38 * k;
+        f.colour[i * 3 + 1] *= 1 - 0.34 * k;
+        f.colour[i * 3 + 2] *= 1 - 0.3 * k;
+        f.rough[i] += (0.12 - f.rough[i]) * k;
+      }
+      wl = `; wet below ${fmm(level)} (the lowest ${Math.round(share * 100)} %), darker, roughness 0.12`;
+    }
+    return {
+      line: `${counts.join(" + ")} pebbles in three sizes (${size[0]} to ${size[1]} mm), big ones on the bed, small ones between and on them${wl}`,
+      cover,
+    };
+  },
+  `{ id: "bed", kind: "pebbles", size_mm: [15, 70], cover: 0.9, colours: ["#7d776c", "#9a9283", "#6a5f52"], wet: { share: 0.4 } }`,
+);
+
+// ---------------------------------------------------------------- moss
+
+registerKind(
+  "moss",
+  (f, l, ctx) => {
+    const what = `moss "${l.id}"`;
+    const cush = range(l.cushion_mm, [40, 160], `${what} cushion_mm`);
+    const hgt = num(l.height_mm, 18, `${what} height_mm`, 1, 200);
+    const cols = (l.colours as string[]) ?? [
+      "#3d5a1f",
+      "#56762a",
+      "#6f8f34",
+      "#8aa63f",
+    ];
+    const st = stops(cols, what);
+    const total = num(l.cover, 0.9, `${what} cover`, 0, 0.99);
+    const cover = new Float32Array(f.w * f.h);
+    // cushions: broad low domes overlapping, resting on what is there
+    const a = scatterShapes(
+      f,
+      {
+        shape: "pebble",
+        cover: total,
+        size_mm: cush,
+        width: [0.7, 1],
+        thickness_mm: [hgt * 0.5, hgt],
+        colours: [cols[0], cols[1]],
+        vary: 0.1,
+        roughness: [0.85, 0.95],
+        rest: "top",
+        sink_mm: hgt * 0.35,
+      },
+      ctx.seed,
+      ctx.mask,
+      `${what} cushions`,
+    );
+    for (let i = 0; i < cover.length; i++) cover[i] = a.cover[i];
+    // fibres: a dense fine stroke layer over the cushions only (the moss's own texture)
+    const fib = range(l.fibre_mm, [3, 7], `${what} fibre_mm`);
+    const onCush = new Float32Array(cover.length);
+    for (let i = 0; i < cover.length; i++)
+      onCush[i] = smooth(0.3, 0.8, cover[i]) * (ctx.mask ? ctx.mask[i] : 1);
+    const meanF = (fib[0] + fib[1]) / 2000;
+    const count = Math.min(
+      380000,
+      Math.round((f.size[0] * f.size[1] * 1.6) / (meanF * meanF * 0.12)),
+    );
+    const b = scatterShapes(
+      f,
+      {
+        shape: "needle",
+        count,
+        size_mm: fib,
+        width: [0.12, 0.18],
+        colours: cols.slice(1),
+        vary: 0.2,
+        roughness: [0.85, 0.95],
+        rest: "top",
+        sink_mm: meanF * 0.05,
+        tilt: 25,
+      },
+      ctx.seed + 3,
+      onCush,
+      `${what} fibres`,
+    );
+    // colour by height: tips lighter, hollows darker
+    let mn = Infinity,
+      mx = -Infinity;
+    for (let i = 0; i < cover.length; i++)
+      if (cover[i] > 0.5) {
+        mn = Math.min(mn, f.height[i]);
+        mx = Math.max(mx, f.height[i]);
+      }
+    for (let i = 0; i < cover.length; i++) {
+      const k = smooth(0.2, 0.8, cover[i]);
+      if (k <= 0 || !(mx > mn)) continue;
+      const t = (f.height[i] - mn) / (mx - mn);
+      const c = ramp(st, t);
+      for (let j = 0; j < 3; j++)
+        f.colour[i * 3 + j] +=
+          (0.5 * f.colour[i * 3 + j] + 0.5 * c[j] - f.colour[i * 3 + j]) * k;
+    }
+    return {
+      line: `${a.placed} cushions ${cush[0]} to ${cush[1]} mm across, up to ${hgt} mm high, ${b.placed} fibres ${fib[0]} to ${fib[1]} mm on them; tips lighter`,
+      cover,
+    };
+  },
+  `{ id: "moss", kind: "moss", cushion_mm: [40, 160], height_mm: 18, fibre_mm: [3, 7], cover: 0.9, colours: ["#3d5a1f", "#56762a", "#6f8f34"] }`,
+);
+
+// ---------------------------------------------------------------- mud
+
+registerKind(
+  "mud",
+  (f, l, ctx) => {
+    const what = `mud "${l.id}"`;
+    const st = stops(l.colours ?? ["#3a2a1e", "#4f3a28", "#5e4632"], what);
+    const relief = num(l.relief_mm, 30, `${what} relief_mm`, 0, 500) / 1000;
+    const scale = num(l.scale_mm, 400, `${what} scale_mm`, 20, 10000) / 1000;
+    const pud = obj(l.puddles);
+    const share = num(pud.share, 0.25, `${what} puddles.share`, 0, 0.9);
+    const edge =
+      num(pud.edge_mm, 40, `${what} puddles.edge_mm`, 0, 1000) / 1000;
+    const water = stops(pud.colour ?? "#2a2018", what)[0];
+    const L1 = lattice(f.size, scale, scale, 0),
+      L2 = lattice(f.size, scale / 12, scale / 12, 0),
+      L3 = lattice(f.size, 0.004, 0.004, 0);
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const fx = (x + 0.5) / f.w,
+          fy = (y + 0.5) / f.h;
+        const big = lnoise(L1, fx, fy, ctx.seed, 4, 0.45);
+        const mid = lnoise(L2, fx, fy, ctx.seed + 1, 2);
+        const fine = lnoise(L3, fx, fy, ctx.seed + 2, 1);
+        p.height[i] = relief * (0.5 * big + 0.08 * mid) + 0.0004 * fine;
+        p.colour.set(ramp(st, clamp01(0.5 + 0.6 * big + 0.2 * mid)), i * 3);
+        p.rough[i] = 0.88;
+        p.cover[i] = 1;
+      }
+    combine(f, p, "add", 1, ctx.mask);
+    const sorted = Float32Array.from(f.height).sort();
+    const level = sorted[Math.floor(share * (sorted.length - 1))];
+    const cover = new Float32Array(f.w * f.h);
+    for (let i = 0; i < f.height.length; i++) {
+      const hh = f.height[i];
+      // wet band above the waterline: darker, roughness falling toward the water
+      const wetK = 1 - smooth(level, level + edge, hh);
+      const k = ctx.mask ? ctx.mask[i] : 1;
+      if (hh < level) {
+        const deep = smooth(0, Math.max(1e-4, edge * 0.4), level - hh);
+        const c = [water[0], water[1], water[2]];
+        for (let j = 0; j < 3; j++)
+          f.colour[i * 3 + j] +=
+            (c[j] * (1 - 0.25 * deep) - f.colour[i * 3 + j]) *
+            k *
+            (0.6 + 0.4 * deep);
+        f.height[i] += (level - hh) * k;
+        f.rough[i] += (0.04 - f.rough[i]) * k;
+        cover[i] = k;
+      } else if (wetK > 0) {
+        for (let j = 0; j < 3; j++) f.colour[i * 3 + j] *= 1 - 0.35 * wetK * k;
+        f.rough[i] += (0.25 - f.rough[i]) * wetK * k;
+      }
+    }
+    return {
+      line: `mud ${fmm(relief)} relief over ${fmm(L1.heldAlong)}; puddles in the lowest ${Math.round(share * 100)} % (water flat at ${fmm(level)}, roughness 0.04), wet band ${fmm(edge)} above them, roughness falling to 0.25`,
+      cover,
+    };
+  },
+  `{ id: "mud", kind: "mud", relief_mm: 30, scale_mm: 400, colours: ["#3a2a1e", "#5e4632"], puddles: { share: 0.25, edge_mm: 40 } }`,
+);
+
+// ---------------------------------------------------------------- thatch
+
+registerKind(
+  "thatch",
+  (f, l, ctx) => {
+    const what = `thatch "${l.id}"`;
+    const course = num(l.course_mm, 140, `${what} course_mm`, 10, 2000) / 1000;
+    const len = mmr(l.length_mm, [200, 320], `${what} length_mm`);
+    const wid = mmr(l.width_mm, [3, 5], `${what} width_mm`);
+    const rise = num(l.rise_mm, 30, `${what} rise_mm`, 0, 500) / 1000;
+    const rag = num(l.ragged_mm, 40, `${what} ragged_mm`, 0, 500) / 1000;
+    const st = stops(
+      l.colours ?? ["#8a7444", "#a68c52", "#c2a868", "#6e5a34"],
+      what,
+    );
+    const lean = num(l.lean_deg, 5, `${what} lean_deg`, 0, 45);
+    const dens = num(l.density, 1.4, `${what} density`, 0.1, 6);
+    if (len[1] > f.size[1] / 2)
+      throw new Error(
+        `${what}: straw ${len[1] * 1000} mm is over half the tile height; make the tile taller`,
+      );
+    const n = Math.max(1, Math.round(f.size[1] / course));
+    const held = f.size[1] / n;
+    const r = rng(ctx.seed);
+    const cover = new Float32Array(f.w * f.h);
+    const target = { field: f, wrap: true, cover, alpha: false };
+    const meanW = (wid[0] + wid[1]) / 2;
+    const perCourse = Math.round((f.size[0] / meanW) * dens * 2);
+    let total = 0;
+    // each course: straws hang down from its line; their lower ends (the butts) form a ragged edge
+    // that lies over the next course. A straw rises toward its butt, so a course's butts cover the
+    // course below at every row of the tile: the order repeats.
+    for (let c = 0; c < n; c++) {
+      const y0 = c * held;
+      for (let k = 0; k < perCourse; k++) {
+        const L = len[0] + (len[1] - len[0]) * r();
+        const W = wid[0] + (wid[1] - wid[0]) * r();
+        const cx = r() * f.size[0];
+        const butt = y0 + held * 1.15 + rag * (r() - 0.5) * 2; // the lower end
+        const ang = Math.PI / 2 + ((r() * 2 - 1) * lean * Math.PI) / 180;
+        const cy = butt - (Math.sin(ang) * L) / 2;
+        const ccx = cx - (Math.cos(ang) * L) / 2;
+        const inst: ShapeInstance = {
+          shape: "stroke",
+          L,
+          W,
+          thick: W * 0.5,
+          cup: 0,
+          curl: 0,
+          bend: (r() - 0.5) * 0.04,
+          slopeX: rise / L,
+          slopeY: 0,
+          seed: Math.floor(r() * 1e9),
+          rag: 0.04,
+        };
+        const tone = 0.85 + 0.3 * r();
+        const col = ramp(st, r()).map((v) => clamp01(v * tone)) as [
+          number,
+          number,
+          number,
+        ];
+        stamp(
+          target,
+          inst,
+          ccx,
+          cy,
+          ang,
+          rise * 0.5 + W * (r() - 0.5),
+          col,
+          0.85,
+          0.0003,
+        );
+        total++;
+      }
+    }
+    // weathering: the exposed butt ends darker and greyer toward the bottom of each course
+    return {
+      line: `${n} courses ${fmm(held)} apart, ${total} straws ${fmm(len[0])} to ${fmm(len[1])} long, ${fmm(wid[0])} to ${fmm(wid[1])} wide, leaning up to ${lean} deg; butts rise ${fmm(rise)} over the course below, ragged over ${fmm(rag)}`,
+      cover,
+    };
+  },
+  `{ id: "roof", kind: "thatch", course_mm: 140, length_mm: [200, 320], width_mm: [3, 5], rise_mm: 30, ragged_mm: 40, colours: ["#8a7444", "#a68c52", "#c2a868"] }`,
+);
+
+// ---------------------------------------------------------------- weave
+
+registerKind(
+  "weave",
+  (f, l, ctx) => {
+    const what = `weave "${l.id}"`;
+    const sw = num(l.strand_mm, 12, `${what} strand_mm`, 0.5, 500) / 1000;
+    const gap = num(l.gap_mm, 1.5, `${what} gap_mm`, 0, 200) / 1000;
+    const pattern = l.pattern ?? "plain";
+    if (pattern !== "plain" && pattern !== "twill")
+      throw new Error(
+        `${what}: pattern "${String(pattern)}" is not "plain" or "twill"`,
+      );
+    const flat = (l.profile ?? "flat") === "flat";
+    const th =
+      num(l.thickness_mm, sw * 250, `${what} thickness_mm`, 0.1, 100) / 1000;
+    const st = stops(l.colours ?? ["#9c8456", "#b49a64", "#86703f"], what);
+    const st2 = l.colours2 !== undefined ? stops(l.colours2, what) : st;
+    const period = pattern === "plain" ? 2 : 4;
+    const pitch0 = sw + gap;
+    const nx = Math.max(
+      period,
+      Math.round(f.size[0] / pitch0 / period) * period,
+    );
+    const ny = Math.max(
+      period,
+      Math.round(f.size[1] / pitch0 / period) * period,
+    );
+    const px = f.size[0] / nx,
+      py = f.size[1] / ny;
+    const swx = px - gap,
+      swy = py - gap;
+    const omega = pattern === "plain" ? Math.PI : Math.PI / 2;
+    const phase = (k: number) =>
+      pattern === "plain" ? Math.PI * k : (Math.PI / 2) * k + Math.PI / 4;
+    const A = th * 0.5;
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const X = (x + 0.5) * f.tx,
+          Y = (y + 0.5) * f.ty;
+        const ci = Math.floor(X / px),
+          cj = Math.floor(Y / py);
+        // warp strand ci runs along y; weft strand cj along x
+        const dx = X - (ci + 0.5) * px,
+          dy = Y - (cj + 0.5) * py;
+        const prof = (d: number, w: number) => {
+          const q = Math.abs(d) / (w / 2);
+          if (q >= 1) return -1;
+          return flat
+            ? Math.sqrt(Math.max(0, 1 - Math.pow(q, 6)))
+            : Math.sqrt(1 - q * q);
+        };
+        const pw = prof(dx, swx),
+          pf = prof(dy, swy);
+        const zw = A * Math.cos(omega * (Y / py - 0.5) + phase(ci));
+        const zf = -A * Math.cos(omega * (X / px - 0.5) + phase(cj));
+        const hw = pw >= 0 ? zw + th * 0.5 * pw : -Infinity;
+        const hf = pf >= 0 ? zf + th * 0.5 * pf : -Infinity;
+        let h: number, col: [number, number, number], fib: number;
+        if (hw === -Infinity && hf === -Infinity) {
+          h = -th;
+          col = [0.06, 0.05, 0.04];
+          fib = 0;
+        } else if (hw >= hf) {
+          h = hw;
+          const t = hash01(ci, 0, 0, ctx.seed);
+          col = ramp(st, t);
+          fib =
+            0.5 +
+            0.5 *
+              pnoise(
+                dx / (swx * 0.12),
+                Y / (sw * 3),
+                1 << 16,
+                1 << 16,
+                ctx.seed + ci,
+              );
+        } else {
+          h = hf;
+          const t = hash01(cj, 1, 0, ctx.seed);
+          col = ramp(st2, t);
+          fib =
+            0.5 +
+            0.5 *
+              pnoise(
+                X / (sw * 3),
+                dy / (swy * 0.12),
+                1 << 16,
+                1 << 16,
+                ctx.seed + 1000 + cj,
+              );
+        }
+        // a strand darkens where it dips under its neighbour
+        const shade = clamp01(0.55 + 0.45 * ((h + th) / (2 * th)));
+        p.height[i] = h + 0.0003 * fib;
+        p.colour[i * 3] = col[0] * shade * (0.9 + 0.1 * fib);
+        p.colour[i * 3 + 1] = col[1] * shade * (0.9 + 0.1 * fib);
+        p.colour[i * 3 + 2] = col[2] * shade * (0.9 + 0.1 * fib);
+        p.rough[i] = 0.75;
+        p.cover[i] = 1;
+      }
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
+    return {
+      line: `${pattern} weave, ${nx} x ${ny} strands (${fmm(swx)} wide, ${fmm(gap)} gaps, held so the tile repeats), ${flat ? "flat" : "round"}, ${fmm(th)} thick, passing over and under by ${fmm(2 * A)}`,
+      cover,
+    };
+  },
+  `{ id: "mat", kind: "weave", strand_mm: 12, gap_mm: 1.5, pattern: "plain", profile: "flat", thickness_mm: 3, colours: ["#9c8456", "#b49a64"] }`,
+);
+
+// ---------------------------------------------------------------- rope
+
+registerKind(
+  "rope",
+  (f, l, ctx) => {
+    const what = `rope "${l.id}"`;
+    const N = Math.round(num(l.strands, 3, `${what} strands`, 2, 8));
+    const lay = num(l.lay_mm, 60, `${what} lay_mm`, 2, 5000) / 1000;
+    const st = stops(l.colours ?? ["#8a7550", "#a38c62", "#73603f"], what);
+    const fibre = num(l.fibre_mm, 1.2, `${what} fibre_mm`, 0.1, 50) / 1000;
+    // the tile: x along the rope, y round it (its circumference); one strand goes once round per lay
+    const k = Math.max(1, Math.round(f.size[0] / lay));
+    const circ = f.size[1];
+    const strandW = circ / N;
+    const depth = strandW * 0.35;
+    const kf = Math.max(1, Math.round(circ / fibre / N)); // fibre lines per strand width
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const fx = (x + 0.5) / f.w,
+          fy = (y + 0.5) / f.h;
+        const s = N * (fy - k * fx);
+        const si = Math.floor(s),
+          t = s - si;
+        const q = 2 * t - 1;
+        const bulge = Math.sqrt(Math.max(0, 1 - q * q));
+        // yarns inside a strand twist the other way: lines across the strand's own direction
+        const yv = N * kf * (fy + 3 * k * fx);
+        const yarn = 0.5 + 0.5 * Math.cos(2 * Math.PI * (yv - Math.floor(yv)));
+        const c = ramp(st, hash01(((si % N) + N) % N, 0, 0, ctx.seed));
+        const sh = (0.45 + 0.55 * Math.pow(bulge, 0.7)) * (0.88 + 0.12 * yarn);
+        p.height[i] = depth * (bulge - 1) - fibre * 0.4 * (1 - yarn);
+        p.colour[i * 3] = c[0] * sh;
+        p.colour[i * 3 + 1] = c[1] * sh;
+        p.colour[i * 3 + 2] = c[2] * sh;
+        p.rough[i] = 0.85;
+        p.cover[i] = 1;
+      }
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
+    return {
+      line: `${N} strands, lay ${fmm(f.size[0] / k)} (held so the tile repeats, ${k} turns along it), circumference ${fmm(circ)} (rope ${fmm(circ / Math.PI)} thick), strands ${fmm(depth)} proud, yarns every ${fmm(strandW / kf)}`,
+      cover,
+    };
+  },
+  `{ id: "rope", kind: "rope", strands: 3, lay_mm: 60, fibre_mm: 1.2, colours: ["#8a7550", "#a38c62"] }`,
+);
+
+// ---------------------------------------------------------------- stone
+
+registerKind(
+  "stone",
+  (f, l, ctx) => {
+    const what = `stone "${l.id}"`;
+    const st = stops(l.colours ?? ["#6d6a64", "#87837b", "#9d988e"], what);
+    const relief = num(l.relief_mm, 25, `${what} relief_mm`, 0, 500) / 1000;
+    const scale = num(l.scale_mm, 400, `${what} scale_mm`, 20, 10000) / 1000;
+    const crack = obj(l.cracks);
+    const cw = Math.max(
+      num(crack.width_mm, 3, `${what} cracks.width_mm`, 0, 100) / 1000,
+      f.tx * 1.5,
+    );
+    const cd = num(crack.depth_mm, 6, `${what} cracks.depth_mm`, 0, 200) / 1000;
+    const cs =
+      num(crack.size_mm, 350, `${what} cracks.size_mm`, 20, 5000) / 1000;
+    const L1 = lattice(f.size, scale, scale, 0),
+      L2 = lattice(f.size, scale / 8, scale / 8, 0),
+      L3 = lattice(f.size, 0.003, 0.003, 0),
+      Lc = lattice(f.size, cs, cs * 0.8, num(l.angle, 20, `${what} angle`)),
+      Lw = lattice(f.size, scale / 3, scale / 3, 0);
+    const p = newProposal(f);
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const fx = (x + 0.5) / f.w,
+          fy = (y + 0.5) / f.h;
+        const big = lnoise(L1, fx, fy, ctx.seed, 4, 0.5);
+        const mid = lnoise(L2, fx, fy, ctx.seed + 1, 3);
+        const fine = lnoise(L3, fx, fy, ctx.seed + 2, 1);
+        const wv = 0.03 * lnoise(Lw, fx, fy, ctx.seed + 4, 2);
+        const c = cellsAt(Lc, f.size, fx + wv, fy - wv, ctx.seed + 3, 0.9);
+        const v = 1 - smooth(0, cw / 2 + cw * 0.6, c.border);
+        const valleyK = v * v;
+        p.height[i] =
+          relief * (0.5 * big + 0.15 * mid) - cd * valleyK + 0.0002 * fine;
+        const t = clamp01(0.5 + 0.5 * big + 0.3 * mid);
+        const col = ramp(st, t);
+        const dk = 1 - 0.55 * valleyK;
+        p.colour[i * 3] = col[0] * dk * (0.97 + 0.03 * fine);
+        p.colour[i * 3 + 1] = col[1] * dk * (0.97 + 0.03 * fine);
+        p.colour[i * 3 + 2] = col[2] * dk * (0.97 + 0.03 * fine);
+        p.rough[i] = 0.8 + 0.1 * valleyK;
+        p.cover[i] = 1;
+      }
+    const cover = combine(f, p, l.mode ?? "add", l.opacity ?? 1, ctx.mask);
+    return {
+      line: `rock ${fmm(relief)} relief over ${fmm(L1.heldAlong)}, cracks ${fmm(cw)} wide and ${fmm(cd)} deep about every ${fmm(Lc.heldAlong)}`,
+      cover,
+    };
+  },
+  `{ id: "rock", kind: "stone", relief_mm: 25, scale_mm: 400, cracks: { width_mm: 3, depth_mm: 6, size_mm: 350 }, colours: ["#6d6a64", "#9d988e"] }`,
+);

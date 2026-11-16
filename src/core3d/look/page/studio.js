@@ -498,6 +498,16 @@ function setupLook(scene, rig, model, L) {
     o.castShadow = !o.userData.seeThrough;
     o.receiveShadow = true;
     if (o.material) o.material.shadowSide = THREE.BackSide;
+    // a cut-out (stated alpha test): the shadow is cut out the same way
+    if (o.material && o.material.alphaTest > 0 && o.material.map) {
+      o.customDepthMaterial = new THREE.MeshDepthMaterial({
+        depthPacking: THREE.RGBADepthPacking,
+        map: o.material.map,
+        alphaTest: o.material.alphaTest,
+        side: THREE.DoubleSide,
+      });
+      o.material.shadowSide = THREE.DoubleSide;
+    }
   });
   // every tile on the same studio: the backdrop is the mat's own colour, and the mat draws only
   // the shadows on it (a shadow catcher), so a mat seen edge-on or from below leaves the same
@@ -1090,6 +1100,11 @@ function buildMesh(req) {
       bumpMap: t.normal ? null : t.height || null,
       bumpScale: t.height ? 1.5 : 1,
     });
+    // a stated cut-out (card leaves): alpha test on the base colour's alpha, both sides drawn
+    if (req.texture.alphaTest !== undefined) {
+      material.alphaTest = req.texture.alphaTest;
+      material.side = THREE.DoubleSide;
+    }
   } else if (useColors) {
     const fc = f32(req.faceColors);
     const col = new Float32Array(tri * 9);
@@ -1330,6 +1345,7 @@ async function loadMaps(tex) {
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.anisotropy = 8;
+    if (tex.repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.needsUpdate = true;
     out[key] = t;
   }
