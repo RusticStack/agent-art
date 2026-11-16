@@ -933,6 +933,8 @@ export function buildBordered(
     centreAt?: (x: number) => number;
     along?: "u" | "v";
     extraCuts?: number[];
+    /** Hard steps of the swell (metres along its axis): ramps here, said in the reply. */
+    steps?: number[];
   },
 ): Part {
   const ax = planeAxes(spec.plane);
@@ -985,6 +987,8 @@ export function buildBordered(
   line += middleLine(info);
   if (spec.proud !== undefined)
     line += `. Stands ${fmt(spec.proud)} m proud: the face behind at ${fmt(spec.width / 2 - spec.proud)} m from the centre, the wall ${fmt(spec.proud - border.drop)} m above it`;
+  if (shape.steps?.length)
+    line += `. NOTE: inside a border each hard step of the swell (at ${shape.steps.map((s) => fmt(s)).join(", ")} m along ${shape.along ?? "u"}) is a ramp 0.02 mm long, not a true step (the border follows it); leave border out for a true step`;
   line += `; ${info.faces} faces, one closed solid`;
   addRefLine(part, line);
   return part;

@@ -1017,6 +1017,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
               ...sp.widths.map((x) => x.at),
               ...sp.steps.flatMap((s) => [s - 1e-5, s + 1e-5]),
             ],
+            steps: sp.steps,
           }
         : null,
     );
@@ -1095,6 +1096,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
               ...sp.widths.map((x) => x.at),
               ...sp.steps.flatMap((s) => [s - 1e-5, s + 1e-5]),
             ],
+            steps: sp.steps,
           }
         : {}),
     };

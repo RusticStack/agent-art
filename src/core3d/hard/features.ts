@@ -1019,8 +1019,19 @@ export function applyFeature(
   const y0 = cross(n0, x0);
 
   // ----- the sites: this one and its mirrored twin -----
-  const mirror =
+  const wantMirror =
     (spec.symmetry ?? "x") === "x" && !spec.one_side && Math.abs(p0[0]) > 1e-6;
+  // the twin needs the mirror image of the face: a body that lies on one side of X = 0 (a round
+  // body's end face, a bolt off the middle) has none there, and the ray from the twin's centre
+  // would meet the body's other end instead: the twin is left out and the reply says so
+  let twinNote = "";
+  if (wantMirror) {
+    const tw0 = hitAt(M(p0), M(n0), null);
+    const off = tw0 ? BIG - tw0.t : Infinity;
+    if (Math.abs(off) > Math.max(0.001, 0.25 * Math.max(sz[0], sz[1])))
+      twinNote = `no mirrored twin: the part has no face at the mirror image ${fmtP(M(p0))} m of the centre across X = 0 (${tw0 ? `the nearest surface along the normal there is ${fmtMm(Math.abs(off))} away, on "${mesh.regions[tw0.region]!.name}"` : "nothing of the part there"}); placed on "${spec.face}" only (symmetry: "none" says the same)`;
+  }
+  const mirror = wantMirror && !twinNote;
   const sites: Omit<
     Site,
     "lift" | "sink" | "thick" | "thickMax" | "under" | "col"
@@ -1312,7 +1323,7 @@ export function applyFeature(
 
   // ----- per site: face heights under the outline and the solid behind it -----
   const ready: Site[] = [];
-  const offNotes: string[] = [];
+  const offNotes: string[] = twinNote ? [twinNote] : [];
   const refusalPoints: RefusalPoint[] = [];
   for (const s of sites) {
     const poly = outlinePoints(
