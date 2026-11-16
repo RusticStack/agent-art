@@ -185,12 +185,22 @@ function leafOfVertex(f: FixedMesh): string[] {
   return out;
 }
 
-/** The chart of every face: the chart most of its corners belong to (ties: the earlier chart). */
+/**
+ * The chart of every face: the chart most of its corners belong to (ties: the earlier chart, by
+ * the left chart's place for a right chart, so mirrored faces break a tie the mirrored way).
+ */
 function facesToCharts(
   f: FixedMesh,
-  specs: { leaves: string[] }[],
+  specs: { leaves: string[]; name?: string }[],
 ): Int32Array {
   const leaf = leafOfVertex(f);
+  const side = (i: number) =>
+    (specs[i]?.name ?? "").replace(/^(left|right)_/, "");
+  const rank = specs.map((_, i) => {
+    const j = specs.findIndex((_s, k) => side(k) === side(i));
+    return side(i) ? j * 2 + (i === j ? 0 : 1) : i * 2;
+  });
+  const earlier = (x: number, y: number) => y < 0 || rank[x] < rank[y];
   const chartOfLeaf = new Map<string, number>();
   specs.forEach((s, i) => s.leaves.forEach((l) => chartOfLeaf.set(l, i)));
   const T = f.triangles;
@@ -209,12 +219,19 @@ function facesToCharts(
         -1
       );
     });
+    // a face that is its own mirror (it spans the midline) goes to a chart that is not sided
+    const own = [0, 1, 2].map((k) => T[t * 3 + k]);
+    const selfMirror =
+      f.mirror.length > 0 &&
+      own.every((v) => own.includes(f.mirror[v])) &&
+      c.some((x) => x >= 0 && !/^(left|right)_/.test(specs[x]?.name ?? ""));
     let best = -1;
     let bn = 0;
     for (const x of c) {
       if (x < 0) continue;
+      if (selfMirror && /^(left|right)_/.test(specs[x]?.name ?? "")) continue;
       const n = c.filter((y) => y === x).length;
-      if (n > bn || (n === bn && x < best)) ((bn = n), (best = x));
+      if (n > bn || (n === bn && earlier(x, best))) ((bn = n), (best = x));
     }
     if (best < 0)
       throw new Error(`uv: face ${t} has no chart (leaves ${c.join(",")})`);
@@ -251,10 +268,17 @@ function facesToCharts(
         for (const w of nbOf(u))
           if (out[w] !== out[t])
             votes.set(out[w], (votes.get(out[w]) ?? 0) + 1);
+      const spans = comp.some((u) => {
+        const o = [0, 1, 2].map((k) => T[u * 3 + k]);
+        return f.mirror.length > 0 && o.every((v) => o.includes(f.mirror[v]));
+      });
+      if (spans)
+        for (const c of [...votes.keys()])
+          if (/^(left|right)_/.test(specs[c]?.name ?? "")) votes.delete(c);
       let best = -1;
       let bv = 0;
       for (const [c, v] of votes)
-        if (v > bv || (v === bv && c < best)) ((bv = v), (best = c));
+        if (v > bv || (v === bv && earlier(c, best))) ((bv = v), (best = c));
       if (best < 0) continue;
       for (const u of comp) out[u] = best;
       moved++;

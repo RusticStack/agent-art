@@ -14,15 +14,15 @@ export const HEIGHTS = { female: 1.66, male: 1.78 } as const;
 
 /** Facet size (seed spacing) per leaf region in metres; left and right share the value. */
 export const SIZES: Record<string, number> = {
-  scalp: 0.032,
-  forehead: 0.024,
-  brow: 0.016,
+  scalp: 0.038,
+  forehead: 0.03,
+  brow: 0.02,
   eye: 0.01,
   nose: 0.01,
   lips: 0.009,
-  chin: 0.016,
-  cheek: 0.018,
-  jaw: 0.022,
+  chin: 0.02,
+  cheek: 0.026,
+  jaw: 0.03,
   ear: 0.016,
   neck: 0.03,
   chest: 0.05,
@@ -40,7 +40,7 @@ export const SIZES: Record<string, number> = {
   buttock: 0.05,
   thigh: 0.055,
   shin: 0.045,
-  foot: 0.025,
+  foot: 0.04,
   toe: 0.01,
   finger: 0.012,
 };
@@ -180,6 +180,7 @@ export const FACE: Patch = {
     mouth_m: {
       between: [{ front: [0, 1.4285] }, { front: [0, 1.4225] }, 0.5],
     },
+    lr_m: { front: [0, 1.4192] },
     lob_m: { front: [0, 1.4145] },
     fold_m: { front: [0, 1.4105] },
     chin_m: { front: [0, 1.4] },
@@ -191,7 +192,7 @@ export const FACE: Patch = {
     // the forehead's planes
     fh1: { front: [0.03, 1.542] },
     fore1: { front: [0.022, 1.515] },
-    fore2: { front: [0.044, 1.5105] },
+    fore2: { front: [0.04, 1.513] },
     temple: { front: [0.057, 1.4955] },
     ck_out: { front: [0.058, 1.476] },
     ck_low: { front: [0.055, 1.452] },
@@ -205,11 +206,11 @@ export const FACE: Patch = {
     // brow ridge and the socket's top
     br_in: { front: [0.012, 1.501] },
     br_mid: { front: [0.03, 1.5045] },
-    br_out: { front: [0.047, 1.4995] },
+    br_out: { front: [0.046, 1.503] },
     // socket: chords from the lids to the brow, so the socket is a shallow plane, not the fold
     cr_in: { between: ["e_in", "br_in", 0.5] },
     cr_mid: { between: ["ul", "br_mid", 0.45] },
-    cr_out: { between: ["e_out", "br_out", 0.5] },
+    cr_out: { between: ["e_out", "br_out", 0.45] },
     // lids: corners, the upper lid's apex, the lid line (chords across the closed lids), the
     // lower lid's edge under the eye
     e_in: { front: [0.0135, 1.4855] },
@@ -237,6 +238,8 @@ export const FACE: Patch = {
     // cheek: cheekbone, nasolabial fold, beside the mouth and the chin
     cb1: { front: [0.03, 1.462] },
     cb2: { front: [0.046, 1.463] },
+    // under the cheekbone: the plane that turns from the cheek toward the mouth (a shadow plane)
+    ucb: { front: [0.033, 1.447] },
     nl1: { front: [0.0205, 1.441] },
     nl2: { front: [0.027, 1.4285] },
     ck_m: { front: [0.037, 1.418] },
@@ -245,8 +248,16 @@ export const FACE: Patch = {
     ub: { front: [0.0135, 1.431] },
     corner: { front: [0.0225, 1.427] },
     ml: {
-      between: [{ front: [0.011, 1.4285] }, { front: [0.011, 1.4235] }, 0.5],
+      between: [{ front: [0.0155, 1.4285] }, { front: [0.0155, 1.4235] }, 0.5],
     },
+    // the upper lip's ridge (its front plane above, the plane turning in to the mouth line below)
+    ur1: { front: [0.0055, 1.4302] },
+    ur2: { front: [0.012, 1.4289] },
+    // the lower lip's ridge (its top plane catches the light, the plane under it turns down)
+    lr1: { front: [0.0085, 1.4192] },
+    lr2: { front: [0.014, 1.422] },
+    // beside the mouth corner, below it
+    mc_o: { front: [0.0265, 1.4205] },
     lb: { front: [0.012, 1.4145] },
     fold_s: { front: [0.014, 1.4095] },
     chin_s2: { front: [0.013, 1.399] },
@@ -277,6 +288,7 @@ export const FACE: Patch = {
     "sub_m",
     "bow_m",
     "mouth_m",
+    "lr_m",
     "lob_m",
     "fold_m",
     "chin_m",
@@ -310,6 +322,9 @@ export const FACE: Patch = {
     ["ml", "corner"],
     ["lb", "corner"],
     ["lob_m", "lb"],
+    ["ur1", "ur2"],
+    ["lr_m", "lr1"],
+    ["lr1", "lr2"],
     ["cb1", "cb2"],
   ],
   // the forehead is one plate across the midline; the nose keeps its ridge
@@ -341,6 +356,7 @@ export const TORSO_FRONT: Patch = {
     clav_in: { front: [0.04, 1.322] },
     clav_out: { front: [0.11, 1.31] },
     arm_f: { front: [0.125, 1.245] },
+    side1: { front: [0.118, 1.16] },
     side2: { front: [0.112, 1.08] },
     waist: { front: [0.1, 1.0] },
     flank: { front: [0.108, 0.93] },
@@ -381,6 +397,7 @@ export const TORSO_FRONT: Patch = {
     "clav_in",
     "clav_out",
     "arm_f",
+    "side1",
     "side2",
     "waist",
     "flank",
@@ -459,7 +476,7 @@ export const TORSO_BACK: Patch = {
     bt_lo: { back: [0.065, 0.818] },
     bt_o2: { back: [0.112, 0.9] },
     sc_to: { back: [0.105, 1.28] },
-    sc_o: { back: [0.118, 1.2] },
+    sc_o: { back: [0.11, 1.2] },
     sc_tip: { back: [0.08, 1.125] },
     sc_i: { back: [0.04, 1.2] },
     // back's side, lower back, buttock
@@ -720,7 +737,7 @@ export const FACETING = {
   /** Thin faces: an edge is flipped only between faces meeting at under this many degrees. */
   flipDegrees: 20,
   uneven: 0.6,
-  seed: 15,
+  seed: 17,
   creaseDegrees: 0,
   minAngle: 15,
 } as const;
