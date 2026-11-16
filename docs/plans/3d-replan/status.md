@@ -1,4 +1,6 @@
-# Status
+| | | merged (8 of 21 hold up) | Tools: macro variation with a repetition line in every bake, bark as cracked plates with fibre (1.8 s at 2048, was 28 s), scatter with contact shadow and separate pebbles, fibrous moss, thatch per texel, varied weave, rope, weathered planks; mat shadow respects cut-outs. All 21 slots baked (delivery under claude-tmp M2 final). Look: giant bark, planks, stream bed, weave, moss ground, forest floor read as their material; pole wood, hide, trail dirt, stone, clay are blurred washes or blobs; thatch reads as shingles; carved wood as stripes; bark has white crack lips and a glossy trunk; fern cards are oval blobs. Stop: cells refuse a negative dome (scooped tool marks). |
+| P7.6 | Hair as separate faceted meshes: scalp coordinate, styles, beards, binding | running | Launched 2026-11-16. |
+| P7.7 | Wearables: fitted cloth shells, rigid pieces on bones, layers, hide mask, fit check, two outfits per base | running | Launched 2026-11-16. |
 
 Part of the 3D toolset replan. Kept by the orchestrator. Read right after `README.md`. One line per package; findings of each phase proof below.
 
