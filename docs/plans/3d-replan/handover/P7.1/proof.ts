@@ -91,6 +91,7 @@ const HV: VSpec[] = [
 ];
 await close("hand", handC, HV, 0.11, false, undefined, "left_hand");
 await close("hand-edges", handC, HV.slice(0, 3), 0.11, true, undefined, "left_hand");
+await close("hand-whole", handC, HV, 0.14, true, undefined, "left_arm");
 await close("foot", (f) => mid(L(f, "left_heel"), L(f, "left_toe_1_tip")), [["outer side", 90, 0], ["top", 0, 70], ["front", 0, 10], ["sole", 0, -89.95]], 0.14);
 await close("shoulder", (f) => L(f, "left_shoulder").map((x, k) => x - (k === 1 ? 0.05 : 0)) as V3, [["front", 0, 0], ["side", 90, 0], ["back", 180, 0]], 0.16);
 await close("knee", (f) => L(f, "left_knee"), [["front", 0, 0], ["side", 90, 0], ["back", 180, 0]], 0.14);

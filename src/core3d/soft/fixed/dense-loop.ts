@@ -200,7 +200,14 @@ export function cutLoop(
     const z = v[(k + 2) % 3];
     const pq = vid.get(ek(x, y))!;
     const qq = vid.get(ek(z, x))!;
-    T.push(x, pq, qq, pq, y, z, pq, z, qq);
+    // the quad pq, y, z, qq is split on its shorter diagonal, so a mirrored triangle is cut the
+    // mirrored way (a fixed diagonal would follow the winding, which a mirror reverses)
+    const len2 = (a: number, b: number) =>
+      (P[a * 3] - P[b * 3]) ** 2 +
+      (P[a * 3 + 1] - P[b * 3 + 1]) ** 2 +
+      (P[a * 3 + 2] - P[b * 3 + 2]) ** 2;
+    if (len2(pq, z) <= len2(y, qq)) T.push(x, pq, qq, pq, y, z, pq, z, qq);
+    else T.push(x, pq, qq, pq, y, qq, y, z, qq);
   }
   return {
     positions: Float64Array.from(P),

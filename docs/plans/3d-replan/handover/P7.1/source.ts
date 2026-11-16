@@ -249,7 +249,12 @@ export function denseBody(src: Source, shape: V3[], eyeShare = 1): Dense & { rep
     else {
       const d02 = len(sub(shape[f.v[0]], shape[f.v[2]]));
       const d13 = len(sub(shape[f.v[1]], shape[f.v[3]]));
-      if (d02 <= d13) T.push(q[0], q[1], q[2], q[0], q[2], q[3]);
+      // near ties are broken by a mirror-safe key, so mirrored quads split the mirrored way
+      const key = (s: number) => [Math.round(Math.abs(shape[s][0]) * 1e5), Math.round(shape[s][1] * 1e5), Math.round(shape[s][2] * 1e5)];
+      const top = (a: number, b: number) => { const x = key(a), y = key(b); for (let k = 0; k < 3; k++) if (x[k] !== y[k]) return x[k] > y[k] ? a : b; return a; };
+      const tie = Math.abs(d02 - d13) < 1e-6 * Math.max(d02, d13);
+      const use02 = tie ? (() => { const best = [f.v[0], f.v[1], f.v[2], f.v[3]].reduce((a, b) => top(a, b)); return best === f.v[0] || best === f.v[2]; })() : d02 < d13;
+      if (use02) T.push(q[0], q[1], q[2], q[0], q[2], q[3]);
       else T.push(q[0], q[1], q[3], q[1], q[2], q[3]);
     }
   }
@@ -306,6 +311,32 @@ export function denseBody(src: Source, shape: V3[], eyeShare = 1): Dense & { rep
     const m = A.length - 1;
     const last = Br.length - 1;
     const d = (a: number, b: number) => len(sub(shape[used[a]], shape[used[b]]));
+    // an opening across the mirror plane (the mouth) is zipped from both corners to the middle, so
+    // the two halves mirror each other; the halves meet on the edge between the two middle points
+    const ia0 = A.findIndex((v) => Math.abs(shape[used[v]][0]) < 1e-6);
+    const jb0 = Br.findIndex((v) => Math.abs(shape[used[v]][0]) < 1e-6);
+    if (ia0 > 0 && jb0 > 0 && ia0 < m && jb0 < last) {
+      const half = (P: number[], Q: number[], flip: boolean) => {
+        // P, Q start at the same corner; fan out to their last points
+        const put = (a: number, b: number, c: number) => (flip ? T.push(a, c, b) : T.push(a, b, c));
+        put(P[0], P[1], Q[1]);
+        let i = 1;
+        let j = 1;
+        while (i < P.length - 1 || j < Q.length - 1) {
+          const canP = i < P.length - 1 && !hasEdge(P[i + 1], Q[j]);
+          const canQ = j < Q.length - 1 && !hasEdge(Q[j + 1], P[i]);
+          const takeP = canP && canQ ? d(P[i + 1], Q[j]) <= d(Q[j + 1], P[i]) : canP || (!canQ && i < P.length - 1);
+          if (takeP) (put(P[i], P[i + 1], Q[j]), i++);
+          else (put(Q[j + 1], Q[j], P[i]), j++);
+        }
+      };
+      // the left half keeps the winding of the original zip (A then Br); the right half runs
+      // from the other corner, so its winding is reversed
+      half(A.slice(0, ia0 + 1), Br.slice(0, jb0 + 1), false);
+      half(A.slice(ia0).reverse(), Br.slice(jb0).reverse(), true);
+      report.push(`${name} opening of ${loop.length} closed by zipping its two sides from both corners to the middle`);
+      continue;
+    }
 
     T.push(Br[1], A[0], A[1]);
     let ia = 1;

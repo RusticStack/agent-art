@@ -7,14 +7,14 @@ import path from "node:path";
 import * as S from "./source.ts";
 import type { V3, Combo } from "./source.ts";
 import { cutLoop } from "../../../../../src/core3d/soft/fixed/dense-loop.ts";
-import { facetDense, pointsToMesh } from "../../../../../src/core3d/soft/fixed/facet-dense.ts";
+import { facetDense, pointsToMesh, smallestAngle } from "../../../../../src/core3d/soft/fixed/facet-dense.ts";
 import { freezeMesh, applyFixed, freezeIntoDoc, fixedToJSON } from "../../../../../src/core3d/soft/fixed/index.ts";
 import type { FixedMesh } from "../../../../../src/core3d/soft/fixed/index.ts";
 import { closestOnSurface } from "../../../../../src/core3d/soft/fixed/mesh.ts";
 import { makeMesh } from "../../../../../src/core3d/kernel/mesh/types.ts";
 import { createDoc } from "../../../../../src/core3d/doc/edit.ts";
 import { LEAF_REGIONS, groupRegions, leafOfBone, FINGERS } from "../../../../../src/core3d/human/regions.ts";
-import { HEIGHTS, FACE_BOXES, FACE_LINES, FACE_FACETS, RINGS, FACETING, sizeOf } from "../../../../../src/core3d/human/statement.ts";
+import { HEIGHTS, EYE, TORSO, TORSO_LEAVES, FACE_BOXES, FACE_LINES, FACE_FACETS, RINGS, RING_CHAINS, RING_ONLY, FACETING, sizeOf } from "../../../../../src/core3d/human/statement.ts";
 import type { Pt } from "../../../../../src/core3d/human/statement.ts";
 
 const [dataDir, outDir, workDir = outDir] = process.argv.slice(2);
@@ -122,6 +122,7 @@ for (const l of new Set(label)) if (!leafSet.has(l)) throw new Error(`label ${l}
 
 // ---------- rings ----------
 const ringCorners: number[] = [];
+const ringInfo = new Map<string, number[]>();
 const ringChains: number[][] = [];
 const mirrorV = (v: V3): V3 => [-v[0], v[1], v[2]];
 for (const r of RINGS) {
@@ -130,7 +131,8 @@ for (const r of RINGS) {
     const bn = side === "L" ? r.bone : r.bone.replace(/\.L$/, ".R");
     const head = J(bn);
     const tail = JT(bn);
-    const axis = S.norm(S.sub(tail, head));
+    const mid = !r.bone.endsWith(".L"); // a ring across the mirror plane: kept exactly symmetric
+    const axis = mid ? S.norm([0, tail[1] - head[1], tail[2] - head[2]]) : S.norm(S.sub(tail, head));
     const within = new Set(r.within.map((w) => (side === "L" ? w : w.replace(/^left_/, "right_"))));
     let cut;
     let point: V3 = head;
@@ -138,6 +140,7 @@ for (const r of RINGS) {
     for (const [dt, strict] of [0, 0.05, -0.05, 0.1, -0.1, 0.15, 0.2, 0.25, 0.3].flatMap((d) => [[d, true], [d, false]] as [number, boolean][])) {
       tUsed = r.t + dt;
       point = S.add(head, S.scl(S.sub(tail, head), tUsed));
+      if (mid) point = [0, point[1], point[2]];
       try {
         cut = cutLoop(P, T, { point, normal: axis, radius: r.radius, keep: strict ? (v) => within.has(label[v]) : undefined });
         if (!strict) out(`ring ${r.name} (${side}): loop leaves its regions at t ${tUsed.toFixed(2)}`);
@@ -163,24 +166,58 @@ for (const r of RINGS) {
     let ref: V3 = r.ref === "front" ? [0, 0, 1] : r.ref === "up" ? [0, 1, 0] : handBack(side);
     ref = S.norm(S.sub(ref, S.scl(axis, S.dot(ref, axis))));
     const W = S.cross(axis, ref);
-    const ang = cut.loop.map((v) => {
-      const q = S.sub(at(v), point);
+    // corners at equal steps of perimeter, the first one where the direction from the loop's centre
+    // is `offset` degrees round from the reference; the right side runs the other way round
+    const L = cut.loop;
+    const ctr = S.mean(L.map(at));
+    const ang = L.map((v) => {
+      const q = S.sub(at(v), ctr);
       return Math.atan2(S.dot(q, W), S.dot(q, ref));
     });
+    const sgn = side === "R" ? -1 : 1;
+    let first = 0;
+    {
+      let bd = Infinity;
+      const target = sgn * ((r.offset * Math.PI) / 180);
+      ang.forEach((a, i) => {
+        let d = Math.abs(a - target) % (2 * Math.PI);
+        d = Math.min(d, 2 * Math.PI - d);
+        if (d < bd) ((bd = d), (first = i));
+      });
+    }
+    // walking direction: the one in which the angle grows (left) or shrinks (right)
+    const nl = L.length;
+    let dAng = ang[(first + 1) % nl] - ang[first];
+    if (dAng > Math.PI) dAng -= 2 * Math.PI;
+    if (dAng < -Math.PI) dAng += 2 * Math.PI;
+    const step = dAng * sgn > 0 ? 1 : -1;
+    const walk = Array.from({ length: nl }, (_, k) => L[(((first + step * k) % nl) + nl) % nl]);
+    const cum = [0];
+    for (let k = 1; k <= nl; k++) cum.push(cum[k - 1] + S.len(S.sub(at(walk[k % nl]), at(walk[k - 1]))));
+    const per = cum[nl];
     const chosen: number[] = [];
     for (let k = 0; k < r.n; k++) {
-      let target = ((r.offset + (k * 360) / r.n) * Math.PI) / 180;
-      if (side === "R") target = -target; // mirrored handedness
+      const want = (per * k) / r.n;
       let best = -1;
       let bd = Infinity;
-      cut.loop.forEach((v, i) => {
-        let d = Math.abs(ang[i] - target);
-        d = Math.min(d, 2 * Math.PI - (d % (2 * Math.PI)));
-        if (d < bd && !chosen.includes(v)) ((bd = d), (best = v));
-      });
+      for (let i = 0; i < nl; i++) if (Math.abs(cum[i] - want) < bd && !chosen.includes(walk[i])) ((bd = Math.abs(cum[i] - want)), (best = walk[i]));
       chosen.push(best);
     }
+    if (mid)
+      for (let k = 0; k < chosen.length; k++) {
+        if (P[chosen[k] * 3] >= -1e-7) continue;
+        // the mirror of the matching corner on the other side, snapped to the loop
+        const partner = chosen.filter((x) => P[x * 3] > 1e-7).reduce((a, b) => {
+          const q = at(chosen[k]);
+          const da = S.len(S.sub([-P[a * 3], P[a * 3 + 1], P[a * 3 + 2]], q));
+          const db = S.len(S.sub([-P[b * 3], P[b * 3 + 1], P[b * 3 + 2]], q));
+          return db < da ? b : a;
+        });
+        const target: V3 = [-P[partner * 3], P[partner * 3 + 1], P[partner * 3 + 2]];
+        chosen[k] = L.reduce((a, b) => (S.len(S.sub(at(b), target)) < S.len(S.sub(at(a), target)) ? b : a));
+      }
     ringCorners.push(...chosen);
+    ringInfo.set(side === "L" ? r.name : r.name.replace(/^left_/, "right_"), chosen);
     ringChains.push([...cut.loop, cut.loop[0]]);
     if (side === "L") out(`ring ${r.name}: t ${tUsed.toFixed(2)}, loop of ${cut.loop.length} dense points, ${r.n} corners`);
   }
@@ -200,8 +237,388 @@ const tipOf = (f: number, side: "L" | "R") => {
   }
   return best;
 };
-const tips: number[] = [];
+let tips: number[] = [];
 for (const side of ["L", "R"] as const) for (let f = 1; f <= 5; f++) tips.push(tipOf(f, side));
+
+// ---------- structure: rings as n-gons, fixed strips between rings, tip fans ----------
+// Built on the dense mesh before faceting, so faceting never touches a limb or finger band:
+// 1. every ring's dense loop is collapsed along itself onto its n corners (the chords become edges);
+// 2. the dense faces between two rings of a chain are replaced by 2n triangles with one diagonal rule;
+// 3. the dense faces past a finger's last ring are replaced by a fan to the tip.
+const strip: number[][] = []; // edges to keep through faceting
+const eyeCorners: number[] = [];
+{
+  const checkShapesOf = [P, ...sexes.map((s) => S.evalCombos(combos, shape[s]))];
+  const remapV = new Int32Array(combos.length).map((_, i) => i);
+  for (const r of ringChains.keys()) {
+    const loop = ringChains[r].slice(0, -1);
+    const name = [...ringInfo.keys()][r];
+    const chosen = new Set(ringInfo.get(name)!);
+    const n = loop.length;
+    const idx = loop.map((v) => chosen.has(v));
+    for (let i = 0; i < n; i++) {
+      if (idx[i]) continue;
+      // onto the nearer corner along the loop (by length, so mirrored loops collapse the mirrored way)
+      let f = 1;
+      let lf = S.len(S.sub(at(loop[(i + 1) % n]), at(loop[i])));
+      while (!idx[(i + f) % n]) (f++, (lf += S.len(S.sub(at(loop[(i + f) % n]), at(loop[(i + f - 1) % n])))));
+      let b = 1;
+      let lb = S.len(S.sub(at(loop[(i - 1 + n) % n]), at(loop[i])));
+      while (!idx[(i - b + n) % n]) (b++, (lb += S.len(S.sub(at(loop[(i - b + n) % n]), at(loop[(i - b + 1 + n) % n])))));
+      remapV[loop[i]] = lf < lb ? loop[(i + f) % n] : loop[(i - b + n) % n];
+    }
+  }
+  const mapped: number[] = [];
+  for (let t = 0; t < T.length; t += 3) {
+    const a = remapV[T[t]], b = remapV[T[t + 1]], c = remapV[T[t + 2]];
+    if (a !== b && b !== c && a !== c) mapped.push(a, b, c);
+  }
+  let F = mapped;
+  if (process.env.P71_DIAG) {
+    const names = [...ringInfo.keys()];
+    names.forEach((nm, r) => {
+      const rm = new Int32Array(combos.length).map((_, i) => i);
+      for (let i = 0; i < combos.length; i++) if (ringChains[r].includes(i)) rm[i] = remapV[i];
+      const G: number[] = [];
+      for (let t = 0; t < T.length; t += 3) { const a = rm[T[t]], b = rm[T[t + 1]], c = rm[T[t + 2]]; if (a !== b && b !== c && a !== c) G.push(a, b, c); }
+      const msg = checkMesh(makeMesh({ positions: P, triangles: Uint32Array.from(G) })).message;
+      if (!msg.startsWith("valid")) out(`  ring ${nm}: ${msg} (loop ${ringChains[r].length - 1})`);
+    });
+  }
+  out(`structure, rings collapsed: ${checkMesh(makeMesh({ positions: P, triangles: Uint32Array.from(F) })).message}`);
+  const ek2 = (a: number, b: number) => (a < b ? a * 1e6 + b : b * 1e6 + a);
+  const edgeFaces = () => {
+    const m = new Map<number, number[]>();
+    for (let t = 0; t < F.length; t += 3) for (let k = 0; k < 3; k++) {
+      const key = ek2(F[t + k], F[t + ((k + 1) % 3)]);
+      (m.get(key) ?? m.set(key, []).get(key)!).push(t);
+    }
+    return m;
+  };
+  const allRings = [...ringInfo.entries()];
+  const chordKeys = new Set<number>();
+  for (const [, R] of allRings) R.forEach((x, i) => chordKeys.add(ek2(x, R[(i + 1) % R.length])));
+  {
+    const fe = edgeFaces();
+    const bad = allRings.filter(([, R]) => R.some((x, i) => fe.get(ek2(x, R[(i + 1) % R.length]))?.length !== 2)).map(([nm]) => nm);
+    if (bad.length) out(`structure: rings without clean chords after the collapse: ${bad.join(", ")}`);
+  }
+  const cornerOf = new Map<number, string>();
+  for (const [nm, R] of allRings) for (const x of R) cornerOf.set(x, nm);
+  /** Faces reachable from chord (a, b) on the side not containing face `other`, never crossing a ring chord. */
+  const region = (a: number, b: number, side: number) => {
+    const fe = edgeFaces();
+    const start = fe.get(ek2(a, b))![side];
+    const seen = new Set([start]);
+    const st = [start];
+    while (st.length) {
+      const t = st.pop()!;
+      for (let k = 0; k < 3; k++) {
+        const key = ek2(F[t + k], F[t + ((k + 1) % 3)]);
+        if (chordKeys.has(key)) continue;
+        for (const u of fe.get(key)!) if (!seen.has(u)) (seen.add(u), st.push(u));
+      }
+    }
+    const rings = new Set<string>();
+    for (const t of seen) for (let k = 0; k < 3; k++) { const nm = cornerOf.get(F[t + k]); if (nm) rings.add(nm); }
+    return { faces: seen, start, rings };
+  };
+  const dirHas = (t: number, a: number, b: number) => [0, 1, 2].some((k) => F[t + k] === a && F[t + ((k + 1) % 3)] === b);
+  const replace = (faces: Set<number>, tris: number[][]) => {
+    const next: number[] = [];
+    for (let t = 0; t < F.length; t += 3) if (!faces.has(t)) next.push(F[t], F[t + 1], F[t + 2]);
+    for (const x of tris) next.push(...x);
+    F = next;
+  };
+  const sidesOf = (nm: string) => [nm, nm.replace(/^left_/, "right_")];
+  let bands = 0;
+  const skipped: string[] = [];
+  const leftDiag = new Map<string, boolean>();
+  for (const ch of RING_CHAINS)
+    for (const sideIdx of [0, 1]) {
+      const names = ch.rings.map((nm) => sidesOf(nm)[sideIdx]);
+      for (let k = 0; k + 1 < names.length; k++) {
+        const A = ringInfo.get(names[k])!;
+        const B = ringInfo.get(names[k + 1])!;
+        let band = null;
+        for (const s of [0, 1]) {
+          const r = region(A[0], A[1], s);
+          if (r.rings.has(names[k + 1])) { band = r; break; }
+        }
+        if (!band || band.rings.size !== 2) { skipped.push(`${names[k]} to ${names[k + 1]}${band ? ` (touches ${[...band.rings].join(", ")})` : ""}`); continue; }
+        const flip = !dirHas(band.start, A[0], A[1]);
+        const n = A.length;
+        const tris: number[][] = [];
+        for (let i = 0; i < n; i++) {
+          // one diagonal rule on both sides; the right side's corners run the other way round, so the
+          // mirrored diagonal is the other one of the quad
+          const a0 = A[i], a1 = A[(i + 1) % n], b0 = B[i], b1 = B[(i + 1) % n];
+          // the quad is split on the diagonal that gives the larger smallest angle (a mirror-safe rule)
+          const qa = [[a0, a1, b1], [a0, b1, b0]];
+          const qb = [[a0, a1, b0], [a1, b1, b0]];
+          const worst = (q: number[][]) => Math.min(...q.map((x) => Math.min(...checkShapesOf.map((X) => smallestAngle(X, x[0], x[1], x[2])))));
+          // the right side reuses the left side's choice (its corner k mirrors the left corner k)
+          const dk = `${ch.rings[k]}:${i}`;
+          const useA = sideIdx === 0 ? worst(qa) >= worst(qb) : leftDiag.get(dk)!;
+          if (sideIdx === 0) leftDiag.set(dk, useA);
+          const q = useA ? qa : qb;
+          for (const x of q) tris.push(flip ? [x[0], x[2], x[1]] : x);
+          strip.push([a0, b0], useA ? [a0, b1] : [a1, b0]);
+        }
+        replace(band.faces, tris);
+        bands++;
+        const worstA = Math.min(...tris.map((x) => smallestAngle(P, x[0], x[1], x[2])));
+        if (worstA < 15) skipped.push(`${names[k]} to ${names[k + 1]} smallest ${worstA.toFixed(1)}`);
+      }
+      if (ch.tip) {
+        const N = ringInfo.get(names.at(-1)!)!;
+        const tip = tips[(sideIdx === 0 ? 0 : 5) + ch.tip - 1];
+        let cap = null;
+        for (const s of [0, 1]) {
+          const r = region(N[0], N[1], s);
+          if (r.rings.size === 1 && [...r.faces].some((t) => F[t] === tip || F[t + 1] === tip || F[t + 2] === tip)) { cap = r; break; }
+        }
+        if (!cap) { skipped.push(`${names.at(-1)} tip`); continue; }
+        const flip = !dirHas(cap.start, N[0], N[1]);
+        const n = N.length;
+        replace(cap.faces, N.map((a, i) => (flip ? [N[(i + 1) % n], a, tip] : [a, N[(i + 1) % n], tip])));
+        for (const a of N) strip.push([a, tip]);
+        const worstT = Math.min(...N.map((a, i) => smallestAngle(P, a, N[(i + 1) % n], tip)));
+        if (worstT < 15) skipped.push(`${names.at(-1)} tip smallest ${worstT.toFixed(1)}`);
+        bands++;
+      }
+    }
+  out(`structure: ${bands} bands and tip fans as fixed strips${skipped.length ? `; left to faceting: ${skipped.join("; ")}` : ""}`);
+
+  // ---- closed eyes: the socket as one stated patch (upper lid plane, lid line, lower lid plane) ----
+  // The socket is the front surface inside an ellipse round the eye; its outline is collapsed onto
+  // EYE.corners points (like a ring), and the inside is replaced by planes from the outline to the
+  // lid line (inner corner, middle of the upper lid margin, outer corner of the opening).
+  for (const cap of dense.caps.filter((c) => c.name.endsWith("_eye"))) {
+    const sx = cap.name.startsWith("left") ? 1 : -1;
+    const srcSet = new Set(cap.combo.map(([s]) => s));
+    const lidLoop: number[] = [];
+    for (let i = 0; i < combos.length; i++) if (combos[i].length === 1 && srcSet.has(combos[i][0][0])) lidLoop.push(i);
+    const used = new Set(F);
+    const lid = lidLoop.filter((i) => used.has(i));
+    const c0 = S.mean(lid.map(at));
+    const ctr: V3 = [sx * EYE.centre[0], EYE.centre[1], c0[2]];
+    const inside = (i: number) => {
+      const p = at(i);
+      const dx = (p[0] - ctr[0]) / EYE.rx;
+      const dy = (p[1] - ctr[1]) / (p[1] > ctr[1] ? EYE.up : EYE.down);
+      return dx * dx + dy * dy <= 1 && p[2] > ctr[2] - 0.03;
+    };
+    // faces wholly inside, the connected part holding the lid; then holes in it filled
+    const fe = edgeFaces();
+    const startF = [...fe.get(ek2(lid[0], lid.find((x) => fe.has(ek2(lid[0], x)))!))!][0];
+    const inF = new Set<number>([startF]);
+    const st = [startF];
+    const allIn = (t: number) => inside(F[t]) && inside(F[t + 1]) && inside(F[t + 2]);
+    while (st.length) {
+      const t = st.pop()!;
+      for (let k = 0; k < 3; k++)
+        for (const u of fe.get(ek2(F[t + k], F[t + ((k + 1) % 3)]))!) if (!inF.has(u) && (allIn(u) || lid.includes(F[u]) )) (inF.add(u), st.push(u));
+    }
+    {
+      // flood the outside from a far face; whatever it does not reach is inside
+      let far = 0;
+      for (let t = 0; t < F.length; t += 3) if (P[F[t] * 3 + 1] > P[F[far] * 3 + 1]) far = t;
+      const outF = new Set<number>([far]);
+      const s2 = [far];
+      while (s2.length) {
+        const t = s2.pop()!;
+        for (let k = 0; k < 3; k++)
+          for (const u of fe.get(ek2(F[t + k], F[t + ((k + 1) % 3)]))!) if (!outF.has(u) && !inF.has(u)) (outF.add(u), s2.push(u));
+      }
+      for (let t = 0; t < F.length; t += 3) if (!outF.has(t)) inF.add(t);
+    }
+    // outline loop
+    const nextV = new Map<number, number>();
+    const dirSet = new Set<string>();
+    for (const t of inF) for (let k = 0; k < 3; k++) dirSet.add(F[t + k] + "," + F[t + ((k + 1) % 3)]);
+    for (const key of dirSet) {
+      const [a, b] = key.split(",").map(Number);
+      if (!dirSet.has(b + "," + a)) {
+        if (nextV.has(a)) throw new Error(`${cap.name}: socket outline is not one loop`);
+        nextV.set(a, b);
+      }
+    }
+    const outline: number[] = [];
+    {
+      let v = nextV.keys().next().value!;
+      while (!outline.includes(v)) (outline.push(v), (v = nextV.get(v)!));
+      if (outline.length !== nextV.size) throw new Error(`${cap.name}: socket outline has ${nextV.size - outline.length} extra edges`);
+    }
+    // outline corners: first toward the nose, then over the top (u toward the nose, v up)
+    const u: V3 = [-sx, 0, 0];
+    const v: V3 = [0, 1, 0];
+    const ang = outline.map((i) => { const q = S.sub(at(i), ctr); return Math.atan2(S.dot(q, v), S.dot(q, u)); });
+    let first = 0;
+    ang.forEach((a, i) => { if (Math.abs(a) < Math.abs(ang[first])) first = i; });
+    const nl = outline.length;
+    let dA = ang[(first + 1) % nl] - ang[first];
+    if (dA > Math.PI) dA -= 2 * Math.PI;
+    if (dA < -Math.PI) dA += 2 * Math.PI;
+    const step = dA > 0 ? 1 : -1;
+    const walk = Array.from({ length: nl }, (_, k) => outline[(((first + step * k) % nl) + nl) % nl]);
+    const cum = [0];
+    for (let k = 1; k <= nl; k++) cum.push(cum[k - 1] + S.len(S.sub(at(walk[k % nl]), at(walk[k - 1]))));
+    const nC = EYE.corners;
+    const Bk: number[] = [];
+    for (let k = 0; k < nC; k++) {
+      let best = 0;
+      for (let i = 0; i < nl; i++) if (Math.abs(cum[i] - (cum[nl] * k) / nC) < Math.abs(cum[best] - (cum[nl] * k) / nC) && !Bk.includes(walk[i])) best = i;
+      Bk.push(walk[best]);
+    }
+    // collapse the outline onto its corners
+    const isC = walk.map((x) => Bk.includes(x));
+    const rm = new Map<number, number>();
+    for (let i = 0; i < nl; i++) {
+      if (isC[i]) continue;
+      let f = 1;
+      while (!isC[(i + f) % nl]) f++;
+      let b = 1;
+      while (!isC[(i - b + nl) % nl]) b++;
+      const lf = (cum[i + f] ?? cum[nl] + cum[(i + f) % nl]) - cum[i];
+      const lb = cum[i] - (i - b >= 0 ? cum[i - b] : cum[i - b + nl] - cum[nl]);
+      rm.set(walk[i], lf < lb ? walk[(i + f) % nl] : walk[(i - b + nl) % nl]);
+    }
+    // lid line: inner corner, middle of the upper margin, outer corner
+    const I = lid.reduce((a, b) => (Math.abs(P[b * 3]) < Math.abs(P[a * 3]) ? b : a));
+    const O = lid.reduce((a, b) => (Math.abs(P[b * 3]) > Math.abs(P[a * 3]) ? b : a));
+    const midX = (P[I * 3] + P[O * 3]) / 2;
+    const lineY = (x: number) => P[I * 3 + 1] + ((x - P[I * 3]) / (P[O * 3] - P[I * 3])) * (P[O * 3 + 1] - P[I * 3 + 1]);
+    const upper = lid.filter((i) => P[i * 3 + 1] > lineY(P[i * 3]));
+    const M = upper.reduce((a, b) => (Math.abs(P[b * 3] - midX) < Math.abs(P[a * 3] - midX) ? b : a));
+    // replace: drop the socket faces, then collapse the outline, then fill
+    const keepF: number[] = [];
+    for (let t = 0; t < F.length; t += 3) if (!inF.has(t)) keepF.push(F[t], F[t + 1], F[t + 2]);
+    const G: number[] = [];
+    for (let t = 0; t < keepF.length; t += 3) {
+      const a = rm.get(keepF[t]) ?? keepF[t], b = rm.get(keepF[t + 1]) ?? keepF[t + 1], c = rm.get(keepF[t + 2]) ?? keepF[t + 2];
+      if (a !== b && b !== c && a !== c) G.push(a, b, c);
+    }
+    const half = nC / 2;
+    const top = Array.from({ length: half + 1 }, (_, k) => Bk[k]); // inner, over the top, outer
+    const bottom = Array.from({ length: half + 1 }, (_, k) => Bk[(nC - k) % nC]); // inner, under, outer
+    const lidLine = [I, M, O];
+    const fill: number[][] = [];
+    const zip = (A: number[], B: number[]) => {
+      let i = 0;
+      let j = 0;
+      while (i < A.length - 1 || j < B.length - 1) {
+        const takeA = j === B.length - 1 || (i < A.length - 1 && S.len(S.sub(at(A[i + 1]), at(B[j]))) <= S.len(S.sub(at(B[j + 1]), at(A[i]))));
+        if (takeA) (fill.push([A[i], A[i + 1], B[j]]), i++);
+        else (fill.push([A[i], B[j + 1], B[j]]), j++);
+      }
+    };
+    // orientation from the outline: the removed faces ran along the walk when step is +1
+    zip(top, lidLine);
+    const nTop = fill.length;
+    zip(bottom, lidLine);
+    const tris = fill.map((x, k) => ((k < nTop) === (step > 0) ? x : [x[0], x[2], x[1]]));
+    for (const x of tris) G.push(...x);
+    F = G;
+    for (const x of tris) strip.push([x[0], x[1]], [x[1], x[2]], [x[2], x[0]]);
+    eyeCorners.push(...Bk, I, M, O);
+    out(`eye ${cap.name}: socket of ${inF.size} dense faces replaced by ${tris.length} planes (outline ${nl} -> ${nC} corners; lid line inner, middle, outer)`);
+  }
+  // compact
+  const used = new Int32Array(combos.length).fill(-1);
+  const keep: number[] = [];
+  for (const v of F) if (used[v] < 0) ((used[v] = keep.length), keep.push(v));
+  combos = keep.map((i) => combos[i]);
+  bone = keep.map((i) => bone[i]);
+  label = keep.map((i) => label[i]);
+  P = S.evalCombos(combos, frame);
+  T = Uint32Array.from(F.map((v) => used[v]));
+  const m = (v: number) => {
+    if (used[v] < 0) throw new Error(`structure dropped kept vertex ${v}`);
+    return used[v];
+  };
+  for (const [nm, R] of allRings) ringInfo.set(nm, R.map(m));
+  ringCorners.length = 0;
+  ringChains.length = 0;
+  for (const [, R] of ringInfo) (ringCorners.push(...R), ringChains.push([...R, R[0]]));
+  tips = tips.map(m);
+  eyeCorners.splice(0, eyeCorners.length, ...eyeCorners.map(m));
+  for (const e of strip) ((e[0] = m(e[0])), (e[1] = m(e[1])));
+  for (const [nm, X] of [["frame", P], ...sexes.map((s) => [s, S.evalCombos(combos, shape[s])])] as [string, Float64Array][]) {
+    let small = 180, under = 0;
+    const sv = new Set(strip.flat());
+    for (let t = 0; t < T.length; t += 3) {
+      if (!(sv.has(T[t]) && sv.has(T[t + 1]) && sv.has(T[t + 2]))) continue;
+      const a = smallestAngle(X, T[t], T[t + 1], T[t + 2]);
+      small = Math.min(small, a);
+      if (a < 15) under++;
+    }
+    out(`structured ${nm}: ${checkMesh(makeMesh({ positions: X, triangles: T })).message}; strips smallest angle ${small.toFixed(1)}, ${under} under 15 degrees`);
+  }
+}
+
+// ---------- hand anchors: the palm and the back of the hand get no seeds, only these stated points ----------
+// knuckle row on the back and the palm, a back centre and a palm centre, thenar and hypothenar pads,
+// and the webs between the fingers; everything else in the hand collapses onto them and the rings.
+const handAnchors: number[] = [];
+{
+  const HAND_RE = /_(palm|hand_back|(thumb|index|middle|ring|little)_1)$/;
+  for (const side of ["L", "R"] as const) {
+    const sn = side === "L" ? "left" : "right";
+    const ids: number[] = [];
+    for (let i = 0; i < combos.length; i++) if (label[i].startsWith(sn) && HAND_RE.test(label[i])) ids.push(i);
+    const back = handBack(side);
+    const hd = (b: string) => J(`${b}.${side}`);
+    const tl = (b: string) => JT(`${b}.${side}`);
+    const thumbSide = S.norm(S.sub(hd("finger2-1"), hd("finger5-1")));
+    /** The hand vertex nearest the ray from p along d (on the d side). */
+    const toward = (p: V3, d: V3) => {
+      let best = -1;
+      let bd = Infinity;
+      for (const i of ids) {
+        const q = S.sub(at(i), p);
+        const s = S.dot(q, d);
+        if (s <= 0) continue;
+        const perp = S.len(S.sub(q, S.scl(d, s)));
+        if (perp < bd) ((bd = perp), (best = i));
+      }
+      return best;
+    };
+    const nearest = (p: V3) => {
+      let best = -1;
+      let bd = Infinity;
+      for (const i of ids) { const d = S.len(S.sub(at(i), p)); if (d < bd) ((bd = d), (best = i)); }
+      return best;
+    };
+    const palm = S.scl(back, -1);
+    const wrist = hd("wrist");
+    for (let f = 2; f <= 5; f++) {
+      handAnchors.push(toward(hd(`finger${f}-1`), back), toward(hd(`finger${f}-1`), palm));
+    }
+    const mid = S.scl(S.add(wrist, hd("finger3-1")), 0.5);
+    handAnchors.push(toward(mid, back), toward(mid, palm));
+    handAnchors.push(toward(S.add(wrist, S.scl(S.sub(hd("finger1-2"), wrist), 0.55)), S.norm(S.add(palm, S.scl(thumbSide, 0.6)))));
+    handAnchors.push(toward(S.add(wrist, S.scl(S.sub(hd("finger5-1"), wrist), 0.45)), S.norm(S.add(palm, S.scl(thumbSide, -0.6)))));
+    for (let f = 2; f <= 4; f++) {
+      const h = S.scl(S.add(hd(`finger${f}-1`), hd(`finger${f + 1}-1`)), 0.5);
+      const t = S.scl(S.add(tl(`finger${f}-1`), tl(`finger${f + 1}-1`)), 0.5);
+      handAnchors.push(nearest(S.add(h, S.scl(S.sub(t, h), 0.4))));
+    }
+    handAnchors.push(nearest(S.scl(S.add(hd("finger1-2"), hd("finger2-1")), 0.5)));
+  }
+  // ears: the top of the rim and the point farthest out keep the flap standing
+  for (const sn of ["left", "right"]) {
+    const ids: number[] = [];
+    for (let i = 0; i < combos.length; i++) if (label[i] === `${sn}_ear`) ids.push(i);
+    const ext = (f: (p: V3) => number) => ids.reduce((a, b) => (f(at(b)) > f(at(a)) ? b : a));
+    const c = S.mean(ids.map(at));
+    const out1 = (p: V3) => Math.abs(p[0]);
+    handAnchors.push(ext((p) => p[1]), ext(out1));
+    // and the bowl: the point nearest the head behind the centre of the ear
+    handAnchors.push(ext((p) => -out1(p) - 2 * Math.abs(p[2] - c[2]) - 2 * Math.abs(p[1] - c[1])));
+  }
+  out(`hand anchors: ${handAnchors.length} (${handAnchors.filter((a) => a < 0).length} missing)`);
+}
 
 // ---------- mirror pairs on the dense body ----------
 const mirror = (() => {
@@ -229,6 +646,27 @@ const mirror = (() => {
   out(`dense mirror: ${n - missing} of ${n} paired, worst ${(worst * 1000).toFixed(3)} mm`);
   return M;
 })();
+
+{
+  const bad: string[] = [];
+  for (const [nm, R] of ringInfo) if (nm.startsWith("left_")) {
+    const Rr = ringInfo.get(nm.replace(/^left_/, "right_"))!;
+    const set = new Set(Rr);
+    const miss = R.filter((c) => !set.has(mirror[c])).length;
+    if (miss) bad.push(`${nm} (${miss})`);
+  }
+  const fset = new Set([...handAnchors, ...eyeCorners, ...tips]);
+  const lone = [...fset].filter((c) => !fset.has(mirror[c])).length;
+  const tri = new Set<string>();
+  const kt = (a: number, b: number, c: number) => [a, b, c].sort((x, y) => x - y).join(",");
+  for (let t = 0; t < T.length; t += 3) tri.add(kt(T[t], T[t + 1], T[t + 2]));
+  const asym: string[] = [];
+  for (let t = 0; t < T.length; t += 3) if (!tri.has(kt(mirror[T[t]], mirror[T[t + 1]], mirror[T[t + 2]]))) asym.push(at(T[t]).map((x) => x.toFixed(3)).join(",") + " " + label[T[t]]);
+  const hist = new Map<string, number>();
+  for (const a of asym) { const l = a.split(" ")[1]; hist.set(l, (hist.get(l) ?? 0) + 1); }
+  out(`mirror check: ${asym.length} dense faces without a mirrored face${asym.length ? ` (${[...hist].map(([l, n]) => `${l} ${n}`).join(", ")})` : ""}`);
+  out(`mirror check: rings without mirrored corners: ${bad.join(", ") || "none"}; stated points without a mirrored partner: ${lone}`);
+}
 
 // ---------- face lines and stated facets ----------
 const headIds: number[] = [];
@@ -266,7 +704,29 @@ for (const f of FACE_FACETS)
     };
     for (const i of headIds) if (Math.abs(S.dot(S.sub(at(i), a), nn)) < 0.012 && inside(at(i))) noSeed[i] = 1;
   }
-for (let i = 0; i < combos.length; i++) if (/_(thumb_3|(index|middle|ring|little)_[23])$/.test(label[i])) noSeed[i] = 1;
+for (let i = 0; i < combos.length; i++) if (RING_ONLY.test(label[i]) || TORSO_LEAVES.test(label[i])) noSeed[i] = 1;
+// torso points: the surface vertex nearest each (x, y) on the front (largest z) or the back (smallest z)
+const torsoPts: number[] = [];
+{
+  const ids: number[] = [];
+  for (let i = 0; i < combos.length; i++) if (TORSO_LEAVES.test(label[i]) || /^(neck|left_hip|right_hip|left_shoulder|right_shoulder)$/.test(label[i])) ids.push(i);
+  for (const pt of TORSO)
+    for (const s of pt[("front" in pt ? "front" : "back") as "front"][0] === 0 ? [1] : [1, -1]) {
+      const [x, y] = "front" in pt ? pt.front : pt.back;
+      const sign = "front" in pt ? 1 : -1;
+      let best = -1;
+      for (const r of [0.006, 0.012, 0.02])
+        if (best < 0)
+          for (const i of ids) {
+            const p = at(i);
+            if (Math.hypot(p[0] - s * x, p[1] - y) > r) continue;
+            if (best < 0 || sign * p[2] > sign * P[best * 3 + 2]) best = i;
+          }
+      if (best < 0) throw new Error(`torso point ${JSON.stringify(pt)}: no surface`);
+      torsoPts.push(best);
+    }
+  out(`torso points: ${torsoPts.length}`);
+}
 
 // ---------- facet ----------
 const size = Float64Array.from(label.map(sizeOf));
@@ -276,23 +736,202 @@ const checkShapes = sexes.map((s) => S.evalCombos(combos, shape[s]));
     out(`dense ${name}: ${checkMesh(makeMesh({ positions: X, triangles: T })).message}`);
 }
 out(`dense for faceting: ${combos.length} vertices, ${T.length / 3} triangles; ${ringCorners.length} ring corners, ${lines.length} lines`);
-const fr = facetDense({
+const facetWith = (seed: number) => facetDense({
   positions: P,
   triangles: T,
   check: checkShapes,
   size,
   noSeed,
-  forced: [...ringCorners, ...tips],
+  forced: [...ringCorners, ...tips, ...handAnchors.filter((a) => a >= 0), ...eyeCorners, ...torsoPts],
   lines,
-  creaseChains: ringChains,
+  creaseChains: [...ringChains, ...strip],
   creaseDegrees: FACETING.creaseDegrees,
   uneven: FACETING.uneven,
-  seed: FACETING.seed,
+  seed,
   mirror,
   minAngle: FACETING.minAngle,
 });
+// the stated seed first; another seed when a corner is left without its mirrored partner
+const unpaired = (r: ReturnType<typeof facetDense>) => {
+  const s = new Set(r.corners);
+  return [...r.corners].filter((c) => !s.has(mirror[c])).length;
+};
+const score = (r: ReturnType<typeof facetDense>) => (r.stats.valid.every(Boolean) ? 0 : 1000) + unpaired(r);
+let fr = facetWith(FACETING.seed);
+let usedSeed = FACETING.seed;
+for (let k = 1; k <= (process.env.P71_TRIES ? +process.env.P71_TRIES : 8) && score(fr) > 0; k++) {
+  const alt = facetWith(FACETING.seed + k);
+  out(`seed ${usedSeed}: ${unpaired(fr)} corners without a mirrored partner, valid ${fr.stats.valid.join("/")}; seed ${FACETING.seed + k}: ${unpaired(alt)}, valid ${alt.stats.valid.join("/")}`);
+  if (score(alt) < score(fr)) ((fr = alt), (usedSeed = FACETING.seed + k));
+}
+out(`faceting seed used: ${usedSeed}`);
 const st = fr.stats;
 out(`faceted: ${st.corners} corners, ${st.triangles} triangles; seeds ${st.seeds}, leftover ${st.leftover}, flips ${st.flips}, slivers fixed ${st.slivers}; smallest angle ${st.smallestAngle} deg, ${st.under12} under 12; valid frame/female/male ${st.valid.join("/")} (${st.validity.join(" | ")}); repairs ${st.repairs}; ${st.ms} ms`);
+
+// ---------- midline: no seam ridge ----------
+// An edge along the mirror plane splits two mirrored faces whose normals differ in x, which shows
+// as a ridge and a tone step down the face and torso. Each such edge is flipped onto the pair of
+// mirrored corners, so the plane is crossed by mirror-symmetric faces (normal x = 0, one tone).
+{
+  const T2 = [...fr.triangles];
+  const C = fr.corners;
+  const outOf = new Map<number, number>();
+  C.forEach((c, i) => outOf.set(c, i));
+  const onPlane = (i: number) => mirror[C[i]] === C[i] || Math.abs(P[C[i] * 3]) < 1e-7;
+  const mirOut = (i: number) => outOf.get(mirror[C[i]]) ?? -1;
+  const keep = new Set<number>();
+  const ekk = (a: number, b: number) => (a < b ? a * 1e6 + b : b * 1e6 + a);
+  for (const ch of [...ringChains, ...strip]) for (let k = 0; k + 1 < ch.length; k++) if (outOf.has(ch[k]) && outOf.has(ch[k + 1])) keep.add(ekk(outOf.get(ch[k])!, outOf.get(ch[k + 1])!));
+  const shapesOut = [P, ...checkShapes].map((X) => {
+    const Y = new Float64Array(C.length * 3);
+    C.forEach((c, i) => { Y[i * 3] = X[c * 3]; Y[i * 3 + 1] = X[c * 3 + 1]; Y[i * 3 + 2] = X[c * 3 + 2]; });
+    return Y;
+  });
+  const nrm = (Y: Float64Array, a: number, b: number, c: number): V3 => {
+    const A: V3 = [Y[a * 3], Y[a * 3 + 1], Y[a * 3 + 2]];
+    return S.cross(S.sub([Y[b * 3], Y[b * 3 + 1], Y[b * 3 + 2]], A), S.sub([Y[c * 3], Y[c * 3 + 1], Y[c * 3 + 2]], A));
+  };
+  let flipped = 0;
+  let refused = 0;
+  const edgeF = new Map<number, number[]>();
+  for (let t = 0; t < T2.length; t += 3) for (let k = 0; k < 3; k++) { const key = ekk(T2[t + k], T2[t + ((k + 1) % 3)]); (edgeF.get(key) ?? edgeF.set(key, []).get(key)!).push(t); }
+  for (const [key, fs] of edgeF) {
+    if (fs.length !== 2 || keep.has(key)) continue;
+    const p0 = Math.floor(key / 1e6), q0 = key % 1e6;
+    if (!onPlane(p0) || !onPlane(q0)) continue;
+    // f1 holds p -> q
+    let [f1, f2] = fs;
+    const dir = (t: number, a: number, b: number) => [0, 1, 2].some((k) => T2[t + k] === a && T2[t + ((k + 1) % 3)] === b);
+    let p = p0, q = q0;
+    if (!dir(f1, p, q)) [p, q] = [q, p];
+    if (!dir(f1, p, q)) continue;
+    if (!dir(f2, q, p)) [f1, f2] = [f2, f1];
+    const r = [0, 1, 2].map((k) => T2[f1 + k]).find((x) => x !== p && x !== q)!;
+    const s = [0, 1, 2].map((k) => T2[f2 + k]).find((x) => x !== p && x !== q)!;
+    if (onPlane(r) || mirOut(r) !== s || edgeF.has(ekk(r, s))) continue;
+    const ok = shapesOut.every((Y) => {
+      const n0 = S.add(S.norm(nrm(Y, p, q, r)), S.norm(nrm(Y, q, p, s)));
+      if (!(S.dot(S.norm(nrm(Y, r, s, q)), n0) > 0.2 && S.dot(S.norm(nrm(Y, s, r, p)), n0) > 0.2)) return false;
+      // only where the surface is nearly flat across the plane: the new edge must pass within
+      // FACETING.midlineFlat of the old midline edge (a flip over a ridge or a groove would cut a wedge)
+      const pt = (i: number): V3 => [Y[i * 3], Y[i * 3 + 1], Y[i * 3 + 2]];
+      const cM = S.scl(S.add(pt(r), pt(s)), 0.5);
+      const A = pt(p), B = pt(q);
+      const ab = S.sub(B, A);
+      const tt = Math.max(0, Math.min(1, S.dot(S.sub(cM, A), ab) / S.dot(ab, ab)));
+      return S.len(S.sub(cM, S.add(A, S.scl(ab, tt)))) < FACETING.midlineFlat;
+    });
+    if (!ok) { refused++; continue; }
+    T2.splice(f1, 3, r, s, q);
+    T2.splice(f2, 3, s, r, p);
+    edgeF.delete(key);
+    edgeF.set(ekk(r, s), [f1, f2]);
+    // the other edges keep their faces, but the faces' slots changed owners
+    for (const [a, b, t] of [[q, r, f1], [r, p, f2], [p, s, f2], [s, q, f1]] as [number, number, number][]) {
+      const l = edgeF.get(ekk(a, b))!;
+      const old = t === f1 ? f2 : f1;
+      const i = l.indexOf(old);
+      if (i >= 0 && !l.includes(t)) l[i] = t;
+    }
+    flipped++;
+  }
+  fr.triangles = Uint32Array.from(T2);
+  out(`midline: ${flipped} edges on the mirror plane flipped onto mirrored corner pairs, ${refused} refused (would fold)`);
+}
+// ---------- thin faces: flip an edge when it raises the smallest angle and keeps the planes ----------
+// Only where the two faces are close to one plane (they meet at under FACETING.flipDegrees in every
+// shape) and never on a ring, strip, eye or midline edge; mirrored edges are flipped together.
+{
+  const T2 = [...fr.triangles];
+  const C = fr.corners;
+  const outOf = new Map<number, number>();
+  C.forEach((c, i) => outOf.set(c, i));
+  const ekk = (a: number, b: number) => (a < b ? a * 1e6 + b : b * 1e6 + a);
+  const keep = new Set<number>();
+  for (const ch of [...ringChains, ...strip]) for (let k = 0; k + 1 < ch.length; k++) if (outOf.has(ch[k]) && outOf.has(ch[k + 1])) keep.add(ekk(outOf.get(ch[k])!, outOf.get(ch[k + 1])!));
+  const mo = (i: number) => outOf.get(mirror[C[i]]) ?? -1;
+  const shapesOut = [P, ...checkShapes].map((X) => {
+    const Y = new Float64Array(C.length * 3);
+    C.forEach((c, i) => { Y[i * 3] = X[c * 3]; Y[i * 3 + 1] = X[c * 3 + 1]; Y[i * 3 + 2] = X[c * 3 + 2]; });
+    return Y;
+  });
+  const pt = (Y: Float64Array, i: number): V3 => [Y[i * 3], Y[i * 3 + 1], Y[i * 3 + 2]];
+  const unitN = (Y: Float64Array, a: number, b: number, c: number) => S.norm(S.cross(S.sub(pt(Y, b), pt(Y, a)), S.sub(pt(Y, c), pt(Y, a))));
+  const minAng = (a: number, b: number, c: number) => Math.min(...shapesOut.map((Y) => smallestAngle(Y, a, b, c)));
+  const cosMax = Math.cos((FACETING.flipDegrees * Math.PI) / 180);
+  let flips = 0;
+  for (let pass = 0; pass < 4; pass++) {
+    const edgeF = new Map<number, number[]>();
+    for (let t = 0; t < T2.length; t += 3) for (let k = 0; k < 3; k++) { const key = ekk(T2[t + k], T2[t + ((k + 1) % 3)]); (edgeF.get(key) ?? edgeF.set(key, []).get(key)!).push(t); }
+    const done = new Set<number>();
+    let changed = 0;
+    const plan = (key: number) => {
+      const fs = edgeF.get(key);
+      if (!fs || fs.length !== 2 || keep.has(key)) return null;
+      const p0 = Math.floor(key / 1e6), q0 = key % 1e6;
+      let [f1, f2] = fs;
+      const dir = (t: number, a: number, b: number) => [0, 1, 2].some((k) => T2[t + k] === a && T2[t + ((k + 1) % 3)] === b);
+      let p = p0, q = q0;
+      if (!dir(f1, p, q)) [p, q] = [q, p];
+      if (!dir(f1, p, q) || !dir(f2, q, p)) [f1, f2] = [f2, f1];
+      if (!dir(f1, p, q) || !dir(f2, q, p)) return null;
+      const r = [0, 1, 2].map((k) => T2[f1 + k]).find((x) => x !== p && x !== q)!;
+      const s = [0, 1, 2].map((k) => T2[f2 + k]).find((x) => x !== p && x !== q)!;
+      if (edgeF.has(ekk(r, s))) return null;
+      const before = Math.min(minAng(p, q, r), minAng(q, p, s));
+      const after = Math.min(minAng(r, s, q), minAng(s, r, p));
+      if (after <= before + 1) return null;
+      const ok = shapesOut.every((Y) => {
+        const n1 = unitN(Y, p, q, r), n2 = unitN(Y, q, p, s);
+        if (S.dot(n1, n2) < cosMax) return false;
+        const m1 = unitN(Y, r, s, q), m2 = unitN(Y, s, r, p);
+        return S.dot(m1, n1) > cosMax && S.dot(m2, n2) > cosMax && S.dot(m1, m2) > cosMax;
+      });
+      return ok ? { f1, f2, p, q, r, s } : null;
+    };
+    for (const key of [...edgeF.keys()]) {
+      if (done.has(key)) continue;
+      const p0 = Math.floor(key / 1e6), q0 = key % 1e6;
+      const mk = mo(p0) >= 0 && mo(q0) >= 0 ? ekk(mo(p0), mo(q0)) : -1;
+      if (mk < 0) continue;
+      done.add(key);
+      done.add(mk);
+      const a = plan(key);
+      const b = mk === key ? a : plan(mk);
+      if (!a || !b) continue;
+      if (mk !== key && (new Set([a.f1, a.f2, b.f1, b.f2]).size < 4)) continue;
+      for (const x of mk === key ? [a] : [a, b]) {
+        T2.splice(x.f1, 3, x.r, x.s, x.q);
+        T2.splice(x.f2, 3, x.s, x.r, x.p);
+      }
+      changed++;
+      break; // edge lists are stale after a flip; rebuild them
+    }
+    flips += changed;
+    if (!changed) break;
+    pass = changed ? -1 : pass; // keep going while flips happen
+    if (flips > 2000) break;
+  }
+  fr.triangles = Uint32Array.from(T2);
+  out(`thin faces: ${flips} edge flips (mirrored in pairs)`);
+}
+const fTris = Uint32Array.from(fr.triangles);
+{
+  for (const [nm, S0] of [["frame", P], ["female", checkShapes[0]], ["male", checkShapes[1]]] as [string, Float64Array][]) {
+    const X = new Float64Array(fr.corners.length * 3);
+    fr.corners.forEach((c, i) => { X[i * 3] = S0[c * 3]; X[i * 3 + 1] = S0[c * 3 + 1]; X[i * 3 + 2] = S0[c * 3 + 2]; });
+    let small = 180, under = 0;
+    for (let t = 0; t < fTris.length; t += 3) { const a = smallestAngle(X, fTris[t], fTris[t + 1], fTris[t + 2]); small = Math.min(small, a); if (a < 15) under++; }
+    const rep = checkMesh(makeMesh({ positions: X, triangles: fTris }), { listLimit: 50 });
+    for (const ft of rep.faults ?? []) out(`  fault ${nm} ${ft.kind}: ${(ft.triangles as number[]).map((t) => [0, 1, 2].map((k) => label[fr.corners[fTris[t * 3 + k]]] + (strip.some((e) => e.includes(fr.corners[fTris[t * 3 + k]])) ? "*" : "")).join("/")).join(" x ")}`);
+    if (nm === "female") {
+      const h = new Map<string, number>();
+      for (let t = 0; t < fTris.length; t += 3) if (smallestAngle(X, fTris[t], fTris[t + 1], fTris[t + 2]) < 15) { const l = label[fr.corners[fTris[t]]]; h.set(l, (h.get(l) ?? 0) + 1); }
+      out(`  under 15 degrees by leaf (female): ${[...h].sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l} ${n}`).join(", ")}`);
+    }
+    out(`faceted ${nm}: ${rep.message}; smallest angle ${small.toFixed(1)}, ${under} under 15 degrees`);
+  }
+}
 
 // ---------- freeze both ----------
 const corners = [...fr.corners];
@@ -313,7 +952,7 @@ const groups = groupRegions();
 const docs: Record<string, unknown> = {};
 for (const sex of sexes) {
   const pos = round(S.evalCombos(cornerCombos, shape[sex]));
-  const { fixed, report } = freezeMesh(makeMesh({ positions: pos, triangles: fr.triangles }), {
+  const { fixed, report } = freezeMesh(makeMesh({ positions: pos, triangles: fTris }), {
     perVertex: { source_bone: { stride: 4, data: wIdx }, source_weight: { stride: 4, data: wVal } },
   });
   out(`${sex}: ${report[0]} ${report[1]}`);
