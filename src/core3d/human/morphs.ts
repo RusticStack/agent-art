@@ -31,6 +31,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
   const chin = L("chin");
   const mouth = L("mouth");
   const nose = L("nose_tip");
+  const eyeL = L("left_eye");
   const corner: V3 = [mouth[0] + 0.022, mouth[1], mouth[2] - 0.006];
   const jawCorner: V3 = [chin[0] + 0.05, chin[1] + 0.035, chin[2] - 0.07];
   const leg = dist(L("left_hip"), L("left_ankle"));
@@ -48,44 +49,50 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
       {
         sculpt: "inflate",
         where: { region: "torso" },
-        radius: 0.05,
-        amount: 0.014,
+        radius: 0.08,
+        amount: 0.015,
       },
       {
         sculpt: "inflate",
         where: { region: "left_upper_arm" },
         radius: 0.03,
-        amount: 0.006,
+        amount: 0.0035,
       },
       {
         sculpt: "inflate",
         where: { region: "left_forearm" },
         radius: 0.02,
-        amount: 0.004,
+        amount: 0.009,
       },
       {
         sculpt: "inflate",
         where: { region: "left_thigh" },
         radius: 0.04,
-        amount: 0.01,
+        amount: 0.012,
       },
       {
         sculpt: "inflate",
         where: { region: "left_shin" },
         radius: 0.03,
-        amount: 0.005,
+        amount: 0.012,
       },
       {
         sculpt: "inflate",
         where: { region: "neck" },
         radius: 0.02,
-        amount: 0.005,
+        amount: 0.006,
       },
       {
         sculpt: "inflate",
         where: { region: "jaw" },
         radius: 0.02,
-        amount: 0.004,
+        amount: 0.007,
+      },
+      {
+        sculpt: "inflate",
+        where: { region: "belly" },
+        radius: 0.06,
+        amount: 0.025,
       },
     ]),
     ...morph("build_lean", [
@@ -93,19 +100,19 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "inflate",
         where: { region: "torso" },
         radius: 0.05,
-        amount: -0.008,
+        amount: -0.016,
       },
       {
         sculpt: "inflate",
         where: { region: "left_upper_arm" },
         radius: 0.03,
-        amount: -0.003,
+        amount: -0.006,
       },
       {
         sculpt: "inflate",
         where: { region: "left_thigh" },
         radius: 0.04,
-        amount: -0.005,
+        amount: -0.011,
       },
     ]),
     ...morph("legs_long", [
@@ -113,7 +120,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         handle: "length",
         from: "left_hip",
         to: "left_ankle",
-        metres: leg + 0.05,
+        metres: leg + 0.09,
         within: "left_leg",
       },
     ]),
@@ -122,7 +129,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         handle: "length",
         from: "left_shoulder",
         to: "left_wrist",
-        metres: arm + 0.04,
+        metres: arm + 0.06,
         within: "left_arm",
       },
     ]),
@@ -131,7 +138,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         handle: "width",
         from: "left_shoulder",
         to: "right_shoulder",
-        metres: shoulders + 0.05,
+        metres: shoulders + 0.09,
         radius: 0.14,
       },
     ]),
@@ -140,7 +147,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         handle: "width",
         from: "left_hip",
         to: "right_hip",
-        metres: hips + 0.04,
+        metres: hips + 0.08,
         radius: 0.12,
       },
     ]),
@@ -149,13 +156,13 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "inflate",
         where: { region: "chest" },
         radius: 0.05,
-        amount: 0.01,
+        amount: 0.015,
       },
       {
         sculpt: "inflate",
         where: { region: "left_breast" },
         radius: 0.03,
-        amount: 0.008,
+        amount: 0.016,
       },
     ]),
     // face shapes
@@ -164,7 +171,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { landmark: "nose_tip" },
         radius: 0.022,
-        by: [0, -0.003, 0.005],
+        by: [0, -0.005, 0.009],
       },
     ]),
     ...morph("nose_wide", [
@@ -172,7 +179,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { point: [nose[0] + 0.012, nose[1] + 0.002, nose[2] - 0.012] },
         radius: 0.012,
-        by: [0.004, 0, 0],
+        by: [0.007, 0, 0],
       },
     ]),
     ...morph("jaw_wide", [
@@ -180,7 +187,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { point: jawCorner },
         radius: 0.035,
-        by: [0.007, -0.002, 0],
+        by: [0.012, -0.003, 0],
       },
     ]),
     ...morph("chin_forward", [
@@ -188,7 +195,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { landmark: "chin" },
         radius: 0.028,
-        by: [0, -0.003, 0.007],
+        by: [0, -0.004, 0.011],
       },
     ]),
     ...morph("cheeks_full", [
@@ -196,16 +203,24 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "inflate",
         where: { region: "left_cheek" },
         radius: 0.015,
-        amount: 0.004,
+        amount: 0.007,
       },
     ]),
     // expressions
     ...morph("blink_left", [
+      // the upper lid comes down to the lower lid (the lower lid rises a little)
       {
         sculpt: "move",
-        where: { region: "left_eye" },
-        radius: 0.005,
-        by: [0, -0.0025, -0.001],
+        where: { point: [eyeL[0], eyeL[1] + 0.004, eyeL[2]] },
+        radius: 0.012,
+        by: [0, -0.0065, 0.001],
+        symmetric: false,
+      },
+      {
+        sculpt: "move",
+        where: { point: [eyeL[0], eyeL[1] - 0.004, eyeL[2]] },
+        radius: 0.007,
+        by: [0, 0.001, 0],
         symmetric: false,
       },
     ]),
@@ -215,7 +230,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { region: "left_brow" },
         radius: 0.014,
-        by: [0, -0.004, 0.001],
+        by: [0, -0.006, 0.0015],
       },
     ]),
     ...morph("frown", [
@@ -223,7 +238,14 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { point: corner },
         radius: 0.013,
-        by: [0.001, -0.004, -0.001],
+        by: [0.001, -0.006, -0.001],
+      },
+      // the inner brows down and together
+      {
+        sculpt: "move",
+        where: { point: [eyeL[0] - 0.012, eyeL[1] + 0.014, eyeL[2] + 0.004] },
+        radius: 0.012,
+        by: [-0.002, -0.004, 0.001],
       },
     ]),
     ...morph("lips_press", [
@@ -240,14 +262,14 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { region: "left_cheek" },
         radius: 0.012,
-        by: [0, 0.003, 0.001],
+        by: [0, 0.005, 0.0015],
         symmetric: false,
       },
       {
         sculpt: "move",
         where: { region: "left_brow" },
         radius: 0.01,
-        by: [0, -0.002, 0],
+        by: [0, -0.003, 0],
         symmetric: false,
       },
     ]),
@@ -257,13 +279,13 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "pinch",
         where: { landmark: "mouth" },
         radius: 0.022,
-        amount: 0.35,
+        amount: 0.5,
       },
       {
         sculpt: "move",
         where: { region: "lips" },
         radius: 0.008,
-        by: [0, 0, 0.004],
+        by: [0, 0, 0.006],
       },
     ]),
     ...morph("viseme_ee", [
@@ -271,7 +293,16 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { point: corner },
         radius: 0.014,
-        by: [0.004, 0.001, -0.002],
+        by: [0.007, 0.001, -0.003],
+      },
+    ]),
+    // the smile's cheeks: the cheeks rise and round out under the eyes (add it to the smile)
+    ...morph("cheeks_raise", [
+      {
+        sculpt: "move",
+        where: { point: [eyeL[0] + 0.006, eyeL[1] - 0.025, eyeL[2] + 0.004] },
+        radius: 0.02,
+        by: [0.001, 0.008, 0.003],
       },
     ]),
   ];
@@ -295,39 +326,40 @@ export const PEOPLE: Record<
 > = {
   female: {
     runner: {
-      build_lean: 0.8,
-      legs_long: 0.6,
-      nose_long: 0.5,
-      chin_forward: 0.4,
+      build_lean: 1,
+      legs_long: 0.9,
+      arms_long: 0.5,
+      nose_long: 0.6,
+      chin_forward: 0.5,
     },
     stocky: {
-      build_heavy: 0.8,
-      hips_wide: 0.7,
-      chest_full: 0.6,
-      jaw_wide: 0.5,
-      nose_wide: 0.6,
-      cheeks_full: 0.8,
+      build_heavy: 1,
+      hips_wide: 1,
+      chest_full: 0.9,
+      jaw_wide: 0.8,
+      nose_wide: 0.8,
+      cheeks_full: 1,
     },
   },
   male: {
     heavy: {
       build_heavy: 1,
-      shoulders_wide: 0.9,
-      jaw_wide: 0.8,
-      nose_wide: 0.7,
+      shoulders_wide: 1,
+      hips_wide: 0.5,
+      jaw_wide: 1,
+      nose_wide: 0.8,
       brow_down: 0.3,
-      chest_full: 0.5,
+      chest_full: 0.8,
     },
     lanky: {
-      build_lean: 0.9,
-      legs_long: 0.8,
-      arms_long: 0.7,
-      nose_long: 0.8,
-      chin_forward: 0.6,
+      build_lean: 1,
+      legs_long: 1,
+      arms_long: 0.9,
+      nose_long: 0.9,
+      chin_forward: 0.7,
     },
   },
 };
-
 /** A person's positions: the base posed at the weights. */
 export function personPositions(
   f: FixedMesh,

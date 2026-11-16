@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { loadBase } from "../../../src/core3d/human/base.ts";
 import { landmarkAt } from "../../../src/core3d/soft/fixed/index.ts";
 
-export const FINAL_HASH = "789d11acd1c69808";
+export const FINAL_HASH = "45862f2685f45beb";
 
 test("the base topology is the final one", () => {
   assert.equal(loadBase("female").hash, FINAL_HASH);

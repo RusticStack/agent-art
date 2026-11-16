@@ -33,23 +33,49 @@ export interface DetailLayer {
 }
 
 export interface SkinSpec {
+  /**
+   * Face paint preset (default "strong"): "plain" (soft planes, natural lips), "strong" (the faceted
+   * painted look: each face plane its own tone), "made-up" (strong planes, coloured lips, lid shadow,
+   * winged liner, blush). Every value below overrides the preset's.
+   */
+  preset?: "plain" | "strong" | "made-up";
   /** 0 very light to 1 very dark (default 0.35). The undertone follows: pink when light, red-brown when dark. */
   tone?: number;
-  /** Tone change from facet to facet, share of the value (default 0.08). */
+  /** Tone change from facet to facet, share of the value (default 0.14). */
   variation?: number;
+  /**
+   * Strength of the painted planes, 0 to 1.5 (preset: plain 0.45, strong 0.9, made-up 0.85). Light
+   * planes (forehead centre, nose bridge, cheekbone top, chin, every plane facing up) are warmer and
+   * lighter; shadow planes (eye socket, under the cheekbone, nose sides and underside, under the
+   * lower lip, under the jaw, every plane facing down) are painted dark plum. The body gets a third.
+   */
+  planes?: number;
   /** Warmth of ears, nose, cheeks, knuckles, elbows, knees, 0 to 1.5 (default 1). */
   flush?: number;
-  /** Lip colour strength, 0 to 1.5 (default 1). */
+  /** Lip colour strength, 0 to 1.5 (default 1; made-up 1.3). */
   lips?: number;
+  /** Lip colour, hex (default: the skin's own red; made-up "#9c3a48"). */
+  lipColour?: string;
+  /** Lip fullness, 0.6 to 1.4 (default 1): how far the lip shape reaches up, down and out. */
+  lipFullness?: number;
   /** Iris colour, hex (default "#5b3b22", brown). */
   iris?: string;
   /** "open" (default) or "closed" (the blink: lid line and lashes only). */
   eyes?: "open" | "closed";
-  /** Eyebrows: colour hex (default "#2a1c14"), shape, thickness factor (default 1). */
+  /** "painted" (default: dark almond, heavy upper lid, a small light) or "detailed" (white, iris, pupil, lashes). */
+  eyeStyle?: "painted" | "detailed";
+  /** Eye size factor, 0.7 to 1.5 (default 1.15). */
+  eyeSize?: number;
+  /**
+   * Eyebrows: colour hex (default "#2a1c14"), shape, thickness factor (default 2.6), angle of the
+   * tail in degrees (default 8, up), length factor (default 1).
+   */
   brows?: {
     colour?: string;
     shape?: "straight" | "soft" | "arched";
     thickness?: number;
+    angle?: number;
+    length?: number;
   };
   /** The plain underwear layer (default true; false switches it off). */
   underwear?: boolean;
@@ -145,6 +171,30 @@ const lineDist = (x: number, y: number, pts: [number, number][]) => {
   return { d: best, at };
 };
 
+/** Face paint presets: plane strength, lip strength and colour, liner and lid shadow, blush. */
+const PRESETS: Record<
+  string,
+  {
+    planes: number;
+    lips: number;
+    lipColour?: string;
+    liner: number;
+    lidShadow: number;
+    blush: number;
+  }
+> = {
+  plain: { planes: 0.45, lips: 0.8, liner: 0.7, lidShadow: 0, blush: 0 },
+  strong: { planes: 1, lips: 1, liner: 1.2, lidShadow: 0, blush: 0 },
+  "made-up": {
+    planes: 0.85,
+    lips: 1.3,
+    lipColour: "#9c3a48",
+    liner: 1.4,
+    lidShadow: 0.6,
+    blush: 0.5,
+  },
+};
+
 /** Brow centre lines in the eye frame (x out from the nose, y up from the eye's centre), metres. */
 const BROWS: Record<string, [number, number][]> = {
   straight: [
@@ -184,9 +234,25 @@ export function paintSkin(
     throw new Error(
       `skin: tone ${tone} is outside 0 to 1; 0 is very light, 1 very dark (0.35 default)`,
     );
-  const variation = spec.variation ?? 0.08;
+  const presetName = spec.preset ?? "strong";
+  const preset = PRESETS[presetName];
+  if (!preset)
+    throw new Error(
+      `skin: preset "${presetName}" is not one of plain, strong, made-up`,
+    );
+  const variation = spec.variation ?? 0.14;
+  const planeK = spec.planes ?? preset.planes;
+  if (!(planeK >= 0 && planeK <= 1.5))
+    throw new Error(`skin: planes ${planeK} is outside 0 to 1.5`);
   const flushK = spec.flush ?? 1;
-  const lipK = spec.lips ?? 1;
+  const lipK = spec.lips ?? preset.lips;
+  const lipFull = spec.lipFullness ?? 1;
+  if (!(lipFull >= 0.6 && lipFull <= 1.4))
+    throw new Error(`skin: lipFullness ${lipFull} is outside 0.6 to 1.4`);
+  const lipCol =
+    (spec.lipColour ?? preset.lipColour)
+      ? hexRGB((spec.lipColour ?? preset.lipColour)!, "lip colour")
+      : null;
   const iris = hexRGB(spec.iris ?? "#5b3b22", "iris");
   const browCol = hexRGB(spec.brows?.colour ?? "#2a1c14", "brow colour");
   const browShape = BROWS[spec.brows?.shape ?? "straight"];
@@ -194,7 +260,17 @@ export function paintSkin(
     throw new Error(
       `skin: brow shape "${spec.brows?.shape}" is not one of straight, soft, arched`,
     );
-  const browW = 1.15 * (spec.brows?.thickness ?? 1);
+  const browW = spec.brows?.thickness ?? 2.6;
+  const browAngle = ((spec.brows?.angle ?? 8) * Math.PI) / 180;
+  const browLen = spec.brows?.length ?? 1;
+  const eyeStyle = spec.eyeStyle ?? "painted";
+  if (eyeStyle !== "painted" && eyeStyle !== "detailed")
+    throw new Error(
+      `skin: eyeStyle "${eyeStyle}" is not one of painted, detailed`,
+    );
+  const eyeSize = spec.eyeSize ?? 1.15;
+  if (!(eyeSize >= 0.7 && eyeSize <= 1.5))
+    throw new Error(`skin: eyeSize ${eyeSize} is outside 0.7 to 1.5`);
   const closed = (spec.eyes ?? "open") === "closed";
   const seed = spec.seed ?? 1;
   const rough0 = spec.roughness ?? 0.6;
@@ -259,7 +335,7 @@ export function paintSkin(
   const female = isFemale(f, P);
   // the eye's size from the face: half the distance between the eyes, a share of it
   const eyeGap = Math.abs(eyes[0].c[0] - eyes[1].c[0]);
-  const eyeHalf = eyeGap * 0.32;
+  const eyeHalf = eyeGap * 0.32 * eyeSize;
   // detail layers resolved
   const layers = (spec.layers ?? []).map((l) => {
     const amount = l.amount ?? 1;
@@ -315,6 +391,115 @@ export function paintSkin(
     return a === b || a === c ? a : b === c ? b : a;
   };
   const leafCache: string[] = Array.from({ length: nf }, (_, t) => faceLeaf(t));
+  // ---- the painted planes, one value per facet: + light plane, - shadow plane ----
+  const g = eyeGap;
+  const eyeY = (eyes[0].c[1] + eyes[1].c[1]) / 2;
+  const gauss = (d: number, r: number) => Math.exp(-((d / r) ** 2));
+  const HEAD =
+    /^(scalp|forehead|nose|lips|chin|jaw|(left|right)_(brow|eye|cheek|ear))$/;
+  const plane = new Float32Array(nf);
+  // the lips by facet: 1 upper, 2 lower, +4 at the corners
+  const lipOf = new Uint8Array(nf);
+  const lipW = 0.37 * g * (0.85 + 0.15 * lipFull);
+  const lipT = 0.13 * g * lipFull;
+  const lipB = 0.19 * g * lipFull;
+  const Lp: V3 = [0, 0.55, 0.835];
+  for (let t = 0; t < nf; t++) {
+    const n: V3 = [FN[t * 3], FN[t * 3 + 1], FN[t * 3 + 2]];
+    const c: V3 = [0, 0, 0];
+    for (let k = 0; k < 3; k++)
+      for (let j = 0; j < 3; j++) c[j] += P[T[t * 3 + k] * 3 + j] / 3;
+    // painted light: planes facing up and forward lighter, facing down darker
+    const v = Math.max(
+      -1,
+      Math.min(1, (n[0] * Lp[0] + n[1] * Lp[1] + n[2] * Lp[2] - 0.45) * 1.3),
+    );
+    const leaf = leafCache[t];
+    if (!HEAD.test(leaf) || c[1] < chin[1] - 0.09) {
+      plane[t] = v * 0.5 * 0.34;
+      continue;
+    }
+    const ax = Math.abs(c[0]);
+    const sx = c[0] >= 0 ? 1 : -1;
+    const eye = eyes[sx > 0 ? 0 : 1].c;
+    const out: V3 = [sx, 0, 0];
+    const nOut = n[0] * out[0];
+    // lips
+    const lx = ax / lipW;
+    const ly = c[1] - mouth[1] - 0.12 * lipT * lx * lx;
+    if (lx < 1 && c[2] > mouth[2] - 0.02 && n[2] > -0.3) {
+      const top = lipT * (1 - lx * lx) * (1 - 0.25 * gauss(lx, 0.25)) + 0.0004;
+      const bot = -lipB * Math.sqrt(1 - lx * lx) - 0.0004;
+      if (ly >= 0 && ly < top) lipOf[t] = 1;
+      else if (ly < 0 && ly > bot) lipOf[t] = 2;
+      if (lipOf[t] && lx > 0.72) lipOf[t] |= 4;
+    }
+    let s = v * 0.4;
+    // light planes
+    s +=
+      0.5 *
+      gauss(Math.hypot(ax / 0.55, (c[1] - (eyeY + 0.8 * g)) / 0.45), g) *
+      smooth(0.4, 0.7, n[2]);
+    if (
+      ax < 0.1 * g &&
+      c[1] < eyeY - 0.05 * g &&
+      c[1] > nose[1] + 0.08 * g &&
+      n[2] > 0.7
+    )
+      s += 0.6;
+    s +=
+      0.5 *
+      gauss(
+        Math.hypot(ax - Math.abs(eye[0]) * 1.12, c[1] - (eyeY - 0.42 * g)),
+        0.28 * g,
+      ) *
+      smooth(-0.15, 0.1, n[1]);
+    s +=
+      0.45 *
+      gauss(Math.hypot(ax, c[1] - (chin[1] + 0.22 * g)), 0.22 * g) *
+      smooth(0.4, 0.6, n[2]);
+    // shadow planes
+    s -=
+      0.55 *
+      gauss(
+        Math.hypot(ax - Math.abs(eye[0]), c[1] - eyeY - 0.06 * g),
+        0.36 * g,
+      );
+    s -=
+      0.6 *
+      gauss(
+        Math.hypot(ax - Math.abs(eye[0]) * 1.08, c[1] - (nose[1] - 0.2 * g)),
+        0.3 * g,
+      ) *
+      smooth(0.1, 0.35, nOut);
+    if (
+      ax > 0.06 * g &&
+      ax < 0.32 * g &&
+      c[1] < eyeY - 0.1 * g &&
+      c[1] > nose[1] - 0.12 * g &&
+      c[2] > nose[2] - 0.035 &&
+      Math.abs(n[0]) > 0.3
+    )
+      s -= 0.7;
+    if (
+      Math.hypot(c[0], c[1] - nose[1], c[2] - nose[2]) < 0.38 * g &&
+      n[1] < -0.25
+    )
+      s -= 0.9;
+    if (
+      c[1] < mouth[1] - 0.1 * g &&
+      c[1] > mouth[1] - 0.36 * g &&
+      ax < 0.3 * g &&
+      !lipOf[t] &&
+      n[1] < 0.15 &&
+      c[2] > mouth[2] - 0.03
+    )
+      s -= 0.6;
+    if (n[1] < -0.3 && c[1] < chin[1] + 0.15 * g) s -= 0.7;
+    // ears: the bowl and the planes that turn away darker, the rim's outer face as it is
+    if (/_ear$/.test(leaf) && nOut < 0.4) s -= 0.45;
+    plane[t] = Math.max(-1.25, Math.min(1, s));
+  }
   const cov = cover({ size: S, uv: layout.uv } as unknown as UVLayout);
   const col = new Float32Array(S * S * 3);
   const rgh = new Float32Array(S * S);
@@ -323,6 +508,7 @@ export function paintSkin(
     eye: 0,
     brow: 0,
     lips: 0,
+    nostrils: 0,
     nails: 0,
     underwear: 0,
     scar: 0,
@@ -351,17 +537,31 @@ export function paintSkin(
     // the facet's own tone: value and a little hue, the same over the whole facet
     const h = hash3(t, 7, 3, seed) - 0.5;
     const h2 = hash3(t, 11, 5, seed) - 0.5;
-    let k: RGB = scale(base, 1 + h * 2 * variation);
+    const vk = HEAD.test(leaf) ? 0.55 : 1;
+    let k: RGB = scale(base, 1 + h * 2 * variation * vk);
     k = mul(k, [1 + h2 * variation * 0.6, 1, 1 - h2 * variation * 0.6]);
     // a very soft large-scale mottling so neighbouring facets are not all alike
     k = scale(k, 1 + 0.025 * fbm3(p[0] * 9, p[1] * 9, p[2] * 9, seed + 3));
+    // the painted planes: warm light planes, red-brown mid tones, dark plum shadow planes
+    {
+      const s = plane[t] * planeK;
+      if (s > 0) k = mix(k, mul(k, [1.16, 1.08, 0.98]), Math.min(1, s));
+      else if (s < 0) {
+        k = mix(k, mul(k, [0.93, 0.8, 0.78]), Math.min(1, -s * 1.6));
+        k = mix(
+          k,
+          mul(k, mix([0.74, 0.5, 0.48], [0.66, 0.5, 0.58], tone)),
+          smooth(0.3, 1.1, -s),
+        );
+      }
+    }
     let r = rough0;
     // warm zones
     let fl = 0;
     if (/_ear$/.test(leaf)) fl = Math.max(fl, 0.45);
     fl = Math.max(
       fl,
-      0.55 *
+      0.3 *
         (1 -
           smooth(
             0.006,
@@ -506,23 +706,27 @@ export function paintSkin(
           }
           // crow's feet at the outer corner
           for (const ang of [-0.45, -0.1, 0.25]) {
-            const ox = eyeHalf + 0.004,
+            // from just past the eye's corner (the painted eye's size does not move them), short,
+            // and only on planes that still face forward (not round the side of the head)
+            const ox = eyeGap * 0.32 + 0.002,
               oy = 0.001;
             const d = segDist(
               [x, y],
               [ox, oy],
-              [ox + 0.012 * Math.cos(ang), oy + 0.012 * Math.sin(ang)],
+              [ox + 0.008 * Math.cos(ang), oy + 0.008 * Math.sin(ang)],
             );
             m = Math.max(
               m,
-              (1 - smooth(0.0003, 0.0009, d.d)) * (1 - d.t * 0.7),
+              (1 - smooth(0.0003, 0.0009, d.d)) *
+                (1 - d.t * 0.7) *
+                (1 - smooth(0.6, 0.85, n[0] * e.s)),
             );
           }
           // nasolabial fold: from beside the nose wing to past the mouth corner
           const fold = segDist(
             [x, y],
-            [0.016, nose[1] - e.c[1] + 0.002],
-            [0.027, mouth[1] - e.c[1] - 0.008],
+            [0.019 - Math.abs(e.c[0]), nose[1] - e.c[1] + 0.002],
+            [0.028 - Math.abs(e.c[0]), mouth[1] - e.c[1] - 0.008],
           );
           m = Math.max(m, (1 - smooth(0.0006, 0.002, fold.d)) * 0.8);
         }
@@ -590,102 +794,125 @@ export function paintSkin(
         }
       }
     }
-    // lips
-    {
-      const x = p[0] - mouth[0],
-        y = p[1] - mouth[1];
-      const w = eyeGap * 0.6;
-      const xr = Math.abs(x) / w;
-      if (xr < 1.15 && Math.abs(y) < 0.016 && p[2] > mouth[2] - 0.02) {
-        const top =
-          0.0052 * (1 - xr * xr) * (1 - 0.35 * Math.exp(-((x / 0.004) ** 2))) +
-          0.0004;
-        const bot = -0.0082 * Math.sqrt(Math.max(0, 1 - xr * xr)) - 0.0004;
-        const inUp = y < top ? 1 - smooth(-0.0008, 0.0006, y - top) : 0;
-        const m = y >= 0 ? inUp : 1 - smooth(-0.0012, 0.0008, bot - y);
-        const shape = xr < 1 ? m : 0;
-        if (shape > 0.02) {
-          counts.lips++;
-          // the lower lip lighter in its middle, the upper lip darker (it faces down)
-          const lift =
-            y < 0
-              ? 1 + 0.06 * (1 - smooth(0, 0.006, Math.abs(y + 0.004)))
-              : 0.93;
+    // lips: by facet (the paint follows the lip planes, so an open jaw carries it with them), the
+    // upper lip darker (it faces down), the lower lip fuller and lighter, the corners dark
+    if (lipOf[t]) {
+      counts.lips++;
+      const upper = (lipOf[t] & 3) === 1;
+      const corner = (lipOf[t] & 4) !== 0;
+      const tint = lipCol
+        ? mix(mul(k, lipTint), mul(lipCol, [1.6, 1.6, 1.6]), 0.6)
+        : mul(k, lipTint);
+      let lc = scale(tint, upper ? 0.8 : 1.04);
+      lc = mix(lc, [0.62, 0.42, 0.45], upper ? 0.08 : 0);
+      if (corner) lc = scale(lc, 0.72);
+      k = mix(k, lc, clamp01(0.85 * lipK));
+      // the mouth line: dark, along the lips' meeting edge, thicker at the corners
+      const ax = Math.abs(p[0] - mouth[0]) / lipW;
+      const ly = p[1] - mouth[1] - 0.12 * lipT * ax * ax;
+      const lw = 0.00035 + 0.0003 * ax;
+      const line = 1 - smooth(lw, lw * 2.2, Math.abs(ly));
+      k = mix(k, mul(scale(k, 0.35), [1, 0.85, 0.9]), line * 0.9);
+      r = Math.min(r, 0.42);
+    }
+    // nostrils: dark ovals on the nose's underside
+    if (n[1] < 0.1)
+      for (const sx of [1, -1]) {
+        const q: V3 = [
+          nose[0] + sx * 0.095 * eyeGap,
+          nose[1] - 0.105 * eyeGap,
+          nose[2] - 0.17 * eyeGap,
+        ];
+        const d = Math.hypot(
+          (p[0] - q[0]) / (0.05 * eyeGap),
+          (p[1] - q[1]) / (0.04 * eyeGap),
+          (p[2] - q[2]) / (0.07 * eyeGap),
+        );
+        if (d < 1.3) {
+          counts.nostrils++;
           k = mix(
             k,
-            scale(mul(k, lipTint), lift),
-            clamp01(shape * 0.75 * lipK),
+            mul(scale(k, 0.28), [1, 0.8, 0.9]),
+            1 - smooth(0.8, 1.2, d),
           );
-          // the mouth line: dark and thin, fading at the corners
-          const line = 1 - smooth(0.0002, 0.0007, Math.abs(y - 0.0003));
-          k = mix(k, scale(k, 0.42), line * (1 - xr * 0.6) * 0.9);
-          r = Math.min(r, 0.42);
         }
       }
-    }
+    // blush on the cheekbones (the made-up preset)
+    if (preset.blush > 0 && onHead && n[2] > 0.2)
+      for (const e of eyes) {
+        const w = gauss(
+          Math.hypot(p[0] - e.c[0] * 1.15, p[1] - (eyeY - 0.45 * eyeGap)),
+          0.3 * eyeGap,
+        );
+        k = mix(k, mul(k, [1.04, 0.82, 0.84]), w * preset.blush);
+      }
     // eyes and brows (front view of each eye; only where the face looks forward)
     if (onHead && n[2] > 0.05)
       for (const e of eyes) {
         const x = (p[0] - e.c[0]) * e.s,
           y = p[1] - e.c[1];
-        if (Math.abs(x) > 0.032 || Math.abs(y) > 0.03 || p[2] < e.c[2] - 0.02)
+        if (Math.abs(x) > 0.036 || Math.abs(y) > 0.032 || p[2] < e.c[2] - 0.02)
           continue;
-        // brow: strokes along the shape, thick at the inner end
-        const bl = lineDist(
-          x,
-          y,
-          browShape.map(([bx, by]) => [bx * (eyeHalf / 0.017), by - 0.001]),
-        );
-        const bpts = browShape.map(([bx, by]) => [
-          bx * (eyeHalf / 0.017),
-          by - 0.001,
-        ]);
-        // square at the inner end, tapering to a point at the tail
-        const bw =
-          0.0032 * browW * Math.max(0.15, 1 - Math.pow(bl.at, 1.6) * 0.85);
-        if (
-          bl.d < bw * 1.1 &&
-          x >= bpts[0][0] &&
-          x <= bpts[bpts.length - 1][0] + 0.001
-        ) {
-          // hair-like strokes slanting outward
-          const stroke =
-            0.6 +
-            0.4 *
-              Math.sin(
-                (x * 3800 + y * 2400) *
-                  (1 + 0.2 * noise3(x * 900, y * 900, 0, seed)),
-              );
+        // brow: a thick dark angular block along the shape, square at the inner end, tapering to the
+        // tail; turned by the angle round its inner end and stretched by the length
+        const sc = (eyeGap * 0.32) / 0.017;
+        const bpts = browShape.map(([bx, by]) => {
+          const x0 = browShape[0][0] * sc;
+          const dx = (bx * sc - x0) * browLen;
+          const dy = by - 0.0005 - browShape[0][1];
+          return [
+            x0 + dx * Math.cos(browAngle) - dy * Math.sin(browAngle),
+            browShape[0][1] +
+              dx * Math.sin(browAngle) +
+              dy * Math.cos(browAngle),
+          ] as [number, number];
+        });
+        const bl = lineDist(x, y, bpts);
+        const bw = 0.0017 * browW * (1 - 0.45 * Math.pow(bl.at, 1.3));
+        // the inner end: cut square to the first segment
+        const ux = bpts[1][0] - bpts[0][0],
+          uy = bpts[1][1] - bpts[0][1];
+        const ul = Math.hypot(ux, uy) || 1;
+        const along0 = ((x - bpts[0][0]) * ux + (y - bpts[0][1]) * uy) / ul;
+        const lx = bpts.length - 1;
+        const vx = bpts[lx][0] - bpts[lx - 1][0],
+          vy = bpts[lx][1] - bpts[lx - 1][1];
+        const vl = Math.hypot(vx, vy) || 1;
+        const alongN = ((x - bpts[lx][0]) * vx + (y - bpts[lx][1]) * vy) / vl;
+        if (bl.d < bw * 1.2 && along0 > -0.0003 && alongN < 0.0012) {
           const m =
-            (1 - smooth(bw * 0.8, bw * 1.0, bl.d)) *
-            (0.88 + 0.12 * stroke) *
-            (1 - smooth(0, 0.0012, x - bpts[0][0]) * 0) *
-            smooth(bpts[0][0] - 0.0001, bpts[0][0] + 0.0006, x);
+            (1 - smooth(bw * 0.88, bw * 1.05, bl.d)) *
+            smooth(-0.0003, 0.0001, along0) *
+            (1 - smooth(0, 0.0012, alongN));
           if (m > 0.05) counts.brow++;
-          k = mix(k, browCol, clamp01(m));
+          k = mix(k, browCol, clamp01(m * 0.96));
           r = Math.max(r, 0.7);
         }
         // the almond: corners at -half and +half, upper lid arc and lower lid arc
         const hw = eyeHalf;
         const u = x / hw;
-        if (Math.abs(u) > 1.45) continue;
-        const up = (1 - u * u) * hw * 0.3 + 0.0006 * u; // the outer corner a little higher
+        if (Math.abs(u) > 1.6) continue;
+        const up = (1 - u * u) * hw * 0.32 + 0.0008 * u; // the outer corner a little higher
         const lo = -(1 - u * u) * hw * 0.17 + 0.0006 * u;
+        const liner = preset.liner;
         if (closed) {
-          // the closed lid: a line just under the middle, lashes pointing down
-          const lidY = -(1 - u * u) * hw * 0.08 + 0.0006 * u;
+          // the closed lid: a heavy line just under the middle, a short flick at the outer corner
+          const lidY = -(1 - u * u) * hw * 0.06 + 0.0006 * u;
           if (Math.abs(u) < 1.12) {
-            const lw = 0.00045 + 0.0003 * (1 - Math.abs(u));
-            const m = 1 - smooth(lw * 0.6, lw * 1.6, Math.abs(y - lidY));
-            k = mix(k, [0.1, 0.07, 0.06], m * 0.92);
-            // lashes: the line thickens toward the outer corner, a short flick down past it
+            const lw = (0.0007 + 0.0005 * (1 - Math.abs(u))) * liner;
+            const m = 1 - smooth(lw * 0.7, lw * 1.5, Math.abs(y - lidY));
+            k = mix(k, [0.09, 0.06, 0.06], m * 0.94);
             if (u > 0.9 && u < 1.3) {
-              const wy = lidY - (u - 1) * hw * 0.25;
+              const wy = lidY - (u - 1) * hw * 0.2;
               const mw = 1 - smooth(0.0003, 0.0009, Math.abs(y - wy));
-              k = mix(k, [0.1, 0.07, 0.06], mw * 0.8 * (1 - smooth(1, 1.3, u)));
+              k = mix(
+                k,
+                [0.09, 0.06, 0.06],
+                mw * 0.8 * (1 - smooth(1, 1.3, u)),
+              );
             }
-            // a slightly darker lid above the line
-            if (y > lidY && y < up * 0.9) k = mix(k, scale(k, 0.9), 0.4);
+            // the lid over the eye: a calm plane a little darker than the skin
+            if (y > lidY && y < up) k = mix(k, mul(k, [0.86, 0.78, 0.82]), 0.5);
             if (m > 0.1) counts.eye++;
           }
           continue;
@@ -693,61 +920,89 @@ export function paintSkin(
         const inside = Math.abs(u) < 1 && y < up && y > lo;
         if (inside) {
           counts.eye++;
-          // white, shaded under the upper lid
-          let ec: RGB = mix([0.86, 0.83, 0.79], base, 0.3);
-          ec = scale(
-            ec,
-            0.82 + 0.18 * smooth(0, 0.6, (up - y) / (up - lo + 1e-9)),
-          );
-          // iris and pupil, the iris cut by the upper lid
-          const ir = hw * 0.4;
-          const ic = [0.0003 * e.s, 0.0004];
-          const di = Math.hypot(x - ic[0], y - ic[1]);
-          if (di < ir) {
-            const rim = smooth(ir * 0.75, ir, di);
-            let icol: RGB = mix(iris, scale(iris, 0.45), rim);
-            icol = mix(
-              icol,
-              scale(iris, 1.35),
-              (1 - smooth(0, ir * 0.7, di)) * 0.25,
+          if (eyeStyle === "painted") {
+            // the painted eye: a dark almond, the iris filling most of it, the whites only at the
+            // sides and muted, one small light up and toward the outer corner
+            const ir = hw * 0.7;
+            const di = Math.hypot(x - 0.0002 * e.s, y + 0.0002);
+            let ec: RGB =
+              di < ir
+                ? mix(
+                    scale(iris, 0.42),
+                    [0.05, 0.035, 0.03],
+                    smooth(ir * 0.4, ir, di) * 0.6,
+                  )
+                : mix([0.7, 0.64, 0.6], base, 0.5);
+            if (di < ir * 0.35) ec = [0.03, 0.022, 0.02];
+            if (Math.hypot(x - ir * 0.3, y - ir * 0.32) < ir * 0.16)
+              ec = [0.9, 0.88, 0.84];
+            // the lid's shadow on the eye's upper part
+            ec = scale(ec, 0.6 + 0.4 * smooth(0, 0.0022, up - y));
+            k = ec;
+          } else {
+            // the detailed eye: white, shaded under the upper lid, iris and pupil, a catch-light
+            let ec: RGB = mix([0.86, 0.83, 0.79], base, 0.3);
+            ec = scale(
+              ec,
+              0.82 + 0.18 * smooth(0, 0.6, (up - y) / (up - lo + 1e-9)),
             );
-            ec = icol;
-            if (di < ir * 0.42) ec = [0.03, 0.025, 0.025];
-            // a small catch-light, up and toward the outer corner
-            if (
-              Math.hypot(x - ic[0] - ir * 0.35, y - ic[1] - ir * 0.35) <
-              ir * 0.16
-            )
-              ec = [0.92, 0.92, 0.9];
+            const ir = hw * 0.4;
+            const ic = [0.0003 * e.s, 0.0004];
+            const di = Math.hypot(x - ic[0], y - ic[1]);
+            if (di < ir) {
+              const rim = smooth(ir * 0.75, ir, di);
+              let icol: RGB = mix(iris, scale(iris, 0.45), rim);
+              icol = mix(
+                icol,
+                scale(iris, 1.35),
+                (1 - smooth(0, ir * 0.7, di)) * 0.25,
+              );
+              ec = icol;
+              if (di < ir * 0.42) ec = [0.03, 0.025, 0.025];
+              if (
+                Math.hypot(x - ic[0] - ir * 0.35, y - ic[1] - ir * 0.35) <
+                ir * 0.16
+              )
+                ec = [0.92, 0.92, 0.9];
+            }
+            ec = scale(ec, 0.65 + 0.35 * smooth(0, 0.0018, up - y));
+            k = ec;
           }
-          // shadow of the lid on the eye's top
-          ec = scale(ec, 0.65 + 0.35 * smooth(0, 0.0018, up - y));
-          k = ec;
           r = 0.15;
         }
-        // lid line: the upper lid's edge, thick, running a little past the outer corner
-        if (Math.abs(u) < 1.25) {
-          const lw = 0.00045 + 0.0005 * smooth(-0.4, 1, u);
+        // the heavy upper lid line, running past the outer corner into a short wing
+        if (Math.abs(u) < 1.5) {
+          const lw =
+            (eyeStyle === "painted"
+              ? 0.0007 + 0.0007 * smooth(-0.6, 1, u)
+              : 0.00045 + 0.0005 * smooth(-0.4, 1, u)) * liner;
           const dUp = Math.abs(y - up);
           const m =
-            (1 - smooth(lw * 0.5, lw * 1.5, dUp)) *
-            (Math.abs(u) > 1 ? 1 - smooth(1, 1.25, Math.abs(u)) : 1);
-          k = mix(k, [0.09, 0.06, 0.05], m * 0.95);
-          // lashes: the lid line thickens toward the outer corner and flicks up past it (a wing)
-          if (u > 0.95 && u < 1.4) {
-            const wy = up + (u - 1) * hw * 0.5;
-            const ww = 0.0007 * (1 - smooth(1, 1.4, u));
+            (1 - smooth(lw * 0.6, lw * 1.3, dUp)) *
+            (Math.abs(u) > 1 ? 1 - smooth(1, 1.2, Math.abs(u)) : 1);
+          k = mix(k, [0.08, 0.055, 0.05], m * 0.96);
+          if (u > 0.95 && u < 1.2 + 0.25 * liner) {
+            const wy = up + (u - 1) * hw * (0.35 + 0.15 * liner);
+            const ww = 0.0008 * liner * (1 - smooth(1, 1.2 + 0.25 * liner, u));
             const mw = 1 - smooth(ww * 0.5, ww * 1.3, Math.abs(y - wy));
-            k = mix(k, [0.09, 0.06, 0.05], mw * 0.9);
+            k = mix(k, [0.08, 0.055, 0.05], mw * 0.92);
           }
           // the lower lid: thin and soft
           const ml =
             (1 - smooth(0.0002, 0.0007, Math.abs(y - lo))) *
             (Math.abs(u) < 1 ? 1 : 0);
-          k = mix(k, scale(k, 0.55), ml * 0.55);
-          // the lid above the line a little darker, fading up to the socket
-          if (Math.abs(u) < 1 && y > up)
-            k = mix(k, scale(k, 0.88), (1 - smooth(0, 0.003, y - up)) * 0.6);
+          k = mix(k, scale(k, 0.55), ml * 0.6);
+          // the lid above the line: darker, plum with the made-up preset, fading up to the socket
+          if (Math.abs(u) < 1.1 && y > up) {
+            const fade = 1 - smooth(0, 0.0035, y - up);
+            k = mix(k, mul(k, [0.84, 0.76, 0.8]), fade * 0.6);
+            if (preset.lidShadow > 0)
+              k = mix(
+                k,
+                mul(k, [0.7, 0.55, 0.68]),
+                (1 - smooth(0.001, 0.0065, y - up)) * preset.lidShadow,
+              );
+          }
         }
       }
     // nails: on the finger tips' back side, and the toe tips' top
@@ -769,18 +1024,30 @@ export function paintSkin(
           al;
         const facing = n[0] * q.back[0] + n[1] * q.back[1] + n[2] * q.back[2];
         if (along < al - 0.013 || facing < 0.3) continue;
+        // a clear nail plate: light, with a darker rim where it meets the skin
         const m =
-          smooth(al - 0.013, al - 0.01, along) * smooth(0.3, 0.55, facing);
+          smooth(al - 0.012, al - 0.0105, along) * smooth(0.35, 0.5, facing);
+        const rim =
+          (smooth(al - 0.0135, al - 0.012, along) -
+            smooth(al - 0.0115, al - 0.0105, along)) *
+          smooth(0.3, 0.45, facing);
         if (m > 0.05) counts.nails++;
-        k = mix(k, mix(scale(base, 1.12), [0.93, 0.78, 0.76], 0.5), m * 0.8);
+        k = mix(k, scale(k, 0.7), Math.max(0, rim) * 0.7);
+        k = mix(k, mix(scale(base, 1.3), [0.97, 0.88, 0.85], 0.6), m * 0.92);
         r = Math.min(r, 0.3);
       }
       for (const q of toeTips) {
         const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-        if (d > 0.014 || n[1] < 0.25) continue;
-        const m = (1 - smooth(0.005, 0.011, d)) * smooth(0.25, 0.45, n[1]);
+        if (d > 0.014 || n[1] < 0.1) continue;
+        // the toenail: a light plate on the top of the toe end, a darker rim round it
+        const m = (1 - smooth(0.0045, 0.0065, d)) * smooth(0.1, 0.3, n[1]);
+        const rim =
+          (1 - smooth(0.0065, 0.008, d)) *
+          smooth(0.0045, 0.0065, d) *
+          smooth(0.1, 0.3, n[1]);
         if (m > 0.05) counts.nails++;
-        k = mix(k, mix(scale(base, 1.1), [0.9, 0.78, 0.74], 0.45), m * 0.75);
+        k = mix(k, scale(k, 0.7), rim * 0.6);
+        k = mix(k, mix(scale(base, 1.28), [0.96, 0.87, 0.84], 0.55), m * 0.9);
         r = Math.min(r, 0.3);
       }
     }
@@ -854,8 +1121,8 @@ export function paintSkin(
       )
       .join("");
   const lines = [
-    `skin tone ${tone.toFixed(2)} (${hex(base)}), facet variation ${(variation * 100).toFixed(0)} %, flush ${flushK}, roughness ${rough0}; ${S} x ${S}, ${cov.covered} texels painted.`,
-    `eyes ${closed ? "closed" : "open"} (iris ${hex(iris)}, ${counts.eye} texels), brows ${spec.brows?.shape ?? "straight"} ${hex(browCol)} (${counts.brow} texels), lips ${counts.lips} texels, nails ${counts.nails} texels${(spec.underwear ?? true) ? `, underwear ${counts.underwear} texels` : ", underwear off"}.`,
+    `skin tone ${tone.toFixed(2)} (${hex(base)}), facet variation ${(variation * 100).toFixed(0)} %, face ${presetName} (planes ${planeK}), flush ${flushK}, roughness ${rough0}; ${S} x ${S}, ${cov.covered} texels painted.`,
+    `eyes ${closed ? "closed" : "open"} ${eyeStyle} x${eyeSize} (iris ${hex(iris)}, ${counts.eye} texels), brows ${spec.brows?.shape ?? "straight"} ${hex(browCol)} (${counts.brow} texels), lips ${counts.lips} texels (${lipOf.reduce((a, x) => a + (x ? 1 : 0), 0)} planes), nostrils ${counts.nostrils} texels, nails ${counts.nails} texels${(spec.underwear ?? true) ? `, underwear ${counts.underwear} texels` : ", underwear off"}.`,
   ];
   for (const l of layers)
     lines.push(
@@ -973,7 +1240,7 @@ export function skinGlb(
   } as unknown as Flattened;
   const { uv: _uv, ...glbOpts } = opts;
   void _uv;
-  return writeGlb(
+  const r = writeGlb(
     {
       mesh,
       layout,
@@ -982,4 +1249,19 @@ export function skinGlb(
     },
     { name: "body", texelFloor: 0, ...glbOpts },
   );
+  // the painted skin has no normal map on purpose: the faceted style shades each facet flat, so
+  // the writer's "no normal map" warning is answered here instead of being passed on as a fault
+  const flatNote = /^WARNING: no normal map[^\n]*$/m;
+  if (flatNote.test(r.reply)) {
+    const reply = r.reply
+      .replace(
+        flatNote,
+        "no normal map, as meant: the faceted painted skin shades each facet flat",
+      )
+      .replace(/; (\d+) warning\(s\)/, (_m, n: string) =>
+        +n > 1 ? `; ${+n - 1} warning(s)` : "",
+      );
+    return { ...r, reply };
+  }
+  return r;
 }

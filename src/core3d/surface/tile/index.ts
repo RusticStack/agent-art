@@ -21,4 +21,6 @@ export { decodeGrey16, encodePng } from "./png.ts";
 import "./patterns.ts";
 import "./scatter.ts";
 import "./families.ts";
+import "./wood.ts";
+import "./ground.ts";
 export * from "./atlas.ts";

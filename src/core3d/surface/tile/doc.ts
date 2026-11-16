@@ -14,6 +14,9 @@ import {
   lnoise,
   makeField,
   makeGrid,
+  noiseField,
+  ramp,
+  removeTileWaves,
   smooth,
   type TileField,
   type V2,
@@ -66,7 +69,29 @@ export interface TileDoc {
   resolution: number;
   seed?: number;
   layers: TileLayer[];
+  /** Large, low-contrast variation over the whole tile (after the layers), periodic on the tile. */
+  macro?: TileMacro;
   bake?: TileBakeSpec;
+}
+
+/**
+ * Macro variation: several scales of soft noise (each a whole number of features across the tile,
+ * at least three, so no one blob per tile) summed to a field of unit spread. It shifts the
+ * lightness by `tone`, adds `height_mm`, tints toward `colours` and moves the roughness.
+ */
+export interface TileMacro {
+  /** Lightness spread, a share (0.08: about +-8 %). */
+  tone?: number;
+  /** Height spread, mm. */
+  height_mm?: number;
+  /** Roughness spread (0..1). */
+  roughness?: number;
+  /** Two or more colours the variation tints toward (low to high), with `tint` the share. */
+  colours?: Colour[];
+  tint?: number;
+  /** Feature sizes, mm (default a third, a fifth and a ninth of the shorter side). */
+  scales_mm?: number[];
+  seed?: number;
 }
 
 /** What a layer kind hands back: its reply line and its cover (for masks of later layers). */
@@ -314,6 +339,7 @@ export function bakeTileDoc(doc: TileDoc): TileDocResult {
       `${layer.kind} "${layer.id}": ${out.line}; covers ${Math.round((share / out.cover.length) * 100)} % (${Math.round(performance.now() - tl)} ms)`,
     );
   });
+  if (doc.macro) lines.push(applyMacro(f, doc.macro, seed));
   const b = bakeTile(f, doc.bake);
   const total = performance.now() - t0;
   return {
@@ -327,6 +353,63 @@ export function bakeTileDoc(doc: TileDoc): TileDocResult {
     covers,
   };
 }
+
+/** Apply the macro variation to the field; returns its reply line. */
+export function applyMacro(f: TileField, m: TileMacro, seed: number): string {
+  const t0 = performance.now();
+  const what = "tile macro";
+  const short = Math.min(f.size[0], f.size[1]);
+  const scales = (
+    m.scales_mm ?? [short / 3, short / 5, short / 9].map((v) => v * 1000)
+  ).map((v) => {
+    const s = num(v, 100, `${what} scales_mm`, 1, 100000) / 1000;
+    if (s > short / 3 + 1e-9)
+      throw new Error(
+        `${what}: a scale of ${Math.round(s * 1000)} mm leaves fewer than three features across the ${short} m tile (one blob a tile shows as a grid); use at most ${Math.floor((short / 3) * 1000)} mm`,
+      );
+    return s;
+  });
+  const tone = num(m.tone, 0.08, `${what} tone`, 0, 1);
+  const hgt = num(m.height_mm, 0, `${what} height_mm`, 0, 2000) / 1000;
+  const rgh = num(m.roughness, 0, `${what} roughness`, 0, 1);
+  const st = m.colours ? stops(m.colours, what) : null;
+  const tint = num(m.tint, st ? 0.25 : 0, `${what} tint`, 0, 1);
+  const n = f.w * f.h;
+  const v = new Float32Array(n);
+  const ms = m.seed ?? seed * 7 + 5;
+  scales.forEach((s, k) => {
+    const L = lattice(f.size, s, s, 0);
+    // a dense coarse grid (24 samples a finest feature): its bilinear read creases the height
+    // between samples, which a strong macro height showed as square facets in the light
+    const g = noiseField(f, L, ms + k * 131, 2, 0.45, 24);
+    for (let i = 0; i < n; i++) v[i] += g[i];
+  });
+  removeTileWaves(v, f.w, f.h);
+  let s2 = 0;
+  for (let i = 0; i < n; i++) s2 += v[i] * v[i];
+  const sd = Math.sqrt(s2 / n) || 1;
+  for (let i = 0; i < n; i++) {
+    const u = Math.max(-2.5, Math.min(2.5, v[i] / sd));
+    const k = 1 + tone * u;
+    if (st && tint > 0) {
+      const c = ramp(st, clamp01(0.5 + u / 4));
+      // the hue of the tint colour, keeping the texel's own lightness and detail
+      const lc = Math.max(1e-3, lumOf(c));
+      const a = tint * clamp01(Math.abs(u) / 1.5);
+      for (let j = 0; j < 3; j++)
+        f.colour[i * 3 + j] *= 1 + (c[j] / lc - 1) * a;
+    }
+    f.colour[i * 3] *= k;
+    f.colour[i * 3 + 1] *= k;
+    f.colour[i * 3 + 2] *= k;
+    f.height[i] += hgt * u;
+    f.rough[i] = clamp01(f.rough[i] + rgh * u);
+  }
+  return `macro: lightness +-${Math.round(tone * 100)} %, height +-${fmm(hgt)}${rgh ? `, roughness +-${rgh}` : ""}${st ? `, tint ${Math.round(tint * 100)} %` : ""} over ${scales.length} scales (${scales.map((s) => Math.round(s * 1000)).join(", ")} mm, ${scales.map((s) => lattice(f.size, s, s, 0).pu).join(", ")} features across) (${Math.round(performance.now() - t0)} ms)`;
+}
+
+const lumOf = (c: [number, number, number]) =>
+  0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
 // ---------------------------------------------------------------- shared helpers for kinds
 

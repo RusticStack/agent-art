@@ -22,6 +22,7 @@ import { editWeights } from "../rig/edit.ts";
 import type { Weights } from "../rig/weights.ts";
 import { autoWeights, denseOf, packWeights } from "../rig/weights.ts";
 import type { PoseSpec } from "../rig/pose.ts";
+import { GIRDLE } from "../rig/girdle.ts";
 import type { Corrective } from "../rig/corrective.ts";
 import { makeCorrective, mirrorCorrective } from "../rig/corrective.ts";
 
@@ -318,6 +319,8 @@ export function baseSkeleton(f: FixedMesh): BaseSkeleton {
       s.at = mirrorX(grip.at);
       s.axis = grip.axis ? mirrorX(grip.axis) : undefined;
     }
+  // the clavicles follow the arms (the girdle's ratios) wherever a pose leaves them free
+  spec.girdle = GIRDLE;
   const { skeleton, reply } = buildSkeleton(spec);
   const fromBand = Object.values(joints).filter((x) => x === "band").length;
   return {
@@ -391,7 +394,13 @@ export const BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
     joint: "forearm.L",
     pose: {
       name: "elbow 140",
-      bones: { "upper_arm.L": { x: 30, z: 60 }, "forearm.L": { x: 140 } },
+      // the upper arm out, back and turned so the folded forearm lays the hand
+      // beside the shoulder, clear of the chest and head
+      bones: {
+        "upper_arm.L": { x: -28, y: 51, z: 71 },
+        "forearm.L": { x: 140 },
+        "hand.L": { x: -60 },
+      },
     },
   },
   {
@@ -454,6 +463,35 @@ export const BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
     // is closed to contact by `handPose`)
     pose: { name: `${fi} curl`, curl: { [`${fi}.L`]: 0.75 } } as PoseSpec,
   })),
+];
+
+/**
+ * The deep bends every default is held to (crossings 0 to 2, thickness 0.95 to 1.05, as a file
+ * plays them): elbow 90, 120, 140, knee 90, 120, 150, hip 90, 110 (left; the right mirrors it).
+ */
+export const DEEP_BENDS: { name: string; joint: string; pose: PoseSpec }[] = [
+  ...["elbow 90"].map((n) => BENDS.find((b) => b.name === n)!),
+  {
+    name: "elbow 120",
+    joint: "forearm.L",
+    pose: {
+      name: "elbow 120",
+      bones: {
+        "upper_arm.L": { x: -28, y: 51, z: 71 },
+        "forearm.L": { x: 120 },
+        "hand.L": { x: -60 },
+      },
+    },
+  },
+  ...["elbow 140"].map((n) => BENDS.find((b) => b.name === n)!),
+  {
+    name: "knee 90",
+    joint: "lower_leg.L",
+    pose: { name: "knee 90", bones: { "lower_leg.L": { x: 90 } } },
+  },
+  ...["knee 120", "knee 150", "hip 90", "hip 110"].map((n) =>
+    BENDS.find((b) => b.name === n)!,
+  ),
 ];
 
 /** Joint smoothing statements: a few passes in a sphere round each limb joint (both sides). */
@@ -544,9 +582,15 @@ export function baseWeights(
  * crossings; "fold" at the elbows, neck and fingers, where the volume target measured thinner or
  * crossed more (H4 bends proof). A `target` given to `baseRig` applies to every joint.
  */
-export const DEFAULTS: { smoothing: boolean; volumeJoints: string[] } = {
+export const DEFAULTS: {
+  smoothing: boolean;
+  volumeJoints: string[];
+  keepJoints: string[];
+} = {
   smoothing: true,
   volumeJoints: ["upper_arm", "upper_leg", "lower_leg", "hand"],
+  // the deep-bend joints whose ring keeps its thickness (H6)
+  keepJoints: ["forearm", "lower_leg", "upper_leg"],
 };
 
 /** The corrective target the base rig uses at a joint by default. */
@@ -560,10 +604,58 @@ export function defaultTarget(joint: string): "fold" | "volume" {
  * The correctives the base makes by default: per side, each stated bend's joint at its key, and
  * every finger joint at a fist. Keys of one bone blend between each other (see `correctiveWeights`).
  */
-export const CORRECTIVE_KEYS: { joint: string; pose: PoseSpec }[] = [
-  ...BENDS.filter(
-    (b) => !b.name.endsWith("curl") && b.name !== "wrist twist 90",
-  ).map((b) => ({ joint: b.joint, pose: b.pose })),
+export interface CorrectiveKey {
+  joint: string;
+  pose: PoseSpec;
+  /** Keyed on the bone's direction only (shoulder and hip: their twist does not move the weight). */
+  swing?: boolean;
+  /** A midline key made once more for the opposite turn ("y": the twist the other way). */
+  twin?: "y";
+}
+
+/** Ball joints: their correctives are keyed on the bone's direction. */
+const BALL = /^(upper_arm|upper_leg)\./;
+
+/**
+ * Keys beyond the measured bends: the arm far across the chest and overhead (both with the
+ * clavicle coupled), and the trunk's twist shared over the three spine bones.
+ */
+export const EXTRA_KEYS: CorrectiveKey[] = [
+  {
+    joint: "upper_arm.L",
+    pose: {
+      name: "shoulder across deep",
+      bones: { "upper_arm.L": { x: 75, z: -65 } },
+    },
+  },
+  {
+    joint: "upper_arm.L",
+    pose: { name: "shoulder overhead", bones: { "upper_arm.L": { z: 150 } } },
+  },
+  ...(["spine", "chest", "upper_chest"] as const).map((j) => ({
+    joint: j,
+    pose: {
+      name: "spine twist",
+      bones: { spine: { y: 14 }, chest: { y: 13 }, upper_chest: { y: 9 } },
+    },
+    twin: "y" as const,
+  })),
+];
+
+export const CORRECTIVE_KEYS: CorrectiveKey[] = [
+  ...[
+    ...BENDS.filter(
+      (b) => !b.name.endsWith("curl") && b.name !== "wrist twist 90",
+    ).map((b) => ({ joint: b.joint, pose: b.pose }) as CorrectiveKey),
+    // the deep bends between the measured keys (a ring kept at 120 would swell a 90 bend)
+    ...DEEP_BENDS.filter((d) => !BENDS.includes(d)).map(
+      (b) => ({ joint: b.joint, pose: b.pose }) as CorrectiveKey,
+    ),
+    ...EXTRA_KEYS,
+  ].map((k) => ({
+    ...k,
+    ...(BALL.test(k.joint) ? { swing: true } : {}),
+  })),
   ...FINGERS.flatMap((fi) =>
     [1, 2, 3].map((k) => ({
       joint: `${fi}_${k}.L`,
@@ -591,6 +683,11 @@ export function baseRig(
     correctives?: boolean;
     smoothing?: boolean;
     target?: "fold" | "volume";
+    /**
+     * Thickness kept at the deep-bend joints (DEFAULTS.keepJoints); default on, off when one
+     * `target` is stated for every joint (the H3 / H4 results).
+     */
+    keep?: boolean;
   } = {},
 ): BaseRig {
   const t0 = performance.now();
@@ -610,19 +707,40 @@ export function baseRig(
     for (const k of CORRECTIVE_KEYS) {
       if (k.pose.name !== lastPose) acc = null;
       lastPose = k.pose.name;
+      // (the skeleton's girdle sets the clavicle from the arm when the key is solved)
       const r = makeCorrective(mesh, sk.skeleton, bw.weights, {
         joint: k.joint,
         pose: k.pose,
         target: opts.target ?? defaultTarget(k.joint),
+        ...((opts.keep ?? opts.target === undefined) &&
+        DEFAULTS.keepJoints.includes(k.joint.replace(/\.[LR]$/, "")) &&
+        // the elbow's deeper keys keep their fold (a forearm guard or sleeve rides there)
+        !/^elbow 1[24]0/.test(k.pose.name)
+          ? { keep: 1 }
+          : {}),
         ...(acc ? { with: acc } : {}),
+        ...(k.swing ? { swing: true } : {}),
       });
       if (r.corrective.vertices === 0) continue;
-      if (/fist$/.test(k.pose.name)) {
+      if (/fist$|twist$/.test(k.pose.name)) {
         acc = acc ?? new Float64Array(f.positions.length);
         for (let i = 0; i < acc.length; i++) acc[i] += r.corrective.offsets[i];
       }
       correctives.push(r.corrective);
       lines.push(r.reply);
+      if (k.twin === "y") {
+        correctives.push(
+          mirrorCorrective(
+            r.corrective,
+            f.mirror,
+            r.corrective.name.replace(
+              /_(-?\d+)_(-?\d+)$/,
+              (_, y: string, z: string) => `_${-Number(y)}_${-Number(z)}`,
+            ),
+            r.corrective.driver.bone,
+          ),
+        );
+      }
       // a bone on the midline (the neck) has one corrective for both sides
       if (!r.corrective.driver.bone.endsWith(".L")) continue;
       const right = mirrorCorrective(
