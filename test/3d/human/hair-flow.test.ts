@@ -7,7 +7,11 @@ import assert from "node:assert/strict";
 import { loadBase } from "../../../src/core3d/human/base.ts";
 import { paintSkin } from "../../../src/core3d/human/skin.ts";
 import { loadMesh } from "../../../src/core3d/backends/mesh.ts";
+import { withHumanMorphs } from "../../../src/core3d/human/morphs.ts";
+import { baseRig } from "../../../src/core3d/human/rig.ts";
 import {
+  HAIR_MOTIONS,
+  hairMotionCheck,
   buildHair,
   capThickness,
   scalpFrame,
@@ -154,7 +158,10 @@ test("scalp paint feathers past the line in the root tone; beard paint grows fro
   );
   const b = await buildHair(BEARDS.full_beard, male, { lib });
   const bp = paintBeard(male, skin, b, { cover: 0.6 });
-  assert.ok(bp.painted > 30 && changed(bp.baseColor) > 500, String(bp.lines.at(-1)));
+  assert.ok(
+    bp.painted > 30 && changed(bp.baseColor) > 500,
+    String(bp.lines.at(-1)),
+  );
   assert.throws(
     () =>
       paintBeard(
@@ -165,4 +172,40 @@ test("scalp paint feathers past the line in the root tone; beard paint grows fro
       ),
     /no patch part/,
   );
+});
+
+test("plaits of three strands join the cap in one closed piece with ties", async () => {
+  const lib = await loadMesh();
+  // the braids style: two plaits gathered from the cap, each tied
+  const h = await buildHair(HAIR_STYLES.braids, female, { lib });
+  assert.ok(h.facts.closed && h.facts.pieces === 1, h.reply.split("\n")[0]);
+  assert.ok(h.records.some((r) => r.kind === "tie"));
+  assert.equal(
+    h.parts.filter((p) => p.kind === "braid" && p.bones > 0).length,
+    2,
+  );
+});
+
+test("motion: hair follows a head turn and the expressions without entering the body", async () => {
+  const lib = await loadMesh();
+  const m = withHumanMorphs(female).fixed;
+  const rig = baseRig(m, { correctives: false });
+  const h = await buildHair(HAIR_STYLES.swept_back, m, { lib });
+  const r = await hairMotionCheck([h], m, rig, {
+    lib,
+    motions: HAIR_MOTIONS.filter((x) =>
+      ["turn 60", "jaw open"].includes(x.name),
+    ),
+  });
+  for (const row of r.rows) {
+    assert.ok(row.overlap_cm3 < 0.5, `${row.motion}: ${row.overlap_cm3} cm3`);
+    assert.ok(
+      row.overlap_cm3 <= row.raw_cm3 + 0.01,
+      "the corrective never adds overlap",
+    );
+  }
+  // the expressions leave the hair uncrossed (a turn still leaves a few: see the note)
+  const jaw = r.rows.find((x) => x.motion === "jaw open")!;
+  assert.equal(jaw.crossings, 0, `jaw open: ${jaw.crossings} crossings`);
+  assert.match(r.reply, /collision corrective/);
 });

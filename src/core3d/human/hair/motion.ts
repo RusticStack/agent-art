@@ -180,6 +180,8 @@ export interface MotionRow {
   /** Hair inside the body, cm3, after the corrective (before it in `raw_cm3`). */
   overlap_cm3: number;
   raw_cm3: number;
+  /** Body triangle pairs that cross in this motion (a fold; the overlap there is not exact). */
+  body_crossings: number;
   /** Hair triangle pairs that cross before the corrective. */
   raw_crossings: number;
   /** Hair triangle pairs that cross after the corrective. */
@@ -358,6 +360,8 @@ export async function hairMotionCheck(
       }
     };
     const settled: Float64Array[] = [];
+    // the body's own folds (its skin crossing itself) make the overlap there unreliable
+    const bodyX = crossings(B, f.triangles).count;
     hairs.forEach((h, i) => {
       const raw = inside(Hs[i], h.triangles);
       const s =
@@ -377,6 +381,7 @@ export async function hairMotionCheck(
         motion: m.name,
         raw_cm3: Math.round(raw * 100) / 100,
         raw_crossings: crossings(Hs[i], h.triangles).count,
+        body_crossings: bodyX,
         overlap_cm3: Math.round(after * 100) / 100,
         crossings: crossings(s.positions, h.triangles).count,
         moved_mm: Math.round(s.moved * 10000) / 10,
