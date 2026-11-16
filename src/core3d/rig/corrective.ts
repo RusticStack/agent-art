@@ -34,7 +34,7 @@ import type { Weights } from "./weights.ts";
 import { INFLUENCES, shareOf } from "./weights.ts";
 import type { Pose, PoseSpec, Posed } from "./pose.ts";
 import { forward, skinPositions, solvePose } from "./pose.ts";
-import { crossings, resolveContacts } from "./measure.ts";
+import { crossings, relaxCrossings, resolveContacts } from "./measure.ts";
 
 /** The key a corrective is tied to: one bone's own angles (degrees), as in a pose statement. */
 export interface CorrectiveDriver {
@@ -86,6 +86,13 @@ export interface MakeCorrectiveOptions {
   target?: "fold" | "volume";
   /** Key the corrective on the bone's direction only (see CorrectiveDriver.swing). */
   swing?: boolean;
+  /** Relax a crease the contact push leaves crossed (default: with `keep`; see relaxCrossings). */
+  relax?: boolean;
+  /**
+   * Thickness the joint's ring keeps (its mean distance to the bones over the rest's; default
+   * off): see keepRing.
+   */
+  keep?: number;
 }
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
@@ -132,6 +139,67 @@ function blendInverse(w: Weights, v: number, posed: Posed): number[] | null {
     (b * g - a * h) * k,
     (a * e - b * d) * k,
   ];
+}
+/** The blended rotation part at a vertex (row-major 3 x 3). */
+function blendMatrix(w: Weights, v: number, posed: Posed): number[] {
+  const M = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let k = 0; k < INFLUENCES; k++) {
+    const b = w.joints[v * INFLUENCES + k];
+    if (b < 0) continue;
+    const s = w.shares[v * INFLUENCES + k];
+    for (let c = 0; c < 3; c++) {
+      const e: V3 = [0, 0, 0];
+      e[c] = 1;
+      const r = qRot(posed.skin[b].q, e);
+      for (let rr = 0; rr < 3; rr++) M[rr * 3 + c] += s * r[rr];
+    }
+  }
+  return M;
+}
+
+/**
+ * The offset o with M o nearest d and |o| at most `most` x |d|: (MᵀM + λ) o = Mᵀ d, λ found by
+ * halving.
+ */
+function dampedOffset(M: number[], d: V3, most: number): V3 {
+  const MtM = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < 3; i++)
+    for (let j = 0; j < 3; j++)
+      for (let k = 0; k < 3; k++) MtM[i * 3 + j] += M[k * 3 + i] * M[k * 3 + j];
+  const Mtd: V3 = [0, 0, 0];
+  for (let i = 0; i < 3; i++)
+    for (let k = 0; k < 3; k++) Mtd[i] += M[k * 3 + i] * d[k];
+  const solve = (lam: number): V3 => {
+    const A = MtM.slice();
+    A[0] += lam;
+    A[4] += lam;
+    A[8] += lam;
+    const [a, b, c, e, f, g, h, i, j] = A;
+    const det = a * (f * j - g * i) - b * (e * j - g * h) + c * (e * i - f * h);
+    if (Math.abs(det) < 1e-12) return [0, 0, 0];
+    const k = 1 / det;
+    const Ai = [
+      (f * j - g * i) * k,
+      (c * i - b * j) * k,
+      (b * g - c * f) * k,
+      (g * h - e * j) * k,
+      (a * j - c * h) * k,
+      (c * e - a * g) * k,
+      (e * i - f * h) * k,
+      (b * h - a * i) * k,
+      (a * f - b * e) * k,
+    ];
+    return mul3(Ai, Mtd);
+  };
+  const cap = most * len(d);
+  let lo = 0,
+    hi = 1;
+  for (let it = 0; it < 30; it++) {
+    const mid = (lo + hi) / 2;
+    if (len(solve(mid)) > cap) lo = mid;
+    else hi = mid;
+  }
+  return solve(hi);
 }
 const mul3 = (M: number[], v: V3): V3 => [
   M[0] * v[0] + M[1] * v[1] + M[2] * v[2],
@@ -368,6 +436,43 @@ export function makeCorrective(
     T.set(rc.positions);
     if (rc.before)
       contactLine = `; contacts pushed apart: ${rc.before} -> ${rc.after} crossings, ${rc.moved} vertices`;
+    // a crease folded deeper than pushing reaches: relaxed toward its neighbours
+    if (rc.after && (opts.relax ?? (opts.keep ?? 0) > 0)) {
+      // only near this joint (never the other limb's crease)
+      const near = (v: number) => {
+        const p = vtx(mesh, v);
+        return (
+          Math.hypot(p[0] - J0[0], p[1] - J0[1], p[2] - J0[2]) <= zoneR &&
+          movable(v)
+        );
+      };
+      const rx = relaxCrossings(T, mesh.triangles, {
+        neighbours: nb,
+        movable: near,
+      });
+      T.set(rx.positions);
+      if (rx.after < rx.before)
+        contactLine += `; crease relaxed: ${rx.before} -> ${rx.after} crossings, ${rx.moved} vertices`;
+    }
+  }
+  // the joint's ring keeps its thickness: flesh that collapsed onto the bones is pushed back out,
+  // and what the fold side must give up swells the sides
+  if (opts.keep && opts.keep > 0) {
+    const k = keepRing(
+      mesh.positions,
+      T,
+      mesh.triangles,
+      sk,
+      w,
+      posed,
+      pi,
+      ci,
+      inner,
+      nb,
+      opts.keep,
+    );
+    if (k.vertices)
+      contactLine += `; joint ring kept: ${k.vertices} vertices, mean thickness ${k.before.toFixed(2)} -> ${k.after.toFixed(2)}`;
   }
   // to rest space
   const offsets = new Float64Array(nv * 3);
@@ -382,8 +487,13 @@ export function makeCorrective(
     ];
     if (len(d) < 5e-5) continue;
     const Mi = blendInverse(w, v, posed);
-    if (!Mi) continue;
-    const o = mul3(Mi, d);
+    let o = Mi ? mul3(Mi, d) : null;
+    // two bones far apart blend to a nearly flat rotation whose inverse blows a move up (a
+    // vertex half on each bone at a 150 degree knee), and half on at a smaller bend that offset
+    // would throw the vertex far: such a vertex takes the damped least-squares offset, at most
+    // 2.5 times the move it makes
+    if (!o || len(o) > 2.5 * len(d))
+      o = dampedOffset(blendMatrix(w, v, posed), d, 2.5);
     offsets.set(o, 3 * v);
     moved++;
     if (len(o) > largest) {
@@ -419,6 +529,148 @@ export function makeCorrective(
     reply: `corrective ${name}: ${moved} vertices, largest ${(largest * 1000).toFixed(1)} mm at ${fmtV(at)} m; on at ${child.name} ${fmtAngles(driver.angles)}; crossings at the key ${before} -> ${after} (linear blend, as a file plays it)${contactLine}`,
   };
 }
+
+/**
+ * Keeps the thickness of a joint's ring (in place in T): the vertices on both bones (each share
+ * at least 0.1, the ring `thicknessKept` measures) are pushed out from the nearer posed bone to
+ * `keep` times their rest distance; a vertex whose push would cross the other side of the fold
+ * stays; the ring's shortfall then swells the vertices beside the fold (at most 1.35 times their
+ * rest distance), so the ring's mean is `keep`. The next ring of neighbours follows by half.
+ * Every step is kept only if it adds no crossing.
+ */
+function keepRing(
+  rest: ArrayLike<number>,
+  T: Float64Array,
+  tris: ArrayLike<number>,
+  sk: Skeleton,
+  w: Weights,
+  posed: Posed,
+  pi: number,
+  ci: number,
+  inner: V3,
+  nb: Int32Array[],
+  keep: number,
+): { vertices: number; before: number; after: number } {
+  const seg = (i: number) => ({
+    h: posed.world[i].t,
+    t: rApply(posed.world[i], [0, sk.bones[i].length, 0]),
+  });
+  const A = seg(pi),
+    B = seg(ci);
+  const ring: { v: number; d0: number; facing: number }[] = [];
+  for (let v = 0; v < rest.length / 3; v++) {
+    if (shareOf(w, v, pi) < 0.1 || shareOf(w, v, ci) < 0.1) continue;
+    const p0: V3 = [rest[3 * v], rest[3 * v + 1], rest[3 * v + 2]];
+    const d0 = Math.min(
+      segmentPoint(p0, sk.bones[pi].head, sk.bones[pi].tail).d,
+      segmentPoint(p0, sk.bones[ci].head, sk.bones[ci].tail).d,
+    );
+    if (d0 < 1e-4) continue;
+    ring.push({ v, d0, facing: 0 });
+  }
+  if (!ring.length) return { vertices: 0, before: 1, after: 1 };
+  const near = (p: V3) => {
+    const a = segmentPoint(p, A.h, A.t),
+      b = segmentPoint(p, B.h, B.t);
+    return a.d <= b.d ? a : b;
+  };
+  const ratioMean = () => {
+    let s = 0;
+    for (const r of ring) s += near(vtx3(T, r.v)).d / r.d0;
+    return s / ring.length;
+  };
+  const before = ratioMean();
+  const base = crossings(T, tris).count;
+  // the direction out from the nearer bone, and how much it faces into the fold
+  const out = (v: number): V3 => {
+    const p = vtx3(T, v);
+    const s = near(p);
+    const d = sub(p, s.q);
+    return len(d) > 1e-9 ? norm(d) : [0, 0, 0];
+  };
+  for (const r of ring) r.facing = dot(out(r.v), inner);
+  const moveTo = (v: number, d: number, d0: number, P: Float64Array) => {
+    const p = vtx3(P, v);
+    const s = near(p);
+    const now = s.d;
+    if (now >= d || now < 1e-9) return [0, 0, 0] as V3;
+    const o = scl(norm(sub(p, s.q)), d - now);
+    P[3 * v] += o[0];
+    P[3 * v + 1] += o[1];
+    P[3 * v + 2] += o[2];
+    void d0;
+    return o;
+  };
+  const spread = (P: Float64Array, moved: Map<number, V3>) => {
+    const inRing = new Set(ring.map((r) => r.v));
+    const acc = new Map<number, { s: V3; n: number }>();
+    for (const [v, o] of moved)
+      for (const u of nb[v]) {
+        if (inRing.has(u)) continue;
+        const a = acc.get(u) ?? { s: [0, 0, 0] as V3, n: 0 };
+        a.s = add(a.s, o);
+        a.n++;
+        acc.set(u, a);
+      }
+    for (const [u, a] of acc)
+      for (let q = 0; q < 3; q++) P[3 * u + q] += (0.5 * a.s[q]) / a.n;
+  };
+  // 1: every ring vertex back out to keep x its rest distance, the fold side only where it adds
+  // no crossing
+  const tryStep = (pick: (r: (typeof ring)[number]) => number) => {
+    const P = Float64Array.from(T);
+    const moved = new Map<number, V3>();
+    for (const r of ring) {
+      const d = pick(r);
+      if (d > 0) moved.set(r.v, moveTo(r.v, d, r.d0, P));
+    }
+    spread(P, moved);
+    if (crossings(P, tris).count > base) return false;
+    T.set(P);
+    return true;
+  };
+  if (!tryStep((r) => keep * r.d0)) {
+    tryStep((r) => (r.facing > 0.3 ? 0 : keep * r.d0));
+    // the fold side one vertex at a time, as far as it goes without crossing
+    for (const r of ring)
+      for (const part of [1, 0.5, 0.25]) {
+        const now = near(vtx3(T, r.v)).d;
+        const want = now + (keep * r.d0 - now) * part;
+        if (want <= now + 1e-5) break;
+        if (tryStep((x) => (x.v === r.v ? want : 0))) break;
+      }
+  }
+  // 2: the ring's shortfall swells the sides and the outside of the fold
+  for (let it = 0; it < 6; it++) {
+    const m = ratioMean();
+    if (m >= keep - 0.005) break;
+    const sides = ring.filter(
+      (r) => r.facing <= 0.3 && near(vtx3(T, r.v)).d / r.d0 < 1.35 - 1e-3,
+    );
+    if (!sides.length) break;
+    const need = ((keep - m) * ring.length) / sides.length;
+    const ok = tryStep((r) =>
+      sides.includes(r)
+        ? Math.min(1.35, near(vtx3(T, r.v)).d / r.d0 + need) * r.d0
+        : 0,
+    );
+    if (
+      !ok &&
+      !tryStep((r) =>
+        sides.includes(r)
+          ? Math.min(1.35, near(vtx3(T, r.v)).d / r.d0 + need / 2) * r.d0
+          : 0,
+      )
+    )
+      break;
+  }
+  return { vertices: ring.length, before, after: ratioMean() };
+}
+const vtx3 = (P: ArrayLike<number>, v: number): V3 => [
+  P[3 * v],
+  P[3 * v + 1],
+  P[3 * v + 2],
+];
 
 const fmtAngles = (a: CorrectiveDriver["angles"]) =>
   `x ${a.x ?? 0} y ${a.y ?? 0} z ${a.z ?? 0}`;
