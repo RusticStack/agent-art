@@ -566,16 +566,34 @@ export type BoldSpec = {
   rearBorder: BB;
   frontZones: BZ[];
   rearZones: BZ[];
-  frontSwell?: { stations: BS[]; blend: "smooth" | "linear" | "step"; axis?: "u" | "v" };
-  rearSwell?: { stations: BS[]; blend: "smooth" | "linear" | "step"; axis?: "u" | "v" };
+  frontSwell?: {
+    stations: BS[];
+    blend: "smooth" | "linear" | "step";
+    axis?: "u" | "v";
+  };
+  rearSwell?: {
+    stations: BS[];
+    blend: "smooth" | "linear" | "step";
+    axis?: "u" | "v";
+  };
   /** the bar: its width across and its centre mm (outer face flush with the side it sits on) */
-  bar: { from: V2; to: V2; thick: number; across: number; centre: number; ahead: number; round: number };
+  bar: {
+    from: V2;
+    to: V2;
+    thick: number;
+    across: number;
+    centre: number;
+    ahead: number;
+    round: number;
+  };
   /** the pin: centre px, radius, outer end and (optional) inner end X mm (default -half) */
   pin: { c: V2; r: number; half: number; inner?: number };
   /** the bolt heads: the X of their inner and outer faces mm (a side; mirrored) */
   bolt: { c: V2; d: number; x0: number; x1: number; sock?: number };
   /** the bar's material */
   barMaterial: string;
+  /** the handle's flare onto the deck: a strip loop px, half width mm, chamfer along its edges mm */
+  flare?: { loop: V2[]; hw: number; chamfer: number };
 };
 const circlePx = (c: V2, rMm: number, n = 20): V2[] => {
   const r = rMm / 1000 / mpp;
@@ -676,7 +694,10 @@ export const boldBase: BoldSpec = {
   barMaterial: "polished",
 };
 /** The bold rounds (P2.36b), applied after P2.33g's s2; each with the reason read from the sheet before it. */
-const BROUNDS: Record<string, { bold?: Partial<BoldSpec>; grip?: Partial<GripSpec> }> = {
+const BROUNDS: Record<
+  string,
+  { bold?: Partial<BoldSpec>; grip?: Partial<GripSpec> }
+> = {
   // b1: the foot restated boldly from the reading: two halves with a 1.55 mm parting gap over a core
   // 2 mm in, the front half's lower side (round the slot and the nose) sunk 1.5 mm behind a 1 mm
   // chamfer so the upper band overhangs it, a 3.4 mm chamfer along the top band, the rear half's
@@ -773,6 +794,138 @@ const BROUNDS: Record<string, { bold?: Partial<BoldSpec>; grip?: Partial<GripSpe
   b3: {
     bold: {
       pin: { c: [879, 698.5], r: 2.1, half: 18.3, inner: 5.5 },
+    },
+  },
+  // b4 (b3's sheet): in the second oblique the handle's base sweeps out in a broad lit flare onto
+  // the deck and a narrow lit ledge runs round it; ours meets the deck straight with no flat
+  // between the flare and the band's chamfer: the flare bolder (half width 17 at the base, 15.6 at
+  // 12 px, 14.6 at 28 px up) and the shoe 39 mm (19.5 a side; the rear half 39 to 33 mm); the bar,
+  // pin and bolts follow the new side.
+  b4: {
+    grip: {
+      stations: [
+        [-2, 47, 17, -5],
+        [12, 47, 15.6, -2.5],
+        [28, 47.1, 14.6, -1],
+        [45, 47.2, 14.2],
+        [80, 47.5, 14],
+        [154, 41.5, 13.6],
+        [220, 35, 13.5],
+        [271, 32, 13.5],
+        [295, 31, 13.5],
+      ],
+    },
+    bold: {
+      hw: 19.5,
+      rearSwell: {
+        stations: [
+          { at: 958, width: 39 },
+          { at: 1026, width: 33 },
+        ],
+        blend: "linear",
+      },
+      bar: {
+        from: [879, 700],
+        to: [945, 668],
+        thick: 4.4,
+        across: 12,
+        centre: 19.5 - 1.5 - 6,
+        ahead: 2.5,
+        round: 0.6,
+      },
+      pin: { c: [879, 698.5], r: 2.1, half: 18.8, inner: 6 },
+      bolt: { c: [998, 613], d: 4.8, x0: 17.8, x1: 19.0, sock: 2.4 },
+    },
+  },
+  // b5 (b4's sheet, the second oblique read large): the flare does not show (its widest stations
+  // sit inside the foot): the flare carried higher (16.8 at 12 px, 15.6 at 28, 14.7 at 45); the
+  // deck's outer edge in the picture is one smooth lit roll from the toe to the step, ours a sharp
+  // chamfer with a double line: the front border round (3 facets) at the same sizes.
+  // Look: the polished bar's side and the shoe's undersides read red-brown (the dark red floor at
+  // 0.6), the picture's are near black: floor 0.3 in the second oblique (look.env from b5).
+  b5: {
+    grip: {
+      stations: [
+        [-2, 47, 17.4, -5],
+        [12, 47, 16.8, -2.5],
+        [28, 47.1, 15.6, -1],
+        [45, 47.2, 14.7],
+        [80, 47.5, 14],
+        [154, 41.5, 13.6],
+        [220, 35, 13.5],
+        [271, 32, 13.5],
+        [295, 31, 13.5],
+      ],
+    },
+    bold: {
+      frontBorder: {
+        profile: "round",
+        facets: 3,
+        width: 1.4,
+        drop: 1.8,
+        stretches: [
+          { sides: ["toe_top", "step", "top_f"], width: 3.4 },
+          { sides: ["front_limb", "nose_low", "nose_bot", "nose"], width: 0.8 },
+        ],
+      },
+    },
+  },
+  // b6 (b5's sheets, both obliques read large): the flare still does not show: the handle's
+  // stations run square to its own axis, so a wider low station widens it only at the toe while the
+  // deck climbs 60 px toward the rear (inside the foot there): the flare is stated as the foot's own
+  // body, a strip along the deck from the toe to the gap, 34 mm across with a 3 mm chamfer along its
+  // edges (from 17 mm a side at the deck to 14 mm, into the handle), its lower half inside the shoe;
+  // a ledge of about 2.5 mm (the round roll) stays outside it. The bar's top reads as a wide white
+  // plate where the first oblique shows a thin bright line over a tall dark side: 5 mm across
+  // (flush with the sunk side), the pin from X 13 mm.
+  b6: {
+    bold: {
+      flare: {
+        loop: [
+          [862, 650],
+          [924, 607],
+          [930, 598],
+          [950, 591],
+          [950, 616],
+          [930, 624],
+          [924, 633],
+          [862, 676],
+        ],
+        hw: 17,
+        chamfer: 3,
+      },
+      bar: {
+        from: [879, 700],
+        to: [945, 668],
+        thick: 4.4,
+        across: 5,
+        centre: 19.5 - 1.5 - 2.5,
+        ahead: 2.5,
+        round: 0.6,
+      },
+      pin: { c: [879, 698.5], r: 2.1, half: 18.8, inner: 13 },
+    },
+  },
+  // b7 (b6's sheet): the flare now shows round the handle's base in both obliques, but its rear end
+  // stands out above the deck at the parting gap as a spike (side) and a sliver (first oblique),
+  // where the handle's back no longer covers it: the strip ends 10 px before the gap, its rear
+  // corner kept under the handle.
+  b7: {
+    bold: {
+      flare: {
+        loop: [
+          [862, 650],
+          [924, 607],
+          [930, 598],
+          [940, 595],
+          [940, 620],
+          [930, 624],
+          [924, 633],
+          [862, 676],
+        ],
+        hw: 17,
+        chamfer: 3,
+      },
     },
   },
 };
@@ -1620,6 +1773,17 @@ export function boldSteps(B: BoldSpec) {
     plane: "left",
     width: 2 * hw - (2 * B.core.inset) / 1000,
   });
+  if (B.flare)
+    body("foot_flare", "profile", {
+      outline: {
+        start: uv(B.flare.loop[0]!),
+        segments: B.flare.loop.slice(1).map((p) => ({ to: uv(p) })),
+        close: true,
+      },
+      plane: "left",
+      width: (2 * B.flare.hw) / 1000,
+      across: { chamfer: B.flare.chamfer / 1000 },
+    });
   // the bar: a narrow polished block from the pin back along the slot's floor, off centre
   const b = B.bar;
   const d: V2 = [b.to[0] - b.from[0], b.to[1] - b.from[1]];
@@ -1702,6 +1866,7 @@ async function hardFoot(f: FootSpec, report: string[]) {
   const { Part } = await import(S("kernel/exact/part.ts"));
   const { partMesh } = await import(S("place/index.ts"));
   const { plainDoc } = await import(S("surface/detail-doc.ts"));
+  const { meshBodies, bodyOfOps } = await import(S("hard/mesh-bodies.ts"));
   if (!hardCache) {
     const cad = await loadCad();
     const env = process.env;
@@ -1738,7 +1903,19 @@ async function hardFoot(f: FootSpec, report: string[]) {
     for (const l of buildReply(r)) report.push(`  ${l}`);
     const last = r.results.get(r.last!);
     if (!(last instanceof Part)) return null;
-    const m = partMesh(cad, last, Number(process.env.MESH_TOL ?? 0.0002));
+    // P2.36b: MESHB (JSON, meshBodies rules) meshes per body; without it the build's one setting
+    const tol = Number(process.env.MESH_TOL ?? 0.0002);
+    let m: any;
+    if (process.env.MESHB) {
+      const r = meshBodies(
+        cad,
+        last,
+        { tolerance: tol, angle: 0.3, bodies: JSON.parse(process.env.MESHB) },
+        bodyOfOps(d.ops),
+      );
+      for (const l of r.lines) report.push(`  ${l}`);
+      m = r.mesh;
+    } else m = partMesh(cad, last, tol);
     return {
       positions: Float64Array.from(m.positions),
       triangles: Uint32Array.from(m.triangles),

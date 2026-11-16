@@ -515,7 +515,8 @@ for (const k of ["side", "ob1", "ob2"] as const) {
     ...common,
     ...envOf(k),
   } as never);
-  for (const f of ((s as any).fit ?? []) as any[]) fitLog.push(`${k}: ${f.text}`);
+  for (const f of ((s as any).fit ?? []) as any[])
+    fitLog.push(`${k}: ${f.text}`);
   const cl = await studio.sheet(tm, {
     mode: "clay",
     detail: true,
@@ -570,7 +571,10 @@ for (const row of rows) {
 const f = path.join(outDir, `${round}.png`);
 for (const l of fitLog) console.log(`fit ${l.slice(0, 600)}`);
 if (fitLog.length)
-  fs.writeFileSync(path.join(outDir, `${round}-fit.txt`), fitLog.join("\n") + "\n");
+  fs.writeFileSync(
+    path.join(outDir, `${round}-fit.txt`),
+    fitLog.join("\n") + "\n",
+  );
 await sharp({
   create: { width: Wd, height: y, channels: 3, background: "#101010" },
 })
