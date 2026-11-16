@@ -1127,7 +1127,7 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
     }
     return { wc, hc, g };
   };
-  const tryPack = (d: number) => {
+  const tryPack = (d: number, order = 0) => {
     const grid = new Uint8Array(GW * GH);
     const fits = (
       fp: { wc: number; hc: number; g: Uint8Array },
@@ -1149,7 +1149,20 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
         for (let x = 0; x < fp.wc; x++)
           if (fp.g[y * fp.wc + x]) grid[(oy + y) * GW + ox + x] = 1;
     };
-    const cs = shaped.filter((s) => specs[s.piece.spec].kind === "centre");
+    // the centre charts stack down the centre line, which binds the density; a few stacking orders
+    // are tried (as stated, largest first, tallest first, smallest first) and the densest is kept
+    const area = (s: Placed2) => s.w * s.h * s.scale * s.scale;
+    const cs0 = shaped.filter((s) => specs[s.piece.spec].kind === "centre");
+    const cs =
+      order === 0
+        ? cs0
+        : [...cs0].sort((a, b) =>
+            order === 1
+              ? area(b) - area(a)
+              : order === 2
+                ? b.h * b.scale - a.h * a.scale
+                : area(a) - area(b),
+          );
     const ps = shaped
       .filter((s) => specs[s.piece.spec].kind !== "centre")
       .sort(
@@ -1203,15 +1216,19 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
     }
     return where;
   };
-  let lo = 50,
-    hi = 20000;
-  for (let it = 0; it < 24; it++) {
-    const mid = Math.sqrt(lo * hi);
-    if (tryPack(mid)) lo = mid;
-    else hi = mid;
+  let d = 0;
+  let bestOrder = 0;
+  for (let order = 0; order < 4; order++) {
+    let lo = 50,
+      hi = 20000;
+    for (let it = 0; it < 24; it++) {
+      const mid = Math.sqrt(lo * hi);
+      if (tryPack(mid, order)) lo = mid;
+      else hi = mid;
+    }
+    if (lo > d * 1.001) ((d = lo), (bestOrder = order));
   }
-  const d = lo;
-  const where = tryPack(d)!;
+  const where = tryPack(d, bestOrder)!;
   // write the UVs: right half for the left side, mirrored for the right side
   const T2 = new Map<string, number>(); // sorted vertex triple -> face
   for (let t = 0; t < nf; t++)

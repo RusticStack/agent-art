@@ -28,7 +28,7 @@ for (const kv of (morph ?? "").split(",").filter(Boolean)) w[kv.split("=")[0]] =
 const P = posed(f, w) as Float64Array;
 const n = landmarkAt(f, "nose_tip") as V3;
 const lm = (name: string, dy: number): V3 => { const q = landmarkAt(f, name) as V3; return [q[0], q[1] + dy, q[2]]; };
-const c: V3 = at === "eye" ? lm("left_eye", 0.008) : at === "mouth" ? lm("mouth", 0) : at === "ear" ? lm("left_ear_top", -0.025) : at ? (at.split(",").map(Number) as V3) : [0, n[1] + 0.005, n[2] - 0.06];
+const c: V3 = at === "eye" ? lm("left_eye", 0.008) : at === "mouth" ? lm("mouth", 0) : at === "ear" ? lm("left_ear_top", -0.025) : at && /^[a-z_]+$/.test(at) ? lm(at, 0) : at ? (at.split(",").map(Number) as V3) : [0, n[1] + 0.005, n[2] - 0.06];
 const rows: Tile[][] = [];
 const labels: string[][] = [];
 for (const js of specs) {

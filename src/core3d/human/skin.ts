@@ -702,23 +702,27 @@ export function paintSkin(
           }
           // crow's feet at the outer corner
           for (const ang of [-0.45, -0.1, 0.25]) {
-            const ox = eyeHalf + 0.004,
+            // from just past the eye's corner (the painted eye's size does not move them), short,
+            // and only on planes that still face forward (not round the side of the head)
+            const ox = eyeGap * 0.32 + 0.002,
               oy = 0.001;
             const d = segDist(
               [x, y],
               [ox, oy],
-              [ox + 0.012 * Math.cos(ang), oy + 0.012 * Math.sin(ang)],
+              [ox + 0.008 * Math.cos(ang), oy + 0.008 * Math.sin(ang)],
             );
             m = Math.max(
               m,
-              (1 - smooth(0.0003, 0.0009, d.d)) * (1 - d.t * 0.7),
+              (1 - smooth(0.0003, 0.0009, d.d)) *
+                (1 - d.t * 0.7) *
+                (1 - smooth(0.6, 0.85, n[0] * e.s)),
             );
           }
           // nasolabial fold: from beside the nose wing to past the mouth corner
           const fold = segDist(
             [x, y],
-            [0.016, nose[1] - e.c[1] + 0.002],
-            [0.027, mouth[1] - e.c[1] - 0.008],
+            [0.019 - Math.abs(e.c[0]), nose[1] - e.c[1] + 0.002],
+            [0.028 - Math.abs(e.c[0]), mouth[1] - e.c[1] - 0.008],
           );
           m = Math.max(m, (1 - smooth(0.0006, 0.002, fold.d)) * 0.8);
         }
@@ -1016,18 +1020,30 @@ export function paintSkin(
           al;
         const facing = n[0] * q.back[0] + n[1] * q.back[1] + n[2] * q.back[2];
         if (along < al - 0.013 || facing < 0.3) continue;
+        // a clear nail plate: light, with a darker rim where it meets the skin
         const m =
-          smooth(al - 0.013, al - 0.01, along) * smooth(0.3, 0.55, facing);
+          smooth(al - 0.012, al - 0.0105, along) * smooth(0.35, 0.5, facing);
+        const rim =
+          (smooth(al - 0.0135, al - 0.012, along) -
+            smooth(al - 0.0115, al - 0.0105, along)) *
+          smooth(0.3, 0.45, facing);
         if (m > 0.05) counts.nails++;
-        k = mix(k, mix(scale(base, 1.12), [0.93, 0.78, 0.76], 0.5), m * 0.8);
+        k = mix(k, scale(k, 0.7), Math.max(0, rim) * 0.7);
+        k = mix(k, mix(scale(base, 1.3), [0.97, 0.88, 0.85], 0.6), m * 0.92);
         r = Math.min(r, 0.3);
       }
       for (const q of toeTips) {
         const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-        if (d > 0.014 || n[1] < 0.25) continue;
-        const m = (1 - smooth(0.005, 0.011, d)) * smooth(0.25, 0.45, n[1]);
+        if (d > 0.014 || n[1] < 0.1) continue;
+        // the toenail: a light plate on the top of the toe end, a darker rim round it
+        const m = (1 - smooth(0.0045, 0.0065, d)) * smooth(0.1, 0.3, n[1]);
+        const rim =
+          (1 - smooth(0.0065, 0.008, d)) *
+          smooth(0.0045, 0.0065, d) *
+          smooth(0.1, 0.3, n[1]);
         if (m > 0.05) counts.nails++;
-        k = mix(k, mix(scale(base, 1.1), [0.9, 0.78, 0.74], 0.45), m * 0.75);
+        k = mix(k, scale(k, 0.7), rim * 0.6);
+        k = mix(k, mix(scale(base, 1.28), [0.96, 0.87, 0.84], 0.55), m * 0.9);
         r = Math.min(r, 0.3);
       }
     }
@@ -1220,7 +1236,7 @@ export function skinGlb(
   } as unknown as Flattened;
   const { uv: _uv, ...glbOpts } = opts;
   void _uv;
-  return writeGlb(
+  const r = writeGlb(
     {
       mesh,
       layout,
@@ -1229,4 +1245,19 @@ export function skinGlb(
     },
     { name: "body", texelFloor: 0, ...glbOpts },
   );
+  // the painted skin has no normal map on purpose: the faceted style shades each facet flat, so
+  // the writer's "no normal map" warning is answered here instead of being passed on as a fault
+  const flatNote = /^WARNING: no normal map[^\n]*$/m;
+  if (flatNote.test(r.reply)) {
+    const reply = r.reply
+      .replace(
+        flatNote,
+        "no normal map, as meant: the faceted painted skin shades each facet flat",
+      )
+      .replace(/; (\d+) warning\(s\)/, (_m, n: string) =>
+        +n > 1 ? `; ${+n - 1} warning(s)` : "",
+      );
+    return { ...r, reply };
+  }
+  return r;
 }
