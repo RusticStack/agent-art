@@ -35,6 +35,8 @@ export interface FieldBodyOut {
   crumbs: number;
   /** Words when the facet budget had to rise to keep the surface closed. */
   raised: string;
+  /** Words when a fold of the surface was untangled (empty when none). */
+  untangled: string;
   triangles: number;
   pieces: number;
   ms: number;
@@ -105,6 +107,11 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
   }
   let P: Float64Array = Float64Array.from(pos);
   let raised = "";
+  // the grid's own surface can fold over in a few places: untangled before faceting
+  const un = untangle(P, out);
+  let untangled = un.crossed
+    ? `the grid's surface crossed itself at ${un.crossed / 2} pair(s) of triangles: ${un.left ? `${un.left / 2} pair(s) left after smoothing ${un.moved} vertices` : `untangled by smoothing ${un.moved} vertices`}`
+    : "";
   // faceting: the library's quadric reduction to the stated facet size (the kernel's region-aware
   // faceting leaves a field surface this dense unreduced), then compacted again
   if (f.facets !== false && dense > 0) {
@@ -121,7 +128,7 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
       Math.round(f.facets.triangles ?? (2 * areaOf(one)) / (size * size)),
     );
     // a collapse can fold a thin wall (fin) onto itself; then the budget doubles until the
-    // reduced surface is closed again (at most four times), else the dense surface stays
+    // reduced surface is closed again (in small steps), else the dense surface stays
     let fallback: { P: Float64Array; T: Uint32Array; b: number } | null = null;
     let accepted = false;
     const clean = (PP: Float64Array, TT: Uint32Array) => {
@@ -135,7 +142,16 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
       });
       return !!c && (c.ok || /separate piece/.test(c.message ?? ""));
     };
-    for (let b = budget, n = 0; b < dense && n < 5; b *= 2, n++) {
+    // the reduction's own folds depend on the collapse order: small steps up first, then doubling
+    const steps = [
+      1, 1.06, 1.13, 1.21, 1.3, 1.45, 1.65, 2, 2.5, 3.2, 4, 6, 8, 16,
+    ];
+    for (
+      let n = 0;
+      n < steps.length && Math.round(budget * steps[n]) < dense;
+      n++
+    ) {
+      const b = Math.round(budget * steps[n]);
       const red0 = kernel.lib.simplify(P, out, b, 0.012);
       const use2 = new Int32Array(P.length / 3).fill(-1);
       const pos2: number[] = [];
@@ -153,11 +169,26 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
       let red: Uint32Array = dropTwins(red0);
       if (!edgesClosed(red)) red = red0;
       if (!edgesClosed(red)) continue;
-      if (clean(P2, red)) {
+      let ok = clean(P2, red);
+      if (!ok) {
+        // a collapse that leaves a small fold: untangled in place before the budget doubles
+        const u2 = untangle(P2, red, 4);
+        if (u2.crossed && !u2.left) {
+          ok = clean(P2, red);
+          if (ok)
+            untangled = [
+              untangled,
+              `faceting folded ${u2.crossed / 2} pair(s) of triangles: untangled by smoothing ${u2.moved} vertices`,
+            ]
+              .filter(Boolean)
+              .join("; ");
+        }
+      }
+      if (ok) {
         P = P2;
         out = red;
         if (n > 0)
-          raised = `facet budget raised ${2 ** n} times (${budget} to ${b}) to keep it closed`;
+          raised = `facet budget raised ${steps[n]} times (${budget} to ${b}) to keep it closed`;
         fallback = null;
         accepted = true;
         break;
@@ -207,10 +238,77 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
     dense,
     crumbs,
     raised,
+    untangled,
     triangles: mesh.triangles.length / 3,
     pieces: mesh.check?.pieces ?? 1,
     ms: performance.now() - t0,
   };
+}
+
+/** The triangles that cross another (every one, not only the first few of the check's list). */
+function crossing(P: Float64Array, T: Uint32Array): number[] {
+  const c = checkMesh(
+    {
+      positions: P,
+      triangles: T,
+      region: new Uint32Array(T.length / 3),
+      regions: [{ name: "body", op: "body" }],
+      hardEdges: new Uint32Array(0),
+    },
+    { listLimit: 1e7 },
+  );
+  const out: number[] = [];
+  for (const f of c.faults)
+    if (f.kind === "self-intersection") out.push(...f.triangles);
+  return out;
+}
+
+/**
+ * Untangles a surface that crosses itself in small folds (the library's grid moves points that lie
+ * near the surface onto it, and where a thin wall, a sharp cut or a steep groove meets that, a
+ * fold can cross a neighbour): the corners of each crossing triangle and their neighbours are
+ * moved toward the mean of their neighbours, a ring wider each round, until nothing crosses.
+ * Positions change; the triangles do not. Returns the vertices moved, or -1 when it could not.
+ */
+export function untangle(
+  P: Float64Array,
+  T: Uint32Array,
+  rounds = 6,
+): { moved: number; crossed: number; left: number } {
+  let bad = crossing(P, T);
+  const crossed = bad.length;
+  if (!bad.length) return { moved: 0, crossed: 0, left: 0 };
+  const V = P.length / 3;
+  const nb: number[][] = Array.from({ length: V }, () => []);
+  for (let t = 0; t < T.length; t += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = T[t + k],
+        b = T[t + ((k + 1) % 3)];
+      nb[a].push(b);
+      nb[b].push(a);
+    }
+  const movedSet = new Set<number>();
+  for (let r = 0; r < rounds && bad.length; r++) {
+    let ring = new Set<number>();
+    for (const t of bad) for (let k = 0; k < 3; k++) ring.add(T[t * 3 + k]);
+    for (let g = 0; g <= r; g++) {
+      const next = new Set(ring);
+      for (const v of ring) for (const w of nb[v]) next.add(w);
+      ring = next;
+    }
+    for (let pass = 0; pass < 4; pass++)
+      for (const v of ring) {
+        const n = nb[v];
+        if (!n.length) continue;
+        const m = [0, 0, 0];
+        for (const w of n) for (let k = 0; k < 3; k++) m[k] += P[w * 3 + k];
+        for (let k = 0; k < 3; k++)
+          P[v * 3 + k] += 0.6 * (m[k] / n.length - P[v * 3 + k]);
+        movedSet.add(v);
+      }
+    bad = crossing(P, T);
+  }
+  return { moved: movedSet.size, crossed, left: bad.length };
 }
 
 /** Without the triangles whose three corners another triangle also has (both copies go). */

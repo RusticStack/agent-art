@@ -20,6 +20,7 @@
 // their box) with an axis and a motion in `extras`, so a drum turns and a bolt slides about the
 // right place; empties are named points (a muzzle, an ejection port).
 
+import { tilingUVs } from "./tiling.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { parseColor } from "../../base/color.js";
@@ -104,8 +105,13 @@ export interface GlbOptions {
   origin?: GlbPoint;
   /** Where the asset's front and up point in the file (default front +Z, up +Y: nothing turned). */
   axes?: { forward?: GlbAxis; up?: GlbAxis };
-  /** Warn when the thinnest chart has fewer texels per mm than this (default 2). */
+  /** Warn when the thinnest chart has fewer texels per mm than this (default 2, or the class's floor). */
   texelFloor?: number;
+  /**
+   * The asset's class sets the texel floor: "weapon" (default) 2 texels per mm, "prop" 0.25 (a texel
+   * of 4 mm), "large_nature" 0.05 (20 mm: a giant trunk seen from metres away). `texelFloor` wins.
+   */
+  densityClass?: "weapon" | "prop" | "large_nature";
   /** Largest side of a glass's own map, texels (default 1024). */
   glassMap?: number;
   /** Also write the file here. */
@@ -133,6 +139,19 @@ export interface GlbOptions {
    * With several map sets, a set's own `material` (GlbInput) names that set's material.
    */
   material?: string;
+  /**
+   * Tiling UVs in metres as a second UV set beside the atlas (TEXCOORD_1, or TEXCOORD_2 when a
+   * glass has its own map), so a shared tiling material (a bark or wood slot whose maps repeat
+   * every `metres`) can be laid on the body. With `lines` (centre lines, e.g. `craft.frames.<body>`)
+   * u runs round each branch, a whole number of tiles round it (no seam), and v along it; without,
+   * each face takes the box side it faces most (seams where the side changes). `texels` states the
+   * shared material's map size, for the density said in the reply.
+   */
+  tiling?: {
+    metres: number;
+    lines?: { path: V3[]; radius?: number | number[] }[];
+    texels?: number;
+  };
   /** true: opaque materials double-sided (default: only when the mesh has one-sheet regions `:sheet.`). */
   doubleSided?: boolean;
   /**
@@ -1243,6 +1262,19 @@ export function writeGlb(
   let colN = 0,
     colLo = Infinity,
     colHi = -Infinity;
+  // the stated tiling UVs per set, one pair per triangle corner
+  const tilings = new Map<number, Float32Array>();
+  const tilingOf = (si: number): Float32Array | null => {
+    if (!opts.tiling) return null;
+    let w = tilings.get(si);
+    if (!w) {
+      const r = tilingUVs(sets[si].input.mesh, opts.tiling);
+      w = r.uv;
+      tilings.set(si, w);
+      if (!notes.some((n) => n.startsWith("tiling UVs"))) notes.push(r.words);
+    }
+    return w;
+  };
   const colourOf = (si: number): Float32Array | null => {
     if (!opts.colour) return null;
     let w = colours.get(si);
@@ -1298,7 +1330,9 @@ export function writeGlb(
         p.kind === "glass" ? glassCrop.get(`${p.set}|${p.mat}`) : undefined;
       const W0 = own ? 14 : 12;
       const cw = colourOf(p.set);
-      const W = cw ? W0 + 1 : W0;
+      const tl = tilingOf(p.set);
+      const WT = cw ? W0 + 1 : W0;
+      const W = tl ? WT + 2 : WT;
       // a rig gets four joints and four weights per vertex
       const jnt: number[] = [],
         wgt: number[] = [];
@@ -1307,6 +1341,7 @@ export function writeGlb(
         tan: number[] = [],
         tex: number[] = [],
         tex1: number[] = [],
+        tex2: number[] = [],
         col: number[] = [],
         idx: number[] = [];
       // morph targets: the mesh vertex of each written vertex (never welded across two)
@@ -1339,6 +1374,10 @@ export function writeGlb(
             f[13] = (UV[(t * 3 + k) * 2 + 1] * S + d[1]) / own.h;
           }
           if (cw) f[W0] = cw[TR[t * 3 + k]];
+          if (tl) {
+            f[WT] = tl[(t * 3 + k) * 2];
+            f[WT + 1] = tl[(t * 3 + k) * 2 + 1];
+          }
           // morphs and a rig weld by mesh vertex too (one vertex, one offset, one set of weights)
           const key =
             morphs.length || rig
@@ -1355,6 +1394,7 @@ export function writeGlb(
             tex.push(f[10], f[11]);
             if (own) tex1.push(f[12], f[13]);
             if (cw) col.push(f[W0], f[W0], f[W0], 1);
+            if (tl) tex2.push(f[WT], f[WT + 1]);
             if (rig) {
               let sum = 0;
               for (let j = 0; j < 4; j++)
@@ -1416,6 +1456,9 @@ export function writeGlb(
         colLo = Math.min(colLo, Math.fround(col[i]));
         colHi = Math.max(colHi, Math.fround(col[i]));
       }
+      const TEXCOORD_T = tl
+        ? acc(new Float32Array(tex2), "VEC2", 5126, vc, 34962)
+        : -1;
       const COLOR_0 = cw
         ? acc(new Float32Array(col), "VEC4", 5126, vc, 34962)
         : -1;
@@ -1461,6 +1504,7 @@ export function writeGlb(
           TANGENT,
           TEXCOORD_0,
           ...(own ? { TEXCOORD_1 } : {}),
+          ...(tl ? { [own ? "TEXCOORD_2" : "TEXCOORD_1"]: TEXCOORD_T } : {}),
           ...(cw ? { COLOR_0 } : {}),
           ...(rig ? { JOINTS_0, WEIGHTS_0 } : {}),
         },
@@ -1622,13 +1666,18 @@ export function writeGlb(
     warnings.push(
       `${openEdges} open edges: the mesh is not closed there (a viewer may show holes or see-through seams)`,
     );
-  const floor = opts.texelFloor ?? 2;
+  const FLOORS = { weapon: 2, prop: 0.25, large_nature: 0.05 } as const;
+  if (opts.densityClass && !(opts.densityClass in FLOORS))
+    throw new Error(
+      `densityClass "${opts.densityClass}" must be weapon, prop or large_nature (it sets the texel floor: 2, 0.25 or 0.05 texels per mm)`,
+    );
+  const floor = opts.texelFloor ?? FLOORS[opts.densityClass ?? "weapon"];
   for (const s of sets) {
     const layout = s.input.layout;
     const lowest = layout.stats.densityRange[0] / 1000;
     if (lowest > 0 && lowest < floor)
       warnings.push(
-        `${multi ? `map set "${s.name}": ` : ""}texel density ${lowest.toFixed(2)} texels per mm in the thinnest chart, under the floor of ${floor} (asset ${(layout.density / 1000).toFixed(2)}): raise the unwrap's density or size, or split the maps`,
+        `${multi ? `map set "${s.name}": ` : ""}texel density ${lowest.toFixed(2)} texels per mm in the thinnest chart, under the floor of ${floor}${opts.densityClass ? ` (class ${opts.densityClass})` : ""} (asset ${(layout.density / 1000).toFixed(2)}): raise the unwrap's density or size, or split the maps`,
       );
     warnings.push(...mapChecks(s, multi, coverOf(s)));
   }
