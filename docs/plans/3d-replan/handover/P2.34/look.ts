@@ -57,9 +57,11 @@ const px = (x: number, y: number, X = 0): [number, number, number] => [
 // shell, the hinge plate and the foot bar; bright bare metal on the turned and small parts;
 // red-brown capsule, outer tube and padded band; brass pins and button
 const materials: Record<string, any> = {
-  plate: { colour: "#141719", roughness: 0.42, metallic: 0.35 },
-  plate_light: { colour: "#1c2023", roughness: 0.4, metallic: 0.4 },
+  plate: { colour: "#171b1e", roughness: 0.4, metallic: 0.35 },
+  plate_light: { colour: "#1e2326", roughness: 0.4, metallic: 0.4 },
   polished: { colour: "#8a9196", roughness: 0.2, metallic: 0.9 },
+  // round 2: the pad shell reads dark and glossy in the oblique pictures, bright only in its highlights
+  shell: { colour: "#3e4448", roughness: 0.2, metallic: 0.9 },
   metal: { colour: "#b9bdc2", roughness: 0.22, metallic: 1 },
   metal_dark: { colour: "#5d6266", roughness: 0.35, metallic: 1 },
   black: { colour: "#0e0f10", roughness: 0.35, metallic: 0.5 },
@@ -127,18 +129,18 @@ const assign: any[] = [
       "p33_csk_1",
       "p33_cskp_0",
       "p33_cskp_1",
-      "clip_0",
-      "clip_1",
       "bolt_l",
       "bolt_r",
+      "bar",
     ],
   },
-  // polished mid-grey: the hinge plate, the pad shell, the foot bar
+  // polished mid-grey: the hinge plate (round 2: the foot bar is bright, the pad shell darker)
   {
     id: "a_polished",
     material: "polished",
-    region: ["h33_leaf", "h33_strip", "h33_outline", "p33_shell", "bar"],
+    region: ["h33_leaf", "h33_strip", "h33_outline"],
   },
+  { id: "a_shell", material: "shell", region: ["p33_shell"] },
   {
     id: "a_mdark",
     material: "metal_dark",
@@ -154,6 +156,8 @@ const assign: any[] = [
       "hs_rail",
       "seat_0",
       "seat_1",
+      "clip_0",
+      "clip_1",
     ],
   },
   { id: "a_black", material: "black", region: ["h33_knuckle", "h33_link"] },
@@ -696,6 +700,12 @@ for (let g = 0; g < NG; g++) {
     present.add(b);
     bodies.add(b);
   }
+  const hasName = (pat: string) => {
+    const re = new RegExp(
+      `^${pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
+    );
+    return lowG.regions.some((r) => re.test(r.name));
+  };
   const groupAssign = assign
     .map((a: any) => {
       const b = { ...a };
@@ -704,6 +714,11 @@ for (let g = 0; g < NG; g++) {
           b[k] = (b[k] as string[]).filter((x) => present.has(x));
           if (!b[k].length) return null;
         }
+      // a name pattern with no face in this group is dropped too (round 2)
+      if (b.name) {
+        b.name = (b.name as string[]).filter((p) => p === "*" || hasName(p));
+        if (!b.name.length) return null;
+      }
       return b;
     })
     .filter(Boolean);
@@ -730,12 +745,6 @@ for (let g = 0; g < NG; g++) {
     "pipe_4",
   ]);
   const hardBodies = [...bodies].filter((b) => !softBodies.has(b));
-  const hasName = (pat: string) => {
-    const re = new RegExp(
-      `^${pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`,
-    );
-    return lowG.regions.some((r) => re.test(r.name));
-  };
   const layers: any[] = [
     // worn bright edges only where an edge is convex AND open (the occlusion term): exposed corners
     {
@@ -743,13 +752,14 @@ for (let g = 0; g < NG; g++) {
       kind: "fill",
       on: { body: hardBodies },
       mask: [
-        { curvature: E.curv ?? [0.6, 1], soft: E.soft ?? 0.1 },
-        { occlusion: E.occ ?? [0.8, 1], soft: 0.1 },
+        // round 2: narrower and fainter (round 1 drew every edge as a bright outline)
+        { curvature: E.curv ?? [0.75, 1], soft: E.soft ?? 0.1 },
+        { occlusion: E.occ ?? [0.85, 1], soft: 0.1 },
       ],
-      colour: E.colour ?? "#9aa1a6",
+      colour: E.colour ?? "#8c949a",
       roughness: 0.3,
       metallic: 0.85,
-      opacity: E.opacity ?? 0.6,
+      opacity: E.opacity ?? 0.35,
     },
     {
       id: "lines",
@@ -757,11 +767,14 @@ for (let g = 0; g < NG; g++) {
       edges: {
         convex: { width_mm: 0.5, strength: E.line ?? 0.2 },
         concave: { width_mm: 0.5, strength: 0.5 },
-        by: [...softMats, "polished"].map((m) => ({
-          material: m,
-          convex: false,
-          ...(m === "fabric" || m === "polished" ? { concave: false } : {}),
-        })),
+        // only materials assigned in this group (a missing one drops the whole layer, round 1)
+        by: [...softMats, "polished", "shell"]
+          .filter((m) => groupAssign.some((a: any) => a.material === m))
+          .map((m) => ({
+            material: m,
+            convex: false,
+            ...(m === "fabric" || m === "polished" ? { concave: false } : {}),
+          })),
       },
     },
     {
@@ -787,7 +800,7 @@ for (let g = 0; g < NG; g++) {
           "*~lining",
         ].filter(hasName),
       },
-      colour: "#3a1d17",
+      colour: "#301a15",
       roughness: 0.92,
       pattern: {
         type: "weave",
