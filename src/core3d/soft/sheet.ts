@@ -387,11 +387,14 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     };
     ribTris += layBlade(bl, rib, rBlade);
     if (!lf) continue;
-    // leaflets: along the rib's own (drooped, twisted) spine, each in the frond's plane
-    const sp = spine({ ...rib, stations: 64 });
+    // leaflets: along the rib's own (drooped, twisted) spine as it is laid (its own stations), each
+    // in the frond's plane. A finer spine droops along another curve than the coarse rib, so the
+    // leaflets left the rib and its upper part stood bare.
+    const sp = spine(rib);
+    const ns = sp.length - 1;
     const at = (s: number) => {
-      const k = Math.min(63, Math.floor(s * 64));
-      const f = s * 64 - k;
+      const k = Math.min(ns - 1, Math.floor(s * ns));
+      const f = s * ns - k;
       const a = sp[k],
         b = sp[k + 1];
       return {
