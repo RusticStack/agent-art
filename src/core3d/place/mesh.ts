@@ -4,7 +4,10 @@
 //   statement params: mesh: { tolerance?, angle?, match? } | [ ... ]
 //     without `match`: the statement's own bodies (a form statement its body, a feature the body
 //     it was cut into, a union every body that leads into it); with `match`: body names or
-//     patterns ("*" any run of characters), one or a list.
+//     patterns ("*" any run of characters), one or a list. A chamfer or round strip (a finish's)
+//     is its own entry `<body>/chamfer` or `<body>/round`, the body of the edge it replaced:
+//     match: "*/chamfer" (every chamfer strip), "frame/*" (the frame's strips); a rule on "frame"
+//     alone leaves its strips at the build's setting or their own rule.
 //   meshDocument(cad, part, doc, { tolerance: 0.0002, angle: 0.3 })
 //     -> { mesh, perBody, lines, rules }
 // Rules apply in run order; a later rule on the same body wins. Without any rule the mesh is the

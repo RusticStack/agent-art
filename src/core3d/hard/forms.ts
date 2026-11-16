@@ -1330,7 +1330,12 @@ function boxInside(a: Box, b: Box): number {
  * sign that would put it outside: the part turned end for end about one end along an axis (a
  * section axis given the wrong sign, the usual slip) and standing mostly outside the rest.
  */
-function buriedLine(ref: string, own: Box, all: Box): string {
+function buriedLine(
+  ref: string,
+  own: Box,
+  all: Box,
+  cover?: { by?: string; shows?: number },
+): string {
   const AX = ["X", "Y", "Z"];
   const tries: string[] = [];
   for (let k = 0; k < 3; k++) {
@@ -1352,7 +1357,123 @@ function buriedLine(ref: string, own: Box, all: Box): string {
         );
     }
   }
-  return `warning: "${ref}" lies wholly inside the other parts and adds nothing visible (it spans ${fmtP(own.min)} to ${fmtP(own.max)} m)${tries.length ? `; if an axis sign slipped (a body along y has section y along -Z): ${tries.slice(0, 2).join("; ")}` : ""}`;
+  const what =
+    cover && (cover.by || cover.shows !== undefined)
+      ? ` (${[cover.by ? `inside "${cover.by}"` : "", cover.shows !== undefined ? `${+(cover.shows * 100).toFixed(1)} % of its surface shows` : ""].filter(Boolean).join(", ")})`
+      : "";
+  return `warning: "${ref}" lies wholly inside the other parts${what} and adds nothing visible (it spans ${fmtP(own.min)} to ${fmtP(own.max)} m)${tries.length ? `; if an axis sign slipped (a body along y has section y along -Z): ${tries.slice(0, 2).join("; ")}` : ""}`;
+}
+
+/** The other part whose box holds most of part j's box (the part that likely covers it). */
+function coverByBox(
+  boxes: Box[],
+  j: number,
+  names: string[],
+): string | undefined {
+  let best = -1;
+  let bv = 0;
+  boxes.forEach((b, k) => {
+    if (k === j || j < 0) return;
+    const v = boxInside(boxes[j]!, b);
+    if (v > bv) {
+      bv = v;
+      best = k;
+    }
+  });
+  return best >= 0 ? names[best] : undefined;
+}
+
+/**
+ * How much of a body's surface lies outside the others: points spread over its surface by
+ * area (each mesh triangle split so no piece is longer than about a fortieth of the body's
+ * size), each tested inside or on each near body. `shows` is the share of the area outside all
+ * of them; `by` names the body holding most of the rest.
+ */
+export function surfaceCover(
+  part: Part,
+  others: { part: Part; name: string }[],
+): { shows: number; by?: string } {
+  const box = part.measure().bounds;
+  const diag = Math.hypot(
+    box.max[0] - box.min[0],
+    box.max[1] - box.min[1],
+    box.max[2] - box.min[2],
+  );
+  const m = part.mesh(Math.max(0.00005, diag / 400), 0.3);
+  const P = m.positions;
+  const T = m.triangles;
+  const pts: Vec3[] = [];
+  const area: number[] = [];
+  let d = Math.max(0.0005, diag / 40);
+  // keep the points to about 20,000
+  for (let pass = 0; pass < 6; pass++) {
+    pts.length = 0;
+    area.length = 0;
+    for (let t = 0; t < T.length; t += 3) {
+      const a = [0, 1, 2].map((q) => P[T[t]! * 3 + q]!) as Vec3;
+      const b = [0, 1, 2].map((q) => P[T[t + 1]! * 3 + q]!) as Vec3;
+      const c = [0, 1, 2].map((q) => P[T[t + 2]! * 3 + q]!) as Vec3;
+      const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const A =
+        Math.hypot(
+          ab[1]! * ac[2]! - ab[2]! * ac[1]!,
+          ab[2]! * ac[0]! - ab[0]! * ac[2]!,
+          ab[0]! * ac[1]! - ab[1]! * ac[0]!,
+        ) / 2;
+      if (!(A > 0)) continue;
+      const L = Math.max(
+        Math.hypot(...ab),
+        Math.hypot(...ac),
+        Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]),
+      );
+      const n = Math.min(40, Math.max(1, Math.ceil(L / d)));
+      // n x n pieces: the centre of each (barycentric grid)
+      for (let i = 0; i < n; i++)
+        for (let j = 0; j < n - i; j++)
+          for (const up of j < n - i - 1 ? [0, 1] : [0]) {
+            const u = up ? (i + 2 / 3) / n : (i + 1 / 3) / n;
+            const v = up ? (j + 2 / 3) / n : (j + 1 / 3) / n;
+            pts.push([
+              a[0] + ab[0]! * u + ac[0]! * v,
+              a[1] + ab[1]! * u + ac[1]! * v,
+              a[2] + ab[2]! * u + ac[2]! * v,
+            ]);
+            area.push(A / (n * n));
+          }
+    }
+    if (pts.length <= 20000) break;
+    d *= 2;
+  }
+  const total = area.reduce((s, x) => s + x, 0);
+  if (!(total > 0)) return { shows: 1 };
+  const covered = pts.map(() => -1);
+  const byArea = others.map(() => 0);
+  others.forEach((o, k) => {
+    const ask = pts.map((_, i) => i).filter((i) => covered[i]! < 0);
+    if (!ask.length) return;
+    const ins = insideBody(
+      o.part,
+      ask.map((i) => pts[i]!),
+      false,
+    );
+    ask.forEach((i, q) => {
+      if (ins[q]) {
+        covered[i] = k;
+        byArea[k] += area[i]!;
+      }
+    });
+  });
+  const out = covered.reduce((s, c, i) => s + (c < 0 ? area[i]! : 0), 0);
+  let by: string | undefined;
+  let best = 0;
+  byArea.forEach((a, k) => {
+    if (a > best) {
+      best = a;
+      by = others[k]!.name;
+    }
+  });
+  return { shows: out / total, ...(by ? { by } : {}) };
 }
 
 const boxGapOf = (a: Box, b: Box): number =>
@@ -1718,25 +1839,27 @@ function separateBodies(
     // its point): a body with every face's point hidden is buried when every edge's middle is
     // inside or on the others too, else named for a look
     if (all && h === all) {
-      const others = bodies.filter((_, k) => k !== i);
-      const mids = b.part.edges({}).items.map((e) => e.mid);
-      const sc = b.part.cad.scope();
-      let sunkIn = false;
-      try {
-        sunkIn = sc.run(() =>
-          mids.every(
-            (p) =>
-              others.some((o) => insideBody(o.part, [p], false)[0]) ||
-              others.some((o) => onFaceOf(o.part, p)),
-          ),
+      // how much of its surface shows: area-weighted points over its whole surface (a point per
+      // face misses a shaft whose one side face stands out of a housing past its middle)
+      const near = bodies
+        .map((o, k) => ({ o, k }))
+        .filter(({ k }) => k !== i && boxGapOf(bb[i]!, bb[k]!) <= 1e-6);
+      const cover = surfaceCover(
+        b.part,
+        near.map(({ o }) => ({ part: o.part, name: ids[o.members[0]!]! })),
+      );
+      const name = ids[b.members[0]!]!;
+      if (cover.shows >= 0.5) return;
+      if (cover.shows > 0.005) {
+        mostly.push(
+          `${name} ${Math.max(1, Math.round(cover.shows * 100))} % of its surface${cover.by ? ` (most of the rest inside "${cover.by}")` : ""}`,
         );
-      } finally {
-        sc.free();
+        return;
       }
-      if (sunkIn)
+      if (cover.shows <= 0.005)
         sunk.push(
           buriedLine(
-            ids[b.members[0]!]!,
+            name,
             bb[i]!,
             bb.reduce(
               (s, x, k) =>
@@ -1751,9 +1874,9 @@ function separateBodies(
                 max: [-Infinity, -Infinity, -Infinity] as Vec3,
               },
             ),
+            { by: cover.by, shows: cover.shows },
           ),
         );
-      else buried.push(ids[b.members[0]!]!);
     }
   });
   const g = Part.group(
@@ -1913,7 +2036,12 @@ function buildUnionOf(
         shares.forEach((s, k) => {
           // no face of it left (under 0.2 % of its area): it lies inside the others
           if (s < 0.002)
-            buried.push(buriedLine(a.op.inputs[k + 1]!, boxes[k + 1]!, all));
+            buried.push(
+              buriedLine(a.op.inputs[k + 1]!, boxes[k + 1]!, all, {
+                by: coverByBox(boxes, k + 1, a.op.inputs),
+                shows: s,
+              }),
+            );
           // most of its faces gone inside the others: how much is left
           else if (s < 0.5)
             partly.push(
@@ -1963,7 +2091,11 @@ function buildUnionOf(
           }
           const gained = acc.measure().volume - before;
           if (own.volume > 1e-12 && gained < own.volume * 0.002)
-            buried.push(buriedLine(c.ref, own.bounds, acc.measure().bounds));
+            buried.push(
+              buriedLine(c.ref, own.bounds, acc.measure().bounds, {
+                by: coverByBox(boxes, a.op.inputs.indexOf(c.ref!), a.op.inputs),
+              }),
+            );
           else if (own.volume > 1e-12 && gained < own.volume * 0.5)
             buried.push(
               `note: "${c.ref}" lies mostly inside the other parts: ${Math.max(1, Math.round((gained / own.volume) * 100))} % of its volume stands outside them (look whether it shows)`,

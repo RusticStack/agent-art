@@ -1175,7 +1175,10 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
             ],
             steps: sp.steps,
           }
-        : {}),
+        : sp
+          ? // the stations: where a straight blend bends (the strips between need no more cuts)
+            { extraCuts: sp.widths.map((x) => x.at) }
+          : {}),
     };
     if (spec.border !== undefined) {
       if (spec.across !== undefined && spec.across !== "flat")
