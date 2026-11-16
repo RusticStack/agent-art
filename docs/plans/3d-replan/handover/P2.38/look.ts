@@ -1012,10 +1012,22 @@ const beforeCut = async (k: string, c: number[], hh = 460) => {
   const pw = Math.round(cr[2]! * s);
   const left =
     (list.beforePanel ?? 2) * (pw + 6) + Math.round((c[0]! - cr[0]!) * s);
-  return sharp(f)
+  // P2.38: a part box may reach past the earlier sheet's crop: pad it first
+  const PAD = 1200;
+  const padded = await sharp(f)
+    .extend({
+      top: PAD,
+      bottom: PAD,
+      left: 0,
+      right: PAD,
+      background: "#101010",
+    })
+    .png()
+    .toBuffer();
+  return sharp(padded)
     .extract({
       left,
-      top: Math.round((c[1]! - cr[1]!) * s),
+      top: PAD + Math.round((c[1]! - cr[1]!) * s),
       width: Math.round(c[2]! * s),
       height: Math.round(c[3]! * s),
     })
