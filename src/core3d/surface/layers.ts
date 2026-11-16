@@ -54,6 +54,7 @@ import type { BreakupSpec, NoiseSpec } from "./masks.ts";
 import {
   coat,
   deposit,
+  FINISH_EXAMPLES,
   FINISH_KINDS,
   marks,
   polymer,
@@ -864,7 +865,9 @@ export function compose(
       const e = term.edge;
       const w = e.within_mm / 1000;
       if (!(w > 0 && w <= 0.1))
-        throw new Error(`${what}: edge within_mm ${e.within_mm} must be 0 to 100`);
+        throw new Error(
+          `${what}: edge within_mm ${e.within_mm} must be 0 to 100`,
+        );
       const side = e.side ?? "convex";
       if (!["convex", "concave", "both"].includes(side))
         throw new Error(
@@ -894,12 +897,7 @@ export function compose(
           `${what}: distance needs to: a selector, e.g. { to: { name: "bolt*" }, within_mm: 6 }`,
         );
       const set = faceSet(term.distance.to, what);
-      const d = distanceToTexels(
-        b,
-        (i) => !!set[b.face[i]],
-        w,
-        texel,
-      );
+      const d = distanceToTexels(b, (i) => !!set[b.face[i]], w, texel);
       for (let i = 0; i < N; i++)
         if (m[i]) m[i] *= d[i] === Infinity ? 0 : 1 - smooth(0, w, d[i]);
     }
@@ -1589,7 +1587,7 @@ export function compose(
         const spec = L[k];
         if (!spec || typeof spec !== "object")
           throw new Error(
-            `${what}: a ${k} layer needs ${k}: { ... } (see art_help topic materials, "wear layers")`,
+            `${what}: a ${k} layer needs ${k}: { ... }, e.g. ${FINISH_EXAMPLES[k]}`,
           );
         const host: FinishHost = {
           b,

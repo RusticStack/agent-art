@@ -29,6 +29,18 @@ export const FINISH_KINDS = [
 ] as const;
 export type FinishKind = (typeof FINISH_KINDS)[number];
 
+/** One short example per kind, for replies that refuse a layer without its spec. */
+export const FINISH_EXAMPLES: Record<FinishKind, string> = {
+  wood: '{ species: "oiled_dark", grain: { direction: [0, 1, 0] }, oil: { mask: { box: { min: [-1, 0.02, -1], max: [1, 0.08, 1] } } } }',
+  rust: '{ amount: 0.5, seeds: { edges: 0.7, fasteners: { name: "bolts.*" } }, runs: { length_mm: 30 } }',
+  coat: '{ coats: [{ colour: "#7c3424" }, { colour: "#4a5a3a" }], chips: { amount: 0.4 }, scratches: { direction: [1, 0, 0] } }',
+  deposit:
+    "{ soot: [{ at: [0, 0, 0.2], radius_mm: 8, direction: [0, 0, 1], length_mm: 30 }], dust: { amount: 0.4 } }",
+  polymer:
+    "{ stipple: { size_mm: 0.9 }, parting: { point: [0, 0.02, 0], normal: [0, 1, 0] } }",
+  marks:
+    "{ welds: [{ path: [[0, 0, 0], [0.05, 0, 0]], width_mm: 5 }], stamps: [{ at: [0, 0.01, 0], size_mm: 4 }] }",
+};
 // ------------------------------------------------------------------ specs
 
 export const WOOD_SPECIES = {
