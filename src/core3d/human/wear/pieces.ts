@@ -20,8 +20,16 @@ export function mirrored<T>(x: T): T {
   }
   if (x && typeof x === "object") {
     const o: Record<string, unknown> = {};
+    // names and the references to them (an edge's cut, a hang's opening, a drape's held cuts)
     for (const [k, v] of Object.entries(x))
-      o[k] = k === "name" && typeof v === "string" ? `${v}_r` : mirrored(v);
+      o[k] =
+        (k === "name" || k === "cut" || k === "from") && typeof v === "string"
+          ? `${v}_r`
+          : k === "size" || k === "cells"
+            ? v
+            : k === "hold" && Array.isArray(v)
+              ? v.map((s) => `${s}_r`)
+              : mirrored(v);
     return o as T;
   }
   return x;

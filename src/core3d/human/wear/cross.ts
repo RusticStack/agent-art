@@ -8,7 +8,9 @@ export function crossPairs(
   TA: ArrayLike<number>,
   B: ArrayLike<number>,
   TB: ArrayLike<number>,
-): { count: number; a: Set<number>; b: Set<number> } {
+  /** Counts only pairs whose B face passes; the others are counted in `other`. */
+  keep?: (bFace: number) => boolean,
+): { count: number; a: Set<number>; b: Set<number>; other: number } {
   const na = A.length / 3;
   const P = new Float64Array(A.length + B.length);
   P.set(A as ArrayLike<number>, 0);
@@ -20,14 +22,20 @@ export function crossPairs(
   const c = crossings(P, T);
   const a = new Set<number>(),
     b = new Set<number>();
-  let count = 0;
+  let count = 0,
+    other = 0;
   for (const [x, y] of c.pairs) {
     const xa = x < fa,
       ya = y < fa;
     if (xa === ya) continue;
+    const bf = (xa ? y : x) - fa;
+    if (keep && !keep(bf)) {
+      other++;
+      continue;
+    }
     count++;
     a.add(xa ? x : y);
-    b.add((xa ? y : x) - fa);
+    b.add(bf);
   }
-  return { count, a, b };
+  return { count, a, b, other };
 }

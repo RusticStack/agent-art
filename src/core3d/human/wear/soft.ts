@@ -196,6 +196,18 @@ export interface SoftSpec {
   patches?: PatchSpec[];
   /** Seam lines for the normal map. */
   seams?: SeamSpec[];
+  /** Ridges: the surface raised along where a plane crosses it (a plate's rib, a panel line). */
+  ridges?: RidgeSpec[];
+}
+
+/** A ridge: `height` out (negative: a groove) within `width` of a plane through `at` facing `out`. */
+export interface RidgeSpec {
+  at: WearPoint;
+  out: WearDir;
+  height: number;
+  width: number;
+  /** Only within this distance of `at`, metres. */
+  reach?: number;
 }
 
 /** Face roles of a built piece. */
@@ -1040,6 +1052,16 @@ export function buildSoft(
           (1 - smoothstep((Math.abs(ang) - 0.7 * spread) / (0.3 * spread)));
         disp[v] += fo.depth * fade * tri01(phase);
       }
+    }
+  }
+  for (const r of spec.ridges ?? []) {
+    const o = pointOf(body, r.at);
+    const n = dirOf(body, r.out);
+    for (let v = 0; v < nv; v++) {
+      const q = corner(P, v);
+      if (r.reach !== undefined && len3(sub3(q, o)) > r.reach) continue;
+      const d = Math.abs(dot3(sub3(q, o), n));
+      if (d < r.width / 2) disp[v] += r.height * (1 - d / (r.width / 2));
     }
   }
   for (let v = 0; v < nv; v++)

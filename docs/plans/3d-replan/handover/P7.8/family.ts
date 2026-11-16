@@ -5,6 +5,8 @@ import { wearBody } from "../../../../../src/core3d/human/wear/body.ts";
 import { buildSoft } from "../../../../../src/core3d/human/wear/soft.ts";
 import type { WearPiece } from "../../../../../src/core3d/human/wear/soft.ts";
 import { PIECES } from "../../../../../src/core3d/human/wear/pieces.ts";
+import { KIT, GEAR } from "../../../../../src/core3d/human/wear/kit.ts";
+import { buildGear } from "../../../../../src/core3d/human/wear/gear.ts";
 import { renderItems, sheet, toned, viewAt } from "../P7.7/render.ts";
 import type { V3, Item } from "../P7.7/render.ts";
 
@@ -37,7 +39,8 @@ if (import.meta.main ?? process.argv[1]?.endsWith("family.ts")) {
   const body = wearBody(sex as "female" | "male");
   const pieces: WearPiece[] = [];
   for (const n of names) {
-    const p = buildSoft(body, PIECES[n], pieces);
+    const spec = PIECES[n] ?? KIT[n];
+    const p = spec ? buildSoft(body, spec, pieces) : buildGear(body, GEAR[n], pieces);
     console.log(p.reply);
     pieces.push(p);
   }
