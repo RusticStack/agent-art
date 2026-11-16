@@ -26,7 +26,13 @@ const norm = (a: V3): V3 => {
   const l = Math.hypot(...a) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
-type Face = { loops: V3[][]; n: V3; colour: string; part: string; edge: boolean };
+type Face = {
+  loops: V3[][];
+  n: V3;
+  colour: string;
+  part: string;
+  edge: boolean;
+};
 const area2 = (p: P2[]) =>
   p.reduce((s, a, i) => {
     const b = p[(i + 1) % p.length]!;
@@ -74,7 +80,14 @@ function faces(pr: Prism): Face[] {
       const n2: P2 = [d[1], -d[0]];
       const n: V3 = norm(side ? [0, n2[1], -n2[0]] : [n2[0], n2[1], 0]);
       fs2.push({
-        loops: [[W(a[0], a[1], t0), W(b[0], b[1], t0), W(b[0], b[1], t1), W(a[0], a[1], t1)]],
+        loops: [
+          [
+            W(a[0], a[1], t0),
+            W(b[0], b[1], t0),
+            W(b[0], b[1], t1),
+            W(a[0], a[1], t1),
+          ],
+        ],
         n,
         colour: pr.colour,
         part: pr.id,
@@ -84,7 +97,8 @@ function faces(pr: Prism): Face[] {
   return fs2;
 }
 
-const hex = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+const hex = (c: string) =>
+  [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
 const shade = (c: string, k: number, spec: number) =>
   "#" +
   hex(c)
@@ -149,14 +163,19 @@ async function draw(v: View) {
     const glass = f.colour === C.glass;
     const nl = Math.max(0, dot(f.n, LIGHT));
     const sp = glass ? 0 : Math.pow(Math.max(0, dot(f.n, half)), 24) * 0.25;
-    const c = hex(f.colour).map((q) => Math.min(255, q * (0.5 + 0.6 * nl) + 255 * sp));
+    const c = hex(f.colour).map((q) =>
+      Math.min(255, q * (0.5 + 0.6 * nl) + 255 * sp),
+    );
     const p0 = f.loops[0]![0]!;
     const nF = dot(f.n, v.F),
       nR = dot(f.n, v.R),
       nU = dot(f.n, v.U),
       n0 = dot(f.n, p0);
     const loops = f.loops.map((l) =>
-      l.map((p) => [(dot(p, v.R) * v.s - x0) * SS, (-dot(p, v.U) * v.s - y0) * SS]),
+      l.map((p) => [
+        (dot(p, v.R) * v.s - x0) * SS,
+        (-dot(p, v.U) * v.s - y0) * SS,
+      ]),
     );
     let ya = Infinity,
       yb = -Infinity;
@@ -164,7 +183,11 @@ async function draw(v: View) {
       ya = Math.min(ya, p[1]!);
       yb = Math.max(yb, p[1]!);
     }
-    for (let y = Math.max(0, Math.floor(ya)); y <= Math.min(H - 1, Math.ceil(yb)); y++) {
+    for (
+      let y = Math.max(0, Math.floor(ya));
+      y <= Math.min(H - 1, Math.ceil(yb));
+      y++
+    ) {
       const yc = y + 0.5;
       const xs: number[] = [];
       for (const l of loops)
@@ -183,7 +206,7 @@ async function draw(v: View) {
         ) {
           // world point on the view's line through the pixel: R x' + U y' + F d, on the face plane
           const xr = (x + 0.5) / s + x0 / v.s,
-            yu = -((yc / s) + y0 / v.s);
+            yu = -(yc / s + y0 / v.s);
           const d = (n0 - nR * xr - nU * yu) / nF;
           const q = y * W + x;
           if (glass) {
@@ -221,11 +244,21 @@ async function draw(v: View) {
       const x = q % W;
       for (const o of [1, -1, W, -W]) {
         const n = q + o;
-        if (n < 0 || n >= W * H || (o === 1 && x === W - 1) || (o === -1 && x === 0)) continue;
+        if (
+          n < 0 ||
+          n >= W * H ||
+          (o === 1 && x === W - 1) ||
+          (o === -1 && x === 0)
+        )
+          continue;
         const j = id[n]!;
         if (j < 0) continue;
         const g2 = vis[j]!;
-        if (g2.part !== f.part || dot(g2.n, f.n) < 0.94 || Math.abs(zb[n]! - zb[q]!) > 1.5) {
+        if (
+          g2.part !== f.part ||
+          dot(g2.n, f.n) < 0.94 ||
+          Math.abs(zb[n]! - zb[q]!) > 1.5
+        ) {
           r *= 0.35;
           g *= 0.35;
           b *= 0.35;
@@ -259,13 +292,26 @@ async function draw(v: View) {
 /** Lettering and the reticle, side view only (world point -> side px). */
 function sideMarks(): string[] {
   const at = (u: number, v: number) => [u * 2, -v * 2];
-  const t = (u: number, v: number, s: string, size: number, fill: string, extra = "") => {
+  const t = (
+    u: number,
+    v: number,
+    s: string,
+    size: number,
+    fill: string,
+    extra = "",
+  ) => {
     const [x, y] = at(u, v);
     return `<text x="${x}" y="${y}" font-family="DejaVu Sans Mono, Consolas, monospace" font-weight="700" font-size="${size}" fill="${fill}" ${extra}>${s}</text>`;
   };
   // side px: x = u * 2 (R = -z = +u), y = -v * 2
-  const T = (u: number, v: number, s: string, size: number, fill: string, extra = "") =>
-    t(u, v, s, size, fill, extra);
+  const T = (
+    u: number,
+    v: number,
+    s: string,
+    size: number,
+    fill: string,
+    extra = "",
+  ) => t(u, v, s, size, fill, extra);
   const m: string[] = [];
   m.push(T(57, 12, "CAUTION HOT", 8, "#111"));
   m.push(T(116, 14, "NEMURA KINETIC", 7.5, "#2a2b2e"));
@@ -329,10 +375,14 @@ for (const g of groups) {
   const ww = Math.ceil(w(g) * s + 40),
     hh = Math.ceil(h(g) * s + 40);
   const one = `<svg xmlns="http://www.w3.org/2000/svg" width="${ww}" height="${hh}"><rect width="100%" height="100%" fill="#5c6066"/>${place(g, 20, 20, s)}</svg>`;
-  await sharp(Buffer.from(one)).png().toFile(path.join(out, `target-${g.v.name}.png`));
+  await sharp(Buffer.from(one))
+    .png()
+    .toFile(path.join(out, `target-${g.v.name}.png`));
   fs.writeFileSync(
     path.join(out, `target-${g.v.name}.json`),
     JSON.stringify({ box_px: g.box, margin: 20, px_per_mm: 2 }),
   );
 }
-console.log(`target sheet ${Math.ceil(W)} x ${Math.ceil(H)} px -> ${path.join(out, "target.png")}`);
+console.log(
+  `target sheet ${Math.ceil(W)} x ${Math.ceil(H)} px -> ${path.join(out, "target.png")}`,
+);

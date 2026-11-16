@@ -56,7 +56,9 @@ const sideLoop = (
   segments: pts.slice(1).map((p, k) => ({
     to: [m(p[0]), m(p[1])],
     ...(names[k + 1] ? { name: names[k + 1] } : {}),
-    ...(arcs[k + 1] ? { through: [m(arcs[k + 1]![0]), m(arcs[k + 1]![1])] } : {}),
+    ...(arcs[k + 1]
+      ? { through: [m(arcs[k + 1]![0]), m(arcs[k + 1]![1])] }
+      : {}),
   })),
   close: true,
 });
@@ -72,8 +74,13 @@ type Step = {
 };
 const steps: Step[] = [];
 const ALL: string[] = [];
-const add = (id: string, kind: string, stage: Stage, inputs: string[], params: unknown) =>
-  steps.push({ id, kind, stage, inputs, params });
+const add = (
+  id: string,
+  kind: string,
+  stage: Stage,
+  inputs: string[],
+  params: unknown,
+) => steps.push({ id, kind, stage, inputs, params });
 const head = new Map<string, string>();
 const part = (n: string) => head.get(n) ?? n;
 const want = (id: string) => !ONLY || ONLY.has(id);
@@ -154,10 +161,10 @@ const turned = (
   const segs: any[] = [{ ends: { chamfer_a: 0.0008 } }, null, null, null];
   if (ROUND >= 3) {
     segs[4] = { facets: 12 };
-    segs[19] = { facets: 8 };
+    // round 6: the muzzle bored (round 5 read as a closed octagon face in the close-up)
+    segs[19] = ROUND >= 6 ? { facets: 8, bore: { r: m(5.5) } } : { facets: 8 };
   }
   turned("sup", W(-8, 0), W(-184, 0), st, { segments: segs });
-
 }
 turned("barrel", W(-9, 0), W(110, 0), [
   [0, 7],
@@ -165,56 +172,71 @@ turned("barrel", W(-9, 0), W(110, 0), [
 ]);
 
 // ---------------------------------------------------------------- shells
-side("handguard", O.handguard, 38, {
-  border: { width: m(4), drop: m(2), profile: "chamfer" },
-  // round 5: the nose narrower than the body (a wedge from above), linear
-  ...(ROUND >= 5
-    ? {
-        swell: {
-          stations: [
-            { at: m(-10), width: m(30) },
-            { at: m(34), width: m(38) },
-            { at: m(113), width: m(38) },
+side(
+  "handguard",
+  O.handguard,
+  38,
+  {
+    border: { width: m(4), drop: m(2), profile: "chamfer" },
+    // round 5: the nose narrower than the body (a wedge from above), linear
+    ...(ROUND >= 5
+      ? {
+          swell: {
+            stations: [
+              { at: m(-10), width: m(30) },
+              { at: m(34), width: m(38) },
+              { at: m(113), width: m(38) },
+            ],
+            blend: "linear",
+          },
+        }
+      : {}),
+    // round 2: a raised belt under v -11 (it carries the stripe), a stepped nose, vents cut down
+    // from the top edge (layered shell, not a slab)
+    ...(ROUND >= 2
+      ? {
+          panel: [
+            {
+              region: {
+                below: [
+                  [m(-30), m(-11)],
+                  [m(130), m(-11)],
+                ],
+              },
+              raise: m(1.6),
+              edge: { chamfer: [m(1.6), m(1.2)] },
+            },
+            {
+              region: sideLoop([
+                [-14, -11],
+                [14, -11],
+                [24, 24],
+                [-14, 24],
+              ]),
+              depth: m(2.2),
+              edge: { chamfer: [m(2), m(1.6)] },
+            },
           ],
-          blend: "linear",
-        },
-      }
-    : {}),
-  // round 2: a raised belt under v -11 (it carries the stripe), a stepped nose, vents cut down
-  // from the top edge (layered shell, not a slab)
-  ...(ROUND >= 2
-    ? {
-        panel: [
-          {
-            region: { below: [[m(-30), m(-11)], [m(130), m(-11)]] },
-            raise: m(1.6),
-            edge: { chamfer: [m(1.6), m(1.2)] },
-          },
-          {
-            region: sideLoop([
-              [-14, -11],
-              [14, -11],
-              [24, 24],
-              [-14, 24],
-            ]),
-            depth: m(2.2),
-            edge: { chamfer: [m(2), m(1.6)] },
-          },
-        ],
-        ...(ROUND === 2 ? { ridges: {
-          on: "both",
-          along: ["top"],
-          inset: m(26),
-          count: 7,
-          width: m(3.2),
-          height: m(2.5),
-          length: m(7),
-          lean: 25,
-          cut: true,
-        } } : {}),
-      }
-    : {}),
-}, { 1: "top" });
+          ...(ROUND === 2
+            ? {
+                ridges: {
+                  on: "both",
+                  along: ["top"],
+                  inset: m(26),
+                  count: 7,
+                  width: m(3.2),
+                  height: m(2.5),
+                  length: m(7),
+                  lean: 25,
+                  cut: true,
+                },
+              }
+            : {}),
+        }
+      : {}),
+  },
+  { 1: "top" },
+);
 // round 3: the vents as slanted slots cut down through the handguard's top (round 2's cut ridges
 // landed along the belt line, not the top edge)
 if (ROUND >= 3)
@@ -236,22 +258,35 @@ if (ROUND >= 3) {
     [0, 6.5],
     [10, 6.5],
   ];
-  for (let a = 10; a < 70; a += 7) st.push([a, 5.3], [a + 2.5, 5.3], [a + 2.5, 6.5], [a + 7, 6.5]);
+  for (let a = 10; a < 70; a += 7)
+    st.push([a, 5.3], [a + 2.5, 5.3], [a + 2.5, 6.5], [a + 7, 6.5]);
   st.push([80, 6.5]);
-  turned("bolt", W(146, 5), W(226, 5), st, { segments: [{ ends: { chamfer_a: m(1) } }] });
-  side("bolt_lugs", [
-    [196, -1],
-    [214, -1],
-    [214, 11],
-    [196, 11],
-  ], 24, { across: { chamfer: m(1.5) } });
+  turned("bolt", W(146, 5), W(226, 5), st, {
+    segments: [{ ends: { chamfer_a: m(1) } }],
+  });
+  side(
+    "bolt_lugs",
+    [
+      [196, -1],
+      [214, -1],
+      [214, 11],
+      [196, 11],
+    ],
+    24,
+    { across: { chamfer: m(1.5) } },
+  );
 } else
-  side("bolt", [
-    [146, -1],
-    [226, -1],
-    [226, 11],
-    [146, 11],
-  ], 26, { across: { round: m(3) } });
+  side(
+    "bolt",
+    [
+      [146, -1],
+      [226, -1],
+      [226, 11],
+      [146, 11],
+    ],
+    26,
+    { across: { round: m(3) } },
+  );
 side("plate", O.plate, 34, {
   border: { width: m(3), drop: m(1.5), profile: "chamfer" },
   // round 2: a raised frame round the window (the machined window reads as set in a bezel)
@@ -346,13 +381,27 @@ side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
           [DRUM.w, R],
         ],
     ROUND >= 3
-      ? { segments: [{ ends: { chamfer_a: m(2) } }, null, null, null, { ends: { chamfer_b: m(2) } }] }
+      ? {
+          segments: [
+            { ends: { chamfer_a: m(2) } },
+            null,
+            null,
+            null,
+            { ends: { chamfer_b: m(2) } },
+          ],
+        }
       : { segments: [{ ends: { chamfer: m(2) } }] },
   );
-  turned("drum_bezel", W(DRUM.u, DRUM.v, hw - 0.5), W(DRUM.u, DRUM.v, hw + 2), [
-    [0, DRUM.r - 1],
-    [2.5, DRUM.r - 1],
-  ], { bore: { r: m(DRUM.r - 8) } });
+  turned(
+    "drum_bezel",
+    W(DRUM.u, DRUM.v, hw - 0.5),
+    W(DRUM.u, DRUM.v, hw + 2),
+    [
+      [0, DRUM.r - 1],
+      [2.5, DRUM.r - 1],
+    ],
+    { bore: { r: m(DRUM.r - 8) } },
+  );
   // round 2: the drum face sunk inside the bezel (the hub stands on the floor)
   if (ROUND >= 2)
     feat("drum_face", "pocket", "drum", {
@@ -362,16 +411,27 @@ side("feed", O.feed, 28, { across: { chamfer: m(1.5) } });
       depth: m(2),
       symmetry: "none",
     });
-  turned("drum_hub", W(DRUM.u, DRUM.v, hw - (ROUND >= 2 ? 2.5 : 0.5)), W(DRUM.u, DRUM.v, hw + 6), [
-    [0, 15],
-    [6.5, 15],
-  ], { segments: [{ ends: { chamfer_b: m(1.5) } }] });
-  side("drum_key", [
-    [DRUM.u - 3, DRUM.v - 13],
-    [DRUM.u + 3, DRUM.v - 13],
-    [DRUM.u + 3, DRUM.v + 13],
-    [DRUM.u - 3, DRUM.v + 13],
-  ], 4, { centre: m(hw + 8), across: { round: m(1.2) } });
+  turned(
+    "drum_hub",
+    W(DRUM.u, DRUM.v, hw - (ROUND >= 2 ? 2.5 : 0.5)),
+    W(DRUM.u, DRUM.v, hw + 6),
+    [
+      [0, 15],
+      [6.5, 15],
+    ],
+    { segments: [{ ends: { chamfer_b: m(1.5) } }] },
+  );
+  side(
+    "drum_key",
+    [
+      [DRUM.u - 3, DRUM.v - 13],
+      [DRUM.u + 3, DRUM.v - 13],
+      [DRUM.u + 3, DRUM.v + 13],
+      [DRUM.u - 3, DRUM.v + 13],
+    ],
+    4,
+    { centre: m(hw + 8), across: { round: m(1.2) } },
+  );
 }
 
 // ---------------------------------------------------------------- stock
@@ -400,18 +460,30 @@ side("stock", O.stock, 24, {
 side("cheek", O.cheek, 28, { across: { round: m(4) } });
 side("buttpad", O.buttpad, 30, { across: { round: m(4) } });
 side("hinge", O.hinge, 26, { across: { chamfer: m(1.5) } });
-turned("hinge_pin", W(256, -5, -14.5), W(256, -5, 14.5), [
-  [0, 4],
-  [29, 4],
-], { segments: [{ ends: { chamfer: m(0.8) } }] });
+turned(
+  "hinge_pin",
+  W(256, -5, -14.5),
+  W(256, -5, 14.5),
+  [
+    [0, 4],
+    [29, 4],
+  ],
+  { segments: [{ ends: { chamfer: m(0.8) } }] },
+);
 
 // ---------------------------------------------------------------- controls (left side)
 side("charging", O.charging, 8, { centre: m(21), across: { chamfer: m(1) } });
 side("selector", O.selector, 2.5, { centre: m(18.25) });
-turned("magrel", W(100, -36, 16.5), W(100, -36, 19.5), [
-  [0, 4.5],
-  [3, 4.5],
-], { segments: [{ ends: { chamfer_b: m(0.8) } }] });
+turned(
+  "magrel",
+  W(100, -36, 16.5),
+  W(100, -36, 19.5),
+  [
+    [0, 4.5],
+    [3, 4.5],
+  ],
+  { segments: [{ ends: { chamfer_b: m(0.8) } }] },
+);
 
 // ---------------------------------------------------------------- holo sight
 side("sight_base", O.sightBase, 26, { across: { chamfer: m(1.5) } });
@@ -492,12 +564,16 @@ const run = async (doc: AssetDoc, dir: string) => {
   for (const id of (env.REPLIES ?? "").split(",").filter(Boolean)) {
     const v = r.results.get(id);
     console.log(
-      `reply ${id}: ${v instanceof Part ? (featureReply(v) ?? "(none)") : "(no part)"}`.slice(0, 1500),
+      `reply ${id}: ${v instanceof Part ? (featureReply(v) ?? "(none)") : "(no part)"}`.slice(
+        0,
+        1500,
+      ),
     );
   }
   if (env.FACELIST) {
     const v = r.results.get(env.FACELIST);
-    if (v instanceof Part) for (const l of faceList(cad, v)) console.log(`  ${l}`);
+    if (v instanceof Part)
+      for (const l of faceList(cad, v)) console.log(`  ${l}`);
   }
   const last = r.results.get(r.last!);
   if (last instanceof Part) {
@@ -508,8 +584,13 @@ const run = async (doc: AssetDoc, dir: string) => {
       angle: Number(env.MESH_ANG ?? 0.5),
     });
     for (const l of md.lines) console.log(l.slice(0, 1500));
-    fs.writeFileSync(path.join(dir, "weapon.json"), JSON.stringify(meshToJSON(md.mesh)));
-    console.log(`-> ${dir} (model "${r.last}", ${md.mesh.triangles.length / 3} triangles)`);
+    fs.writeFileSync(
+      path.join(dir, "weapon.json"),
+      JSON.stringify(meshToJSON(md.mesh)),
+    );
+    console.log(
+      `-> ${dir} (model "${r.last}", ${md.mesh.triangles.length / 3} triangles)`,
+    );
   }
 };
 const doc = docOf();

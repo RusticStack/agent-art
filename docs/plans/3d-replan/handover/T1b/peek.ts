@@ -8,9 +8,13 @@ import path from "node:path";
 
 const root = new URL("../../../../../", import.meta.url);
 const { Studio } = await import(new URL("src/core3d/look/sheet.ts", root).href);
-const { fromRegionMesh } = await import(new URL("src/core3d/look/mesh.ts", root).href);
+const { fromRegionMesh } = await import(
+  new URL("src/core3d/look/mesh.ts", root).href
+);
 const [dir, outFile, boxS, viewsS] = process.argv.slice(2);
-const j = JSON.parse(fs.readFileSync(path.join(dir!, "high", "weapon.json"), "utf8"));
+const j = JSON.parse(
+  fs.readFileSync(path.join(dir!, "high", "weapon.json"), "utf8"),
+);
 const mesh = fromRegionMesh(
   {
     positions: j.positions,
@@ -21,7 +25,9 @@ const mesh = fromRegionMesh(
   } as never,
   "clay",
 );
-const [u0, v0, u1, v1, x0 = -40, x1 = 40] = boxS!.split(",").map(Number) as number[];
+const [u0, v0, u1, v1, x0 = -40, x1 = 40] = boxS!
+  .split(",")
+  .map(Number) as number[];
 const box = [
   [x0! / 1000, v0! / 1000, -u1! / 1000],
   [x1! / 1000, v1! / 1000, -u0! / 1000],

@@ -263,15 +263,29 @@ export function prisms(): Prism[] {
     f("sup", circle(0, 0, SUP.r), [SUP.u0 + 6, SUP.u1], C.graphite, [], true),
   );
   out.push(
-    f("sup_cap", circle(0, 0, SUP.r - 3), [SUP.u0, SUP.u0 + 6], C.graphite, [
-      circle(0, 0, 5),
-    ], true),
+    f(
+      "sup_cap",
+      circle(0, 0, SUP.r - 3),
+      [SUP.u0, SUP.u0 + 6],
+      C.graphite,
+      [circle(0, 0, 5)],
+      true,
+    ),
   );
   out.push(f("sup_collar", circle(0, 0, 14), [SUP.u1, -8], C.steel, [], true));
-  out.push(f("sup_ring", circle(0, 0, SUP.r + 0.8), [-44, -36], C.orange, [], true));
+  out.push(
+    f("sup_ring", circle(0, 0, SUP.r + 0.8), [-44, -36], C.orange, [], true),
+  );
   for (let k = 0; k < 6; k++)
     out.push(
-      f(`sup_rib${k}`, circle(0, 0, SUP.r + 0.8), [-168 + k * 8, -164 + k * 8], C.dark, [], true),
+      f(
+        `sup_rib${k}`,
+        circle(0, 0, SUP.r + 0.8),
+        [-168 + k * 8, -164 + k * 8],
+        C.dark,
+        [],
+        true,
+      ),
     );
   // barrel (seen in the handguard window)
   out.push(f("barrel", circle(0, 0, 7), [-9, 110], C.steel, [], true));
@@ -283,7 +297,14 @@ export function prisms(): Prism[] {
   out.push(s("plate", O.plate, 34, C.bone, [O.plateWindow]));
   out.push(s("rail", O.rail, 21, C.graphite));
   for (let k = 0; k < 22; k++)
-    out.push(s(`rail_slot${k}`, rect(20 + k * 10.5, 25.5, 25 + k * 10.5, 28.3), 21.6, C.dark));
+    out.push(
+      s(
+        `rail_slot${k}`,
+        rect(20 + k * 10.5, 25.5, 25 + k * 10.5, 28.3),
+        21.6,
+        C.dark,
+      ),
+    );
   // lower, guard, trigger, grip
   out.push(s("lower", O.lower, 34, C.polymer));
   out.push(s("guard", O.guardOuter, 14, C.polymer, [O.guardInner]));
@@ -292,40 +313,109 @@ export function prisms(): Prism[] {
   out.push(s("grip_panel", O.gripPanel, 33.6, C.rubber));
   // drum and feed
   out.push(s("feed", O.feed, 28, C.graphite));
-  out.push({ ...s("drum", circle(DRUM.u, DRUM.v, DRUM.r), DRUM.w, C.graphite), round: true });
   out.push({
-    ...s("drum_bezel", circle(DRUM.u, DRUM.v, DRUM.r - 1), [DRUM.w / 2, DRUM.w / 2 + 2], C.orange, [
-      circle(DRUM.u, DRUM.v, DRUM.r - 8),
-    ]),
+    ...s("drum", circle(DRUM.u, DRUM.v, DRUM.r), DRUM.w, C.graphite),
     round: true,
   });
   out.push({
-    ...s("drum_hub", circle(DRUM.u, DRUM.v, 15), [DRUM.w / 2, DRUM.w / 2 + 6], C.steel),
+    ...s(
+      "drum_bezel",
+      circle(DRUM.u, DRUM.v, DRUM.r - 1),
+      [DRUM.w / 2, DRUM.w / 2 + 2],
+      C.orange,
+      [circle(DRUM.u, DRUM.v, DRUM.r - 8)],
+    ),
     round: true,
   });
-  out.push(s("drum_key", rect(DRUM.u - 3, DRUM.v - 13, DRUM.u + 3, DRUM.v + 13), [DRUM.w / 2 + 6, DRUM.w / 2 + 10], C.orange));
-  out.push(s("drum_win", [[DRUM.u - 30, DRUM.v + 28], [DRUM.u - 22, DRUM.v + 34], [DRUM.u - 8, DRUM.v + 38], [DRUM.u - 8, DRUM.v + 33], [DRUM.u - 20, DRUM.v + 29], [DRUM.u - 26, DRUM.v + 24]], [DRUM.w / 2, DRUM.w / 2 + 1.2], C.cyan));
+  out.push({
+    ...s(
+      "drum_hub",
+      circle(DRUM.u, DRUM.v, 15),
+      [DRUM.w / 2, DRUM.w / 2 + 6],
+      C.steel,
+    ),
+    round: true,
+  });
+  out.push(
+    s(
+      "drum_key",
+      rect(DRUM.u - 3, DRUM.v - 13, DRUM.u + 3, DRUM.v + 13),
+      [DRUM.w / 2 + 6, DRUM.w / 2 + 10],
+      C.orange,
+    ),
+  );
+  out.push(
+    s(
+      "drum_win",
+      [
+        [DRUM.u - 30, DRUM.v + 28],
+        [DRUM.u - 22, DRUM.v + 34],
+        [DRUM.u - 8, DRUM.v + 38],
+        [DRUM.u - 8, DRUM.v + 33],
+        [DRUM.u - 20, DRUM.v + 29],
+        [DRUM.u - 26, DRUM.v + 24],
+      ],
+      [DRUM.w / 2, DRUM.w / 2 + 1.2],
+      C.cyan,
+    ),
+  );
   // stock, cheek, pad, hinge
   out.push(s("stock", O.stock, 24, C.polymer, [O.stockHole]));
   out.push(s("cheek", O.cheek, 28, C.bone));
   out.push(s("buttpad", O.buttpad, 30, C.rubber));
   out.push(s("hinge", O.hinge, 26, C.graphite));
-  out.push({ ...s("hinge_pin", circle(256, -5, 4), [-14.5, 14.5], C.orange), round: true });
+  out.push({
+    ...s("hinge_pin", circle(256, -5, 4), [-14.5, 14.5], C.orange),
+    round: true,
+  });
   // controls (left side)
   out.push(s("charging", O.charging, [17, 25], C.orange));
   out.push(s("selector", O.selector, [17, 19.5], C.orange));
-  out.push({ ...s("magrel", circle(100, -36, 4.5), [17, 19.5], C.orange), round: true });
+  out.push({
+    ...s("magrel", circle(100, -36, 4.5), [17, 19.5], C.orange),
+    round: true,
+  });
   // holo sight
   out.push(s("sight_base", O.sightBase, 26, C.graphite));
   out.push(s("sight_rear", O.sightRear, 30, C.bone));
-  out.push({ ...s("sight_led", circle(190, 48, 3), [15, 16], C.cyan), round: true });
+  out.push({
+    ...s("sight_led", circle(190, 48, 3), [15, 16], C.cyan),
+    round: true,
+  });
   out.push(s("sight_spine", O.sightSpine, 8, C.graphite));
-  out.push(f("sight_frame", F.frameOuter, [140, 148], C.graphite, [F.frameInner]));
+  out.push(
+    f("sight_frame", F.frameOuter, [140, 148], C.graphite, [F.frameInner]),
+  );
   out.push(f("sight_glass", F.frameInner, [143, 144.5], C.glass));
-  out.push(f("reticle", circle(0, 57, 6.5, 32), [142.6, 142.9], C.cyan, [circle(0, 57, 5.4, 32)], true));
-  out.push(f("reticle_dot", circle(0, 57, 1.1, 12), [142.6, 142.9], C.cyan, [], true));
+  out.push(
+    f(
+      "reticle",
+      circle(0, 57, 6.5, 32),
+      [142.6, 142.9],
+      C.cyan,
+      [circle(0, 57, 5.4, 32)],
+      true,
+    ),
+  );
+  out.push(
+    f("reticle_dot", circle(0, 57, 1.1, 12), [142.6, 142.9], C.cyan, [], true),
+  );
   // accent stripe and a warning label on the handguard (left side)
-  out.push(s("hg_stripe", [[14, -27], [26, -16.5], [108, -16.5], [108, -13], [24, -13], [12, -24]], [19, 19.4], C.orange));
+  out.push(
+    s(
+      "hg_stripe",
+      [
+        [14, -27],
+        [26, -16.5],
+        [108, -16.5],
+        [108, -13],
+        [24, -13],
+        [12, -24],
+      ],
+      [19, 19.4],
+      C.orange,
+    ),
+  );
   out.push(s("hg_label", rect(56, 11, 96, 16), [19, 19.3], C.yellow));
   out.push(s("rx_label", rect(126, -9, 146, 3), [17, 17.3], C.yellow));
   return out;

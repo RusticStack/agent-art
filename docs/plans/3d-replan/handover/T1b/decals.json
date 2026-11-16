@@ -4,7 +4,22 @@
     "kind": "decal",
     "colour": "#141414",
     "decal": {
-      "faces": ["handguard:panel_top#0", "handguard:panel_top#1", "handguard:panel_top#2", "handguard:panel_top#3", "handguard:panel_top#4", "handguard:panel_top#5", "handguard:panel_top#6", "handguard:panel_top#7", "handguard:panel_top#8", "handguard:panel_top#9", "handguard:panel_top#10", "handguard:panel_top#11", "handguard:panel_top#12", "handguard:panel_top#13"],
+      "faces": [
+        "handguard:panel_top#0",
+        "handguard:panel_top#1",
+        "handguard:panel_top#2",
+        "handguard:panel_top#3",
+        "handguard:panel_top#4",
+        "handguard:panel_top#5",
+        "handguard:panel_top#6",
+        "handguard:panel_top#7",
+        "handguard:panel_top#8",
+        "handguard:panel_top#9",
+        "handguard:panel_top#10",
+        "handguard:panel_top#11",
+        "handguard:panel_top#12",
+        "handguard:panel_top#13"
+      ],
       "text": "CAUTION HOT",
       "height_mm": 3.2,
       "box": { "colour": "#f2c21b", "padding_mm": 1.2 },
@@ -16,7 +31,22 @@
     "kind": "decal",
     "colour": "#ff5418",
     "decal": {
-      "faces": ["handguard:panel_top#0", "handguard:panel_top#1", "handguard:panel_top#2", "handguard:panel_top#3", "handguard:panel_top#4", "handguard:panel_top#5", "handguard:panel_top#6", "handguard:panel_top#7", "handguard:panel_top#8", "handguard:panel_top#9", "handguard:panel_top#10", "handguard:panel_top#11", "handguard:panel_top#12", "handguard:panel_top#13"],
+      "faces": [
+        "handguard:panel_top#0",
+        "handguard:panel_top#1",
+        "handguard:panel_top#2",
+        "handguard:panel_top#3",
+        "handguard:panel_top#4",
+        "handguard:panel_top#5",
+        "handguard:panel_top#6",
+        "handguard:panel_top#7",
+        "handguard:panel_top#8",
+        "handguard:panel_top#9",
+        "handguard:panel_top#10",
+        "handguard:panel_top#11",
+        "handguard:panel_top#12",
+        "handguard:panel_top#13"
+      ],
       "symbol": "bar",
       "size_mm": [46, 2.5],
       "at": { "point": [0.0206, -0.0165, -0.085] }
@@ -120,7 +150,20 @@
     "kind": "decal",
     "colour": "#c9c9c9",
     "decal": {
-      "faces": ["sup:seg4.flat0", "sup:seg4.flat1", "sup:seg4.flat2", "sup:seg4.flat3", "sup:seg4.flat4", "sup:seg4.flat5", "sup:seg4.flat6", "sup:seg4.flat7", "sup:seg4.flat8", "sup:seg4.flat9", "sup:seg4.flat10", "sup:seg4.flat11"],
+      "faces": [
+        "sup:seg4.flat0",
+        "sup:seg4.flat1",
+        "sup:seg4.flat2",
+        "sup:seg4.flat3",
+        "sup:seg4.flat4",
+        "sup:seg4.flat5",
+        "sup:seg4.flat6",
+        "sup:seg4.flat7",
+        "sup:seg4.flat8",
+        "sup:seg4.flat9",
+        "sup:seg4.flat10",
+        "sup:seg4.flat11"
+      ],
       "text": "NK SUP-9  DO NOT FIRE DRY",
       "height_mm": 3,
       "at": { "point": [0.022, 0.0, 0.08] }
