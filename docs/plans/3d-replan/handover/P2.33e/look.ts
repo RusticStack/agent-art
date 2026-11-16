@@ -255,6 +255,8 @@ const assign = [
             "clip",
             "mz_rail",
             "mz_lip",
+            "mz_lug0",
+            "mz_lug1",
           ],
         },
         {

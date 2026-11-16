@@ -348,8 +348,9 @@ if (ROUND >= 3) {
     outline: { rounded: [L(46), L(38), L(7)] },
     // round 4: moved as the refusal advised (round 3: 2.1 mm onto the block's front chamfer)
     at: ROUND >= 4 ? at(83, 184.5) : at(77, 187),
-    height: 0.001,
-    slope: 15,
+    // round 6: lower and softer (round 5 read as a bright framed square)
+    height: ROUND >= 6 ? 0.0006 : 0.001,
+    slope: ROUND >= 6 ? 40 : 15,
     allow_overlap: true,
   });
 }
@@ -433,13 +434,34 @@ feat("mz_rail", "boss", "muzzle", {
 if (ROUND >= 2)
   rodAt(
     "mz_lip",
-    [
-      [32, 0.0026],
-      [140, 0.0026],
-    ],
-    283,
+    // round 6: the lip as thick as the side picture's rounded bar under the muzzle (y 275 to 290)
+    ROUND >= 6
+      ? [
+          [30, 0.0024],
+          [34, 0.0032],
+          [138, 0.0032],
+          [142, 0.0024],
+        ]
+      : [
+          [32, 0.0026],
+          [140, 0.0026],
+        ],
+    ROUND >= 6 ? 283.5 : 283,
     WM / 2 - 0.004,
   );
+// round 6: the hex lugs at the windows' foot (bright half hexagons in the side picture)
+if (ROUND >= 6)
+  for (const [k, x] of [51, 81].entries())
+    feat(`mz_lug${k}`, "boss", "muzzle", {
+      face: "mz_panel:top.left",
+      // sized and raised off the rail as the refusal advised (it touched the rail's wall)
+      // and again (it reached into the window above): the face between window and rail is 3 mm
+      outline: { polygon: 6, size: L(8) },
+      at: at(x, 251.5),
+      height: 0.0012,
+      slope: 20,
+      allow_overlap: true,
+    });
 // the barrel from the muzzle to the ring, the drum behind the ring
 rodAt(
   "barrel",
