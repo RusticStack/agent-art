@@ -33,6 +33,10 @@ import {
   unit3,
   cross3,
 } from "./body.ts";
+import type { SettleSpec } from "./drape.ts";
+import { evenFacets, settle, smoothShell } from "./drape.ts";
+import type { Added, EdgeSpec, PatchSpec, SeamSpec } from "./detail.ts";
+import { edgeStrips, laySurface, patch, seamLines } from "./detail.ts";
 import type { Anchors } from "./anchor.ts";
 import {
   anchorNormal,
@@ -102,6 +106,18 @@ export type FoldSpec =
       at: WearPoint;
       radius: number;
       depth: number;
+      /** "round" (default) or "point" (a peak: falls off in a straight line). */
+      shape?: "round" | "point";
+    }
+  | {
+      kind: "pull";
+      /** Pull folds: ridges radiating from a stress point toward `to` (a crotch, an armpit, a button). */
+      at: WearPoint;
+      to: WearPoint;
+      count: number;
+      depth: number;
+      /** Spread of the fan, degrees each side of the line (default 30). */
+      spread?: number;
     };
 
 /** Cloth carried on below an opening, falling straight from the widest point above. */
@@ -120,6 +136,19 @@ export interface HangSpec {
   follow?: number;
   /** Plan centre of the fall (default the hips bone head). */
   centre?: WearPoint;
+}
+
+/** A fall: cloth over `region` hangs from its widest point above along `axis`. */
+export interface FallSpec {
+  region: string[];
+  /** A point on the fall's line (default the middle of the region's covered vertices). */
+  centre?: WearPoint;
+  /** The line's direction, pointing up (default "up"). */
+  axis?: WearDir;
+  /** Inward slope allowed per metre of drop (default 0.12). */
+  taper?: number;
+  /** Half-width of the sector a point looks up through, degrees (default 10). */
+  sector?: number;
 }
 
 /** A panel of the piece for paint: faces on the far side of a plane, or over regions. */
@@ -148,10 +177,29 @@ export interface SoftSpec {
   panels?: PanelSpec[];
   /** Pieces with fewer faces than this share of the largest are dropped (default 0.02). */
   keep?: number;
+  /**
+   * Falls: over these regions the cloth hangs straight down from what holds it (bust, shoulder
+   * blades, seat, calf) instead of following the hollows below; `taper` is how far it may come back
+   * in per metre of drop (default 0.12), `axis` the fall's line (default straight down through the
+   * region's middle).
+   */
+  fall?: FallSpec[];
+  /** Smoothing passes that take the body's facets out of the shell (default 4; 0 none). */
+  smooth?: number;
+  /** Passes evening the piece's own facets along its surface (default 3). */
+  even?: number;
+  /** The settle step: the built cloth falls onto the body and layers under it (false: none). */
+  drape?: SettleSpec | false;
+  /** Edge strips along openings: collar, cuffs, waistband, hood rim. */
+  edges?: EdgeSpec[];
+  /** Patches on the cloth: pockets, flaps, plackets, belt loops. */
+  patches?: PatchSpec[];
+  /** Seam lines for the normal map. */
+  seams?: SeamSpec[];
 }
 
 /** Face roles of a built piece. */
-export const ROLE = { outer: 0, inner: 1, rim: 2, band: 3 } as const;
+export const ROLE = { outer: 0, inner: 1, rim: 2, band: 3, detail: 4 } as const;
 
 export interface WearPiece {
   name: string;
@@ -172,6 +220,12 @@ export interface WearPiece {
   correctives: Corrective[];
   /** The bone a rigid piece is bound to. */
   bone?: string;
+  /** A soft shell's outer vertex count N: outer 0..N-1, inner N..2N-1 (pairs), details after. */
+  shell?: number;
+  /** Per vertex: the vertex it moves with in a fix (details follow the cloth; -1 itself). */
+  follow?: Int32Array;
+  /** Seam lines (face per segment, 6 numbers per segment), for the normal map. */
+  seams?: { name: string; face: number[]; seg: number[] }[];
   /** Measures at rest: clearance min (m), faces, vertices. */
   facts: { clearanceMin: number; faces: number; vertices: number; ms: number };
   reply: string;
@@ -423,12 +477,14 @@ function cutPlane(
   }
   w.F = nF;
   w.host = nH;
-  for (let v = 0; v < w.tri.length; v++) {
-    const x = fv(v);
-    if (Math.abs(x) < 1e-6) {
-      if (remove) w.cutOf[v] = ci;
-    }
-  }
+  if (!remove) return;
+  // only vertices of faces in scope lie on this opening (a mirrored cut at the same height on the
+  // other limb is not this one)
+  const mine = new Uint8Array(w.tri.length);
+  for (let f = 0; f < w.F.length / 3; f++)
+    if (inScope(f)) for (let k = 0; k < 3; k++) mine[w.F[3 * f + k]] = 1;
+  for (let v = 0; v < w.tri.length; v++)
+    if (mine[v] && Math.abs(fv(v)) < 1e-6) w.cutOf[v] = ci;
 }
 
 /** Drops vertices no face uses and small separate pieces. */
@@ -675,10 +731,10 @@ export function buildSoft(
       `wear ${spec.name}: clearance must be 0 m or more, e.g. 0.006`,
     );
   const w = startWork(body, spec.regions);
-  const facet = spec.facet ?? 0.035;
+  const facet = spec.facet ?? 0.025;
   const levels = Math.max(
     0,
-    Math.min(3, Math.round(Math.log2(meanEdge(w) / facet))),
+    Math.min(3, Math.round(Math.log2(meanEdge(w) / facet) + 0.35)),
   );
   for (let i = 0; i < levels; i++) subdivide(w, body);
   // cuts: openings, then the inner line of each rolled band
@@ -838,6 +894,67 @@ export function buildSoft(
     keepOut(1);
   }
   coverPoke(1);
+  // the piece's own form: the body's facets smoothed out, its own triangles evened
+  const smoothN = spec.smooth ?? 4;
+  if (smoothN > 0)
+    smoothShell(P, w.F, nv, smoothN, new Uint8Array(nv), () => keepOut(1), nb);
+  // falls: cloth hangs straight from what holds it, bridging the hollows below
+  for (const fa of spec.fall ?? []) {
+    const leaves = leafSet(body, fa.region);
+    const ids: number[] = [];
+    for (let v = 0; v < nv; v++)
+      if (leaves.has(body.leafOfFace[w.tri[v]])) ids.push(v);
+    if (!ids.length) continue;
+    const up = dirOf(body, fa.axis ?? "up");
+    let c: V3;
+    if (fa.centre) c = pointOf(body, fa.centre);
+    else {
+      c = [0, 0, 0];
+      for (const v of ids) c = add3(c, scale3(corner(P, v), 1 / ids.length));
+    }
+    const ref = unit3(
+      cross3(up, Math.abs(up[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]),
+    );
+    const ref2 = cross3(up, ref);
+    const taper = fa.taper ?? 0.12;
+    const sector = ((fa.sector ?? 10) * Math.PI) / 180;
+    const cyl = ids.map((v) => {
+      const d = sub3(corner(P, v), c);
+      const h = dot3(d, up);
+      const rad = sub3(d, scale3(up, h));
+      return {
+        v,
+        h,
+        r: len3(rad),
+        a: Math.atan2(dot3(rad, ref2), dot3(rad, ref)),
+      };
+    });
+    // from the top down: each point is at least as far out as the points above it in its sector
+    cyl.sort((x, y) => y.h - x.h);
+    for (let i = 0; i < cyl.length; i++) {
+      const p = cyl[i];
+      let need = 0;
+      for (let j = 0; j < i; j++) {
+        const q = cyl[j];
+        let da = Math.abs(q.a - p.a);
+        if (da > Math.PI) da = 2 * Math.PI - da;
+        if (da > sector) continue;
+        need = Math.max(need, q.r * Math.cos(da) - taper * (q.h - p.h));
+      }
+      if (need > p.r && p.r > 1e-6) {
+        const d = sub3(corner(P, p.v), c);
+        const rad = sub3(d, scale3(up, p.h));
+        const s = (need - p.r) / p.r;
+        for (let k = 0; k < 3; k++) P[3 * p.v + k] += rad[k] * s;
+        p.r = need;
+      }
+    }
+  }
+  const evenN = spec.even ?? 3;
+  if (evenN > 0) {
+    evenFacets(P, w.F, nv, evenN, onEdge, nb);
+    keepOut(1);
+  }
   // folds along the surface normal
   const sn = surfaceNormals(P, w.F, nv);
   const disp = new Float64Array(nv);
@@ -899,8 +1016,29 @@ export function buildSoft(
     } else if (fo.kind === "bulge") {
       const c = pointOf(body, fo.at);
       for (let v = 0; v < nv; v++) {
-        const s = 1 - smoothstep(len3(sub3(corner(P, v), c)) / fo.radius);
+        const x = len3(sub3(corner(P, v), c)) / fo.radius;
+        const s = fo.shape === "point" ? Math.max(0, 1 - x) : 1 - smoothstep(x);
         disp[v] += fo.depth * s;
+      }
+    } else if (fo.kind === "pull") {
+      const c = pointOf(body, fo.at);
+      const to = pointOf(body, fo.to);
+      const L = len3(sub3(to, c)) || 1e-6;
+      const ax = scale3(sub3(to, c), 1 / L);
+      const spread = ((fo.spread ?? 30) * Math.PI) / 180;
+      for (let v = 0; v < nv; v++) {
+        const rel = sub3(corner(P, v), c);
+        const along = dot3(rel, ax);
+        if (along <= 0 || along > L) continue;
+        const side = unit3(cross3(ax, corner(sn, v)));
+        const ang = Math.atan2(dot3(rel, side), along);
+        if (Math.abs(ang) > spread) continue;
+        const phase = (ang / spread / 2 + 0.5) * fo.count;
+        const fade =
+          smoothstep(along / (0.15 * L)) *
+          (1 - smoothstep((along - 0.5 * L) / (0.5 * L))) *
+          (1 - smoothstep((Math.abs(ang) - 0.7 * spread) / (0.3 * spread)));
+        disp[v] += fo.depth * fade * tri01(phase);
       }
     }
   }
@@ -940,6 +1078,57 @@ export function buildSoft(
     hangInfo.push(r.reply);
   }
   const N = anchorTri.length;
+  // settle: the cloth falls onto its supports (shoulders, bust, seat, a held band) and hangs
+  let settleInfo = "";
+  if (spec.drape !== false) {
+    const d = spec.drape ?? {};
+    const held = new Uint8Array(N);
+    for (const name of d.hold ?? []) {
+      const ci = spec.cuts.findIndex((c) => c.name === name);
+      if (ci < 0)
+        throw new Error(
+          `wear ${spec.name}: drape holds "${name}": no such cut; cuts are ${spec.cuts.map((c) => c.name).join(", ")}`,
+        );
+      const c = spec.cuts[ci];
+      const o = pointOf(body, c.at);
+      const n = dirOf(body, c.out);
+      const reach = (c.band?.width ?? 0.01) + 0.002;
+      for (let v = 0; v < nv; v++)
+        if (dot3(sub3(vp(w, v), o), n) > -reach) held[v] = 1;
+    }
+    const want = new Float64Array(N);
+    const hangClear = spec.hang?.clearance ?? 0.03;
+    for (let v = 0; v < N; v++)
+      want[v] =
+        v < nv
+          ? occAt[v] + 0.5 * clear[v] + spec.thickness
+          : 0.5 * hangClear + spec.thickness;
+    const arms = leafSet(body, ["left_arm", "right_arm"]);
+    const PP = Float64Array.from(positions);
+    const r = settle(
+      body,
+      PP,
+      F,
+      N,
+      want,
+      held,
+      d,
+      spec.hang ? (v, leaf) => v >= nv && arms.has(leaf) : null,
+    );
+    // calm what the settle left (small bumps), never nearer the body than wanted
+    smoothShell(PP, F, N, 2, held, () => {
+      for (let v = 0; v < N; v++) {
+        if (held[v]) continue;
+        const q = corner(PP, v);
+        const b = bodyDistance(body, q);
+        if (b.tri < 0 || b.d >= want[v]) continue;
+        if (spec.hang && v >= nv && arms.has(body.leafOfFace[b.tri])) continue;
+        for (let k = 0; k < 3; k++) PP[3 * v + k] += b.n[k] * (want[v] - b.d);
+      }
+    });
+    positions = Array.from(PP);
+    settleInfo = `settled ${d.iterations ?? 40} iterations: mean move ${(r.mean * 1000).toFixed(1)} mm, largest ${(r.moved * 1000).toFixed(1)} mm, ${r.touching} of ${N} points resting on the body, ${r.ms} ms`;
+  }
   // thickness: inner surface, rolled bands thicker, rims along every opening
   const outer = Float64Array.from(positions);
   const gn = surfaceNormals(outer, F, N);
@@ -977,20 +1166,107 @@ export function buildSoft(
     tris.push(b, a, a + N, b, a + N, b + N);
     role.push(ROLE.rim, ROLE.rim);
   }
-  const allP = new Float64Array(N * 6);
+  // construction details: edge strips along openings, patches on the cloth, seam lines
+  const add: Added = { P: [], T: [], host: [] };
+  const detailInfo: string[] = [];
+  for (const e of spec.edges ?? []) {
+    const ci = spec.cuts.findIndex((c) => c.name === e.cut);
+    if (ci < 0)
+      throw new Error(
+        `wear ${spec.name}: edge on "${e.cut}": no such cut; cuts are ${spec.cuts.map((c) => c.name).join(", ")}`,
+      );
+    const made = edgeStrips(
+      outer,
+      allEdges,
+      gn,
+      (v) => v < nv && w.cutOf[v] === ci,
+      dirOf(body, spec.cuts[ci].out),
+      e,
+      add,
+    );
+    detailInfo.push(
+      `${e.kind} on ${e.cut}${made ? ` (${made} run${made > 1 ? "s" : ""})` : " (NO EDGE FOUND: the opening was cut away)"}`,
+    );
+  }
+  if (spec.patches?.length) {
+    const lay = laySurface(
+      outer,
+      Uint32Array.from(F),
+      Int32Array.from({ length: N }, (_, i) => i),
+    );
+    for (const p of spec.patches) detailInfo.push(patch(body, lay, p, add));
+  }
+  const D = add.P.length / 3;
+  for (let f = 0; f < add.T.length / 3; f++) {
+    tris.push(
+      add.T[3 * f] + 2 * N,
+      add.T[3 * f + 1] + 2 * N,
+      add.T[3 * f + 2] + 2 * N,
+    );
+    role.push(ROLE.detail);
+  }
+  const allP = new Float64Array(N * 6 + D * 3);
   allP.set(outer, 0);
   allP.set(inner, N * 3);
-  const anchors2 = makeAnchors(2 * N);
+  allP.set(add.P, N * 6);
+  const anchors2 = makeAnchors(2 * N + D);
+  const follow = new Int32Array(2 * N + D).fill(-1);
   for (let s = 0; s < 2; s++)
     for (let v = 0; v < N; v++) {
       anchors2.tri[s * N + v] = anchorTri[v];
       for (let k = 0; k < 3; k++)
         anchors2.bary[3 * (s * N + v) + k] = anchorBary[3 * v + k];
     }
+  for (let i = 0; i < D; i++) {
+    const h = add.host[i];
+    follow[2 * N + i] = h;
+    anchors2.tri[2 * N + i] = anchorTri[h];
+    for (let k = 0; k < 3; k++)
+      anchors2.bary[3 * (2 * N + i) + k] = anchorBary[3 * h + k];
+  }
   const triangles = Uint32Array.from(tris);
-  const resolved = resolveRest(body, allP, triangles, N, anchors2, under);
-  const freeAll = new Float64Array(2 * N);
+  // the inner side clear of the body: a pair (outer, inner) steps out together where the inner
+  // side is nearer than the gap (the settle and the smoothing can leave a few)
+  const clearInner = () => {
+    for (let it = 0; it < 8; it++)
+      for (let v = 0; v < N; v++) {
+        const r = bodyDistance(body, corner(allP, N + v));
+        if (r.tri < 0 || r.d >= gap) continue;
+        // out along the closest face's way, or the anchor's normal when inside (a thin ankle or
+        // wrist flips the closest face from step to step)
+        const dir =
+          r.d < 0
+            ? anchorNormal(
+                body.normals,
+                body.triangles,
+                anchorTri[v],
+                anchorBary,
+                3 * v,
+              )
+            : r.n;
+        for (const u of [v, N + v])
+          for (let k = 0; k < 3; k++) allP[3 * u + k] += dir[k] * (gap - r.d);
+      }
+  };
+  clearInner();
+  const resolved = resolveRest(
+    body,
+    allP,
+    triangles,
+    N,
+    anchors2,
+    under,
+    0.0015,
+    24,
+  );
+  clearInner();
+  const freeAll = new Float64Array(2 * N + D);
   for (let v = 0; v < N; v++) freeAll[v] = freeAll[v + N] = free[v];
+  for (let i = 0; i < D; i++) freeAll[2 * N + i] = free[add.host[i]];
+  const seams = (spec.seams ?? []).map((s) => ({
+    name: s.name,
+    ...seamLines(body, allP, triangles, (f) => role[f] === ROLE.outer, s),
+  }));
   // panels
   const panels = ["main", ...(spec.panels ?? []).map((p) => p.name)];
   const panel = new Uint16Array(role.length);
@@ -1031,7 +1307,10 @@ export function buildSoft(
     follow: spec.hang?.follow ?? 0.3,
     t0,
   });
-  piece.reply = `${piece.reply}\n${levels} split(s) of the body faces to a ${Math.round(facet * 1000)} mm facet; ${spec.cuts.length} opening(s); clearance ${Math.round(spec.clearance * 1000)} mm${spec.zones?.length ? ` with ${spec.zones.length} zone(s)` : ""}; thickness ${Math.round(spec.thickness * 1000)} mm; ${resolved ? `${resolved} face pairs still cross at rest (run fixFit)` : "no crossing at rest"}${under.length ? `; over ${under.map((u) => u.name).join(", ")}` : ""}${hangInfo.length ? `\n${hangInfo.join("\n")}` : ""}`;
+  piece.shell = N;
+  piece.follow = follow;
+  if (seams.length) piece.seams = seams;
+  piece.reply = `${piece.reply}${settleInfo ? `\n${settleInfo}` : ""}${detailInfo.length ? `\ndetails: ${detailInfo.join("; ")}` : ""}${seams.length ? `\nseams: ${seams.map((s) => `${s.name} ${s.face.length} segments`).join(", ")}` : ""}\n${levels} split(s) of the body faces to a ${Math.round(facet * 1000)} mm facet; ${spec.cuts.length} opening(s); clearance ${Math.round(spec.clearance * 1000)} mm${spec.zones?.length ? ` with ${spec.zones.length} zone(s)` : ""}; thickness ${Math.round(spec.thickness * 1000)} mm; ${resolved ? `${resolved} face pairs still cross at rest (run fixFit)` : "no crossing at rest"}${under.length ? `; over ${under.map((u) => u.name).join(", ")}` : ""}${hangInfo.length ? `\n${hangInfo.join("\n")}` : ""}`;
   return piece;
 }
 
@@ -1048,9 +1327,10 @@ export function resolveRest(
   anchors: Anchors,
   under: WearPiece[],
   step = 0.0015,
+  rounds = 10,
 ): number {
   let left = 0;
-  for (let it = 0; it < 10; it++) {
+  for (let it = 0; it < rounds; it++) {
     const hit = new Set<number>();
     left = 0;
     const c = crossPairs(P, T, body.positions, body.triangles);
@@ -1066,7 +1346,7 @@ export function resolveRest(
     for (const t of hit)
       for (let k = 0; k < 3; k++) {
         const v = T[3 * t + k];
-        if (N) {
+        if (N && v < 2 * N) {
           move.add(v % N);
           move.add((v % N) + N);
         } else move.add(v);

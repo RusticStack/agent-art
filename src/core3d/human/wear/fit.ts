@@ -291,7 +291,7 @@ export function fixFit(
   const nv = piece.positions.length / 3;
   const P = Float64Array.from(piece.positions);
   // pairs: a soft piece's outer vertex v and inner vertex v + N move together
-  const N = piece.kind === "soft" ? nv / 2 : 0;
+  const N = piece.kind === "soft" ? (piece.shell ?? nv / 2) : 0;
   // at rest: faces crossing the body or a piece under it step out (outer and inner together)
   const restLeft = resolveRest(
     body,
@@ -336,7 +336,8 @@ export function fixFit(
       if (!push.size) break;
       const done = new Set<number>();
       for (const v of push) {
-        const key = N ? v % N : v;
+        const paired = N > 0 && v < 2 * N;
+        const key = paired ? v % N : v;
         if (done.has(key)) continue;
         done.add(key);
         const r = signedTo(bp, corner(pp, v));
@@ -345,11 +346,18 @@ export function fixFit(
         // posed push back to rest space through the vertex's main bone
         const d = Math.max(0.0015, gap - r.d);
         const back = qRot(qConj(posed.skin[b].q), scale3(r.n, d));
-        const vs = N ? [key, key + N] : [v];
+        const vs = paired ? [key, key + N] : [v];
         for (const u of vs)
           for (let k = 0; k < 3; k++) off[3 * u + k] += back[k];
         moved++;
       }
+      // details move with the cloth they sit on
+      if (piece.follow)
+        for (let v = 0; v < nv; v++) {
+          const h = piece.follow[v];
+          if (h >= 0)
+            for (let k = 0; k < 3; k++) off[3 * v + k] = off[3 * h + k];
+        }
     }
     if (!moved) {
       lines.push(`  ${fp.name}: nothing within ${gap * 1000} mm`);
