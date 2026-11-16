@@ -548,6 +548,10 @@ export interface FeatureResult {
 const replies = new WeakMap<Part, string>();
 /** The reply of the feature step that made this part. */
 export const featureReply = (p: Part): string | undefined => replies.get(p);
+/** Sets the feature reply of a part a step made outside `applyFeature` (a kit item). */
+export const setFeatureReply = (p: Part, text: string): void => {
+  replies.set(p, text);
+};
 /** Gives `to` the feature reply of `from` (a body gathered back into its union). */
 export const carryFeatureReply = (from: Part, to: Part): void => {
   const r = replies.get(from);
