@@ -3,6 +3,7 @@
 // emissive). Materials are the surface layer's (`surface/materials.ts`); the look adds three
 // starting points of its own (gloss paint, satin, emissive). Every preset is only a default.
 import {
+  MATERIALS,
   materialOf,
   type Material,
   type MaterialSpec,
@@ -78,11 +79,35 @@ function rgb(c: Material["colour"]): V3 {
   );
 }
 
+/**
+ * Named materials with every refinement of a preset of their own name resolved: `rubber: { from:
+ * "rubber", colour }` means the preset rubber with that colour (the surface layer would read it as
+ * defined from itself). A name that is no preset keeps its `from` (and is refused as before).
+ */
+export function refinedNamed(
+  named: Record<string, MaterialSpec>,
+): Record<string, MaterialSpec> {
+  const out: Record<string, MaterialSpec> = {};
+  for (const [k, spec] of Object.entries(named)) {
+    const from =
+      typeof spec === "object" && spec && spec.from
+        ? String(spec.from).trim().replace(/\s+/g, "_")
+        : null;
+    if (from === k && (LOOK_MATERIALS[k] || MATERIALS[k])) {
+      const { name: _n, ...preset } = materialOf(k, LOOK_MATERIALS);
+      const { from: _f, ...own } = spec as Exclude<MaterialSpec, string>;
+      out[k] = { ...preset, ...own };
+    } else out[k] = spec;
+  }
+  return out;
+}
+
 /** A material by spec as the page draws it. Names with spaces ("gloss paint") are read with underscores. */
 export function wireMaterial(
   spec: MaterialSpec,
-  named: Record<string, MaterialSpec> = {},
+  named0: Record<string, MaterialSpec> = {},
 ): WireMaterial {
+  const named = refinedNamed(named0);
   const all = { ...LOOK_MATERIALS, ...named };
   const norm = (s: MaterialSpec): MaterialSpec =>
     typeof s === "string" && !all[s] ? s.trim().replace(/\s+/g, "_") : s;
@@ -127,6 +152,8 @@ export type MaterialsOnMesh = {
   none: number;
   /** Names that matched nothing, or materials that are not known. */
   skipped: string[];
+  /** A region's own material (`~name` or `regionMaterials`) that could not be made: why, and the triangles drawn without it. */
+  refused: { material: string; why: string; triangles: number }[];
 };
 
 export function materialsOnMesh(
@@ -151,14 +178,23 @@ export function materialsOnMesh(
   };
   // per region: its own material first, assignments over it
   const byRegion = new Int32Array(names.length).fill(-1);
+  // a region's own material that cannot be made is drawn without one, and said so (never silent)
+  const refusedOf = new Map<string, { why: string; regions: Set<number> }>();
   names.forEach((r, k) => {
     const t = r.lastIndexOf("~");
     const own = t >= 0 ? r.slice(t + 1) : mesh.regionMaterials?.[r];
     if (!own) return;
     try {
       byRegion[k] = add(own);
-    } catch {
-      if (!skipped.includes(`material ${own}`)) skipped.push(`material ${own}`);
+    } catch (e) {
+      const key = String(own);
+      let f = refusedOf.get(key);
+      if (!f)
+        refusedOf.set(
+          key,
+          (f = { why: (e as Error).message, regions: new Set() }),
+        );
+      f.regions.add(k);
     }
   });
   for (const a of o.assign ?? []) {
@@ -182,20 +218,34 @@ export function materialsOnMesh(
   const of = new Uint32Array(T);
   const count = new Array(list.length).fill(0);
   let none = 0;
+  const refusedTris = new Map<string, number>();
   for (let t = 0; t < T; t++) {
     const k = mesh.region ? byRegion[mesh.region[t]] : -1;
     if (k === undefined || k < 0) {
       none++;
+      if (mesh.region)
+        for (const [m, f] of refusedOf)
+          if (f.regions.has(mesh.region[t]))
+            refusedTris.set(m, (refusedTris.get(m) ?? 0) + 1);
       continue;
     }
     of[t] = k + 1;
     count[k]++;
   }
-  return { list, of, count, none, skipped };
+  const refused = [...refusedOf].map(([material, f]) => ({
+    material,
+    why: f.why,
+    triangles: refusedTris.get(material) ?? 0,
+  }));
+  return { list, of, count, none, skipped, refused };
 }
 
 /** The reply line: each material with its numbers and triangles. */
-export function materialsText(m: MaterialsOnMesh, reflect: number): string {
+export function materialsText(
+  m: MaterialsOnMesh,
+  reflect: number,
+  environment = false,
+): string {
   const r2 = (v: number) => +v.toFixed(2);
   const parts = m.list.map((w, i) => {
     const extra = [
@@ -208,5 +258,10 @@ export function materialsText(m: MaterialsOnMesh, reflect: number): string {
     ].filter(Boolean);
     return `${w.name} ${m.count[i]} triangles (roughness ${r2(w.roughness)}${extra.length ? `, ${extra.join(", ")}` : ""})`;
   });
-  return `materials: ${parts.join("; ") || "none matched"}${m.none ? `; ${m.none} triangles without one (drawn as before)` : ""}; reflecting a studio of a soft box over the key, a strip behind and a horizon band (strength ${r2(reflect)})`;
+  // a refused material comes first: those faces are drawn without it
+  const refused = m.refused.map(
+    (f) =>
+      `NOT DRAWN: material ${f.material} on ${f.triangles} triangles (${f.why}); they are drawn as clay. Fix the material, or assign one`,
+  );
+  return `${refused.length ? `${refused.join("; ")} | ` : ""}materials: ${parts.join("; ") || "none matched"}${m.none ? `; ${m.none} triangles without one (drawn as before)` : ""}; ${environment ? `reflecting the stated environment (strength ${r2(reflect)})` : `reflecting a studio of a soft box over the key, a strip behind and a horizon band (strength ${r2(reflect)})`}`;
 }

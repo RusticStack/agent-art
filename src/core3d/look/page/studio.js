@@ -122,6 +122,121 @@ function reflectEnvironment(r) {
   return reflectTexture;
 }
 
+// A stated surround (the sheet's `environment`, look/environment.ts): soft boxes over a floor, a
+// sky and a horizon band, drawn into an equirectangular picture and prefiltered, so roughness
+// picks a sharp or a blurred reflection. Directions in the environment's own space; `q` turns that
+// space into world axes for the view at hand. Keep envRadiance the same as environmentRadiance.
+const ENV_W = 1024;
+const ENV_H = 512;
+const smooth01 = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+function envRadiance(w, x, y, z, out) {
+  const t = smooth01((y + 0.035) / 0.07);
+  const up = Math.sqrt(Math.max(0, y));
+  const hz = w.horizon ? w.horizon.rgb : w.sky;
+  for (let c = 0; c < 3; c++) {
+    const skyC = hz[c] + (w.sky[c] - hz[c]) * up;
+    out[c] = w.floor[c] * (1 - t) + (w.horizon ? skyC : w.sky[c]) * t;
+  }
+  if (w.horizon) {
+    const a = Math.asin(Math.max(-1, Math.min(1, y)));
+    const sg = w.horizon.width / 2.355;
+    const g = Math.exp(-(a * a) / (2 * sg * sg));
+    for (let c = 0; c < 3; c++) out[c] += w.horizon.rgb[c] * g;
+  }
+  for (const b of w.boxes) {
+    const f = b.f;
+    const d = x * f[0] + y * f[1] + z * f[2];
+    if (d <= 0) continue;
+    const au = Math.abs(Math.atan2(x * b.u[0] + y * b.u[1] + z * b.u[2], d));
+    const av = Math.abs(Math.atan2(x * b.v[0] + y * b.v[1] + z * b.v[2], d));
+    const s =
+      smooth01((b.hu - au) / b.eu + 0.5) * smooth01((b.hv - av) / b.ev + 0.5);
+    if (s > 0) for (let c = 0; c < 3; c++) out[c] += b.rgb[c] * s;
+  }
+}
+let statedEnv = null; // { spec, key, rt }
+function statedEnvironment(spec, q) {
+  const key = q
+    .toArray()
+    .map((v) => v.toFixed(5))
+    .join(",");
+  if (statedEnv && statedEnv.spec === spec && statedEnv.key === key)
+    return statedEnv.rt.texture;
+  const inv = q.clone().invert();
+  const data = new Uint16Array(ENV_W * ENV_H * 4);
+  const v = new THREE.Vector3();
+  const out = [0, 0, 0];
+  const half = THREE.DataUtils.toHalfFloat;
+  for (let j = 0; j < ENV_H; j++) {
+    const th = ((j + 0.5) / ENV_H - 0.5) * Math.PI;
+    const sy = Math.sin(th),
+      cy = Math.cos(th);
+    for (let i = 0; i < ENV_W; i++) {
+      const ph = ((i + 0.5) / ENV_W - 0.5) * 2 * Math.PI;
+      // three's equirectangular convention: u from atan(z, x), v from asin(y), row 0 at the bottom
+      v.set(cy * Math.cos(ph), sy, cy * Math.sin(ph)).applyQuaternion(inv);
+      envRadiance(spec, v.x, v.y, v.z, out);
+      const k = (j * ENV_W + i) * 4;
+      data[k] = half(out[0]);
+      data[k + 1] = half(out[1]);
+      data[k + 2] = half(out[2]);
+      data[k + 3] = half(1);
+    }
+  }
+  const tex = new THREE.DataTexture(
+    data,
+    ENV_W,
+    ENV_H,
+    THREE.RGBAFormat,
+    THREE.HalfFloatType,
+  );
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.LinearSRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  const pm = new THREE.PMREMGenerator(renderer());
+  const rt = pm.fromEquirectangular(tex);
+  pm.dispose();
+  tex.dispose();
+  if (statedEnv) statedEnv.rt.dispose();
+  statedEnv = { spec, key, rt };
+  return rt.texture;
+}
+// Every lit material of the model reflects the stated surround, turned for this view: in camera
+// space it stays with the camera (orthographic views turn the model, so no turn; a perspective
+// camera turns it by its own turn), in model space with the model.
+function applyStatedEnvironment(req, model, view, cam) {
+  const spec = req.environment;
+  const q = new THREE.Quaternion();
+  if (spec.space === "camera") {
+    if (view.camera) q.copy(cam.quaternion);
+  } else if (!view.camera) q.copy(model.mesh.quaternion);
+  const tex = statedEnvironment(spec, q);
+  model.mesh.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m.isMeshStandardMaterial) continue;
+      if (!m.envMap) m.needsUpdate = true;
+      m.envMap = tex;
+    }
+  });
+}
+// The roll-off (sheet `tone`): linear up to the knee, then knee + s t / (1 + t) with
+// t = (x - knee) / s, s = 1 - knee: slope 1 at the knee, never reaching white. The knee rides in
+// toneMappingExposure (CustomToneMapping is only ours).
+THREE.ShaderChunk.tonemapping_pars_fragment =
+  THREE.ShaderChunk.tonemapping_pars_fragment.replace(
+    /vec3 CustomToneMapping\( vec3 color \) \{[^}]*\}/,
+    `vec3 CustomToneMapping( vec3 color ) {
+	float k = toneMappingExposure;
+	float s = 1.0 - k;
+	vec3 t = max( color - vec3( k ), vec3( 0.0 ) ) / s;
+	return min( color, vec3( k ) ) + s * t / ( 1.0 + t );
+}`,
+  );
+
 // One mesh's material from a sheet material (sRGB colours, linear numbers): physical, so a clear
 // coat and transmission draw; it reflects the generated studio at the sheet's strength.
 function physicalOf(w, smooth, reflect) {
@@ -1006,7 +1121,8 @@ function buildMesh(req) {
     // materials that read: one mesh per material; triangles without one keep the material above
     const of = u32(req.materials.of);
     const rest = pickTris(geo, tri, (t) => of[t] === 0);
-    if (rest.attributes.position.count) group.add(new THREE.Mesh(rest, material));
+    if (rest.attributes.position.count)
+      group.add(new THREE.Mesh(rest, material));
     req.materials.list.forEach((w, i) => {
       const g = pickTris(geo, tri, (t) => of[t] === i + 1);
       if (!g.attributes.position.count) return;
@@ -1691,14 +1807,26 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
   r.setSize(w, h, false);
   const { cam, mpp } = placeCamera(model, rig, view, w, h, opt);
   if (model.look) syncLook(model.look, rig, model);
+  if (req.environment) applyStatedEnvironment(req, model, view, cam);
   r.render(scene, cam);
   ctx.drawImage(r.domElement, 0, 0, w, h, x, y, w, h);
   const placed = [];
   const clip = (px, py) => px >= 0 && py >= 0 && px < w && py < h;
   const marks = req.marks || {};
+  let idsOnce = null;
+  const fit =
+    req.fit && model.regionGeo
+      ? fitStats(
+          (idsOnce = idPass(model, cam, w, h)),
+          ctx.getImageData(x, y, w, h).data,
+          w,
+          h,
+          req.fit,
+        )
+      : null;
   // regions: one disc per visible region, on its visible pixel nearest the visible centre
   if (model.regionGeo && marks.regions && marks.regions.length) {
-    const ids = idPass(model, cam, w, h);
+    const ids = idsOnce || idPass(model, cam, w, h);
     const want = new Map(marks.regions.map((m) => [m.region + 1, m.n]));
     const acc = new Map();
     for (let i = 0; i < ids.length; i++) {
@@ -1795,7 +1923,65 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
     markDisc(ctx, x + px + 18, y + py - 18, f.n, FAULT);
     placed.push({ n: f.n, x: px, y: py });
   }
-  return { cam, mpp, placed };
+  return fit ? { cam, mpp, placed, fit } : { cam, mpp, placed };
+}
+
+// Colour numbers of the drawn pixels of stated regions (sRGB 0..255): pixels inside the region
+// whose four neighbours are in it too (no blended border), mean colour, luminance mean, spread
+// (standard deviation) and percentiles.
+function fitStats(ids, px, w, h, entries) {
+  return entries.map((e) => {
+    const want = new Set(e.ids.map((r) => r + 1));
+    const hist = new Uint32Array(256);
+    let n = 0,
+      sr = 0,
+      sg = 0,
+      sb = 0,
+      sl = 0,
+      sl2 = 0;
+    for (let y = 1; y < h - 1; y++)
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        if (
+          !want.has(ids[i]) ||
+          !want.has(ids[i - 1]) ||
+          !want.has(ids[i + 1]) ||
+          !want.has(ids[i - w]) ||
+          !want.has(ids[i + w])
+        )
+          continue;
+        const r = px[i * 4],
+          g = px[i * 4 + 1],
+          b = px[i * 4 + 2];
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        n++;
+        sr += r;
+        sg += g;
+        sb += b;
+        sl += l;
+        sl2 += l * l;
+        hist[Math.min(255, Math.round(l))]++;
+      }
+    const pc = (f) => {
+      let acc = 0;
+      const at = f * (n - 1);
+      for (let k = 0; k < 256; k++) {
+        acc += hist[k];
+        if (acc > at) return k;
+      }
+      return 255;
+    };
+    const mean = n ? sl / n : 0;
+    return {
+      n,
+      rgb: n ? [sr / n, sg / n, sb / n] : [0, 0, 0],
+      mean,
+      sd: n ? Math.sqrt(Math.max(0, sl2 / n - mean * mean)) : 0,
+      p10: n ? pc(0.1) : 0,
+      p50: n ? pc(0.5) : 0,
+      p90: n ? pc(0.9) : 0,
+    };
+  });
 }
 
 async function loadPicture(b64, mime) {
@@ -1976,8 +2162,17 @@ async function sheet(req) {
   if (req.texture) req.texture.maps = await loadMaps(req.texture);
   // a clay, colours or materials sheet that draws the surface's normal map (and its occlusion)
   if (req.detail) req.detail.maps = await loadMaps(req.detail);
-  if (req.textured && (!req.texture || req.texture.environment !== false))
+  // a stated surround replaces the textured mode's own small studio (set per view on each material)
+  if (
+    req.textured &&
+    !req.environment &&
+    (!req.texture || req.texture.environment !== false)
+  )
     scene.environment = studioEnvironment(renderer());
+  // the tone curve: none (default, as before) or the roll-off above a knee
+  renderer().toneMapping =
+    req.tone != null ? THREE.CustomToneMapping : THREE.NoToneMapping;
+  renderer().toneMappingExposure = req.tone != null ? req.tone : 1;
   const model =
     req.glb && req.textured ? await buildTextured(req) : buildMesh(req);
   scene.add(model.mesh);
@@ -1985,6 +2180,14 @@ async function sheet(req) {
   renderer().shadowMap.enabled = !!req.look;
   renderer().shadowMap.type = THREE.PCFShadowMap;
   model.look = req.look ? setupLook(scene, rig, model, req.look) : null;
+  // a stated surround is the soft light: only the key stays (a fill, rim, bounce or light from
+  // above would put its own mirror highlight on every bevel at its half angle)
+  if (req.environment && req.environment.lights === "key") {
+    const keep = model.look ? model.look.key : rig.userData.key;
+    scene.traverse((o) => {
+      if (o.isLight && o !== keep) o.intensity = 0;
+    });
+  }
   // the sheet's exposure: every light and every reflection times it (default 1: as before)
   const ex = req.exposure ?? 1;
   if (ex !== 1) {
@@ -1998,7 +2201,8 @@ async function sheet(req) {
     });
   }
   // a dark surround: light parts and highlights read against it
-  if (req.surround === "dark") scene.background = new THREE.Color(DARK_SURROUND);
+  if (req.surround === "dark")
+    scene.background = new THREE.Color(DARK_SURROUND);
   const views = req.views;
   const rows = Math.ceil(views.length / cols);
   const focus = req.focus || null;
@@ -2123,6 +2327,7 @@ async function sheet(req) {
       h: H,
       mpp: t.mpp,
       marks: t.placed,
+      ...(t.fit ? { fit: t.fit } : {}),
     });
     if (refRow.overlay) {
       // overlay: the reference crop, dimmed, with the model's outline and edges drawn over it
@@ -2315,6 +2520,7 @@ async function sheet(req) {
       h: th,
       mpp: t.mpp,
       marks: t.placed,
+      ...(t.fit ? { fit: t.fit } : {}),
     });
   });
   model.mesh.traverse((o) => {

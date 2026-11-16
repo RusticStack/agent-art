@@ -26,6 +26,21 @@ import { documentNormals, shadingText } from "./normals.ts";
 import type { ShadingOptions } from "./normals.ts";
 import { materialsOnMesh, materialsText } from "./materials.ts";
 import type { MaterialSpec } from "../surface/materials.ts";
+import {
+  environmentText,
+  toneOf,
+  toneText,
+  wireEnvironment,
+  type EnvironmentSpec,
+  type ToneSpec,
+} from "./environment.ts";
+import {
+  fitResult,
+  pictureStats,
+  type FitEntry,
+  type FitResult,
+  type FitStats,
+} from "./fit.ts";
 import { placeFaults } from "./faults.ts";
 import type { FaultLine, PlacedFault } from "./faults.ts";
 
@@ -385,6 +400,27 @@ export type SheetOptions = {
   exposure?: number;
   /** What surrounds the model in every tile: "studio" (default, the blue-grey or the look's mat) or "dark" (near black, so light parts and highlights read against it). */
   surround?: "studio" | "dark";
+  /**
+   * A stated surround for reflections (off by default; sheets without it are unchanged): a
+   * preset ("dark-room", "bench", "shop") or soft boxes over a floor, a sky and a horizon band
+   * (`look/environment.ts`). Every lit material reflects it by its roughness and takes a little
+   * of its colour as ambient light; it replaces the textured mode's small studio and the
+   * materials' generated studio. The reply's `environment` states the preset and its boxes.
+   */
+  environment?: EnvironmentSpec;
+  /**
+   * The tone curve: "none" (no curve: a face over white clips), "rolloff" (linear to a knee of 0.6,
+   * then a shoulder that never reaches white) or { knee }. Default "rolloff" with an environment,
+   * "none" without (as before).
+   */
+  tone?: ToneSpec;
+  /**
+   * Fit check in numbers: per entry, the mean colour and lightness spread of a picture region
+   * (box or polygon of picture pixels; the file defaults to the sheet's reference) and of the
+   * model region drawn in each model tile. The reply's `fit` gives both and "ours is N % lighter
+   * and M % flatter".
+   */
+  fit?: FitEntry[];
 };
 
 /** The look presets: the flat studio, and one hard key with long hard shadows (a look picture's light). */
@@ -640,6 +676,10 @@ export type Sheet = {
   materials: string | null;
   /** The normal map drawn (and what it cannot do at grazing angles), the exposure and surround when stated; null otherwise. */
   detail: string | null;
+  /** The stated surround (preset and boxes) and the tone curve; null when neither is stated. */
+  environment: string | null;
+  /** The fit check per entry and model tile (`fit`); null without it. */
+  fit: FitResult[] | null;
   /** Outline labels that did not fit beside their outline, listed under the row by number. */
   outlineKey: string[];
   /** Where the model's box centre was put on the reference picture, and from what. */
@@ -947,6 +987,10 @@ export class Studio {
       });
       skipped.push(...mats.skipped);
     }
+    const refusedLines = (mats?.refused ?? []).map(
+      (f) =>
+        `material ${f.material}: NOT DRAWN on ${f.triangles} triangles (${f.why}); drawn as clay`,
+    );
     const sh = shadingOf(
       mesh,
       opts.shading ?? (wantMats ? "document" : undefined),
@@ -1155,7 +1199,9 @@ export class Studio {
           )
         : null,
       regions:
-        mesh.region && wireMarks.regions ? b64(mesh.region, "u32") : null,
+        mesh.region && (wireMarks.regions || opts.fit?.length)
+          ? b64(mesh.region, "u32")
+          : null,
       marks: wireMarks,
       faults: wireFaults,
       light,
@@ -1224,7 +1270,7 @@ export class Studio {
           occlusion: ao,
         };
       detailParts.push(
-        `the normal map drawn in the ${mode} sheet${ao > 0 && tex.metallicRoughness ? `, its occlusion at ${ao}` : ""}`,
+        `the normal map drawn ${mats ? "on the materials" : `in the ${mode} sheet`}${ao > 0 && tex.metallicRoughness ? `, its occlusion at ${ao}` : ""}`,
       );
     }
     if (opts.exposure !== undefined) {
@@ -1246,6 +1292,41 @@ export class Studio {
       wire.surround = opts.surround;
       detailParts.push(`surround ${opts.surround} (default studio)`);
     }
+    // the stated surround and the tone curve (both off by default: the request is as before)
+    const envParts: string[] = [];
+    if (opts.environment !== undefined) {
+      wire.environment = wireEnvironment(opts.environment);
+      envParts.push(environmentText(opts.environment));
+    }
+    const knee = toneOf(opts.tone, opts.environment !== undefined);
+    if (knee !== null) wire.tone = knee;
+    if (opts.environment !== undefined || opts.tone !== undefined)
+      envParts.push(toneText(knee, opts.tone !== undefined));
+    // the fit check: the model regions as region indices, measured on the page per model tile
+    const fitEntries = opts.fit ?? [];
+    if (fitEntries.length) {
+      if (!mesh.region || !mesh.regionNames)
+        throw new Error(
+          "look: fit by region needs a mesh with regions (use fromRegionMesh)",
+        );
+      const names = mesh.regionNames;
+      wire.fit = fitEntries.map((e, k) => {
+        const want = Array.isArray(e?.region) ? e.region : [e?.region];
+        if (!want.length || !want.every((w) => typeof w === "string" && w))
+          throw new Error(
+            `look: fit entry ${k + 1} needs region: a region name or names (as regionMatches takes them)`,
+          );
+        const ids: number[] = [];
+        names.forEach((r, i) => {
+          if (want.some((w) => regionMatches(r, w))) ids.push(i);
+        });
+        if (!ids.length)
+          throw new Error(
+            `look: fit entry ${k + 1}: region ${want.join(", ")} matches no region (regions: ${names.slice(0, 12).join(", ")}${names.length > 12 ? ", ..." : ""})`,
+          );
+        return { ids };
+      });
+    }
     const drawsNormal =
       wantDetail ||
       (mode === "textured" && !!mesh.texture?.normal && !mesh.glb);
@@ -1259,8 +1340,10 @@ export class Studio {
     const detailText = detailParts.length ? detailParts.join("; ") : null;
     let referenceMpp: number | null = null;
     let placedAt: Sheet["placedAt"] = null;
+    let refFile: string | null = null;
     if (opts.reference) {
       const ref = referenceOf(opts.references, opts.reference);
+      refFile = ref.file;
       if (ref.opacity !== undefined && !(ref.opacity >= 0 && ref.opacity <= 1))
         throw new Error("look: reference opacity is 0 to 1");
       const mime = PICTURE_MIME[path.extname(ref.file).toLowerCase()];
@@ -1365,8 +1448,39 @@ export class Studio {
         at,
       };
     }
+    // the picture side of each fit entry, before the render (a missing file fails early)
+    const fitPictures: FitStats[] = [];
+    for (const [k, e] of fitEntries.entries()) {
+      const file = e.picture?.file ?? refFile;
+      if (!file)
+        throw new Error(
+          `look: fit entry ${k + 1} needs picture.file, or a reference on the sheet`,
+        );
+      if (!fs.existsSync(file))
+        throw new Error(`look: fit entry ${k + 1}: no picture at ${file}`);
+      fitPictures.push(await pictureStats(file, e.picture));
+    }
     const r = await this.#start();
     const out = await r.sheet(req);
+    let fit: FitResult[] | null = null;
+    if (fitEntries.length) {
+      fit = [];
+      for (const t of out.tiles as (TileRect & { fit?: FitStats[] })[]) {
+        if (!t.fit) continue;
+        fitEntries.forEach((e, k) => {
+          if (e.view !== undefined && e.view !== t.name) return;
+          const want = Array.isArray(e.region) ? e.region : [e.region];
+          fit!.push(
+            fitResult(
+              e.name ?? want.join(", "),
+              t.name,
+              fitPictures[k],
+              t.fit![k],
+            ),
+          );
+        });
+      }
+    }
     const ortho = out.tiles.filter(
       (t) => t.mpp && t.name !== "reference" && t.name !== "overlay",
     );
@@ -1391,10 +1505,13 @@ export class Studio {
       marks,
       faults,
       close: focus,
-      skipped: skipped.map(
-        (s) =>
-          `${s}: no region of that name (regions: ${(mesh.regionNames ?? []).slice(0, 12).join(", ")}${(mesh.regionNames?.length ?? 0) > 12 ? ", ..." : ""})`,
-      ),
+      skipped: [
+        ...skipped.map(
+          (s) =>
+            `${s}: no region of that name (regions: ${(mesh.regionNames ?? []).slice(0, 12).join(", ")}${(mesh.regionNames?.length ?? 0) > 12 ? ", ..." : ""})`,
+        ),
+        ...refusedLines,
+      ],
       closeCamera,
       light: lightText,
       values: (out as unknown as { values?: unknown }).values
@@ -1410,8 +1527,12 @@ export class Studio {
       probe:
         (out as { probe?: [number, number, number][] | null }).probe ?? null,
       shading: sh.text,
-      materials: mats ? materialsText(mats, reflect) : null,
+      materials: mats
+        ? materialsText(mats, reflect, opts.environment !== undefined)
+        : null,
       detail: detailText,
+      environment: envParts.length ? envParts.join("; ") : null,
+      fit,
       outlineKey: (out as { outlineKey?: string[] }).outlineKey ?? [],
       placedAt,
       overlay: out.overlay ?? null,
@@ -1593,7 +1714,7 @@ export function sheetLine(sheet: Sheet, out: string): string {
     ? `, close-up of [${sheet.close.min.map((v) => +v.toFixed(4)).join(", ")}]..[${sheet.close.max.map((v) => +v.toFixed(4)).join(", ")}] m`
     : "";
   const closeCam = sheet.closeCamera ? ` (${sheet.closeCamera})` : "";
-  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.materials ? ` | ${sheet.materials}` : ""}${sheet.shading ? ` | ${sheet.shading}` : ""}${sheet.detail ? ` | ${sheet.detail}` : ""}`;
+  let line = `${out} | sheet ${sheet.width}x${sheet.height} px: model ${x} x ${y} x ${z} m, ${sheet.facts.triangles} triangles, views ${sheet.views.map((v) => v.name).join(" ")}${ref} | ${scale}${close}${closeCam} | ${sheet.light}${sheet.materials ? ` | ${sheet.materials}` : ""}${sheet.shading ? ` | ${sheet.shading}` : ""}${sheet.detail ? ` | ${sheet.detail}` : ""}${sheet.environment ? ` | ${sheet.environment}` : ""}`;
   if (sheet.placedAt)
     line += ` | model box centre at picture (${Math.round(sheet.placedAt.at[0])}, ${Math.round(sheet.placedAt.at[1])}) ${sheet.placedAt.by}`;
   if (sheet.overlay) {
@@ -1616,6 +1737,7 @@ export function sheetLine(sheet: Sheet, out: string): string {
     );
   if (sheet.outlineKey.length)
     lines.push(`outline labels under the row: ${sheet.outlineKey.join(", ")}`);
+  for (const f of sheet.fit ?? []) lines.push(f.text);
   const faults = sheet.marks.filter((m) => m.kind === "fault");
   if (faults.length)
     lines.push(
