@@ -26,6 +26,12 @@ export interface FieldBodyIn {
   resolution: number;
   /** Mean facet size, metres (square root of twice a triangle's area), or a triangle count. */
   facets: { size?: number; triangles?: number } | false;
+  /**
+   * Keep the budget: each closed piece is reduced on its own to its share of the budget (by
+   * surface), and the smallest pieces are left out (and counted) when the rest cannot fit. The
+   * budget is never raised. Default false: the budget rises until the whole surface stays closed.
+   */
+  strict?: boolean;
 }
 
 export interface FieldBodyOut {
@@ -65,24 +71,29 @@ export function areaOf(m: RegionMesh): number {
 /** Samples, closes, names and facets a field body. */
 export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
   const t0 = performance.now();
-  const pad = 2 * f.resolution;
-  const lo = f.lo.map((x) => x - pad) as Vec3;
-  const hi = f.hi.map((x) => x + pad) as Vec3;
   const lib = kernel.lib;
-  const d = cleanData(
-    lib.data(
-      lib.levelSet(
-        (p) => {
-          // far from every part (no part's box holds the point): plainly outside
-          const v = f.dist(p);
-          return Number.isFinite(v) ? -v : -10;
-        },
-        lo,
-        hi,
-        f.resolution,
+  const sample = (res: number) => {
+    const pad = 2 * res;
+    const lo = f.lo.map((x) => x - pad) as Vec3;
+    const hi = f.hi.map((x) => x + pad) as Vec3;
+    return cleanData(
+      lib.data(
+        lib.levelSet(
+          (p) => {
+            // far from every part (no part's box holds the point): plainly outside
+            const v = f.dist(p);
+            return Number.isFinite(v) ? -v : -10;
+          },
+          lo,
+          hi,
+          res,
+        ),
       ),
-    ),
-  );
+    );
+  };
+  let d = sample(f.resolution);
+  if (f.strict && f.facets !== false)
+    return strictBody(kernel, f, d, sample, t0);
   // crumbs: pieces under 2 % of the largest (grid noise where a thin wall meets the ground cut)
   let tris = d.triangles;
   const kept = dropCrumbs(tris, d.positions.length / 3, 0.02);
@@ -242,6 +253,327 @@ export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
     triangles: mesh.triangles.length / 3,
     pieces: mesh.check?.pieces ?? 1,
     ms: performance.now() - t0,
+  };
+}
+
+/** The grid's triangles without crumbs, compacted to the vertices they use. */
+function compact(d: { positions: ArrayLike<number>; triangles: Uint32Array }) {
+  const kept = dropCrumbs(d.triangles, d.positions.length / 3, 0.02);
+  const tris = kept.triangles;
+  const use = new Int32Array(d.positions.length / 3).fill(-1);
+  const pos: number[] = [];
+  const out = new Uint32Array(tris.length);
+  for (let i = 0; i < tris.length; i++) {
+    const v = tris[i];
+    if (use[v] < 0) {
+      use[v] = pos.length / 3;
+      pos.push(
+        d.positions[v * 3],
+        d.positions[v * 3 + 1],
+        d.positions[v * 3 + 2],
+      );
+    }
+    out[i] = use[v];
+  }
+  return { P: Float64Array.from(pos), T: out, crumbs: kept.dropped };
+}
+
+/**
+ * The strict path: the budget kept. The grid's surface is sampled again on coarser grids (a
+ * closed surface at any step) until every piece reduces cleanly to its share; the smallest
+ * pieces are left out when the shares do not fit, and the reply says so.
+ */
+function strictBody(
+  kernel: MeshKernel,
+  f: FieldBodyIn,
+  d0: { positions: ArrayLike<number>; triangles: Uint32Array },
+  sample: (res: number) => {
+    positions: ArrayLike<number>;
+    triangles: Uint32Array;
+  },
+  t0: number,
+): FieldBodyOut {
+  const facets = f.facets as { size?: number; triangles?: number };
+  const first = compact(d0);
+  const dense = first.T.length / 3;
+  const size = facets.size ?? 0.25;
+  const budget = Math.max(
+    12,
+    Math.round(
+      facets.triangles ??
+        (2 *
+          areaOf({
+            positions: first.P,
+            triangles: first.T,
+            region: new Uint32Array(dense),
+            regions: [],
+            hardEdges: new Uint32Array(0),
+          })) /
+          (size * size),
+    ),
+  );
+  let best: {
+    P: Float64Array;
+    T: Uint32Array;
+    words: string;
+    failed: number;
+    lost: number;
+    untangled: string;
+    crumbs: number;
+  } | null = null;
+  for (const k of [12, 6, 3, 1.8, 1.2, 0.8]) {
+    const res = f.resolution * Math.sqrt(Math.max(1, dense / (k * budget)));
+    const g = res === f.resolution ? first : compact(sample(res));
+    if (!g.T.length) continue;
+    const un = untangle(g.P, g.T);
+    const r = facetByPiece(kernel, g.P, g.T, budget);
+    const grid =
+      res > f.resolution * 1.001
+        ? `grid ${Math.round(res * 1000) / 1000} m for the budget (from ${Math.round(f.resolution * 1000) / 1000} m); `
+        : "";
+    const cand = {
+      P: r.P,
+      T: r.T,
+      words: grid + r.words,
+      failed: r.failed,
+      lost: r.lost,
+      untangled: un.crossed
+        ? `the grid's surface crossed itself at ${un.crossed / 2} pair(s) of triangles: ${un.left ? `${un.left / 2} pair(s) left after smoothing ${un.moved} vertices` : `untangled by smoothing ${un.moved} vertices`}`
+        : "",
+      crumbs: g.crumbs,
+    };
+    // the least surface left out wins; a grid that loses under 3 % of it ends the search
+    if (!best || cand.lost < best.lost - 1e-9) best = cand;
+    if (cand.lost < 0.03) break;
+  }
+  const P = best!.P,
+    out = best!.T;
+  const T = out.length / 3;
+  const region = new Uint32Array(T);
+  for (let t = 0; t < T; t++) {
+    const c: Vec3 = [0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      const v = out[t * 3 + k] * 3;
+      c[0] += P[v] / 3;
+      c[1] += P[v + 1] / 3;
+      c[2] += P[v + 2] / 3;
+    }
+    region[t] = f.partAt(c);
+  }
+  const used = [...new Set(region)].sort((a, b) => a - b);
+  const remap = new Map(used.map((r, i) => [r, i]));
+  for (let t = 0; t < T; t++) region[t] = remap.get(region[t])!;
+  const mesh: RegionMesh = {
+    positions: P,
+    triangles: out,
+    region,
+    regions: used.map((r) => ({ name: f.parts[r].name, op: f.op })),
+    hardEdges: new Uint32Array(0),
+  };
+  mesh.check = checkMesh(mesh);
+  return {
+    mesh,
+    dense,
+    crumbs: first.crumbs,
+    raised: best!.words,
+    untangled: best!.untangled,
+    triangles: T,
+    pieces: mesh.check?.pieces ?? 1,
+    ms: performance.now() - t0,
+  };
+}
+
+/** Smallest triangle count a closed piece is reduced to. */
+const PIECE_MIN = 20;
+
+/**
+ * Faceting that keeps a triangle budget: the surface split into its closed pieces, each reduced
+ * on its own to its share of the budget (by surface area, at least PIECE_MIN); when the shares do
+ * not fit, the smallest pieces are left out. A piece whose reduction does not stay closed and
+ * clean is tried with a looser error, then with up to twice its share; what that overspends is
+ * taken back by leaving out more of the smallest pieces. The words state the budget, the count
+ * and what was left out.
+ */
+export function facetByPiece(
+  kernel: MeshKernel,
+  P: Float64Array,
+  T: Uint32Array,
+  budget: number,
+): {
+  P: Float64Array;
+  T: Uint32Array;
+  words: string;
+  dropped: number;
+  failed: number;
+  /** Share of the surface left out, 0 to 1. */
+  lost: number;
+} {
+  const V = P.length / 3;
+  const parent = new Int32Array(V).map((_, i) => i);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  for (let t = 0; t < T.length; t += 3) {
+    const a = find(T[t]);
+    for (let k = 1; k < 3; k++) {
+      const b = find(T[t + k]);
+      if (a !== b) parent[b] = a;
+    }
+  }
+  const byRoot = new Map<number, number[]>();
+  for (let t = 0; t < T.length / 3; t++) {
+    const r = find(T[t * 3]);
+    let l = byRoot.get(r);
+    if (!l) byRoot.set(r, (l = []));
+    l.push(t);
+  }
+  const triArea = (t: number) => {
+    const i = T[t * 3] * 3,
+      j = T[t * 3 + 1] * 3,
+      k = T[t * 3 + 2] * 3;
+    const ux = P[j] - P[i],
+      uy = P[j + 1] - P[i + 1],
+      uz = P[j + 2] - P[i + 2];
+    const vx = P[k] - P[i],
+      vy = P[k + 1] - P[i + 1],
+      vz = P[k + 2] - P[i + 2];
+    return (
+      0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+    );
+  };
+  const pieces = [...byRoot.values()]
+    .map((tris) => ({ tris, area: tris.reduce((s, t) => s + triArea(t), 0) }))
+    .sort((a, b) => b.area - a.area);
+  const totalArea = pieces.reduce((s, p) => s + p.area, 0);
+  // shares by area; the smallest pieces go while the shares do not fit
+  let keep = pieces.length;
+  const shareOf = (n: number) => {
+    const A = pieces.slice(0, n).reduce((s, p) => s + p.area, 0);
+    return pieces
+      .slice(0, n)
+      .map((p) =>
+        Math.min(
+          p.tris.length,
+          Math.max(PIECE_MIN, Math.floor((budget * p.area) / A)),
+        ),
+      );
+  };
+  let shares = shareOf(keep);
+  while (keep > 1 && shares.reduce((s, x) => s + x, 0) > budget) {
+    keep--;
+    shares = shareOf(keep);
+  }
+  const outP: number[] = [];
+  const outT: number[] = [];
+  const made: { P: number[]; T: number[]; area: number }[] = [];
+  let over = 0,
+    failed = 0;
+  for (let i = 0; i < keep; i++) {
+    // the piece as its own compact mesh
+    const map = new Map<number, number>();
+    const pp: number[] = [];
+    const tt = new Uint32Array(pieces[i].tris.length * 3);
+    pieces[i].tris.forEach((t, n) => {
+      for (let k = 0; k < 3; k++) {
+        const v = T[t * 3 + k];
+        let m = map.get(v);
+        if (m === undefined) {
+          m = pp.length / 3;
+          map.set(v, m);
+          pp.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+        }
+        tt[n * 3 + k] = m;
+      }
+    });
+    const P0 = Float64Array.from(pp);
+    let best: { P: Float64Array; T: Uint32Array } | null = null;
+    if (tt.length / 3 <= shares[i]) best = { P: P0, T: tt };
+    const tries: [number, number][] = [];
+    for (const grow of [1, 1.25, 1.6, 2])
+      for (const err of [0.03, 0.12, 0.4]) tries.push([grow, err]);
+    for (const [grow, err] of tries) {
+      if (best) break;
+      const target = Math.round(shares[i] * grow);
+      if (target >= tt.length / 3) {
+        best = { P: P0, T: tt };
+        break;
+      }
+      const red0 = kernel.lib.simplify(P0, tt, target, err);
+      if (red0.length / 3 > target * 1.08) continue;
+      const use = new Int32Array(P0.length / 3).fill(-1);
+      const p2: number[] = [];
+      for (let k = 0; k < red0.length; k++) {
+        const v = red0[k];
+        if (use[v] < 0) {
+          use[v] = p2.length / 3;
+          p2.push(P0[v * 3], P0[v * 3 + 1], P0[v * 3 + 2]);
+        }
+        red0[k] = use[v];
+      }
+      let red: Uint32Array = dropTwins(red0);
+      if (!edgesClosed(red)) red = red0;
+      if (red.length < 12 || !edgesClosed(red)) continue;
+      const P2 = Float64Array.from(p2);
+      const ok = () => {
+        const c = checkMesh({
+          positions: P2,
+          triangles: red,
+          region: new Uint32Array(red.length / 3),
+          regions: [{ name: "piece", op: "piece" }],
+          hardEdges: new Uint32Array(0),
+        });
+        return !!c && (c.ok || /separate piece/.test(c.message ?? ""));
+      };
+      if (ok()) best = { P: P2, T: red };
+      else {
+        const u = untangle(P2, red, 4);
+        if (u.crossed && !u.left && ok()) best = { P: P2, T: red };
+      }
+    }
+    if (!best) {
+      // no clean reduction at twice the share: the piece is left out (counted below)
+      failed++;
+      made.push({ P: [], T: [], area: pieces[i].area });
+      continue;
+    }
+    over += Math.max(0, best.T.length / 3 - shares[i]);
+    made.push({ P: [...best.P], T: [...best.T], area: pieces[i].area });
+  }
+  // overspend taken back from the smallest pieces kept
+  let total = made.reduce((s, m) => s + m.T.length / 3, 0);
+  for (let i = made.length - 1; i > 0 && total > budget; i--) {
+    total -= made[i].T.length / 3;
+    made[i] = { P: [], T: [], area: made[i].area };
+  }
+  let droppedN = pieces.length - keep,
+    droppedA = pieces.slice(keep).reduce((s, p) => s + p.area, 0);
+  for (const m of made) {
+    if (!m.T.length) {
+      droppedN++;
+      droppedA += m.area;
+      continue;
+    }
+    const v0 = outP.length / 3;
+    outP.push(...m.P);
+    for (const x of m.T) outT.push(x + v0);
+  }
+  const n = outT.length / 3;
+  const words = `budget ${budget} triangles kept: ${n} in ${pieces.length - droppedN} closed piece(s)${
+    droppedN
+      ? `; left out the ${droppedN} smallest piece(s) (${((100 * droppedA) / Math.max(1e-9, totalArea)).toFixed(1)} % of the surface) to stay within it`
+      : ""
+  }${over ? `; ${over} triangles over the shares of pieces that needed them, taken from the smallest` : ""}`;
+  return {
+    P: Float64Array.from(outP),
+    T: Uint32Array.from(outT),
+    words,
+    dropped: droppedN,
+    failed,
+    lost: droppedA / Math.max(1e-9, totalArea),
   };
 }
 
