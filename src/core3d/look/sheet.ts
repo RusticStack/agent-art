@@ -1240,6 +1240,10 @@ export class Studio {
                     normal: Buffer.from(mesh.texture.normal).toString("base64"),
                   }
                 : {}),
+              ...(mesh.texture.repeat ? { repeat: true } : {}),
+              ...(mesh.texture.alphaTest !== undefined
+                ? { alphaTest: mesh.texture.alphaTest }
+                : {}),
             }
           : null,
       views: views as WireView[],

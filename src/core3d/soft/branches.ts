@@ -22,6 +22,7 @@ import {
   type FramePoint,
 } from "./displace.ts";
 import { BoxBins, fieldBody, smin } from "./field-body.ts";
+import { noise3 } from "../surface/effects.ts";
 import { withMaterial } from "./rails-paint.ts";
 import type { SoftBody } from "./types.ts";
 
@@ -49,6 +50,41 @@ export interface BranchSpec {
   /** Metres: the blended union with its parent (default 0.6 times its first radius). */
   blend?: number;
   material?: string;
+  /**
+   * How each end closes: "round" (default), "cut" (flat, square to the path: a next piece or a
+   * crown joins there), "taper" (narrows to a point), "torn" (cut, broken into splinters).
+   */
+  start?: "round" | "cut" | "taper" | "torn";
+  end?: "round" | "cut" | "taper" | "torn";
+  /** A seeded sideways snake: metres either way, over a wavelength in metres (fades in from the start). */
+  wander?: { amplitude: number; wavelength: number; seed?: number };
+  /** Metres the path's top moves sideways [x, z], growing along it (a leaning trunk). */
+  lean?: [number, number];
+  /**
+   * A buttress flange: a thin wall standing on this branch's centre line (a root), its crest
+   * sweeping down from `top` (metres, world height) where it leaves the parent to the branch at
+   * `reach` metres along it. `sweep` 2 (default) is concave; `edge` the crest's thickness, rounded.
+   */
+  flange?: FlangeSpec;
+  /** Hollows in this branch between its children's flanges, `depth` a share of the radius, fading out by `to` metres along it. */
+  hollows?: { depth: number; to: number };
+  /**
+   * A root plate at this branch's start (a fallen trunk torn out with its roots): the faces within
+   * `depth` metres of its start that look back along it (its own and those of the branches that
+   * leave it) become the region `<op>:<branch>.plate` with `material` (soil and stone caught
+   * between the roots), so the bark does not run onto the plate face.
+   */
+  plate?: { depth: number; material?: string };
+}
+
+export interface FlangeSpec {
+  top: number;
+  thickness: number;
+  edge?: number;
+  reach?: number;
+  sweep?: number;
+  /** Metres the crest wavers up and down (default 0). */
+  wave?: number;
 }
 
 export interface BranchesSpec {
@@ -61,6 +97,8 @@ export interface BranchesSpec {
   facets?: { size?: number; triangles?: number } | false;
   displace?: DisplaceSpec;
   material?: string;
+  /** Varies each flange (top, reach, thickness within 15 %) and the torn ends: same seed, same body. */
+  seed?: number;
 }
 
 /** What a later body (foliage) reads from a branches body: its centre lines. */
@@ -68,6 +106,14 @@ export interface BranchLines {
   name: string;
   path: Vec3[];
   radius: number[];
+  /** The flange on it (a bark pattern's frame line takes this as it is). */
+  flange?: {
+    top: number;
+    reach: number;
+    sweep: number;
+    from: number;
+    y0: number;
+  };
 }
 
 const fail = (cause: string, place: string, retry: string) =>
@@ -91,6 +137,19 @@ const unit = (a: V3): V3 => {
 };
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
+/** A seeded random stream (same seed, same values). */
+function rngOf(seed: number) {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s ^= s << 13;
+    s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    s >>>= 0;
+    return s / 4294967296;
+  };
+}
+
 /** One run of a branch: a round cone between two path points with its own across frame. */
 interface Seg {
   branch: number;
@@ -103,6 +162,11 @@ interface Seg {
   V: V3;
   s0: number;
   flutes?: { count: number; depth: number };
+  /** A cut end at the run's start (A) or end (B): 1 flat, 2 torn. */
+  endA?: number;
+  endB?: number;
+  seed: number;
+  hollow?: { depth: number; to: number; angles: number[]; width: number };
   lo: V3;
   hi: V3;
 }
@@ -123,16 +187,200 @@ interface Fin {
 /** Distance to a run's surface and its frame point (along the branch, across it). */
 function segDist(g: Seg, p: V3): { d: number; f: FramePoint } {
   const q = sub(p, g.a);
-  const h = Math.min(1, Math.max(0, dot(q, g.d) / g.L));
+  const hu = dot(q, g.d) / g.L;
+  // a cut end: the run goes on to the plane at that end instead of a round cap
+  const cutA = g.endA !== undefined && hu < 0;
+  const cutB = g.endB !== undefined && hu > 1;
+  const h = cutA || cutB ? hu : Math.min(1, Math.max(0, hu));
   const w = sub(q, [g.d[0] * h * g.L, g.d[1] * h * g.L, g.d[2] * h * g.L]);
   const x = dot(w, g.U),
     y = dot(w, g.V);
-  let r = g.ra + (g.rb - g.ra) * h;
-  if (g.flutes) {
+  const hc = Math.min(1, Math.max(0, h));
+  let r = g.ra + (g.rb - g.ra) * hc;
+  const lw = len(w);
+  if (g.flutes && lw > 1e-12) {
     const th = Math.atan2(y, x);
-    r *= 1 - g.flutes.depth * 0.5 * (1 - Math.cos(g.flutes.count * th));
+    // beyond an end the point's angle round the axis is undefined on the axis itself: the grooves
+    // fade with the share of `w` that lies across the run, so the field has no jump there
+    const across = Math.hypot(x, y) / lw;
+    r *=
+      1 - across * g.flutes.depth * 0.5 * (1 - Math.cos(g.flutes.count * th));
   }
-  return { d: len(w) - r, f: { s: g.s0 + h * g.L, x, y } };
+  if (g.hollow && lw > 1e-12)
+    r *= 1 - hollowAt(g.hollow, x, y, g.s0 + hc * g.L);
+  let d = lw - r;
+  const s = g.s0 + hc * g.L;
+  const endAt = (kind: number, ax: number) => {
+    // torn: the end plane broken into splinters (seeded noise across the section)
+    if (kind === 2)
+      ax -=
+        0.9 *
+        r *
+        Math.max(
+          -0.3,
+          noise3(x / (r * 0.45 + 1e-6), y / (r * 0.45 + 1e-6), 0.5, g.seed),
+        );
+    return d > 0 && ax > 0 ? Math.hypot(d, ax) : Math.max(d, ax);
+  };
+  if (cutB) d = endAt(g.endB!, (hu - 1) * g.L);
+  else if (cutA) d = endAt(g.endA!, -hu * g.L);
+  return { d, f: { s, x, y } };
+}
+
+/** The share of the radius a hollow between flanges takes at a point (0 at a flange). */
+function hollowAt(
+  o: { depth: number; to: number; angles: number[]; width: number },
+  x: number,
+  y: number,
+  s: number,
+): number {
+  if (s >= o.to || !o.angles.length) return 0;
+  const th = Math.atan2(y, x);
+  let near = Math.PI;
+  for (const a of o.angles) {
+    let dd = Math.abs(th - a) % (2 * Math.PI);
+    if (dd > Math.PI) dd = 2 * Math.PI - dd;
+    near = Math.min(near, dd);
+  }
+  const t = Math.min(1, near / o.width);
+  const across = t * t * (3 - 2 * t);
+  const u = Math.min(1, Math.max(0, (s - o.to * 0.35) / (o.to * 0.65)));
+  return o.depth * across * (1 - u * u * (3 - 2 * u));
+}
+
+/** A flange: a thin wall standing on a branch's centre line, its crest sweeping up to the parent. */
+interface Flange {
+  branch: number;
+  part: number;
+  segs: Seg[];
+  top: number;
+  y0: number;
+  /** Metres along the branch where it leaves its parent's surface (the crest's reach counts from there). */
+  from: number;
+  reach: number;
+  sweep: number;
+  t: number;
+  e: number;
+  wave: number;
+  seed: number;
+  rmin: number;
+  lo: V3;
+  hi: V3;
+}
+
+/** The frame point of the last langeDist call: along its run, across the wall, up it (a share of the crest height times half the flange's height). */
+const flangeFrame: FramePoint = { s: 0, x: 0, y: 0 };
+
+/** Distance to a flange (metres, negative inside): a rounded wall, narrow at its crest. */
+function flangeDist(F: Flange, p: V3): number {
+  let best = Infinity;
+  let tau = 0,
+    s = 0,
+    yc = 0,
+    out = 0;
+  for (const g of F.segs) {
+    const hx = g.d[0] * g.L,
+      hz = g.d[2] * g.L;
+    const L2 = Math.hypot(hx, hz);
+    if (L2 < 1e-9) continue;
+    const qx = p[0] - g.a[0],
+      qz = p[2] - g.a[2];
+    const hu = (qx * hx + qz * hz) / (L2 * L2);
+    const h = Math.min(1, Math.max(0, hu));
+    const ta = (qx * hz - qz * hx) / L2;
+    const o = Math.max(0, -hu, hu - 1) * L2;
+    const k = Math.hypot(ta, o);
+    if (k < best) {
+      best = k;
+      tau = ta;
+      s = g.s0 + h * g.L;
+      yc = g.a[1] + g.d[1] * h * g.L;
+      out = o;
+    }
+  }
+  if (best === Infinity) return Infinity;
+  const f = Math.max(0, 1 - Math.max(0, s - F.from) / F.reach);
+  let H = (F.top - F.y0) * Math.pow(f, F.sweep);
+  if (F.wave > 0) H += F.wave * f * noise3(s / 1.3, 0.5, 0.5, F.seed);
+  const hgt = p[1] - yc;
+  const share = H > 1e-6 ? Math.min(1, Math.max(0, hgt / H)) : 1;
+  flangeFrame.s = s;
+  flangeFrame.x = tau;
+  flangeFrame.y = share * Math.max(0.5, (F.top - F.y0) * 0.5);
+  const half = F.t / 2 + (F.e / 2 - F.t / 2) * Math.sqrt(share);
+  const e = F.e / 2;
+  const qx = Math.max(Math.abs(tau), out) - (half - e);
+  const qy = hgt - (H - e);
+  const rb =
+    Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) +
+    Math.min(Math.max(qx, qy), 0) -
+    e;
+  return Math.max(rb, -(hgt + F.rmin * 0.5));
+}
+
+/** A path resampled with a seeded sideways snake (`wander`) and a lean (`lean`), with its radii. */
+function shapePath(
+  pts: V3[],
+  R: number[],
+  extra: number[][],
+  o: {
+    wander?: { amplitude: number; wavelength: number; seed?: number };
+    lean?: [number, number];
+  },
+): { pts: V3[]; R: number[]; extra: number[][] } {
+  if (!o.wander && !o.lean) return { pts, R, extra };
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++)
+    cum.push(cum[i - 1] + len(sub(pts[i], pts[i - 1])));
+  const total = cum[cum.length - 1];
+  const step = o.wander
+    ? Math.min(o.wander.wavelength / 4, total / 3)
+    : total / Math.max(1, pts.length - 1);
+  const n = o.wander
+    ? Math.max(pts.length, Math.ceil(total / step) + 1)
+    : pts.length;
+  const outP: V3[] = [];
+  const outR: number[] = [];
+  const outX: number[][] = extra.map(() => []);
+  for (let i = 0; i < n; i++) {
+    const s = o.wander ? (total * i) / (n - 1) : cum[i];
+    let j = 0;
+    while (j + 2 < cum.length && cum[j + 1] < s) j++;
+    const f = Math.min(
+      1,
+      Math.max(0, (s - cum[j]) / Math.max(1e-12, cum[j + 1] - cum[j])),
+    );
+    const p: V3 = [0, 1, 2].map(
+      (k) => pts[j][k] + (pts[j + 1][k] - pts[j][k]) * f,
+    ) as V3;
+    const t = unit(sub(pts[j + 1], pts[j]));
+    const share = s / Math.max(1e-12, total);
+    if (o.lean) {
+      const k = Math.pow(share, 1.5);
+      p[0] += o.lean[0] * k;
+      p[2] += o.lean[1] * k;
+    }
+    if (o.wander) {
+      const w = o.wander;
+      const side = unit(
+        Math.abs(t[1]) > 0.95 ? [1, 0, 0] : cross([0, 1, 0], t),
+      );
+      const fadeIn = Math.min(1, s / w.wavelength);
+      const a =
+        w.amplitude * fadeIn * noise3(s / w.wavelength, 0.5, 0.5, w.seed ?? 1);
+      const b =
+        0.35 *
+        w.amplitude *
+        fadeIn *
+        noise3(s / w.wavelength, 3.5, 0.5, (w.seed ?? 1) + 5);
+      for (let k = 0; k < 3; k++) p[k] += side[k] * a;
+      p[1] += b;
+    }
+    outP.push(p);
+    outR.push(R[j] + (R[j + 1] - R[j]) * f);
+    extra.forEach((x, xi) => outX[xi].push(x[j] + (x[j + 1] - x[j]) * f));
+  }
+  return { pts: outP, R: outR, extra: outX };
 }
 
 /** Distance to a fin: a thin wall in the plane through the run's axis, out to its reach. */
@@ -179,6 +427,8 @@ export function buildBranches(
   const blendOf: number[] = [];
   const finBlend: number[] = [];
   const partOfBranch: number[] = [];
+  const flanges: Flange[] = [];
+  const flangeOf: number[] = [];
   let thinnest = Infinity;
   let thinWhat = "";
   list.forEach((b, bi) => {
@@ -195,24 +445,68 @@ export function buildBranches(
         where,
         `{ "name": "${b.name}", "from": "${list[0].name}", ... }`,
       );
-    const pts = (b.path ?? []).filter(
+    const pts0 = (b.path ?? []).filter(
       (p, i, a) => i === 0 || len(sub(p, a[i - 1])) > 1e-6,
     );
-    if (pts.length < 2 || pts.some((p) => !Array.isArray(p) || p.length !== 3))
+    if (
+      pts0.length < 2 ||
+      pts0.some((p) => !Array.isArray(p) || p.length !== 3)
+    )
       throw fail(
         `${where}: its path needs two or more points [x, y, z] in metres`,
         where,
         BRANCHES_EXAMPLE,
       );
-    const R = Array.isArray(b.radius)
+    const R0 = Array.isArray(b.radius)
       ? b.radius
-      : pts.map(() => b.radius as number);
-    if (R.length !== pts.length || R.some((r) => !(r > 0)))
+      : pts0.map(() => b.radius as number);
+    if (R0.length !== pts0.length || R0.some((r) => !(r > 0)))
       throw fail(
-        `${where}: "radius" needs one value above 0 per path point (${pts.length}), or one number`,
+        `${where}: "radius" needs one value above 0 per path point (${pts0.length}), or one number`,
         where,
-        `"radius": [${pts.map(() => 0.3).join(", ")}]`,
+        `"radius": [${pts0.map(() => 0.3).join(", ")}]`,
       );
+    (b.fins ?? []).forEach((fs, k) => {
+      if (
+        !Array.isArray(fs.reach) ||
+        fs.reach.length !== pts0.length ||
+        fs.reach.some((x) => !(x >= 0))
+      )
+        throw fail(
+          `${where}: fin ${k}: "reach" needs one value of 0 or more per path point (${pts0.length})`,
+          `${where}: fin ${k}`,
+          `{ "angle": 0, "reach": [${pts0.map((_, i) => (i === 0 ? 2 : 0)).join(", ")}], "thickness": 0.25 }`,
+        );
+    });
+    const ENDS = ["round", "cut", "taper", "torn"];
+    for (const [key, v] of [
+      ["start", b.start],
+      ["end", b.end],
+    ] as const)
+      if (v !== undefined && !ENDS.includes(v))
+        throw fail(
+          `${where}: "${key}" must be round, cut, taper or torn`,
+          where,
+          `"${key}": "cut"`,
+        );
+    if (b.wander && !(b.wander.amplitude >= 0 && b.wander.wavelength > 0.05))
+      throw fail(
+        `${where}: wander needs amplitude 0 m or more and wavelength above 0.05 m`,
+        where,
+        '"wander": { "amplitude": 0.4, "wavelength": 2.5, "seed": 3 }',
+      );
+    const shaped = shapePath(
+      pts0,
+      R0,
+      (b.fins ?? []).map((f) => f.reach),
+      { wander: b.wander, lean: b.lean },
+    );
+    const pts = shaped.pts;
+    const R = shaped.R.slice();
+    const finReach = shaped.extra;
+    // a tapered end narrows to a point over its last run
+    if (b.end === "taper") R[R.length - 1] = Math.min(R[R.length - 1], 0.04);
+    if (b.start === "taper") R[0] = Math.min(R[0], 0.04);
     if (
       b.flutes &&
       !(b.flutes.count >= 2 && b.flutes.depth >= 0 && b.flutes.depth <= 0.6)
@@ -232,7 +526,8 @@ export function buildBranches(
     });
     lines.push({ name: b.name, path: pts, radius: R });
     blendOf[bi] = b.blend ?? 0.6 * R[0];
-    const minR = Math.min(...R) * (1 - (b.flutes?.depth ?? 0));
+    // a tapered end is meant to narrow to a point: it does not set the grid
+    const minR = Math.min(...shaped.R) * (1 - (b.flutes?.depth ?? 0));
     if (2 * minR < thinnest) {
       thinnest = 2 * minR;
       thinWhat = `branch ${b.name}`;
@@ -276,6 +571,13 @@ export function buildBranches(
         V,
         s0,
         ...(b.flutes ? { flutes: b.flutes } : {}),
+        ...(j === 0 && (b.start === "cut" || b.start === "torn")
+          ? { endA: b.start === "cut" ? 1 : 2 }
+          : {}),
+        ...(j + 2 === pts.length && (b.end === "cut" || b.end === "torn")
+          ? { endB: b.end === "cut" ? 1 : 2 }
+          : {}),
+        seed: (spec.seed ?? 1) * 31 + bi,
         lo,
         hi,
       };
@@ -285,16 +587,6 @@ export function buildBranches(
     }
     (b.fins ?? []).forEach((fs, k) => {
       const fw = `${where}: fin ${k}`;
-      if (
-        !Array.isArray(fs.reach) ||
-        fs.reach.length !== pts.length ||
-        fs.reach.some((x) => !(x >= 0))
-      )
-        throw fail(
-          `${fw}: "reach" needs one value of 0 or more per path point (${pts.length})`,
-          fw,
-          `{ "angle": 0, "reach": [${pts.map((_, i) => (i === 0 ? 2 : 0)).join(", ")}], "thickness": 0.25 }`,
-        );
       if (!(fs.thickness > 0))
         throw fail(
           `${fw}: "thickness" must be above 0 m`,
@@ -315,8 +607,8 @@ export function buildBranches(
       });
       const a = (fs.angle * Math.PI) / 180;
       first.forEach((g, j) => {
-        const fa = fs.reach[j],
-          fb = fs.reach[j + 1];
+        const fa = finReach[k][j],
+          fb = finReach[k][j + 1];
         if (fa <= 0 && fb <= 0) return;
         const w: V3 = unit([
           g.U[0] * Math.cos(a) + g.V[0] * Math.sin(a),
@@ -351,6 +643,132 @@ export function buildBranches(
       ...(b.fins ?? []).map((f) => f.thickness),
       Infinity,
     );
+    if (b.flange) {
+      const F = b.flange;
+      const fw = `${where}: flange`;
+      if (bi === 0)
+        throw fail(
+          `${fw}: a flange stands on a branch that leaves another (a root from the trunk); the first branch has no parent`,
+          fw,
+          '{ "name": "root1", "from": "trunk", "path": [...], "radius": [...], "flange": { "top": 4, "thickness": 0.4 } }',
+        );
+      if (!(F.thickness > 0) || !(F.top > pts[0][1]))
+        throw fail(
+          `${fw}: needs "thickness" above 0 m and "top" (world height, m) above its start ${r3(pts[0][1])} m`,
+          fw,
+          `"flange": { "top": ${r3(pts[0][1] + 3)}, "thickness": 0.4, "edge": 0.14, "reach": 4 }`,
+        );
+      const total = first.reduce((s, g) => s + g.L, 0);
+      const horiz = first.reduce(
+        (s, g) => s + Math.hypot(g.d[0], g.d[2]) * g.L,
+        0,
+      );
+      if (horiz < 0.4 * total)
+        throw fail(
+          `${fw}: a flange stands on a branch that runs out more than up (${b.name} runs ${r3(horiz)} m out over ${r3(total)} m)`,
+          fw,
+          "state the flange on a root that runs out over the ground",
+        );
+      const jr = rngOf((spec.seed ?? 1) * 7919 + bi);
+      const vary = (v: number) =>
+        spec.seed === undefined ? v : v * (1 + (jr() * 2 - 1) * 0.15);
+      const e = Math.min(F.thickness, F.edge ?? F.thickness / 3);
+      // where the branch comes out of its parent's surface: the crest counts its reach from there
+      const pi = names.get(b.from!)!;
+      const psegs = segs.filter((g) => g.branch === pi);
+      let sExit = 0,
+        yExit = pts[0][1];
+      for (let ss = 0, j = 0, acc = 0; ss <= total; ss += 0.05) {
+        while (j < first.length - 1 && acc + first[j].L < ss)
+          acc += first[j++].L;
+        const g = first[j];
+        const h = Math.min(g.L, ss - acc);
+        const q: V3 = [
+          g.a[0] + g.d[0] * h,
+          g.a[1] + g.d[1] * h,
+          g.a[2] + g.d[2] * h,
+        ];
+        if (Math.min(...psegs.map((p) => segDist(p, q).d)) > 0) {
+          sExit = ss;
+          yExit = q[1];
+          break;
+        }
+      }
+      const reach = Math.min(
+        total - sExit,
+        vary(F.reach ?? 0.6 * (total - sExit)),
+      );
+      const top = pts[0][1] + vary(F.top - pts[0][1]);
+      if (e < thinnest) {
+        thinnest = e;
+        thinWhat = `flange of ${b.name} (its crest)`;
+      }
+      const flo: V3 = [0, 1, 2].map(
+        (k) => Math.min(...pts.map((q) => q[k])) - F.thickness - 0.3,
+      ) as V3;
+      const fhi: V3 = [0, 1, 2].map(
+        (k) => Math.max(...pts.map((q) => q[k])) + F.thickness + 0.3,
+      ) as V3;
+      fhi[1] = Math.max(fhi[1], top + 0.3 + (F.wave ?? 0));
+      parts.push({
+        name: withMaterial(
+          `${op}:${b.name}.flange`,
+          b.material ?? spec.material ?? null,
+        ),
+      });
+      flanges.push({
+        branch: bi,
+        part: parts.length - 1,
+        segs: first,
+        top,
+        y0: yExit,
+        from: sExit,
+        reach,
+        sweep: F.sweep ?? 2,
+        t: vary(F.thickness),
+        e,
+        wave: F.wave ?? 0,
+        seed: (spec.seed ?? 1) * 13 + bi,
+        rmin: Math.min(...R),
+        lo: flo,
+        hi: fhi,
+      });
+      flangeOf[bi] = flanges.length - 1;
+      lines[bi].flange = {
+        top,
+        reach,
+        sweep: F.sweep ?? 2,
+        from: sExit,
+        y0: yExit,
+      };
+    }
+  });
+  // hollows: a branch narrows between the flanges of the branches that leave it
+  list.forEach((b, bi) => {
+    if (!b.hollows) return;
+    const own = segs.filter((g) => g.branch === bi);
+    const angles: number[] = [];
+    list.forEach((c, ci) => {
+      if (c.from !== b.name || flangeOf[ci] === undefined) return;
+      const F = flanges[flangeOf[ci]];
+      const p0 = F.segs[0].a;
+      const g = own[0];
+      const w = sub(p0, g.a);
+      const k = dot(w, g.d);
+      const x = dot(sub(w, [g.d[0] * k, g.d[1] * k, g.d[2] * k]), g.U);
+      const y = dot(sub(w, [g.d[0] * k, g.d[1] * k, g.d[2] * k]), g.V);
+      // the flange's run out from the parent sets its angle
+      const dir = F.segs[0].d;
+      const ax = dot(dir, g.U),
+        ay = dot(dir, g.V);
+      angles.push(
+        Math.hypot(ax, ay) > 0.2 ? Math.atan2(ay, ax) : Math.atan2(y, x),
+      );
+    });
+    if (!angles.length) return;
+    const width = Math.PI / Math.max(2, angles.length);
+    for (const g of own)
+      g.hollow = { depth: b.hollows.depth, to: b.hollows.to, angles, width };
   });
   if (spec.displace) checkDisplace(spec.displace, `${op}: displace`);
   const ground = spec.ground;
@@ -358,7 +776,7 @@ export function buildBranches(
   // the grid: two and a half steps across the thinnest wall, within a cell budget
   const lo: V3 = [Infinity, Infinity, Infinity];
   const hi: V3 = [-Infinity, -Infinity, -Infinity];
-  for (const x of [...segs, ...fins])
+  for (const x of [...segs, ...fins, ...flanges])
     for (let k = 0; k < 3; k++) {
       lo[k] = Math.min(lo[k], x.lo[k]);
       hi[k] = Math.max(hi[k], x.hi[k]);
@@ -381,6 +799,8 @@ export function buildBranches(
     );
   const segBins = new BoxBins(segs, 1);
   const finBins = new BoxBins(fins, 1);
+  const flBins = new BoxBins(flanges, 1);
+  const dL = new Float64Array(list.length);
   const B = list.length;
   const dB = new Float64Array(B);
   const dF = new Float64Array(B);
@@ -411,15 +831,37 @@ export function buildBranches(
       const d = finDist(f, p);
       if (d < dF[f.branch]) dF[f.branch] = d;
     }
+    if (flanges.length) {
+      dL.fill(Infinity);
+      for (const i of flBins.at(p)) {
+        const F = flanges[i];
+        const d = flangeDist(F, p);
+        dL[F.branch] = Math.min(dL[F.branch], d);
+        if (disp) {
+          const x = Math.abs(d) / dispReach;
+          if (x < 1) {
+            const w = (1 - x) * (1 - x) * (1 - x);
+            wSum += w;
+            oSum += w * displaceOffset(disp, flangeFrame);
+          }
+        }
+      }
+    }
     let total = Infinity;
     for (let b = 0; b < B; b++) {
       let d = dB[b];
       if (dF[b] < Infinity) d = smin(d, dF[b], finBlend[b]);
+      if (flanges.length && dL[b] < Infinity)
+        d =
+          d === Infinity ? dL[b] : smin(d, dL[b], 0.6 * flanges[flangeOf[b]].t);
       if (d === Infinity) continue;
       total = total === Infinity ? d : smin(total, d, blendOf[b]);
     }
     if (total === Infinity) return Infinity;
-    if (disp && wSum > 0) total -= oSum / wSum;
+    // a weighted mean where segments overlap; where only one reaches, its weight fades the move
+    // to nothing at the reach (dividing by the weight alone left a cliff of the full depth there,
+    // which folded the grid's surface into itself)
+    if (disp && wSum > 0) total -= oSum / Math.max(wSum, 1);
     if (ground) total = Math.max(total, ground.y - gDepth - p[1]);
     return total;
   };
@@ -440,6 +882,13 @@ export function buildBranches(
         best = fins[i].part;
       }
     }
+    for (const i of flBins.at(p)) {
+      const d = flangeDist(flanges[i], p);
+      if (d < bd) {
+        bd = d;
+        best = flanges[i].part;
+      }
+    }
     return best;
   };
   const out = fieldBody(kernel, {
@@ -451,6 +900,112 @@ export function buildBranches(
     hi,
     resolution: res,
     facets: spec.facets === undefined ? { size: 0.25 } : spec.facets,
+  });
+  // root plates: faces near a branch's start that look back along it take their own region
+  const plateWords: string[] = [];
+  list.forEach((b, bi) => {
+    if (!b.plate) return;
+    const g0 = segs.find((g) => g.branch === bi)!;
+    const m = out.mesh;
+    const P = m.positions,
+      T = m.triangles;
+    const ri = m.regions.length;
+    let n = 0;
+    for (let t = 0; t < T.length / 3; t++) {
+      const a = T[t * 3] * 3,
+        bb = T[t * 3 + 1] * 3,
+        cc = T[t * 3 + 2] * 3;
+      const c: V3 = [
+        (P[a] + P[bb] + P[cc]) / 3,
+        (P[a + 1] + P[bb + 1] + P[cc + 1]) / 3,
+        (P[a + 2] + P[bb + 2] + P[cc + 2]) / 3,
+      ];
+      if (dot(sub(c, g0.a), g0.d) > b.plate.depth) continue;
+      const nn = unit(
+        cross(
+          [P[bb] - P[a], P[bb + 1] - P[a + 1], P[bb + 2] - P[a + 2]],
+          [P[cc] - P[a], P[cc + 1] - P[a + 1], P[cc + 2] - P[a + 2]],
+        ),
+      );
+      if (dot(nn, g0.d) > -0.3) continue;
+      m.region[t] = ri;
+      n++;
+    }
+    if (n) {
+      m.regions = [
+        ...m.regions,
+        {
+          name: withMaterial(
+            `${op}:${b.name}.plate`,
+            b.plate.material ?? b.material ?? spec.material ?? null,
+          ),
+          op,
+        },
+      ];
+      plateWords.push(
+        `plate: ${n} triangles within ${b.plate.depth} m of ${b.name}'s start, facing back along it, are region ${op}:${b.name}.plate${b.plate.material ? ` (${b.plate.material})` : ""}`,
+      );
+    }
+  });
+  // cut and torn ends: their end faces take their own region (end grain, not bark)
+  const endWords: string[] = [];
+  list.forEach((b, bi) => {
+    const own = segs.filter((g) => g.branch === bi);
+    for (const key of ["start", "end"] as const) {
+      const kind = b[key];
+      if (kind !== "cut" && kind !== "torn") continue;
+      const g = key === "end" ? own[own.length - 1] : own[0];
+      const o: V3 =
+        key === "end"
+          ? [
+              g.a[0] + g.d[0] * g.L,
+              g.a[1] + g.d[1] * g.L,
+              g.a[2] + g.d[2] * g.L,
+            ]
+          : g.a;
+      const dir: V3 = key === "end" ? g.d : [-g.d[0], -g.d[1], -g.d[2]];
+      const rr = key === "end" ? g.rb : g.ra;
+      const band = kind === "cut" ? Math.max(0.6 * res, 0.03) : 0.9 * rr;
+      const m = out.mesh;
+      const P = m.positions,
+        T = m.triangles;
+      const ri = m.regions.length;
+      let n = 0;
+      for (let t = 0; t < T.length / 3; t++) {
+        if (m.regions[m.region[t]]?.name.includes(".plate")) continue;
+        const a = T[t * 3] * 3,
+          bb = T[t * 3 + 1] * 3,
+          cc = T[t * 3 + 2] * 3;
+        const c: V3 = [
+          (P[a] + P[bb] + P[cc]) / 3,
+          (P[a + 1] + P[bb + 1] + P[cc + 1]) / 3,
+          (P[a + 2] + P[bb + 2] + P[cc + 2]) / 3,
+        ];
+        if (dot(sub(c, o), dir) < -band) continue;
+        const nn = unit(
+          cross(
+            [P[bb] - P[a], P[bb + 1] - P[a + 1], P[bb + 2] - P[a + 2]],
+            [P[cc] - P[a], P[cc + 1] - P[a + 1], P[cc + 2] - P[a + 2]],
+          ),
+        );
+        if (dot(nn, dir) < (kind === "cut" ? 0.7 : 0.3)) continue;
+        m.region[t] = ri;
+        n++;
+      }
+      if (n) {
+        m.regions = [
+          ...m.regions,
+          {
+            name: withMaterial(
+              `${op}:${b.name}.${key}`,
+              b.material ?? spec.material ?? null,
+            ),
+            op,
+          },
+        ];
+        endWords.push(`${op}:${b.name}.${key} (${n} triangles)`);
+      }
+    }
   });
   // joints: a branch blends into its parent when its start lies within the parent plus the blend
   const joints: string[] = [];
@@ -498,7 +1053,7 @@ export function buildBranches(
       })()
     : [0, 0, 0];
   const report = [
-    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}`,
+    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
     ...(unjoined.length ? [`not blended: ${unjoined.join("; ")}`] : []),
     ...(joints.length ? [`joints blended: ${joints.join(", ")}`] : []),
     ...(ground
@@ -509,6 +1064,57 @@ export function buildBranches(
     ...(disp
       ? [
           `displaced: ${disp.kind}, ${disp.depth} m deep, wavelength ${disp.wavelength} m, in each branch's own frame (along it and round it)`,
+        ]
+      : []),
+    ...(flanges.length
+      ? [
+          `flanges: ${flanges.map((F) => `${list[F.branch].name} (top ${r3(F.top)} m, down to it ${r3(F.reach)} m out from the parent's surface, ${r3(F.t)} m thick, crest ${r3(F.e)} m, sweep ${F.sweep})`).join(", ")}`,
+        ]
+      : []),
+    ...list
+      .filter((b) => b.hollows)
+      .map(
+        (b) =>
+          `hollows: ${b.name} narrows by up to ${Math.round(b.hollows!.depth * 100)} % of its radius between the flanges of the branches that leave it, gone by ${b.hollows!.to} m along it`,
+      ),
+    ...(() => {
+      const ends: string[] = [];
+      list.forEach((b, bi) => {
+        const L = lines[bi];
+        for (const [key, kind] of [
+          ["start", b.start],
+          ["end", b.end],
+        ] as const) {
+          if (!kind || kind === "round") continue;
+          const at = key === "end" ? L.path[L.path.length - 1] : L.path[0];
+          const rr =
+            key === "end" ? L.radius[L.radius.length - 1] : L.radius[0];
+          ends.push(
+            kind === "cut"
+              ? `${b.name} ${key} cut flat at [${at.map(r3).join(", ")}] m, radius ${r3(rr)} m: a next piece or a crown joins there`
+              : `${b.name} ${key} ${kind === "taper" ? "tapers to a point" : "torn into splinters"}`,
+          );
+        }
+      });
+      return ends.length ? [`ends: ${ends.join("; ")}`] : [];
+    })(),
+    ...(list.some((b) => b.wander || b.lean)
+      ? [
+          `shaped: ${list
+            .filter((b) => b.wander || b.lean)
+            .map(
+              (b) =>
+                `${b.name}${b.wander ? ` snakes ${b.wander.amplitude} m either way over ${b.wander.wavelength} m` : ""}${b.lean ? ` leans [${b.lean.join(", ")}] m at its top` : ""}`,
+            )
+            .join(
+              ", ",
+            )}; craft.frames.${op} holds the lines as built (a bark pattern's paths)`,
+        ]
+      : []),
+    ...plateWords,
+    ...(endWords.length
+      ? [
+          `ends: end faces are their own regions (end grain: rings, not bark): ${endWords.join(", ")}`,
         ]
       : []),
     ...notes,

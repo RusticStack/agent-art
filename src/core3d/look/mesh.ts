@@ -53,6 +53,10 @@ export type Mesh = {
      * of the studio's screen-derivative frame.
      */
     tangents?: Float32Array | number[];
+    /** The maps repeat outside 0..1 (a tiling material laid over a large plane). Default off. */
+    repeat?: boolean;
+    /** Cut out where the base colour's alpha is under this (card leaves). Default none. */
+    alphaTest?: number;
   };
 };
 

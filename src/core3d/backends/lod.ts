@@ -15,6 +15,55 @@ export interface LodOptions {
   triangles?: number;
   /** Largest move allowed, a share of the asset's size (default 0.02). */
   error?: number;
+  /**
+   * Texels a side of the copy's own maps (a power of two under the full maps' size): the maps are
+   * box-filtered down, so the far copy's file is small. Default: the full maps, as before.
+   */
+  mapSize?: number;
+}
+
+/** RGBA8 maps box-filtered from 
+ to m texels a side (m divides n). */
+function shrink(
+  src: Uint8ClampedArray,
+  n: number,
+  m: number,
+  normal = false,
+): Uint8ClampedArray {
+  const f = n / m;
+  const out = new Uint8ClampedArray(m * m * 4);
+  for (let y = 0; y < m; y++)
+    for (let x = 0; x < m; x++) {
+      const s = [0, 0, 0, 0];
+      for (let j = 0; j < f; j++)
+        for (let i = 0; i < f; i++) {
+          const k = ((y * f + j) * n + x * f + i) * 4;
+          for (let c = 0; c < 4; c++) s[c] += src[k + c];
+        }
+      const o = (y * m + x) * 4;
+      for (let c = 0; c < 4; c++) out[o + c] = s[c] / (f * f);
+      if (normal) {
+        // the averaged normal set back to unit length
+        const v = [0, 1, 2].map((c) => out[o + c] / 127.5 - 1);
+        const l = Math.hypot(v[0], v[1], v[2]) || 1;
+        for (let c = 0; c < 3; c++)
+          out[o + c] = Math.round((v[c] / l + 1) * 127.5);
+      }
+    }
+  return out;
+}
+
+function shrinkF(src: Float32Array, n: number, m: number): Float32Array {
+  const f = n / m;
+  const out = new Float32Array(m * m);
+  for (let y = 0; y < m; y++)
+    for (let x = 0; x < m; x++) {
+      let s = 0;
+      for (let j = 0; j < f; j++)
+        for (let i = 0; i < f; i++) s += src[(y * f + j) * n + x * f + i];
+      out[y * m + x] = s / (f * f);
+    }
+  return out;
 }
 
 export function lodCopy(
@@ -98,12 +147,45 @@ export function lodCopy(
     }
   const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
   const { shading: _s, morphs: _m, ...rest } = input;
+  let maps = input.maps;
+  let mapWords = "the same maps and UVs";
+  const n0 = input.maps.size;
+  if (o.mapSize !== undefined) {
+    const m0 = o.mapSize;
+    if (!(
+      m0 >= 16 &&
+      m0 <= n0 &&
+      Number.isInteger(n0 / m0) &&
+      ((n0 / m0) & (n0 / m0 - 1)) === 0
+    ))
+      throw new Error(
+        `lod: mapSize ${m0} must be the full maps' ${n0} divided by a power of two (e.g. ${Math.max(16, n0 / 4)})`,
+      );
+    if (m0 < n0) {
+      maps = {
+        ...input.maps,
+        size: m0,
+        baseColor: shrink(input.maps.baseColor, n0, m0),
+        metallicRoughness: shrink(input.maps.metallicRoughness, n0, m0),
+        emissive: shrink(input.maps.emissive, n0, m0),
+        normal: input.maps.normal
+          ? shrink(input.maps.normal, n0, m0, true)
+          : null,
+        height: input.maps.height ? shrinkF(input.maps.height, n0, m0) : null,
+        ...(input.maps.sheetOverlay
+          ? { sheetOverlay: shrink(input.maps.sheetOverlay, n0, m0) }
+          : {}),
+      };
+      mapWords = `its own maps at ${m0} x ${m0} texels (box-filtered from ${n0}), the same UVs`;
+    }
+  }
   return {
     input: {
       ...rest,
+      maps,
       mesh,
       layout: { ...L, uv: newUV, chartOf },
     },
-    words: `lod: ${T} to ${nT} triangles (${Math.round((100 * nT) / T)} %, asked ${target}), largest move about ${Math.round(r.error * diag * 1000) / 1000} m; the same maps and UVs (chart borders collapse together); flat facet normals`,
+    words: `lod: ${T} to ${nT} triangles (${Math.round((100 * nT) / T)} %, asked ${target}), largest move about ${Math.round(r.error * diag * 1000) / 1000} m; ${mapWords} (chart borders collapse together); flat facet normals`,
   };
 }

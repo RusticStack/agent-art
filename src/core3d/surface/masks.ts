@@ -148,8 +148,10 @@ export function noiseMask(
   allow: (i: number) => boolean,
   what: string,
 ): Float32Array {
-  if (!(n.scale_mm > 0 && n.scale_mm <= 1000))
-    throw new Error(`${what}: noise scale_mm ${n.scale_mm} must be 0 to 1000`);
+  if (!(n.scale_mm > 0 && n.scale_mm <= 20000))
+    throw new Error(
+      `${what}: noise scale_mm ${n.scale_mm} must be 0 to 20000 (20 m, for patches on large nature bodies)`,
+    );
   const N = b.size * b.size;
   const out = new Float32Array(N);
   const s = n.scale_mm / 1000;
@@ -184,9 +186,9 @@ export function breakup(
   k: BreakupSpec,
   what: string,
 ): void {
-  if (!(k.scale_mm > 0 && k.scale_mm <= 1000))
+  if (!(k.scale_mm > 0 && k.scale_mm <= 20000))
     throw new Error(
-      `${what}: breakup scale_mm ${k.scale_mm} must be 0 to 1000`,
+      `${what}: breakup scale_mm ${k.scale_mm} must be 0 to 20000`,
     );
   const a = k.amount ?? 0.5;
   if (!(a >= 0 && a <= 1))

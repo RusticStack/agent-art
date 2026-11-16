@@ -38,6 +38,23 @@ export interface LeafletSpec {
   fold?: number;
   /** true: the two sides alternate instead of facing each other. */
   alternate?: boolean;
+  /**
+   * "point" (default): a leaflet leaves the rib at one point. "broad": its base runs along the rib
+   * (the base corners sit on the rib), so it grows out of it and tapers to its tip.
+   */
+  base?: "point" | "broad";
+}
+
+export interface CrownSpec {
+  /** Metres: the stock the fronds leave from (a short tapered column at the base). */
+  height: number;
+  radius: number;
+  /** Sides of the stock (default 6). */
+  sides?: number;
+  /** Young fronds still curled (fiddleheads) standing in the crown (default 0). */
+  fiddleheads?: number;
+  /** Fiddlehead length, metres (default a quarter of the frond length). */
+  curl_length?: number;
 }
 
 export interface SheetArray {
@@ -77,6 +94,8 @@ export interface SheetSpec {
   thickness?: number;
   leaflets?: LeafletSpec;
   array?: SheetArray;
+  /** A crown at the base: the stock the fronds leave from, with curled young fronds. */
+  crown?: CrownSpec;
   material?: string;
 }
 
@@ -165,6 +184,8 @@ interface Blade {
   twist: number;
   fold: number;
   stations: number;
+  /** Degrees the spine rolls up about its own across direction (a fiddlehead), instead of drooping. */
+  curl?: number;
 }
 
 /** Spine points with their tangent and across direction, drooping and twisting. */
@@ -182,6 +203,12 @@ function spine(b: Blade): { p: V3; t: V3; a: V3; s: number }[] {
     out.push({ p, t, a: tw, s });
     if (i === n) break;
     p = add(p, mul(t, seg));
+    if (b.curl) {
+      // a roll about the blade's own across direction, tighter toward the tip
+      const step = ((b.curl * D) / n) * (0.3 + 1.4 * s);
+      t = unit(turn(t, a, -step));
+      continue;
+    }
     // droop: bend down, more toward the tip (the weight hangs beyond)
     const bendAxis = unit(cross(t, [0, -1, 0]));
     const step = ((b.droop * D) / n) * (0.4 + 1.2 * s);
@@ -217,13 +244,24 @@ class Builder {
   }
 }
 
-/** One blade laid into the builder; returns its triangle count. */
-function layBlade(bl: Builder, b: Blade, r: number): number {
+/**
+ * One blade laid into the builder; returns its triangle count. With `onRib` (the rib's direction
+ * at the base) the base row is two corners on the rib, so the blade grows out of it.
+ */
+function layBlade(bl: Builder, b: Blade, r: number, onRib?: V3): number {
   const t0 = bl.T.length;
   const sp = spine(b);
-  const rows: number[][] = sp.map((q) => {
+  const rows: number[][] = sp.map((q, qi) => {
     const w = (b.width / 2) * shapeAt(b.shape, q.s);
     const n = unit(cross(q.t, q.a));
+    if (qi === 0 && onRib && w > 1e-5) {
+      // the base corners slide along the rib so the base edge lies on it
+      const sn = Math.max(0.35, Math.abs(dot(cross(q.t, onRib), n)));
+      const k = dot(q.a, onRib) >= 0 ? 1 : -1;
+      const L = bl.vert(add(q.p, mul(onRib, (k * w) / sn)), n);
+      const R = bl.vert(sub(q.p, mul(onRib, (k * w) / sn)), n);
+      return [L, R];
+    }
     const mid = bl.vert(q.p, n);
     if (w < 1e-5) return [mid];
     const lift = Math.sin(b.fold * D) * w;
@@ -243,6 +281,12 @@ function layBlade(bl: Builder, b: Blade, r: number): number {
     } else if (A.length === 1 && B.length === 3) {
       bl.tri(A[0], B[0], B[1], r);
       bl.tri(A[0], B[1], B[2], r);
+    } else if (A.length === 2 && B.length === 3) {
+      bl.tri(A[0], B[0], B[1], r);
+      bl.tri(A[0], B[1], A[1], r);
+      bl.tri(A[1], B[1], B[2], r);
+    } else if (A.length === 2 && B.length === 1) {
+      bl.tri(A[0], B[0], A[1], r);
     } else if (A.length === 3 && B.length === 1) {
       bl.tri(A[0], B[0], A[1], r);
       bl.tri(A[1], B[0], A[2], r);
@@ -324,9 +368,13 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
   let ribTris = 0,
     leafTris = 0,
     leaves = 0;
+  // a crown: the fronds leave from a ring at the top of the stock
+  const cr = spec.crown;
+  const top: V3 = cr ? add(base, mul(up, cr.height)) : base;
   for (const c of copies) {
+    const out = unit(sub(c.dir, mul(up, dot(c.dir, up))));
     const rib: Blade = {
-      base,
+      base: cr ? add(top, mul(out, cr.radius * 0.6)) : base,
       dir: c.dir,
       across: c.across,
       length: spec.length * c.scale,
@@ -388,10 +436,78 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
             stations: Math.max(1, Math.round(lf.stations ?? 2)),
           },
           rLeaf,
+          lf.base === "broad" ? q.t : undefined,
         );
         leaves++;
       }
     }
+  }
+  let crownTris = 0;
+  // triangle index range of the closed stock: kept single in a slab (offsetting a solid both
+  // ways leaves a shell inside it that darkens its occlusion)
+  let stock: [number, number] = [0, 0];
+  if (cr) {
+    if (!(cr.height > 0 && cr.radius > 0))
+      throw fail(
+        `${where}: crown needs height and radius above 0 m`,
+        where,
+        '"crown": { "height": 0.12, "radius": 0.09, "fiddleheads": 3 }',
+      );
+    const rCrown = 2;
+    const t0 = bl.T.length;
+    // the stock: a tapered column of `sides` faces, closed at the top
+    const k = Math.max(3, Math.round(cr.sides ?? 6));
+    const ref: V3 = Math.abs(up[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const e1 = unit(cross(ref, up));
+    const e2 = cross(up, e1);
+    const ring = (c: V3, r: number, ph: number) =>
+      Array.from({ length: k }, (_, i) => {
+        const a = ph + (i / k) * 2 * Math.PI;
+        const o = add(mul(e1, Math.cos(a) * r), mul(e2, Math.sin(a) * r));
+        return bl.vert(add(c, o), unit(o));
+      });
+    const low = ring(sub(base, mul(up, cr.radius * 0.3)), cr.radius, 0);
+    const high = ring(top, cr.radius * 0.72, Math.PI / k);
+    const cap = bl.vert(add(top, mul(up, cr.radius * 0.25)), up);
+    for (let i = 0; i < k; i++) {
+      const j = (i + 1) % k;
+      bl.tri(low[i], low[j], high[i], rCrown);
+      bl.tri(low[j], high[j], high[i], rCrown);
+    }
+    // the top as a low cone: its faces look up and out
+    for (let i = 0; i < k; i++) {
+      const j = (i + 1) % k;
+      bl.tri(high[i], high[j], cap, rCrown);
+    }
+    // closed underneath, so the stock is a solid of its own (the slab leaves it single)
+    const foot = bl.vert(sub(base, mul(up, cr.radius * 0.3)), mul(up, -1));
+    for (let i = 0; i < k; i++) bl.tri(low[(i + 1) % k], low[i], foot, rCrown);
+    stock = [t0, bl.T.length];
+    // young fronds rolled up, standing in the crown
+    const nf = Math.max(0, Math.round(cr.fiddleheads ?? 0));
+    for (let i = 0; i < nf; i++) {
+      const az = ((i + 0.3) / Math.max(1, nf)) * 2 * Math.PI + rnd() * 0.6;
+      const out: V3 = add(mul(e1, Math.cos(az)), mul(e2, Math.sin(az)));
+      const dir = unit(add(up, mul(out, 0.25)));
+      layBlade(
+        bl,
+        {
+          base: add(top, mul(out, cr.radius * 0.3)),
+          dir,
+          across: unit(cross(dir, out)),
+          length: cr.curl_length ?? spec.length * 0.25,
+          width: Math.max(spec.width * 1.6, 0.02),
+          shape: "strap",
+          droop: 0,
+          twist: 0,
+          fold: 0,
+          stations: 6,
+          curl: 330,
+        },
+        rCrown,
+      );
+    }
+    crownTris = (bl.T.length - t0) / 3;
   }
   const mat = spec.material ?? null;
   let positions = bl.P;
@@ -408,8 +524,14 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     const T2: number[] = [];
     const R2: number[] = [];
     const uses = new Map<string, number>();
+    const solid = (t: number) => t >= stock[0] && t < stock[1];
     for (let t = 0; t < bl.T.length; t += 3) {
       const [a, b, c] = [bl.T[t], bl.T[t + 1], bl.T[t + 2]];
+      if (solid(t)) {
+        T2.push(a, b, c);
+        R2.push(bl.R[t / 3]);
+        continue;
+      }
       T2.push(a, b, c, a + V, c + V, b + V);
       R2.push(bl.R[t / 3], bl.R[t / 3]);
       for (const [x, y] of [
@@ -422,6 +544,7 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
       }
     }
     for (let t = 0; t < bl.T.length; t += 3) {
+      if (solid(t)) continue;
       const [a, b, c] = [bl.T[t], bl.T[t + 1], bl.T[t + 2]];
       for (const [x, y] of [
         [a, b],
@@ -439,8 +562,8 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     region = R2;
   }
   const names = thin
-    ? [`${op}:sheet.blade`, `${op}:sheet.leaflet`]
-    : [`${op}:blade`, `${op}:leaflet`];
+    ? [`${op}:sheet.blade`, `${op}:sheet.leaflet`, `${op}:sheet.crown`]
+    : [`${op}:blade`, `${op}:leaflet`, `${op}:crown`];
   const used = [...new Set(region)].sort();
   const remap = new Map(used.map((r, i) => [r, i]));
   const mesh: RegionMesh = {
@@ -470,7 +593,7 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     ? `${copies.length} frond${copies.length > 1 ? "s" : ""}, each a rib with ${lf.count} leaflets a side`
     : `${copies.length} blade${copies.length > 1 ? "s" : ""}`;
   const report = [
-    `sheet ${op}: ${what}; ${T} triangles (${thin ? "" : "slab, "}rib ${ribTris}${lf ? `, leaflets ${leafTris} = ${leaves} x ${r3(leafTris / Math.max(1, leaves))}` : ""}${thin ? "" : `, times two sides plus walls`}); box ${hi.map((h, k) => r3(h - lo[k])).join(" x ")} m`,
+    `sheet ${op}: ${what}; ${T} triangles (${thin ? "" : "slab, "}rib ${ribTris}${lf ? `, leaflets ${leafTris} = ${leaves} x ${r3(leafTris / Math.max(1, leaves))}` : ""}${cr ? `, crown ${crownTris} (stock ${cr.height} m, ${Math.round(cr.fiddleheads ?? 0)} curled young fronds)` : ""}${thin ? "" : `, times two sides plus walls`}); box ${hi.map((h, k) => r3(h - lo[k])).join(" x ")} m`,
     thin
       ? "one sheet (open surface): the export writes it double-sided"
       : `a slab ${th} m thick (closed)`,
