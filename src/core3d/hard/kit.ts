@@ -44,6 +44,7 @@ import type { Level, Poly, StackSpec, V2 } from "./kit-shapes.ts";
 import { applyPattern } from "./patterns.ts";
 import type { PatternFeature, PatternSpec } from "./patterns.ts";
 import type { Layout } from "./patterns-layout.ts";
+import { setFeatureReply } from "./features.ts";
 import { addRefLine } from "./refs.ts";
 import { roundFace } from "./round-detail.ts";
 
@@ -1269,6 +1270,28 @@ function toothedRing(
 
 // ---------------------------------------------------------------- kinds
 
+/** The share of `p`'s volume outside `host` (0 to 1), or null when the library refuses the cut. */
+function outsideShare(p: Part, host: Part): number | null {
+  const v = p.measure().volume;
+  if (!(v > 0)) return null;
+  // the part inside the host (a cut that leaves nothing is refused by the library as invalid)
+  const c = p.copy();
+  try {
+    c.intersect(host.copy());
+    return Math.max(0, 1 - c.measure().volume / v);
+  } catch (e) {
+    const m = (e as Error).message ?? "";
+    if (
+      /leaves nothing|does not touch/.test(m) ||
+      (e as { code?: string }).code === "boolean.miss"
+    )
+      return 1;
+    return null;
+  } finally {
+    c.dispose();
+  }
+}
+
 type Maker = (
   cad: Cad,
   host: Part | null,
@@ -1297,12 +1320,26 @@ export function kitKinds(cad: Cad) {
         host?.dispose();
         throw e;
       }
+      // how much of a pin shows outside the body it sits in: a pin that ends inside it is said
+      if (host && kind === "pin" && made.parts.length <= 4) {
+        const shares = made.parts.map((p) => outsideShare(p, host));
+        if (shares.length && shares.every((s) => s !== null)) {
+          const lo = Math.min(...(shares as number[]));
+          made.lines[0] += `; ${Math.round(lo * 100)} % of its volume stands outside "${host.id}"${made.parts.length > 1 ? " (the least of its pins)" : ""}`;
+          if (lo < 0.1)
+            made.lines.push(
+              `warning: ${kind} "${a.op.id}" lies ${Math.round((1 - lo) * 100)} % inside "${host.id}": it will hardly show; move it out, or cut room for it first`,
+            );
+        }
+      }
       const all = host ? [host, ...made.parts] : made.parts;
       const out =
         all.length === 1 ? all[0]! : Part.group(all, host?.id ?? a.op.id);
       if (out !== all[0] || all.length > 1)
         for (const p of all) if (p !== out) p.dispose();
       for (const l of made.lines) addRefLine(out, l);
+      // the kit's reply is the feature reply too (a reader of feature replies sees it)
+      if (made.lines.length) setFeatureReply(out, made.lines.join("; "));
       return { value: out, names: [...new Set(out.names())] };
     };
   return {

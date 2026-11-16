@@ -35,7 +35,8 @@ import type { AcrossAlong } from "./across-along.ts";
 import { addRidges, buildPillow, isPillow } from "./shaped.ts";
 import type { PillowSpec, RidgeSpec } from "./shaped.ts";
 import { buildBordered } from "./border.ts";
-import type { BorderSpec } from "./border.ts";
+import type { AxisDir, BorderSpec, SwellAlong } from "./border.ts";
+import { toWork } from "./border.ts";
 import { addDetails, isFaceRidges, loopBorder } from "./details.ts";
 import type {
   BandSpec,
@@ -200,8 +201,13 @@ export function shapeLoop(
 }
 
 export type SwellBlend = "smooth" | "linear" | "step";
-/** The side view's axis the stations run along: "u" its horizontal (default), "v" its vertical. */
-export type SwellAxis = "u" | "v";
+/**
+ * The side view's axis the stations run along: "u" its horizontal (default), "v" its vertical, or
+ * a stated direction: { angle } degrees from u toward v (counted from `from`, default the origin)
+ * or { from, to } two points (stations count from `from`).
+ */
+export type SwellAxis =
+  "u" | "v" | { angle: number; from?: V2 } | { from: V2; to: V2 };
 export interface SwellStation {
   at: number;
   width: number;
@@ -647,8 +653,10 @@ export interface Swell {
   sizes: { at: number; v: number }[] | null;
   /** Middle offsets by station, when any station states one. */
   centres: { at: number; v: number }[] | null;
-  /** The side view's axis the stations run along. */
-  axis: SwellAxis;
+  /** The side view's axis the stations run along ("d": a stated direction, in `dir`). */
+  axis: "u" | "v" | "d";
+  /** The stated direction and the point its stations count from (axis "d"). */
+  dir: AxisDir | null;
   /** Places where two stations meet: the width (and centre) steps there. */
   steps: number[];
 }
@@ -666,13 +674,23 @@ export function faceAtOf(
   sw: Swell | null,
   width: number,
 ): (p: V2) => { w: number; c: number } {
-  return (p) =>
-    sw ? swellFace(sw, sw.axis === "v" ? p[1] : p[0]) : { w: width, c: 0 };
+  return (p) => (sw ? swellFace(sw, swellX(sw, p)) : { w: width, c: 0 });
+}
+
+/** A side view point's place along the swell's axis. */
+export function swellX(sw: Swell, p: V2): number {
+  if (sw.axis === "d") return toWork(sw.dir!, p)[0];
+  return sw.axis === "v" ? p[1] : p[0];
+}
+
+/** The axis as the border body takes it. */
+export function swellAlong(sw: Swell): SwellAlong {
+  return sw.axis === "d" ? sw.dir! : sw.axis;
 }
 
 /** True when a swell uses anything past the first forms (steps, centres, the vertical axis). */
 export const swellIsShaped = (sw: Swell | null): boolean =>
-  !!sw && (sw.steps.length > 0 || !!sw.centres || sw.axis === "v");
+  !!sw && (sw.steps.length > 0 || !!sw.centres || sw.axis !== "u");
 
 export function swellOf(
   id: string,
@@ -684,7 +702,9 @@ export function swellOf(
   const list = Array.isArray(s) ? s : s.stations;
   const blend =
     (Array.isArray(s) ? undefined : s.blend) ?? spec.blend ?? "smooth";
-  const axis = (Array.isArray(s) ? undefined : s.axis) ?? "u";
+  const axis0 = (Array.isArray(s) ? undefined : s.axis) ?? "u";
+  const dir = swellDir(id, axis0);
+  const axis: "u" | "v" | "d" = dir ? "d" : (axis0 as "u" | "v");
   if (!Array.isArray(list) || !list.length) return null;
   if (!["smooth", "linear", "step"].includes(blend))
     bad(
@@ -692,11 +712,11 @@ export function swellOf(
       `blend "${blend}" is not a blend.`,
       'use "smooth", "linear" or "step"',
     );
-  if (axis !== "u" && axis !== "v")
+  if (!dir && axis0 !== "u" && axis0 !== "v")
     bad(
       id,
-      `swell axis "${axis}" is not "u" or "v".`,
-      'give axis: "u" (stations along the side view\'s horizontal) or "v" (along its vertical)',
+      `swell axis ${JSON.stringify(axis0)} is not "u", "v" or a direction.`,
+      'give axis: "u" (stations along the side view\'s horizontal), "v" (along its vertical), { angle: 35 } (degrees from u toward v) or { from: [u, v], to: [u, v] }',
     );
   // stable: two stations at one place keep the order they are listed in (the first is before
   // the step)
@@ -752,8 +772,44 @@ export function swellOf(
     sizes: any ? st.map((x) => ({ at: x.at, v: x.across ?? asked })) : null,
     centres: anyC ? st.map((x) => ({ at: x.at, v: x.centre ?? 0 })) : null,
     axis,
+    dir,
     steps,
   };
+}
+
+/** A stated direction (angle or two points) as a unit direction and its start; null for "u" or "v". */
+function swellDir(id: string, a: unknown): AxisDir | null {
+  if (!a || typeof a !== "object") return null;
+  const o = a as { angle?: unknown; from?: unknown; to?: unknown };
+  const pt = (p: unknown): p is V2 =>
+    Array.isArray(p) &&
+    p.length === 2 &&
+    p.every((x) => typeof x === "number" && Number.isFinite(x));
+  const fix =
+    "give axis: { angle: 35 } (degrees from u toward v), { angle: 35, from: [u, v] } or { from: [u, v], to: [u, v] }";
+  if (o.from !== undefined && !pt(o.from))
+    bad(
+      id,
+      `swell axis from ${JSON.stringify(o.from)} is not a point [u, v].`,
+      fix,
+    );
+  const from: V2 = (o.from as V2 | undefined) ?? [0, 0];
+  if (o.to !== undefined) {
+    if (!pt(o.to))
+      bad(
+        id,
+        `swell axis to ${JSON.stringify(o.to)} is not a point [u, v].`,
+        fix,
+      );
+    const d: V2 = [o.to[0] - from[0], o.to[1] - from[1]];
+    const L = Math.hypot(d[0], d[1]);
+    if (!(L > 1e-6)) bad(id, "swell axis from and to are the same point.", fix);
+    return { d: [d[0] / L, d[1] / L], o: from };
+  }
+  if (typeof o.angle !== "number" || !Number.isFinite(o.angle))
+    bad(id, `swell axis ${JSON.stringify(a)} has no angle and no to.`, fix);
+  const t = ((o.angle as number) * Math.PI) / 180;
+  return { d: [Math.cos(t), Math.sin(t)], o: from };
 }
 
 /**
@@ -880,7 +936,27 @@ function shapedSwellTool(
   reach: number,
   name: (role: string) => string,
 ): Part {
-  const A = sw.axis === "v" ? ax.v : ax.u;
+  const d2: V2 =
+    sw.axis === "d" ? sw.dir!.d : sw.axis === "v" ? [0, 1] : [1, 0];
+  const A: Vec3 =
+    sw.axis === "d"
+      ? [
+          ax.u[0] * d2[0] + ax.v[0] * d2[1],
+          ax.u[1] * d2[0] + ax.v[1] * d2[1],
+          ax.u[2] * d2[0] + ax.v[2] * d2[1],
+        ]
+      : sw.axis === "v"
+        ? ax.v
+        : ax.u;
+  // stations count from the stated point
+  const O: Vec3 =
+    sw.axis === "d"
+      ? [
+          ax.u[0] * sw.dir!.o[0] + ax.v[0] * sw.dir!.o[1],
+          ax.u[1] * sw.dir!.o[0] + ax.v[1] * sw.dir!.o[1],
+          ax.u[2] * sw.dir!.o[0] + ax.v[2] * sw.dir!.o[1],
+        ]
+      : [0, 0, 0];
   const cen = sw.centres ?? sw.widths.map((x) => ({ at: x.at, v: 0 }));
   const wg = stationGroups(sw.widths, sw.steps);
   const cg = stationGroups(cen, sw.steps);
@@ -957,7 +1033,7 @@ function shapedSwellTool(
   const b0 = bot[0]!.c.poles[0]!;
   const t = Part.curvePrism(cad, {
     id,
-    frame: { origin: [0, 0, 0], xDir: A, normal: cross(A, ax.n) },
+    frame: { origin: O, xDir: A, normal: cross(A, ax.n) },
     loop: [
       ...top.map((x) => piece(x.role, x.c)),
       { name: "end1", poles: [tp[tp.length - 1]!, bp[bp.length - 1]!] },
@@ -1011,12 +1087,14 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
       faceAtOf(sp, rest.width),
       sp
         ? {
-            axis: sp.axis,
+            axis: sp.axis === "v" ? "v" : "u",
+            ...(sp.axis === "d" ? { dir: sp.dir! } : {}),
             changes: [sp.widths[0]!.at, sp.widths[sp.widths.length - 1]!.at],
             extraCuts: [
               ...sp.widths.map((x) => x.at),
               ...sp.steps.flatMap((s) => [s - 1e-5, s + 1e-5]),
             ],
+            ...(sp.steps.length ? { steps: sp.steps } : {}),
           }
         : null,
     );
@@ -1088,7 +1166,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
       ...(shaped && sp
         ? {
             centreAt: (x: number) => swellFace(sp, x).c,
-            along: sp.axis,
+            along: swellAlong(sp),
             // every station and both sides of each step are cuts: straight blends exact,
             // a step a ramp of 0.02 mm
             extraCuts: [
@@ -1170,12 +1248,28 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   const capStart = `side_${word(neg(ax.n))}`;
   const sw = swellOf(id, spec, asked);
   // the swell's axis: the side view's horizontal (u, index 0) or vertical (v, index 1)
+  // or a stated direction (the outline's corners measured along it)
   const sk = sw?.axis === "v" ? 1 : 0;
   const sAx = sk ? ax.v : ax.u;
-  const lo = sw ? Math.min(b.min[sk], sw.widths[0].at) - 0.001 : 0;
+  const span: [number, number] =
+    sw?.axis === "d"
+      ? (() => {
+          const xs = [
+            [b.min[0], b.min[1]],
+            [b.max[0], b.min[1]],
+            [b.max[0], b.max[1]],
+            [b.min[0], b.max[1]],
+          ].map((p) => swellX(sw, p as V2));
+          return [Math.min(...xs), Math.max(...xs)];
+        })()
+      : [b.min[sk], b.max[sk]];
+  const lo = sw ? Math.min(span[0], sw.widths[0].at) - 0.001 : 0;
   const hi = sw
-    ? Math.max(b.max[sk], sw.widths[sw.widths.length - 1].at) + 0.001
+    ? Math.max(span[1], sw.widths[sw.widths.length - 1].at) + 0.001
     : 0;
+  // a 3D point's place along the swell's axis
+  const alongAt = (p: Vec3): number =>
+    sw?.axis === "d" ? swellX(sw, [dot(p, ax.u), dot(p, ax.v)]) : dot(p, sAx);
   // with middle offsets the stations are the body: extruded far enough to hold every station
   const reachOut = sw?.centres
     ? Math.max(
@@ -1242,7 +1336,7 @@ export function buildProfile(cad: Cad, id: string, spec: ProfileSpec): Part {
   // the across size at an edge: the stations' sizes blended along u, at most 0.45 of the width there
   const floor5 = (v: number) => Math.floor(v * 1e5) / 1e5;
   const sizeAt = (mid: Vec3, top = acSize): number => {
-    const u = dot(mid, sAx);
+    const u = alongAt(mid);
     let s = top;
     if (sw?.sizes)
       s = Math.min(top, stepBlendAt(sw.sizes, u, sw.blend, sw.steps));
@@ -1677,7 +1771,7 @@ export function profileKinds(cad: Cad) {
 }
 
 export const PROFILE_HELP = [
-  'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }, { pillow: { edge, reach, steps?, curve? } } (a shaped piece: full width in the middle falling to the edge thickness at the outline over reach metres, in flat steps; reach may be stations [{ at, reach }]; faces pillow_left / pillow_right, the middle side_left / side_right). ridges: { side, count, width, height, length: m | [first, last] } wraps bars round that outline side onto both flat sides, round tips (faces ridge_top, ridge_side). swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default: flat where the width holds, one smooth face where it changes), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). A station\'s centre: m moves the middle along the plane\'s normal there (an arm that leans to one side). Two stations at one place make a hard step (faces swell.step<k>, swell.step<k>b). swell: { stations, blend?, axis: "v" } runs the stations up the side view (width by height: an upper band wider than the lower side). A swell works with border and holes too (a step there is a 0.02 mm ramp). views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
+  'profile: a body from a side outline with shaped depth. { outline: { ref: "receiver" }, width: 0.03, across: { chamfer: 0.004 } }. outline: a traced ref (placed where it was traced, plane from its view) or a loop with plane. width across the plane, centre along its normal (default 0). across: "flat", { chamfer: m } or { round: m } on both flat sides, { taper: [w_top, w_bottom] }, { section: loop (x across, y up) }, { pillow: { edge, reach, steps?, curve? } } (a shaped piece: full width in the middle falling to the edge thickness at the outline over reach metres, in flat steps; reach may be stations [{ at, reach }]; faces pillow_left / pillow_right, the middle side_left / side_right). ridges: { side, count, width, height, length: m | [first, last] } wraps bars round that outline side onto both flat sides, round tips (faces ridge_top, ridge_side). swell: [{ at: <u metres or { ref }>, width, across? }] with blend: "smooth" (default: flat where the width holds, one smooth face where it changes), "linear" (flat panels) or "step"; the across of a station is the across size there; the swelled side keeps the name side_left (in pieces #k, one face for features). A station\'s centre: m moves the middle along the plane\'s normal there (an arm that leans to one side). Two stations at one place make a hard step (faces swell.step<k>, swell.step<k>b). swell: { stations, blend?, axis: "v" } runs the stations up the side view (width by height: an upper band wider than the lower side); axis: { angle: 35, from?: [u, v] } or { from: [u, v], to: [u, v] } runs them along a stated direction (a slanted part), at counted in metres from that point. A swell works with border and holes too (a step there is a true step, face swell.step<k>; a 0.02 mm ramp where an opening crosses the step). Zones (panel region) cross steps as one statement. views: [{ ref: "receiver_top" }] cuts it to other views\' outlines.',
   'border: { width, drop, profile?: "chamfer" | "round" | "cove", facets?, side?: "both" | "left", stretches?: [{ from, to, width } | { sides: [..], width }] }: the flat sides fall drop metres to the outline over width metres, as offset rings of the outline (one flat facet per side and ring, mitred corners, rings meeting where the body is narrow); a stretch of width 0 stays upright; faces border_left / border_right, the middle side_left / side_right. proud: m with a border: the piece stands that far off the face behind it, the drop must stay under it. holes take the border on their own edges. loop: { inner: <outline>, section: { round: m } | { chamfer: m } | { cove: m } | { pillow } }: a guard or ring handle, the inner outline a hole with the same section as the outer edges.',
   'ridges: { on: "left" | "both", along: ["front"] | from, to, inset?, count | pitch, width, height, length: m | [first, last], lean?: deg, section?: "round" | "flat", ends?: "round" | "square", band?: { width, height }, cut?: true } lies bars ON the flat side along that outline stretch, each from inset metres in, turned lean degrees toward the stretch\'s end, refused when one runs past the outline (faces ridge_top, ridge_foot, band_top, band_side); with cut: true each is a groove cut into the outline side instead, length deep from the edge, height deep from each side named (through at half the width), its ends slits on the sides (faces groove_wall, groove_floor). panel: { offset, from, to | along, depth | raise, corner?, on? } (or a list): the outline offset in over a stretch, closed by a straight line, pressed in or raised, its floor following the face (panel_floor / panel_top, panel_wall). A zone: panel: { region: <loop or { ref }> | { above: [[u, v], ...] } | { below: [[u, v], ...] }, raise | depth, edge?: "sharp" | { chamfer: [w, d] } | { round: r }, on? } raises or sinks that region of the side view as part of the body (it may reach past the outline: the body clips it); the region\'s outline is where the step leaves the face, the chamfer or round runs inward (faces panel_top or panel_floor, panel_wall, panel_edge). band: { along | from, to, offset?, width, depth | raise, on? } (or a list): a strip following the outline round its corners and fillets (band_floor / band_top, band_wall).',
   "Faces: <id>:side_<k> (traced side k), side_left / side_right (the flat sides), chamfer_<k>_<side> or round_<k>_<side>, taper.<n>, section.<n>, swell.<n>, view<i>.<n>.",

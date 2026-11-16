@@ -272,7 +272,7 @@ test("library refusal: applied by face, then edge by edge; failed edges named wi
   assert.ok(p.measure().closed);
   assert.equal(
     finishLine(r),
-    'finish "fin": 4 edges asked, 3 done, 0 clamped, 1 refused; 3 new faces; closed',
+    'finish "fin": 4 edges asked, 3 done, 0 clamped, 1 refused (why: 1 the library refused the size there); 3 new faces; closed',
   );
   assert.match(
     finishDetails(r)[0],

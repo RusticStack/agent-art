@@ -38,6 +38,7 @@ import {
   unit,
 } from "../place/index.ts";
 import type { FaceInfo, Relation, Vec3 } from "../place/index.ts";
+import { zoneFamily } from "./face-piece.ts";
 import { FeatureError, hostPiece } from "./features.ts";
 import type { FeatureSpec, OutlineSpec } from "./features.ts";
 import {
@@ -823,6 +824,10 @@ function hostOf(
     );
   const info = geo.face(name, label);
   const set = rays.regionsOf(whole ?? name);
+  // zones raised or sunk on this side stand for it where they moved it: a copy stated on the
+  // side lands on the zone's top or floor at its place
+  if (!wantRound)
+    for (const r of zoneFamily(rays.m, whole ?? name, info.normal)) set.add(r);
   const F = info.frame;
   const BIG = rays.diag * 2 + 1;
   const world = (q: V2): Vec3 =>

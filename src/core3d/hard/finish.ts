@@ -300,7 +300,21 @@ export function finishLine(r: FinishReport): string {
     ? ` (on each of ${r.perPart.parts} parts before the union; ${r.perPart.joined} edges where parts meet left as joined)`
     : "";
   const em = r.empty?.length ? `; ${r.empty.join("; ")}` : "";
-  return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}${pp}${em}`;
+  return `finish "${r.step}": ${r.asked} edges asked, ${r.done.length} done, ${r.clamped.length} clamped, ${r.refused.length} refused${whyLine(r)}; ${r.newFaces} new faces; ${r.closed ? "closed" : "NOT closed"}${pp}${em}`;
+}
+
+/** Why, by reason, when more than a tenth of the edges asked were refused: ` (why: 300 no room ...; ...)`. */
+function whyLine(r: FinishReport): string {
+  if (!r.refused.length || r.refused.length * 10 <= r.asked) return "";
+  const n = new Map<string, number>();
+  for (const c of r.refused) {
+    const g = refusalGroup(c.why);
+    n.set(g, (n.get(g) ?? 0) + 1);
+  }
+  return ` (why: ${[...n]
+    .sort((a, b) => b[1] - a[1])
+    .map(([g, k]) => `${k} ${g}`)
+    .join("; ")})`;
 }
 
 /** The step a part was finished by, when it was. */

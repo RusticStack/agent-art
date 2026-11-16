@@ -19,7 +19,16 @@ import type { Cad, Vec3 } from "../backends/cad.ts";
 import { KernelError, fmt } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
 import type { LoopSpec, PlaneName, V2 } from "../kernel/exact/section.ts";
-import { buildBorderBody } from "./border.ts";
+import {
+  alongWord,
+  axisDir,
+  buildBorderBody,
+  fromWork,
+  pointIn,
+  splitByLine,
+  toWork,
+} from "./border.ts";
+import type { AxisDir, SwellAlong } from "./border.ts";
 import { loopArea } from "./wavefront.ts";
 
 export type ZoneEdge =
@@ -39,8 +48,12 @@ export interface ZoneCtx {
   /** The swell's axis and where its thickness changes (null: one width). */
   swell: {
     axis: "u" | "v";
+    /** A stated direction the stations run along (then `axis` is not read). */
+    dir?: AxisDir;
     changes: [number, number];
     extraCuts?: number[];
+    /** Hard steps (two stations at one place), metres along the axis. */
+    steps?: number[];
   } | null;
 }
 
@@ -251,7 +264,9 @@ export function addZone(
   const D = er.pts[er.pts.length - 1]![1];
   const rings = er.pts.map(([x, h]) => [x / W, h / D] as [number, number]);
   const axis = c.swell?.axis ?? "u";
-  const face = (x: number) => c.faceAt(axis === "v" ? [0, x] : [x, 0]);
+  const along: SwellAlong = c.swell?.dir ?? axis;
+  const ad = axisDir(along);
+  const face = (x: number) => c.faceAt(ad ? fromWork(ad, x, 0) : [x, 0]);
   // the slab's two levels along the normal (from c0): outer and inner
   const levels = (x: number): [number, number] => {
     const f = face(x);
@@ -261,29 +276,63 @@ export function addZone(
       : [F + s * (k + over), f.c];
   };
   const bordered = sink ? -s : s;
-  let slab: Part;
-  try {
-    slab = buildBorderBody(c.cad, c.id, {
+  const steps = c.swell?.steps ?? [];
+  // one slab over a loop of the region; `run`: the stretch between two hard steps it lies in (its
+  // levels held to that run, so no step lies inside it), its edges on a step upright (no edge)
+  const makeSlab = (
+    loop: { pts: V2[]; cut: boolean[] },
+    run?: [number, number],
+  ): Part => {
+    const lv = (x: number) =>
+      levels(run ? Math.min(run[1] - 4e-5, Math.max(run[0] + 4e-5, x)) : x);
+    const cuts = run
+      ? (c.swell?.extraCuts ?? []).filter(
+          (x) => x > run[0] + 3e-5 && x < run[1] - 3e-5,
+        )
+      : c.swell?.extraCuts;
+    // the closing edge (last point to the first) takes no name: start after an edge on no step
+    const j = loop.cut.findIndex((x) => !x);
+    if (loop.cut[loop.pts.length - 1] && j >= 0) {
+      const r = j + 1;
+      loop = {
+        pts: [...loop.pts.slice(r), ...loop.pts.slice(0, r)],
+        cut: [...loop.cut.slice(r), ...loop.cut.slice(0, r)],
+      };
+    }
+    return buildBorderBody(c.cad, c.id, {
       outline: {
-        start: poly[0]!,
-        segments: poly.slice(1).map((q) => ({ to: q })),
+        start: loop.pts[0]!,
+        segments: loop.pts.slice(1).map((q, i) => ({
+          to: q,
+          // the segment arriving at point i + 1 is edge i of the loop
+          ...(loop.cut[i] ? { name: `stepcut${i}` } : {}),
+        })),
         close: true,
       } as LoopSpec,
       plane: c.plane,
-      width: Math.abs(levels(0)[0] - levels(0)[1]),
+      width: Math.abs(lv(0)[0] - lv(0)[1]),
       centre: c.c0,
       widthAt: (x) => {
-        const [a, b] = levels(x);
+        const [a, b] = lv(x);
         return Math.abs(a - b);
       },
       centreAt: (x) => {
-        const [a, b] = levels(x);
+        const [a, b] = lv(x);
         return (a + b) / 2;
       },
-      changes: c.swell?.changes ?? null,
-      ...(c.swell?.extraCuts ? { extraCuts: c.swell.extraCuts } : {}),
-      ...(axis === "v" ? { along: "v" as const } : {}),
-      weight: () => W,
+      changes: run
+        ? c.swell?.changes
+          ? [
+              Math.max(c.swell.changes[0], run[0]),
+              Math.min(c.swell.changes[1], run[1]),
+            ]
+          : null
+        : (c.swell?.changes ?? null),
+      ...(cuts ? { extraCuts: cuts } : {}),
+      ...(along !== "u" ? { along } : {}),
+      // across a hard step the facets are split into flat pieces (bent, they folded over)
+      splitFacets: steps.length > 0,
+      weight: (name) => (/stepcut/.test(name) ? 0 : W),
       drop: D,
       scaleDrop: false,
       profile: "chamfer",
@@ -300,14 +349,142 @@ export function addZone(
               ? `${word}_floor`
               : `${word}_top`,
     }).part;
+  };
+  let slabs: Part[];
+  let split = "";
+  try {
+    slabs = [makeSlab({ pts: poly, cut: poly.map(() => false) })];
   } catch (e) {
-    const m = (e as Error).message;
-    return bad(
-      c.id,
-      `panel ${what}: its ${sink ? "sunk" : "raised"} zone with a ${er.word} edge could not be made (${m.slice(0, 200)}).`,
-      "give a smaller edge, or a region wider than twice the edge",
-    );
+    // across hard steps: the region in pieces at each step, each piece's slab held to its own
+    // run, the edge left off where a piece meets the next (the zone steps with the body there)
+    let pieces: { pts: V2[]; cut: boolean[] }[] | null = null;
+    if (steps.length) {
+      try {
+        pieces = splitAtSteps(poly, steps, ad);
+      } catch {
+        pieces = null;
+      }
+    }
+    const made: Part[] = [];
+    try {
+      if (!pieces || pieces.length < 2) throw e;
+      for (const pc of pieces) {
+        const xs = pc.pts.map((p) => (ad ? toWork(ad, p)[0] : p[0]));
+        const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+        const lo = Math.max(-Infinity, ...steps.filter((x) => x <= mid));
+        const hi = Math.min(Infinity, ...steps.filter((x) => x > mid));
+        made.push(makeSlab(pc, [lo, hi]));
+      }
+      slabs = made;
+      split = `; made in ${made.length} pieces split at the swell's step(s) at ${steps.map((x) => fmt(x)).join(", ")} m along ${alongWord(along)}`;
+    } catch (e2) {
+      for (const m of made) m.dispose();
+      const m = (e2 as Error).message;
+      return bad(
+        c.id,
+        `panel ${what}: its ${sink ? "sunk" : "raised"} zone with a ${er.word} edge could not be made (${m.slice(0, 200)}).`,
+        narrowRetry(poly, W, er.word),
+      );
+    }
   }
+  return zoneWith(c, body, slabs, what, s, k, sink, er.word, word, split);
+}
+
+/** The region cut at each step (in the axis' coordinate), each piece with its edges on a step marked. */
+function splitAtSteps(
+  poly: V2[],
+  steps: number[],
+  ad: AxisDir | null,
+): { pts: V2[]; cut: boolean[] }[] {
+  // work with the axis as x (turned as the border body does)
+  const to = (p: V2): V2 => (ad ? toWork(ad, p) : p);
+  const back = (p: V2): V2 => (ad ? fromWork(ad, p[0], p[1]) : p);
+  let pieces: V2[][] = [poly.map(to)];
+  for (const st of steps) pieces = pieces.flatMap((p) => splitByLine(p, st));
+  return pieces.map((pts) => {
+    if (loopArea(pts) < 0) pts = pts.slice().reverse();
+    // edge i runs from point i to point i + 1: on a step when both ends lie on one
+    const cut = pts.map((p, i) => {
+      const q = pts[(i + 1) % pts.length]!;
+      return steps.some(
+        (st) => Math.abs(p[0] - st) < 1e-9 && Math.abs(q[0] - st) < 1e-9,
+      );
+    });
+    // the loop's segment k arrives at point k + 1: edge k
+    return { pts: pts.map(back), cut };
+  });
+}
+
+/** The retry for a zone whose slab could not be made: the region's narrowest width against the edge. */
+function narrowRetry(poly: V2[], W: number, word: string): string {
+  // the narrowest width: the largest inset that leaves the region whole, doubled
+  let lo = 0;
+  let hi = 0.05;
+  const box = poly.reduce(
+    (b, p) => [
+      Math.min(b[0], p[0]),
+      Math.min(b[1], p[1]),
+      Math.max(b[2], p[0]),
+      Math.max(b[3], p[1]),
+    ],
+    [Infinity, Infinity, -Infinity, -Infinity],
+  );
+  hi = Math.min(hi, (box[2] - box[0]) / 2, (box[3] - box[1]) / 2);
+  const ok = (d: number) => {
+    // a grid point at least d from every edge of the region
+    const n = 40;
+    for (let i = 1; i < n; i++)
+      for (let j = 1; j < n; j++) {
+        const p: V2 = [
+          box[0] + ((box[2] - box[0]) * i) / n,
+          box[1] + ((box[3] - box[1]) * j) / n,
+        ];
+        if (!pointIn(poly, p)) continue;
+        let m = Infinity;
+        for (let k = 0; k < poly.length; k++)
+          m = Math.min(m, segDist(p, poly[k]!, poly[(k + 1) % poly.length]!));
+        if (m >= d) return true;
+      }
+    return false;
+  };
+  for (let i = 0; i < 20; i++) {
+    const m = (lo + hi) / 2;
+    if (ok(m)) lo = m;
+    else hi = m;
+  }
+  const width = 2 * lo;
+  if (width < 2 * W + 1e-5)
+    return `the region is ${fmt(width)} m across at its narrowest and the ${word} edge takes ${fmt(W)} m a side: give a region at least ${fmt(2 * W + 2e-4)} m across there, or an edge at most ${fmt(Math.max(1e-5, width / 2 - 1e-4))} m wide`;
+  return "give a smaller edge, or a region wider than twice the edge";
+}
+
+function segDist(p: V2, a: V2, b: V2): number {
+  const e: V2 = [b[0] - a[0], b[1] - a[1]];
+  const l2 = e[0] * e[0] + e[1] * e[1];
+  const t =
+    l2 > 0
+      ? Math.max(
+          0,
+          Math.min(1, ((p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1]) / l2),
+        )
+      : 0;
+  return Math.hypot(p[0] - a[0] - e[0] * t, p[1] - a[1] - e[1] * t);
+}
+
+/** Cuts the slab from (sunk) or joins it to (raised) the body moved by the step; the reply line. */
+function zoneWith(
+  c: ZoneCtx,
+  body: Part,
+  slabs: Part[],
+  what: string,
+  s: 1 | -1,
+  k: number,
+  sink: boolean,
+  edgeWord: string,
+  word: string,
+  split: string,
+): string {
+  const er = { word: edgeWord };
   const k2 = sink ? -k : k;
   const moved = body.transformed({
     move: [c.ax.n[0] * s * k2, c.ax.n[1] * s * k2, c.ax.n[2] * s * k2],
@@ -323,39 +500,48 @@ export function addZone(
   const miss = (e: unknown) =>
     (e as { code?: string }).code === "boolean.miss" ||
     /leaves nothing|does not touch/.test((e as Error).message ?? "");
-  let none = "";
+  // each slab is shaped against the body as it was (the moved copy) before any is applied
+  let did = 0;
   try {
-    if (sink) {
-      // the slab may lie wholly above the moved face (a region where the face already falls,
-      // as on a border): nothing to take off it
+    for (const sl of slabs)
+      if (sink) {
+        // the slab may lie wholly above the moved face (a region where the face already falls,
+        // as on a border): nothing to take off it
+        try {
+          sl.cut(moved);
+        } catch (e) {
+          if (!miss(e)) throw e;
+        }
+      } else {
+        try {
+          sl.intersect(moved);
+        } catch (e) {
+          if (!miss(e)) throw e;
+          sl.dispose();
+          slabs = slabs.filter((x) => x !== sl);
+        }
+      }
+    moved.dispose();
+    for (const sl of slabs) {
       try {
-        slab.cut(moved);
+        if (sink) body.cut(sl);
+        else body.join(sl);
+        did++;
       } catch (e) {
         if (!miss(e)) throw e;
+        sl.dispose();
       }
-      moved.dispose();
-      try {
-        body.cut(slab);
-      } catch (e) {
-        if (!miss(e)) throw e;
-        none = "it takes nothing off: the face there already lies deeper";
-      }
-    } else {
-      try {
-        slab.intersect(moved);
-      } catch (e) {
-        if (!miss(e)) throw e;
-        none = "it adds nothing: the region lies off the body";
-      }
-      moved.dispose();
-      if (!none) body.join(slab);
-      else slab.dispose();
     }
   } catch (e) {
-    slab.dispose();
+    for (const sl of slabs) sl.dispose();
     throw e;
   }
+  const none = did
+    ? ""
+    : sink
+      ? "it takes nothing off: the face there already lies deeper"
+      : "it adds nothing: the region lies off the body";
   if (none)
     return `panel ${what}: ${sink ? `sunk ${fmt(k)} m` : `raised ${fmt(k)} m`}, edge ${er.word}: ${none}; check the region against the outline and the border`;
-  return `panel ${what}: ${sink ? `sunk ${fmt(k)} m` : `raised ${fmt(k)} m`}, edge ${er.word}; faces ${c.id}:${word}_${sink ? "floor" : "top"}, ${c.id}:${word}_wall${er.word === "sharp" ? "" : `, ${c.id}:${word}_edge`}`;
+  return `panel ${what}: ${sink ? `sunk ${fmt(k)} m` : `raised ${fmt(k)} m`}, edge ${er.word}${split}; faces ${c.id}:${word}_${sink ? "floor" : "top"}, ${c.id}:${word}_wall${er.word === "sharp" ? "" : `, ${c.id}:${word}_edge`}`;
 }
