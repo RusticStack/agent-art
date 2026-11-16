@@ -113,16 +113,178 @@ export const FACE_BOXES: {
 ];
 
 /**
- * The closed eye (left side, mirrored): the socket inside an ellipse round `centre` (front view, metres)
- * becomes one stated patch with `corners` outline points, an upper lid plane, a lid line and a lower
- * lid plane; no seeds inside.
+ * A point of a stated patch, on the left (x >= 0; mirrored to the right, x = 0 is on the midline):
+ * `front` the surface seen at (x, y) from the front, `near` the surface point closest to (x, y, z),
+ * `between` the point at share t from one named point to another (both on the same side). A
+ * `between` point is not on the dense surface: the lid line is the chord between the lids, so it
+ * does not sink into the closed lid seam.
  */
-export const EYE = {
-  centre: [0.033, 1.485] as [number, number],
-  rx: 0.022,
-  up: 0.013,
-  down: 0.014,
-  corners: 8,
+export type PatchPt =
+  | { front: [number, number] }
+  | { near: [number, number, number] }
+  | { between: [string | PatchPt, string | PatchPt, number] };
+
+/**
+ * A stated patch: the dense surface inside `outline` is replaced by planes between named points.
+ * `outline` runs on the left from the top midline point to the bottom one (both ends on x = 0);
+ * `midline` lists the inner midline points from top to bottom. The triangles are the constrained
+ * Delaunay triangulation of the left half, seen from `centre` (azimuth and elevation, so the
+ * nose's underside and the lid planes open up), with `edges` kept as stated edges; the right half
+ * is the mirror. Every patch corner is kept and every patch edge is a crease through faceting.
+ */
+export interface Patch {
+  centre: [number, number, number];
+  points: Record<string, PatchPt>;
+  outline: string[];
+  midline: string[];
+  edges: [string, string][];
+}
+
+/**
+ * The face from the brow to the chin and between the cheeks (statement frame, metres): brow
+ * ridge, socket, upper lid, lid line, lower lid and under-eye rows round each eye; nose bridge,
+ * two side planes, tip, wings and the underside with the nostrils; upper lip two planes a side
+ * with the centre notch, the mouth line, the lower lip, the fold under it and the chin.
+ */
+export const FACE: Patch = {
+  centre: [0, 1.46, 0.03],
+  points: {
+    // midline, top to bottom
+    fore_m: { front: [0, 1.515] },
+    glab_m: { front: [0, 1.5005] },
+    root_m: { front: [0, 1.4855] },
+    dors_m: { front: [0, 1.469] },
+    tip_m: { front: [0, 1.4525] },
+    colu_m: { near: [0, 1.4465, 0.147] },
+    sub_m: { front: [0, 1.4405] },
+    bow_m: { front: [0, 1.4325] },
+    mouth_m: {
+      between: [{ front: [0, 1.4285] }, { front: [0, 1.4225] }, 0.5],
+    },
+    lob_m: { front: [0, 1.4145] },
+    fold_m: { front: [0, 1.4105] },
+    chin_m: { front: [0, 1.4] },
+    chinlow_m: { front: [0, 1.389] },
+    // outline, top to bottom
+    fore1: { front: [0.022, 1.515] },
+    fore2: { front: [0.044, 1.5105] },
+    temple: { front: [0.057, 1.4955] },
+    ck_out: { front: [0.058, 1.476] },
+    ck_low: { front: [0.055, 1.452] },
+    jaw_hi: { front: [0.051, 1.43] },
+    jaw1: { front: [0.046, 1.41] },
+    chin_s: { front: [0.024, 1.394] },
+    // under the jaw and the chin, to where the neck begins
+    uj: { near: [0.045, 1.398, 0.075] },
+    uc_s: { near: [0.024, 1.386, 0.092] },
+    uc_m: { near: [0, 1.385, 0.095] },
+    // brow ridge and the socket's top
+    br_in: { front: [0.012, 1.501] },
+    br_mid: { front: [0.03, 1.5045] },
+    br_out: { front: [0.047, 1.4995] },
+    // socket: chords from the lids to the brow, so the socket is a shallow plane, not the fold
+    cr_in: { between: ["e_in", "br_in", 0.5] },
+    cr_mid: { between: ["ul", "br_mid", 0.45] },
+    cr_out: { between: ["e_out", "br_out", 0.5] },
+    // lids: corners, the upper lid's apex, the lid line (chords across the closed lids), the
+    // lower lid's edge under the eye
+    e_in: { front: [0.0135, 1.4855] },
+    e_out: { front: [0.0495, 1.4885] },
+    ul: { front: [0.0305, 1.4915] },
+    ld1: {
+      between: [{ front: [0.024, 1.4905] }, { front: [0.024, 1.481] }, 0.5],
+    },
+    ld2: {
+      between: [{ front: [0.04, 1.4905] }, { front: [0.04, 1.4825] }, 0.5],
+    },
+    ue1: { front: [0.024, 1.4765] },
+    ue2: { front: [0.041, 1.478] },
+    // where the nose's side plane meets the cheek
+    nj: { front: [0.0145, 1.4715] },
+    // nose: side of the bridge, side plane, tip side, wing, underside
+    ns_top: { front: [0.007, 1.481] },
+    ns_mid: { front: [0.0095, 1.466] },
+    tip_s: { front: [0.0065, 1.4515] },
+    wing_t: { front: [0.0125, 1.4545] },
+    ac: { front: [0.0185, 1.4555] },
+    wing_o: { front: [0.0178, 1.4475] },
+    wing_b: { near: [0.0125, 1.4435, 0.133] },
+    nostril: { near: [0.006, 1.4455, 0.14] },
+    // cheek: cheekbone, nasolabial fold, beside the mouth and the chin
+    cb1: { front: [0.03, 1.462] },
+    cb2: { front: [0.046, 1.463] },
+    nl1: { front: [0.0205, 1.441] },
+    nl2: { front: [0.027, 1.4285] },
+    ck_m: { front: [0.037, 1.418] },
+    // lips
+    pk: { front: [0.0055, 1.4335] },
+    ub: { front: [0.0135, 1.431] },
+    corner: { front: [0.0225, 1.427] },
+    ml: {
+      between: [{ front: [0.011, 1.4285] }, { front: [0.011, 1.4235] }, 0.5],
+    },
+    lb: { front: [0.012, 1.4145] },
+    fold_s: { front: [0.014, 1.4095] },
+    chin_s2: { front: [0.013, 1.399] },
+    jaw_m: { front: [0.033, 1.404] },
+  },
+  outline: [
+    "fore_m",
+    "fore1",
+    "fore2",
+    "temple",
+    "ck_out",
+    "ck_low",
+    "jaw_hi",
+    "jaw1",
+    "uj",
+    "uc_s",
+    "uc_m",
+  ],
+  midline: [
+    "glab_m",
+    "root_m",
+    "dors_m",
+    "tip_m",
+    "colu_m",
+    "sub_m",
+    "bow_m",
+    "mouth_m",
+    "lob_m",
+    "fold_m",
+    "chin_m",
+    "chinlow_m",
+  ],
+  edges: [
+    ["br_in", "br_mid"],
+    ["br_mid", "br_out"],
+    ["cr_in", "cr_mid"],
+    ["cr_mid", "cr_out"],
+    ["e_in", "ld1"],
+    ["ld1", "ld2"],
+    ["ld2", "e_out"],
+    ["e_in", "ue1"],
+    ["ue1", "ue2"],
+    ["ue2", "e_out"],
+    ["e_in", "nj"],
+    ["ns_top", "ns_mid"],
+    ["ns_mid", "wing_t"],
+    ["wing_t", "ac"],
+    ["ac", "wing_o"],
+    ["wing_o", "wing_b"],
+    ["tip_s", "wing_t"],
+    ["nj", "ac"],
+    ["wing_o", "nl1"],
+    ["nl1", "nl2"],
+    ["bow_m", "pk"],
+    ["pk", "ub"],
+    ["ub", "corner"],
+    ["mouth_m", "ml"],
+    ["ml", "corner"],
+    ["lb", "corner"],
+    ["lob_m", "lb"],
+    ["cb1", "cb2"],
+  ],
 };
 
 /**
@@ -188,65 +350,13 @@ export const TORSO: (
 export const TORSO_LEAVES =
   /^(chest|upper_back|belly|lower_back|pelvis|(left|right)_(breast|buttock))$/;
 
-/** Crease lines of the face (left side; mirrored). */
-export const FACE_LINES: Pt[][] = [
-  // jaw line from the chin to under the ear
-  [
-    { front: [0, 1.384] },
-    { front: [0.03, 1.392] },
-    { front: [0.055, 1.408] },
-    { side: [1.422, 0.075] },
-    { side: [1.44, 0.05] },
-  ],
-  // brow ridge
-  [
-    { front: [0, 1.5] },
-    { front: [0.02, 1.502] },
-    { front: [0.04, 1.502] },
-    { front: [0.056, 1.494] },
-  ],
-  // side of the nose bridge to the wing
-  [
-    { front: [0.006, 1.483] },
-    { front: [0.013, 1.456] },
-    { front: [0.018, 1.447] },
-  ],
-  // cheekbone
-  [
-    { front: [0.03, 1.465] },
-    { front: [0.05, 1.468] },
-    { front: [0.064, 1.476] },
-  ],
-  // nasolabial fold
-  [{ front: [0.018, 1.446] }, { front: [0.027, 1.428] }],
-  // chin front
-  [{ front: [0.012, 1.4] }, { front: [0.024, 1.414] }],
-];
-
-/** Stated feature planes (three corners each; left side, mirrored). */
-export const FACE_FACETS: Pt[][] = [
-  // nose: side plane and wing
-  [
-    { front: [0.005, 1.482] },
-    { front: [0.011, 1.456] },
-    { front: [0.017, 1.464] },
-  ],
-  [
-    { front: [0.011, 1.456] },
-    { front: [0.019, 1.446] },
-    { front: [0.012, 1.444] },
-  ],
-  // lips: upper lip plane, lower lip plane
-  [
-    { front: [0.002, 1.432] },
-    { front: [0.021, 1.427] },
-    { front: [0.004, 1.428] },
-  ],
-  [
-    { front: [0.002, 1.416] },
-    { front: [0.004, 1.423] },
-    { front: [0.02, 1.423] },
-  ],
+/**
+ * Crease lines of the head outside the face patch (left side; mirrored). A `patch` point is the
+ * named corner of the face patch.
+ */
+export const FACE_LINES: (Pt | { patch: string })[][] = [
+  // jaw line from the face patch to under the ear
+  [{ patch: "jaw1" }, { side: [1.422, 0.075] }, { side: [1.44, 0.05] }],
 ];
 
 /**
