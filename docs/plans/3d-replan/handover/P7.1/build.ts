@@ -119,6 +119,7 @@ const relabel = () => {
   label = combos.map((_, i) => labelOf(i, N));
 };
 relabel();
+const label0 = label.slice(); // the dense source labels, for the deviation per region
 const leafSet = new Set(LEAF_REGIONS);
 for (const l of new Set(label)) if (!leafSet.has(l)) throw new Error(`label ${l} is not a leaf region`);
 
@@ -645,7 +646,10 @@ const patchIds = new Map<string, number>(); // "<patch>:<L:|R:><point>" -> verte
   P = S.evalCombos(combos, frame);
   T = Uint32Array.from(F.map((v) => used[v]));
   const m = (v: number) => {
-    if (used[v] < 0) throw new Error(`structure dropped kept vertex ${v}`);
+    if (used[v] < 0) {
+      const where = [...[...allRings].filter(([, R]) => R.includes(v)).map(([n]) => `ring ${n}`), ...[...patchIds].filter(([, x]) => x === v).map(([k]) => `patch ${k}`), tips.includes(v) ? "tip" : "", eyeCorners.includes(v) ? "eye corner" : ""].filter(Boolean);
+      throw new Error(`structure dropped kept vertex ${v} (${where.join(", ") || "a strip end"})`);
+    }
     return used[v];
   };
   for (const [nm, R] of allRings) ringInfo.set(nm, R.map(m));
@@ -1177,11 +1181,11 @@ fs.writeFileSync(path.join(outDir, "bones.json"), JSON.stringify(boneNames));
 
 // ---------- deviation per region (source dense surface vs faceted, both sexes) ----------
 for (const sex of sexes) {
-  const D = S.evalCombos(combos, shape[sex]);
-  const dev = pointsToMesh(D.subarray(0, dense.combos.length * 3), bodies[sex].positions, bodies[sex].triangles, 0.05);
+  const D = S.evalCombos(dense.combos.slice(0, label0.length), shape[sex]); // the source vertices only (cuts append to the array)
+  const dev = pointsToMesh(D, bodies[sex].positions, bodies[sex].triangles, 0.05);
   const per = new Map<string, number[]>();
   for (let i = 0; i < dev.length; i++) {
-    const g = label[i].replace(/^(left|right)_/, "").replace(/_\d$/, "");
+    const g = label0[i].replace(/^(left|right)_/, "").replace(/_\d$/, "");
     (per.get(g) ?? per.set(g, []).get(g)!).push(dev[i]);
   }
   const all = [...dev];
