@@ -4,11 +4,11 @@
 //   meshBodies(cad, part, { tolerance, angle, bodies: [{ match: "gear*", tolerance?, angle? }] },
 //              bodyOf?)
 // A face belongs to the body its name starts with (`<op>:...`), or the body `bodyOf(op)` gives
-// (a feature's faces go to the body it was cut into). The faces of each stated group are meshed
-// first, finest first, each at its own setting; the whole part is meshed last at the coarsest
-// setting stated, which keeps every face meshed before (the library keeps a triangulation finer
-// than asked) and shares the edge polygons, so bodies of different settings still meet without
-// gaps. A free-form face (a B-spline) is meshed at half its angle, as `Part.mesh` does.
+// (a feature's faces go to the body it was cut into). The library meshes afresh on every call and
+// keeps no earlier triangulation, so the part is meshed once per setting in use, each face takes
+// its triangles from its own setting's mesh, and where two settings meet the coarser side's edge
+// is split at the finer side's points, so bodies of different settings meet without gaps. A
+// free-form face (a B-spline) is meshed at half its angle, as `Part.mesh` does.
 // The reply lists triangles per body and names every pattern that matched nothing, with the
 // nearest body names.
 
