@@ -8,6 +8,7 @@ import { addOps, createDoc } from "../../../src/core3d/doc/index.ts";
 import type { JsonObject } from "../../../src/core3d/doc/index.ts";
 import { rebuildHard } from "../../../src/core3d/hard/evaluator.ts";
 import { featureReply } from "../../../src/core3d/hard/features.ts";
+import { refLines } from "../../../src/core3d/hard/refs.ts";
 import type { Part } from "../../../src/core3d/kernel/exact/part.ts";
 import type { LoopSpec } from "../../../src/core3d/kernel/exact/section.ts";
 
@@ -138,4 +139,27 @@ test("a place that is gone is refused, naming what lies there", async () => {
   });
   assert.ok(refused);
   assert.match(refused!, /over nothing of the part/);
+});
+
+test("a fastener stated on the side where a zone sank it seats on the zone floor", async () => {
+  const { r, refused } = await build("bolt", "fastener", {
+    face: "plate:side_left",
+    kind: "socket",
+    d: 0.004,
+    head_h: 0.0025,
+    seat: "flush",
+    at: [[0.015, -0.012, -0.03]],
+  });
+  assert.equal(refused, undefined, r.lines.join("\n"));
+  // the seat's middle on the floor 2 mm under the stated side
+  assert.match(
+    r.lines.join("\n") + JSON.stringify([...r.report.results.keys()]),
+    /bolt/,
+  );
+  const p = r.report.results.get("bolt") as Part;
+  assert.ok(p, r.lines.join("\n"));
+  assert.ok(
+    refLines(p).some((l) => /\(13\.0, -12\.0, -30\.0\)/.test(l)),
+    refLines(p).join("\n"),
+  );
 });
