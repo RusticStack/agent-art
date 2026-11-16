@@ -53,3 +53,7 @@ export {
   freezeIntoDoc,
   isFixed,
 } from "./evaluator.ts";
+export { facetDense, pointsToMesh, smallestAngle } from "./facet-dense.ts";
+export type { DenseFacetInput, DenseFacetResult } from "./facet-dense.ts";
+export { cutLoop } from "./dense-loop.ts";
+export type { LoopCut, LoopCutSpec } from "./dense-loop.ts";
