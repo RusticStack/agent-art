@@ -218,7 +218,7 @@ export const COLOURS: Record<
         pattern: {
           kind: "digital",
           colours: ["#7d7766", "#3c4456"],
-          scale: 0.012,
+          scale: 0.016,
         },
       },
       trousers_tucked: {
@@ -229,7 +229,7 @@ export const COLOURS: Record<
         pattern: {
           kind: "digital",
           colours: ["#7a7462", "#39404f"],
-          scale: 0.012,
+          scale: 0.016,
         },
       },
     },

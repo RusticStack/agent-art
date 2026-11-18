@@ -24,18 +24,43 @@ const byPose = (r: ReturnType<typeof fitCheck>) =>
     ]),
   );
 
-test("a boot holds in every test pose on the male base: no crossing with the body", () => {
+for (const sex of ["male", "female"] as const)
+  test(`a boot holds in every test pose on the ${sex} base: no crossing with the body`, () => {
+    const b = sex === "female" ? female : wearBody(sex);
+    const bposes = sex === "female" ? poses : allPoses(b);
+    const boot = fixFit(b, buildSoft(b, KIT.boot), { poses: bposes }).piece;
+    // the foot's own crease in the squat is skin under the boot: it gives way
+    const c = compressBody(b, [boot], { poses: bposes });
+    const r = byPose(fitCheck(c.body, boot, [], bposes));
+    for (const [pose, n] of Object.entries(r))
+      assert.ok(n <= 2, `${pose}: ${n}`);
+    // the poses that turn the leg have their keys on the bones that move the boot
+    for (const p of ["squat", "kneel"])
+      assert.ok(
+        boot.correctives.some((c) => c.name.startsWith(`fit_boot_${p}_`)),
+        p,
+      );
+  });
+
+test("a test pose sees only its own keys: a fix never leaves a pose worse than it found it", () => {
   const male = wearBody("male");
   const mposes = allPoses(male);
-  const boot = fixFit(male, buildSoft(male, KIT.boot), { poses: mposes }).piece;
-  const r = byPose(fitCheck(male, boot, [], mposes));
-  for (const [pose, n] of Object.entries(r)) assert.ok(n <= 2, `${pose}: ${n}`);
-  // every test pose has its own key on each side it drives
-  for (const p of ["squat", "kneel", "arms_up"])
-    assert.ok(
-      boot.correctives.some((c) => c.name.startsWith(`fit_boot_${p}_`)),
-      p,
-    );
+  const raw = buildSoft(male, KIT.glove);
+  const before = byPose(fitCheck(male, raw, [], mposes));
+  const fixed = fixFit(male, raw, { poses: mposes }).piece;
+  const after = byPose(fitCheck(male, fixed, [], mposes));
+  for (const p of Object.keys(before))
+    assert.ok(after[p] <= before[p], `${p}: ${before[p]} -> ${after[p]}`);
+  // the keys of one pose taken away change no other pose
+  const noSquat = {
+    ...fixed,
+    correctives: fixed.correctives.filter(
+      (c) => !c.name.startsWith("fit_glove_squat_"),
+    ),
+  };
+  const r = byPose(fitCheck(male, noSquat, [], mposes));
+  for (const p of Object.keys(after))
+    if (p !== "squat") assert.equal(r[p], after[p], p);
 });
 
 test("trousers: the fix and the skin giving way take the deep poses from hundreds to tens", () => {

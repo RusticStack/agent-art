@@ -97,6 +97,23 @@ test("a hood up frames the face; down it lies at the neck", () => {
   assert.ok(topDown < crown[1] - 0.1, "below the head");
   assert.match(up.reply, /rim on face \(1 run\)/);
   assert.ok(up.facts.clearanceMin > 0);
+  // the hood's back is two panels: the centre seam stands as a ridge (up to 8 mm over the
+  // same hood built without it, along the back's middle line only)
+  const flat = buildSoft(female, { ...PIECES.hood, ridges: [] });
+  let most = 0,
+    offCentre = 0;
+  for (let v = 0; v < up.shell!; v++) {
+    const dy = Math.hypot(
+      up.positions[3 * v] - flat.positions[3 * v],
+      up.positions[3 * v + 1] - flat.positions[3 * v + 1],
+      up.positions[3 * v + 2] - flat.positions[3 * v + 2],
+    );
+    if (Math.abs(up.positions[3 * v]) < 0.012) most = Math.max(most, dy);
+    else if (Math.abs(up.positions[3 * v]) > 0.03)
+      offCentre = Math.max(offCentre, dy);
+  }
+  assert.ok(most > 0.004 && most < 0.012, `ridge ${most}`);
+  assert.ok(offCentre < 0.002, `off the seam ${offCentre}`);
 });
 
 test("a case is seated on the cloth under it and held by the skin there", () => {

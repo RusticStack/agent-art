@@ -468,16 +468,24 @@ function driversOf(
 }
 
 function keyId(
-  sk: WearBody["skeleton"],
-  bone: number,
-  pose: Pose,
+  name: string,
+  a: { x?: number; y?: number; z?: number },
   swing: boolean,
 ): string {
-  const a = pose.angles[bone];
   if (!swing)
-    return `${sk.bones[bone].name}|${[a.x, a.y, a.z].map((x) => x.toFixed(3)).join(",")}`;
+    return `${name}|${[a.x ?? 0, a.y ?? 0, a.z ?? 0].map((x) => x.toFixed(3)).join(",")}`;
   const d = qRot(qOfAngles(a), [0, 1, 0]);
-  return `${sk.bones[bone].name}|swing ${d.map((x) => x.toFixed(4)).join(",")}`;
+  return `${name}|swing ${d.map((x) => x.toFixed(4)).join(",")}`;
+}
+
+/** The keys an earlier fix made (a later fix adds to them), by bone and angles. */
+function fitKeys(list: Corrective[], prefix: string): Map<string, number> {
+  const m = new Map<string, number>();
+  list.forEach((c, k) => {
+    if (c.name.startsWith(prefix))
+      m.set(keyId(c.driver.bone, c.driver.angles, !!c.driver.swing), k);
+  });
+  return m;
 }
 
 /** The key of this bone at this pose's angles (made, carrying the bone's own correctives). */
@@ -494,7 +502,7 @@ function keyFor(
     .map((c, k) => ({ c, k }))
     .filter((x) => x.c.driver.bone === name);
   const swing = own.length > 0 && own.every((x) => x.c.driver.swing);
-  const id = keyId(sk, bone, pose, swing);
+  const id = keyId(name, pose.angles[bone], swing);
   const have = book.at.get(id);
   if (have !== undefined) return have;
   const offsets = new Float64Array(book.rest.length);
@@ -582,9 +590,12 @@ export function fixFit(
     under?: WearPiece[];
     poses?: FitPose[];
     passes?: number;
+    /** Push steps per pose and round (default 40; the best step is kept). */
+    steps?: number;
   } = {},
 ): { piece: WearPiece; reply: string } {
   const gap = opts.gap ?? 0.002;
+  const steps = Math.max(1, opts.steps ?? 40);
   const poses = opts.poses ?? FIT_POSES;
   const under = opts.under ?? [];
   const rounds = Math.max(1, opts.passes ?? 2);
@@ -627,7 +638,7 @@ export function fixFit(
   const book: KeyBook = {
     orig: piece.correctives,
     list: [...piece.correctives],
-    at: new Map(),
+    at: fitKeys(piece.correctives, "fit_" + piece.name + "_"),
     prefix: `fit_${piece.name}`,
     rest: P,
   };
@@ -691,7 +702,7 @@ export function fixFit(
         stall = 0,
         count = 0,
         bestCount = 0;
-      for (let it = 0; it < 16; it++) {
+      for (let it = 0; it < steps; it++) {
         const rest = new Float64Array(nv * 3);
         for (let i = 0; i < rest.length; i++) rest[i] = P[i] + mix[i] + off[i];
         const pp = skinLinear(rest, piece.weights, posed);
@@ -734,7 +745,7 @@ export function fixFit(
               if (orient && dot3(nn, near[v].n) < 0) nn = scale3(n, -1);
               const h = dot3(sub3(corner(pp, v), a), nn);
               if (h < gap)
-                ask(v, nn, Math.min(0.006, Math.max(0.0015, gap - h)));
+                ask(v, nn, Math.min(0.01, Math.max(0.0015, gap - h)));
             }
           }
         };
@@ -761,7 +772,7 @@ export function fixFit(
           bestOff.set(off);
           bestCount = count;
           stall = 0;
-        } else if (++stall >= 4) break;
+        } else if (++stall >= 6) break;
         let asks = 0;
         for (let v = 0; v < nv; v++) if (wantLen[v] > 0) asks++;
         if (!asks) break;
@@ -980,7 +991,7 @@ export function compressBody(
   const book: KeyBook = {
     orig: body.correctives,
     list: [...body.correctives],
-    at: new Map(),
+    at: fitKeys(body.correctives, "fit_body_"),
     prefix: "fit_body",
     rest: BP,
   };

@@ -57,6 +57,40 @@ const glove = (fingers: "full" | "cut"): SoftSpec => ({
     },
   ],
   edges: [{ cut: "wrist", kind: "band", height: 0.03, thickness: 0.003 }],
+  // palm and back pieces and a shell per digit, for paint; a padded knuckle guard on the back
+  panels: [
+    { name: "palm", region: ["left_palm"] },
+    { name: "back", region: ["left_hand_back"] },
+    { name: "thumb", region: ["left_thumb_1", "left_thumb_2", "left_thumb_3"] },
+    ...["index", "middle", "ring", "little"].map((f) => ({
+      name: f,
+      region: [1, 2, 3].map((k) => `left_${f}_${k}`),
+    })),
+  ],
+  patches: [
+    {
+      name: "knuckle_guard",
+      at: { landmark: "left_knuckle_middle", offset: [0, 0.012, -0.012] },
+      size: [0.075, 0.03],
+      up: up("hand.L"),
+      thickness: 0.004,
+      cells: [5, 2],
+    },
+  ],
+  seams: [
+    {
+      name: "knuckles",
+      at: { landmark: "left_knuckle_middle" },
+      out: up("hand.L"),
+      reach: 0.06,
+    },
+    {
+      name: "side",
+      at: { landmark: "left_knuckle_index" },
+      out: "front",
+      reach: 0.12,
+    },
+  ],
   ridges: [
     {
       at: { landmark: "left_knuckle_middle" },
@@ -77,9 +111,9 @@ const laces = (rows: number): PatchSpec[] =>
         ({
           name: `lace_${i}_${j}`,
           at: { landmark: "left_ankle", offset: [-0.01, y, 0.08 - 0.35 * y] },
-          size: [0.005, 0.05],
+          size: [0.007, 0.052],
           up: { dir: "left", tilt: ["up", t] },
-          thickness: 0.003,
+          thickness: 0.005,
           cells: [1, 3],
         }) as PatchSpec,
     );
@@ -144,8 +178,8 @@ const boot = (high: boolean): SoftSpec => ({
       at: { landmark: "left_toe_2_tip", offset: [0, 0.022, -0.035] },
       size: [0.085, 0.075],
       up: { dir: "front", tilt: ["up", 35] },
-      thickness: 0.0025,
-      lip: 0.002,
+      thickness: 0.004,
+      lip: 0.003,
       cells: [5, 4],
     },
     // laces crossing the tongue: pairs of bars turned each way
@@ -839,6 +873,9 @@ export const GEAR: Record<string, GearSpec> = {
     round: 0.042,
     standoff: 0.008,
     cells: 6,
+    // a long stiff case: it rides the upper back as one (the skin under it would twist it off
+    // the shoulder blade when the arm comes up to a rifle)
+    hold: "bone",
   },
   quiver_strap: {
     name: "quiver_strap",

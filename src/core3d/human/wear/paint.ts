@@ -58,7 +58,8 @@ export interface PaintSpec {
   /** Landmarks of the scuffs, resolved on the dressed body ("left_knee", "right_elbow"). */
   scuffAt?: string[];
   /**
-   * A printed pattern over the base colour: "digital" (square blocks of `scale` metres) or "blotch"
+   * A printed pattern over the base colour: "digital" (pixels of `scale` metres gathered in patches
+   * about 6 by 3 pixels, a smaller field per later colour) or "blotch"
    * (soft patches), in the stated colours (the base colour is the ground).
    */
   pattern?: { kind: "digital" | "blotch"; colours: string[]; scale?: number };
@@ -290,17 +291,21 @@ export function paintPiece(p: WearPiece, spec: PaintSpec): PaintedPiece {
     if (!patCols.length) return -1;
     let c: V3 = q;
     if (spec.pattern!.kind === "digital") {
-      // blocks: the noise read at the block's centre, two block sizes mixed
-      const big = q.map(
-        (x) => (Math.floor(x / (2 * patScale)) + 0.5) * 2 * patScale,
-      ) as V3;
-      const small = q.map(
-        (x) => (Math.floor(x / patScale) + 0.5) * patScale,
-      ) as V3;
-      c =
-        fbm3(small[0] * 97, small[1] * 97, small[2] * 97, seed + 21) > 0.62
-          ? small
-          : big;
+      // a pixel pattern: `scale` is one pixel; each colour is its own field of patches about six
+      // pixels long and three high (wider than tall, as printed), read at the pixel's centre, so
+      // the pixels gather into clusters with stepped edges; later colours are smaller patches
+      const px = q.map((x) => (Math.floor(x / patScale) + 0.5) * patScale);
+      for (let k = patCols.length - 1; k >= 0; k--) {
+        const s = patScale * (6 - 1.5 * k);
+        const f = fbm3(
+          px[0] / s,
+          px[1] / (s * 0.5),
+          px[2] / s,
+          seed + 17 + 13 * k,
+        );
+        if (f > 0.15 + 0.15 * k) return k;
+      }
+      return -1;
     }
     const f = fbm3(
       c[0] / patScale / 3,

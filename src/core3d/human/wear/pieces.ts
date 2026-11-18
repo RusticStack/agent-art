@@ -597,6 +597,16 @@ const hood = (up: boolean): SoftSpec => ({
           depth: 0.025,
           shape: "point",
         },
+        // the back is two panels: a centre seam stands as a low ridge from the crown down, and
+        // the cloth falls from it in folds toward the nape and the shoulders
+        ...both({
+          kind: "pull",
+          at: { landmark: "crown", offset: [0.01, 0.02, -0.04] },
+          to: { landmark: "left_shoulder", offset: [-0.08, 0.05, -0.08] },
+          count: 4,
+          depth: 0.012,
+          spread: 16,
+        } as FoldSpec),
         // the hood's fall bunching at the neck, front and sides
         {
           kind: "compress",
@@ -633,6 +643,17 @@ const hood = (up: boolean): SoftSpec => ({
         ]),
     { cut: "cape", kind: "band", height: 0.02, thickness: 0.004 },
   ],
+  ridges: up
+    ? [
+        {
+          at: { landmark: "crown", offset: [0, 0, -0.02] },
+          out: "left",
+          height: 0.008,
+          width: 0.022,
+          reach: 0.22,
+        },
+      ]
+    : [],
   seams: [
     { name: "crown", at: { landmark: "crown" }, out: "left", reach: 0.2 },
     {
