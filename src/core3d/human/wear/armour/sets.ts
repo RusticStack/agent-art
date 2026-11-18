@@ -9,11 +9,13 @@ import { KIT } from "../kit.ts";
 import type { FitPose, FitReport } from "../fit.ts";
 import { allPoses, fitCheck } from "../fit.ts";
 import type { StackEntry } from "./stack.ts";
-import { buildStack, fixStack } from "./stack.ts";
+import { buildStack, clothingUnder, fixStack } from "./stack.ts";
 import type { ArmourPiece } from "./plate.ts";
 import { ANGULAR } from "./angular.ts";
 import { GLOVE_PLATES, LIMBS } from "./limbs.ts";
 import type { ArmourPaint } from "./paint.ts";
+import { TROOPER } from "./trooper.ts";
+import { dressSuit } from "./suit.ts";
 
 const A = { ...ANGULAR, ...LIMBS };
 const e = (name: string, over?: string[] | "all"): StackEntry => {
@@ -79,7 +81,11 @@ export const LIGHT: StackEntry[] = [
 export const SETS: Record<string, StackEntry[]> = {
   heavy: HEAVY,
   light: LIGHT,
+  trooper: TROOPER,
 };
+
+/** Sets worn over the under-suit (built from forms) rather than over clothing. */
+export const SUIT_SETS = new Set(["trooper"]);
 
 /** The clothing each set is dressed over (from the clothing kit). */
 export const UNDER: Record<string, PieceSpec[]> = {
@@ -235,22 +241,31 @@ export const SET_PAINT: Record<string, ArmourPaint> = {
 export interface DressedArmour {
   dressed: Dressed;
   armour: ArmourPiece[];
-  /** Per armour piece: its fit over the poses (body and the pieces it lies over). */
+  /** Per armour piece: its fit over the poses (body, the armour it lies over, the clothing on its regions). */
   fit: FitReport[];
-  /** Per pose: crossings of the armour with the body, summed over the pieces. */
-  totals: { pose: string; body: number; worst: string }[];
+  /**
+   * Per pose: crossings of the armour with the body (`body`) and with the layers under it, armour
+   * and clothing (`layers`), summed over the pieces; `worst` is the piece with most.
+   */
+  totals: { pose: string; body: number; layers: number; worst: string }[];
   ms: number;
   reply: string;
 }
 
 /**
  * Dresses a person in a set: the clothing (`UNDER[set]` or `clothing`), then the armour stack over
- * it, fixed in the test poses. `dressArmour(body, "heavy")`.
+ * it, fixed in the test poses. `dressArmour(body, "heavy")`; a list of entries takes the clothing
+ * of `set` when it is given (`dressArmour(body, entries, { set: "heavy" })`).
  */
 export function dressArmour(
   body: WearBody,
   set: string | StackEntry[],
-  opts: { clothing?: PieceSpec[]; poses?: FitPose[]; fix?: boolean } = {},
+  opts: {
+    clothing?: PieceSpec[];
+    poses?: FitPose[];
+    fix?: boolean;
+    set?: string;
+  } = {},
 ): DressedArmour {
   const t0 = performance.now();
   const entries = typeof set === "string" ? SETS[set] : set;
@@ -258,10 +273,13 @@ export function dressArmour(
     throw new Error(
       `armour set: no set "${set}"; sets are ${Object.keys(SETS).join(", ")}`,
     );
-  const clothing =
-    opts.clothing ?? (typeof set === "string" ? UNDER[set] : []) ?? [];
+  const named = typeof set === "string" ? set : opts.set;
+  const clothing = opts.clothing ?? (named ? UNDER[named] : []) ?? [];
   const poses = opts.poses ?? allPoses(body);
-  const dressed = dress(body, clothing, { poses });
+  const dressed =
+    named && SUIT_SETS.has(named) && !opts.clothing
+      ? dressSuit(body, poses, { bare: [] })
+      : dress(body, clothing, { poses });
   const under = dressed.pieces;
   let armour = buildStack(body, entries, under);
   if (opts.fix !== false)
@@ -275,22 +293,29 @@ export function dressArmour(
     return fitCheck(
       body,
       p,
-      armour.filter((q) => names.includes(q.name)),
+      [
+        ...clothingUnder(body, en.spec, under),
+        ...armour.filter((q) => names.includes(q.name)),
+      ],
       poses,
     );
   });
   const names = ["rest", ...poses.map((p) => p.name)];
   const totals = names.map((pose) => {
     let body = 0,
+      layers = 0,
       worst = "",
       wn = 0;
     fit.forEach((f, i) => {
       const r = f.poses.find((x) => x.pose === pose);
       if (!r) return;
+      const low = Object.values(r.crossLower).reduce((a, b) => a + b, 0);
       body += r.crossBody;
-      if (r.crossBody > wn) ((wn = r.crossBody), (worst = armour[i].name));
+      layers += low;
+      if (r.crossBody + low > wn)
+        ((wn = r.crossBody + low), (worst = armour[i].name));
     });
-    return { pose, body, worst };
+    return { pose, body, layers, worst };
   });
   const ms = Math.round(performance.now() - t0);
   return {
@@ -299,6 +324,6 @@ export function dressArmour(
     fit,
     totals,
     ms,
-    reply: `armour set: ${armour.length} pieces over ${under.length} clothing pieces in ${ms} ms; crossings with the body per pose: ${totals.map((t) => `${t.pose} ${t.body}${t.body ? ` (most ${t.worst})` : ""}`).join(", ")}`,
+    reply: `armour set: ${armour.length} pieces over ${under.length} clothing pieces in ${ms} ms; crossings per pose (body + layers under): ${totals.map((t) => `${t.pose} ${t.body}+${t.layers}${t.body + t.layers ? ` (most ${t.worst})` : ""}`).join(", ")}`,
   };
 }
