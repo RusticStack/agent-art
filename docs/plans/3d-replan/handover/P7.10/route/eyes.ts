@@ -38,7 +38,7 @@ export function eyeScene(
 
 export const EYE_COLOURS = (sex: string): Record<string, V3> => ({
   ...zoneColour(sex),
-  iris: [0.13, 0.08, 0.06],
+  iris: [0.27, 0.16, 0.1],
   sclera: [0.86, 0.82, 0.78],
   sclera_back: [0.86, 0.82, 0.78],
   lid: [0.22, 0.14, 0.12],

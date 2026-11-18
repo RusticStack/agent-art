@@ -53,15 +53,146 @@ export interface HeadShape {
   temple: number;
   cheek: number;
   jaw: number;
+  /** Added width at the chin (eye-to-chin 0.88 below the eye), front only. */
+  chin?: number;
 }
 export const HEAD_SHAPE: Record<"female" | "male", HeadShape> = {
-  female: { crown: 0.9, crownFrom: 20, temple: 0.9, cheek: 0.05, jaw: -0.03 },
-  male: { crown: 1, crownFrom: 20, temple: 1, cheek: 0.16, jaw: -0.02 },
+  female: {
+    crown: 0.9,
+    crownFrom: 20,
+    temple: 0.9,
+    cheek: 0.05,
+    jaw: -0.03,
+    chin: 0.14,
+  },
+  male: {
+    crown: 1,
+    crownFrom: 20,
+    temple: 1,
+    cheek: 0.16,
+    jaw: -0.02,
+    chin: 0.1,
+  },
 };
 
 /** Head centre for `radial` points and the neck axis for `ring` points (mm in the frame). */
 export const HEAD_CENTRE: [number, number, number] = [0, 20, -85];
 export const NECK_AXIS_Z = -86;
+
+/**
+ * The ear, traced on the dense source ear seen from the side (side [z, y], mm): its outline from the
+ * helix root round the back to the lobe's front, and the bowl's centre. Rows run from the outline
+ * toward the centre: the rim's crest, the scapha groove, the antihelix ridge, the bowl's rim, each
+ * read on S by a side ray (so the relief is S's own); the rim's outer edge is the crest set back
+ * toward the head and out a little (the rim's thickness, no ray, so no spike off the edge); the bowl
+ * closes on its centre and the tragus at the front. The back runs from the outer edge to the root
+ * ring on the skull (pr), the front from the ear's front columns and the tragus to the ring's front.
+ */
+const EAR_OUTLINE: [number, number][] = [
+  [-72, 0],
+  [-77, 3],
+  [-83, 4.5],
+  [-89, 2.5],
+  [-94, -3],
+  [-97, -11],
+  [-97.5, -20],
+  [-95.5, -29],
+  [-91, -36],
+  [-85.5, -42],
+  [-79, -45],
+  [-73, -42],
+];
+const EAR_CENTRE: [number, number] = [-79, -19];
+/** Rows: name, share of the way from the outline to the centre, push out of S (mm, + away from the head). */
+const EAR_ROWS: [string, number, number][] = [
+  ["qk", 0.08, 0.8],
+  ["qs", 0.22, -0.8],
+  ["qa", 0.4, 1.2],
+  ["qr", 0.6, 0],
+];
+/** The rim's thickness: the outer edge set back toward the head and out from the ear's centre (mm). */
+const EAR_EDGE = { back: 3, out: 0.4 };
+const EAR = (() => {
+  const points: Record<string, TemplatePoint> = {};
+  const faces: TemplateFace[] = [];
+  const n = EAR_OUTLINE.length;
+  EAR_OUTLINE.forEach(([z, y], i) => {
+    for (const [row, f, out] of EAR_ROWS)
+      points[row + i] = {
+        side: [z + (EAR_CENTRE[0] - z) * f, y + (EAR_CENTRE[1] - y) * f],
+        off: [out, 0, 0],
+      };
+    const dz = z - EAR_CENTRE[0],
+      dy = y - EAR_CENTRE[1],
+      l = Math.hypot(dz, dy);
+    // at the two front ends (where the ear meets the head) the edge only steps back
+    const end = i === 0 || i === n - 1 ? 0 : 1;
+    points["qe" + i] = {
+      from: "qk" + i,
+      off: [
+        -EAR_EDGE.back * (end ? 1 : 0.5),
+        (dy / l) * EAR_EDGE.out * end,
+        (dz / l) * EAR_EDGE.out * end,
+      ],
+    };
+  });
+  points.qm = { side: EAR_CENTRE, off: [-2, 0, 0] };
+  points.qt1 = { side: [-69.5, -21] };
+  points.qt2 = { side: [-70, -29] };
+  const rows = ["qe", ...EAR_ROWS.map((r) => r[0])];
+  for (let r = 0; r + 1 < rows.length; r++)
+    for (let i = 0; i + 1 < n; i++)
+      faces.push({
+        v: [
+          rows[r] + i,
+          rows[r] + (i + 1),
+          rows[r + 1] + (i + 1),
+          rows[r + 1] + i,
+        ],
+        zone: "ear",
+      });
+  // the bowl: the rim row and the tragus round its centre
+  const rim = [...Array.from({ length: n }, (_, i) => "qr" + i), "qt2", "qt1"];
+  for (let i = 0; i < rim.length; i++)
+    faces.push({ v: [rim[i], rim[(i + 1) % rim.length], "qm"], zone: "ear" });
+  // the back: the outer edge to the root ring (front-top pr1, top pr0, back pr5, pr4, bottom pr3, front-low pr2)
+  const ring = ["pr1", "pr0", "pr5", "pr4", "pr3", "pr2"];
+  let a = 0,
+    b = 0;
+  while (a < n - 1 || b < ring.length - 1) {
+    // advance along whichever side keeps the strip even
+    if (
+      b === ring.length - 1 ||
+      (a < n - 1 && (a + 1) / (n - 1) <= (b + 1) / (ring.length - 1))
+    ) {
+      faces.push({ v: ["qe" + a, "qe" + (a + 1), ring[b]], zone: "ear_back" });
+      a++;
+    } else {
+      faces.push({ v: ["qe" + a, ring[b + 1], ring[b]], zone: "ear_back" });
+      b++;
+    }
+  }
+  // the front: the lobe's front column up, the tragus, the helix root's column down, onto pr2, pr1
+  const front = [
+    ...rows.map((r) => r + (n - 1)),
+    "qt2",
+    "qt1",
+    ...rows
+      .slice()
+      .reverse()
+      .map((r) => r + 0),
+  ];
+  for (let i = 0; i + 1 < front.length; i++)
+    faces.push({
+      v: [front[i], front[i + 1], i < front.length / 2 ? "pr2" : "pr1"],
+      zone: "ear_root",
+    });
+  faces.push({
+    v: [front[Math.floor(front.length / 2)], "pr1", "pr2"],
+    zone: "ear_root",
+  });
+  return { points, faces };
+})();
 
 const P: Record<string, TemplatePoint> = {
   // ---- midline, face
@@ -69,17 +200,28 @@ const P: Record<string, TemplatePoint> = {
   m_f: { front: [0, 36] },
   m_g: { front: [0, 13], sexOff: { female: [0, 0, -0.6] } },
   m_sn: { front: [0, -45] },
-  m_ul: { front: [0, -52.5], off: [0, 0, 1.2] },
-  m_ut: { front: [0, -58.5], off: [0, 0, 2.2] },
-  m_st: { front: [0, -62], off: [0, 0, -0.5] },
-  m_lf: { front: [0, -66], off: [0, 0, 2.8] },
-  m_ll: { front: [0, -71], off: [0, 0, 0.8] },
+  m_ul: {
+    front: [0, -52.5],
+    off: [0, 0, -0.5],
+    sexOff: { female: [0, 0, -1] },
+  },
+  m_ut: {
+    front: [0, -58.5],
+    off: [0, 0, -0.4],
+    sexOff: { female: [0, 0, -1.2] },
+  },
+  m_st: { front: [0, -62], off: [0, 0, -2.2], sexOff: { female: [0, 0, -1] } },
+  m_lf: {
+    front: [0, -66],
+    off: [0, 0, -0.4],
+    sexOff: { female: [0, 0, -1.2] },
+  },
+  m_ll: { front: [0, -71], off: [0, 0, -1], sexOff: { female: [0, 0, -0.8] } },
   m_su: { front: [0, -77], off: [0, 0, -1.5] },
-  m_pg: { front: [0, -89] },
+  m_pg: { front: [0, -89], sexOff: { female: [0, 0, 1.5] } },
   m_mn: { front: [0, -98.5], sexOff: { female: [0, 0.8, 0] } },
   // ---- nose (the female's narrower at the wings and shorter at the tip)
   nb1: { front: [4.5, 5] },
-  nb2: { front: [5.5, -14] },
   nb3: { front: [6.5, -28], sexOff: { female: [-0.3, 0, -0.6] } },
   nt: { front: [5.5, -35.5], sexOff: { female: [-0.4, 0.6, -1] } },
   nc: { front: [3.5, -40.5], sexOff: { female: [0, 0.5, -0.8] } },
@@ -91,12 +233,12 @@ const P: Record<string, TemplatePoint> = {
   //      eyeball's centre, head-eye.ts; the `from` here only names its ring corner)
   lc1: { front: [24, 8.5], off: [0, 0, -6.5] },
   lc2: { front: [34, 8.8], off: [0, 0, -6.5] },
-  e_in: { front: [18, -1.2] },
-  e_u1: { front: [23.5, 5.8], off: [0, 0, -1.2] },
-  e_u2: { front: [33.5, 6.2], off: [0, 0, -1.2] },
-  e_out: { front: [43, 1.8] },
-  e_l2: { front: [35, -4.4] },
-  e_l1: { front: [25, -5] },
+  e_in: { front: [17.5, -2.6] },
+  e_u1: { front: [24, 6.6], off: [0, 0, -1.2] },
+  e_u2: { front: [34, 6], off: [0, 0, -1.2] },
+  e_out: { front: [43, 2.4] },
+  e_l2: { front: [35, -3.8] },
+  e_l1: { front: [25, -4.6] },
   i_in: { from: "e_in", off: [0.6, 0, -1.2] },
   i_u1: { from: "e_u1", off: [0, -0.3, -1.2] },
   i_u2: { from: "e_u2", off: [0, -0.3, -1.2] },
@@ -115,33 +257,60 @@ const P: Record<string, TemplatePoint> = {
     off: [0, 0, 1.5],
     sexOff: { female: [0, 0, -0.5] },
   },
+  // the brow: a band of its own (zone brow) from the orbit's upper rim up to the brow's top row
+  bu_in: {
+    front: [11.5, 15.5],
+    off: [0, 0, 1.5],
+    sexOff: { female: [0, -0.5, -0.5] },
+  },
+  bu_mid: {
+    front: [28, 18.5],
+    off: [0, 0, 1.8],
+    sexOff: { female: [0, -0.8, -0.6] },
+  },
   o_mid: { front: [30, -13] },
   o_out: { front: [47, -9] },
   t1: { front: [53, 1] },
   // ---- forehead
-  f1: { front: [30, 40], off: [0, 0, 2], sexOff: { female: [0, 0, 2.5] } },
-  f2: { front: [56, 28], off: [1.2, 0, 3], sexOff: { female: [0.5, 0, 0.8] } },
+  f1: { front: [30, 40], off: [0, 0, 4], sexOff: { female: [0, 0, 1] } },
+  f2: {
+    front: [56, 28],
+    off: [1.5, 0, 4.5],
+    sexOff: { female: [0.5, 0, 0.8] },
+  },
   h1: { front: [34, 66], lift: 2 },
-  h2: { front: [58, 50], lift: 2 },
+  h2: { front: [57, 47], lift: 2 },
   // ---- cheek, jaw, chin (the female's chin rounder: its corners wider and forward)
-  ck: { front: [37, -25], off: [0, 0, 1] },
+  ck: { front: [37, -25], off: [0, 0, 2] },
   ck_o: { front: [58, -20] },
-  ck_l: { front: [46, -48] },
+  ck_l: { front: [47, -48], off: [0, 0, 2.5] },
   nl: { front: [24, -44] },
-  mc: { front: [30, -62] },
+  mc: { front: [31, -62], off: [0, 0, 1] },
   j1: { front: [52, -70] },
-  j2: { front: [38, -90], sexOff: { female: [-1.5, 1, 0.5] } },
-  c_s: { front: [17, -85], sexOff: { female: [1.5, 0, 0.6] } },
-  c_b: { front: [15, -98], sexOff: { female: [2.5, 1, 0.6] } },
+  j3: { front: [39, -75], off: [0, 0, 0.5] },
+  j2: { front: [45, -86], sexOff: { female: [-1, 1, 0.5] } },
+  c_s: { front: [21, -82], sexOff: { female: [1, 0, 0.6] } },
+  c_b: { front: [24, -95.5], sexOff: { female: [0.5, 0.5, 0.6] } },
   // ---- lips: upper front and roll, the mouth line, lower top and front; corners tucked in
-  l_pk: { front: [6.5, -51.5], off: [0, 0, 1.2] },
-  l_um: { front: [15, -55], off: [0, 0, 0.6] },
-  l_ut: { front: [11, -59.2], off: [0, 0, 1.4] },
-  l_c: { front: [23, -62], off: [0, 0, -2.5] },
-  l_sm: { front: [12, -62.2], off: [0, 0, -0.6] },
-  l_lf: { front: [11.5, -65.8], off: [0, 0, 2] },
-  l_lm: { front: [14, -69.8], off: [0, 0, 0.6] },
+  l_pk: {
+    front: [6.5, -51.5],
+    off: [0, 0, -0.5],
+    sexOff: { female: [0, 0, -1] },
+  },
+  l_um: {
+    front: [15, -55.5],
+    off: [0, 0, -0.8],
+    sexOff: { female: [0, 0, -0.8] },
+  },
+  l_c: { front: [23, -62], off: [0, 0, -3.5] },
+  l_sm: {
+    front: [12, -62.2],
+    off: [0, 0, -2.2],
+    sexOff: { female: [0, 0, -1] },
+  },
+  l_lm: { front: [13, -69], off: [0, 0, -1], sexOff: { female: [0, 0, -0.8] } },
   // ---- the mouth line's lower row (in the place of the upper) and the pocket 6 mm deep
+  l_cl: { from: "l_c" },
   m_stl: { from: "m_st" },
   l_sml: { from: "l_sm" },
   m_mb: { from: "m_st", off: [0, 0.5, -6] },
@@ -187,29 +356,7 @@ const P: Record<string, TemplatePoint> = {
   pr3: { radial: [84, -41] },
   pr4: { radial: [94, -35] },
   pr5: { radial: [95, -23.4] },
-  qh0: { side: [-70, -3] },
-  qh1: { side: [-75, 1.5] },
-  qh2: { side: [-84, 3.5] },
-  qh3: { side: [-91.5, -0.5] },
-  qh4: { side: [-95, -12] },
-  qh5: { side: [-94, -24] },
-  qh6: { side: [-89, -33] },
-  qh7: { side: [-80, -43] },
-  qh8: { side: [-74, -38.5] },
-  qg1: { side: [-76, 0] },
-  qg2: { side: [-84, 1] },
-  qg3: { side: [-90, -3] },
-  qg4: { side: [-92, -12] },
-  qg5: { side: [-91, -24] },
-  qg6: { side: [-87, -33] },
-  qg7: { side: [-81, -40] },
-  qa1: { side: [-84, -6] },
-  qa2: { side: [-87, -17] },
-  qa3: { side: [-84, -29] },
-  qc1: { side: [-76, -14] },
-  qc2: { side: [-77, -25] },
-  qt1: { side: [-68, -22] },
-  qt2: { side: [-69, -31] },
+  ...EAR.points,
   // ---- back of the head and nape
   bx: { radial: [128, -12], lift: 1.4 },
   b0: { radial: [142, 5], lift: 1.6 },
@@ -220,7 +367,7 @@ const P: Record<string, TemplatePoint> = {
   m_b1: { radial: [180, -26], lift: 1.4 },
   // ---- under the jaw and the neck; the lower ring follows S's border (low at the throat)
   m_u1: { under: [0, -12] },
-  u1: { under: [22, -16] },
+  u1: { under: [25, -18] },
   u2: { under: [40, -38] },
   m_u2: { under: [0, -38] },
   m_nf: { ring: [0, -140] },
@@ -243,25 +390,29 @@ const FACES: TemplateFace[] = [
     "forehead",
     ["m_h", "h1", "f1", "m_f"],
     ["h1", "h2", "f2", "f1"],
-    ["m_f", "f1", "b_in", "m_g"],
-    ["f1", "b_mid", "b_in"],
-    ["f1", "f2", "b_out", "b_mid"],
+    ["m_f", "f1", "bu_in"],
+    ["m_f", "bu_in", "b_in", "m_g"],
+    ["f1", "bu_mid", "bu_in"],
+    ["f1", "f2", "b_out", "bu_mid"],
     ["f2", "t1", "b_out"],
+  ),
+  ...F(
+    "brow",
+    ["b_in", "b_mid", "bu_mid", "bu_in"],
+    ["b_mid", "b_out", "bu_mid"],
   ),
   // glabella and nose
   ...F("nose", ["m_g", "b_in", "nb1"], ["m_g", "nb1", "R.nb1"]),
   ...F(
     "nose",
-    ["nb1", "nb2", "R.nb2", "R.nb1"],
-    ["nb2", "nb3", "R.nb3", "R.nb2"],
+    ["nb1", "nb3", "R.nb3", "R.nb1"],
     ["nb3", "nt", "R.nt", "R.nb3"],
     ["nt", "nc", "R.nc", "R.nt"],
     ["nc", "m_sn", "R.nc"],
   ),
   ...F(
     "nose",
-    ["nb1", "ns1", "nb2"],
-    ["nb2", "ns1", "ns3", "nb3"],
+    ["nb1", "ns1", "ns3", "nb3"],
     ["nb3", "ns3", "aw"],
     ["nb3", "aw", "nt"],
   ),
@@ -334,18 +485,16 @@ const FACES: TemplateFace[] = [
   // upper lip: front plane, its roll down to the mouth line
   ...F(
     "lip_u",
-    ["m_ul", "l_pk", "l_um", "l_ut", "m_ut"],
-    ["l_um", "l_c", "l_ut"],
-    ["m_ut", "l_ut", "l_sm", "m_st"],
-    ["l_ut", "l_c", "l_sm"],
+    ["m_ul", "l_pk", "l_um", "m_ut"],
+    ["m_ut", "l_um", "l_sm", "m_st"],
+    ["l_um", "l_c", "l_sm"],
   ),
   // lower lip: its top from the mouth line, its front
   ...F(
     "lip_l",
-    ["m_stl", "l_sml", "l_lf", "m_lf"],
-    ["l_sml", "l_c", "l_lf"],
-    ["m_lf", "l_lf", "l_lm", "m_ll"],
-    ["l_lf", "l_c", "l_lm"],
+    ["m_stl", "l_sml", "l_lm", "m_lf"],
+    ["l_sml", "l_cl", "l_lm"],
+    ["m_lf", "l_lm", "m_ll"],
   ),
   // the mouth pocket: the upper inner wall, the back wall (no height at rest), the lower inner wall
   ...F(
@@ -353,21 +502,25 @@ const FACES: TemplateFace[] = [
     ["m_st", "m_mb", "l_mb", "l_sm"],
     ["l_sm", "l_mb", "l_c"],
     ["m_mb", "m_mbl", "l_mbl", "l_mb"],
-    ["l_mb", "l_mbl", "l_c"],
+    ["l_mb", "l_mbl", "l_cl", "l_c"],
     ["m_stl", "l_sml", "l_mbl", "m_mbl"],
-    ["l_sml", "l_c", "l_mbl"],
+    ["l_sml", "l_cl", "l_mbl"],
   ),
+  // the mouth corner's skin wedge (no area at rest; it opens with the mouth)
+  ...F("corner", ["l_c", "mc", "l_cl"]),
   // under the lip, chin, jaw front
   ...F(
     "chin",
     ["m_ll", "l_lm", "m_su"],
     ["l_lm", "c_s", "m_su"],
-    ["l_lm", "l_c", "mc"],
+    ["l_lm", "l_cl", "mc"],
     ["l_lm", "mc", "c_s"],
     ["m_su", "c_s", "m_pg"],
     ["m_pg", "c_s", "c_b", "m_mn"],
-    ["c_s", "mc", "j2"],
-    ["mc", "j1", "j2"],
+    ["c_s", "mc", "j3"],
+    ["c_s", "j3", "j2"],
+    ["mc", "j1", "j3"],
+    ["j3", "j1", "j2"],
     ["c_s", "j2", "c_b"],
   ),
   // skull: crown fan, the row at 70 to the row at 48, the row at 48 to the hairline row
@@ -431,54 +584,8 @@ const FACES: TemplateFace[] = [
     ["ek2", "ek1", "pr5", "pr4"],
     ["ek1", "et", "pr0", "pr5"],
   ),
-  // the ear: rim (outer edge to inner edge), lobe, antihelix and scapha, bowl and tragus, back
-  ...F(
-    "ear",
-    ["qh1", "qh2", "qg2", "qg1"],
-    ["qh2", "qh3", "qg3", "qg2"],
-    ["qh3", "qh4", "qg4", "qg3"],
-    ["qh4", "qh5", "qg5", "qg4"],
-    ["qh5", "qh6", "qg6", "qg5"],
-    ["qh6", "qh7", "qg7", "qg6"],
-    ["qh0", "qh1", "qg1"],
-    ["qh7", "qh8", "qg7"],
-  ),
-  ...F(
-    "ear",
-    ["qg1", "qg2", "qa1"],
-    ["qg2", "qg3", "qa1"],
-    ["qg3", "qg4", "qa2", "qa1"],
-    ["qg4", "qg5", "qa2"],
-    ["qg5", "qg6", "qa3", "qa2"],
-    ["qg6", "qg7", "qa3"],
-  ),
-  ...F(
-    "ear",
-    ["qh0", "qg1", "qc1"],
-    ["qg1", "qa1", "qc1"],
-    ["qa1", "qa2", "qc2", "qc1"],
-    ["qa2", "qa3", "qc2"],
-    ["qa3", "qg7", "qc2"],
-    ["qg7", "qh8", "qc2"],
-    ["qh8", "qt2", "qc2"],
-    ["qt2", "qt1", "qc2"],
-    ["qt1", "qc1", "qc2"],
-    ["qt1", "qh0", "qc1"],
-  ),
-  ...F(
-    "ear_back",
-    ["qh0", "qh1", "pr0", "pr1"],
-    ["qh1", "qh2", "pr0"],
-    ["qh2", "qh3", "pr5", "pr0"],
-    ["qh3", "qh4", "pr5"],
-    ["qh4", "qh5", "pr4", "pr5"],
-    ["qh5", "qh6", "pr4"],
-    ["qh6", "qh7", "pr3", "pr4"],
-    ["qh7", "qh8", "pr3"],
-    ["qh8", "qt2", "pr2", "pr3"],
-    ["qt2", "qt1", "pr2"],
-    ["qt1", "qh0", "pr1", "pr2"],
-  ),
+  // the ear (generated below: rim with thickness, scapha, antihelix, bowl, tragus, back)
+  ...EAR.faces,
   // behind the ear and the back of the head
   ...F(
     "scalp",
@@ -535,7 +642,9 @@ const FACES: TemplateFace[] = [
 // four-corner faces stated as two triangles: their corners are more than 2 mm off one plane on S
 const SPLIT = [
   "f1 f2 h2 h1",
-  "b_mid b_out f2 f1",
+  "bu_mid b_out f2 f1",
+  "b_in b_mid bu_mid bu_in",
+  "m_f bu_in b_in m_g",
   "e_in e_l1 o_mid ns1",
   "e_l1 e_l2 o_out o_mid",
   "b_in b_mid lc2 lc1",

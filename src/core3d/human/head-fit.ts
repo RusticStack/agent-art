@@ -77,6 +77,8 @@ export function warpSurface<S extends Surface>(
       front *
       side *
       neckOff;
+    // the chin wider (a chin that rounds instead of a point), front only
+    sx += (sh.chin ?? 0) * g(-0.88, 0.09) * front * smooth(3, 18, Math.abs(x));
     let ny = y;
     if (y > sh.crownFrom) ny = sh.crownFrom + (y - sh.crownFrom) * sh.crown;
     P[i] = x * sx * k;
@@ -254,7 +256,7 @@ export interface TemplateMesh {
 }
 
 /** Zones whose split faces take the convex diagonal (the skull and neck); the face keeps the shorter. */
-const CONVEX = /^(scalp|forehead|side|jaw|neck)$/;
+const CONVEX = /^(scalp|forehead|brow|side|jaw|neck)$/;
 
 export interface BuildOptions {
   /** Which base: picks the stated per-sex offsets. */

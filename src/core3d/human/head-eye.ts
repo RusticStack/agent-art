@@ -1,9 +1,8 @@
 // P7.10 face route: the eye as a separate low-poly eyeball behind lids that move.
 //
-// The ball is a coarse faceted ball about its own centre (an eye bone): a flat square iris face
-// on the gaze axis (one dark face), a ring of four sclera faces round it (from the front the left
-// and right ones show beside the iris; the top and bottom ones sit under the lids), and a back
-// of twelve triangles. Its corners lie on a sphere of `radius`; its nearest face is the iris
+// The ball is a coarse faceted ball about its own centre (an eye bone): a flat six-sided iris face
+// on the gaze axis (one dark face), a ring of six sclera faces round it (from the front the outer
+// and inner ones show beside the iris; the others sit under the lids), and a back ring and pole. Its corners lie on a sphere of `radius`; its nearest face is the iris
 // plane at radius cos(irisAngle).
 //
 // The lids are plane loops of the head: the lid ring on the skin, and an inner ring on a sphere of
@@ -22,9 +21,8 @@ export interface EyeSpec {
   /** Polar angles (degrees from the gaze axis) of the iris corners, the sclera ring, the back ring. */
   irisAngle: number;
   scleraAngle: number;
-  /** Azimuths (degrees from the eye's outer side) of the iris and sclera corners in the first quadrant. */
-  irisAz: number;
-  scleraAz: number;
+  /** Corners round the gaze axis (the iris face's sides). */
+  sides: number;
   backAngle: number;
   /** Clearance (mm) of every face round the eye (but the lid's edge band) outside the ball's corner sphere. */
   clear: number;
@@ -42,10 +40,9 @@ export interface EyeSpec {
 export const EYE: EyeSpec = {
   radius: 12,
   back: 10.5,
-  irisAngle: 36,
+  irisAngle: 27.5,
   scleraAngle: 68,
-  irisAz: 45,
-  scleraAz: 22,
+  sides: 6,
   backAngle: 125,
   innerRadius: 8.5,
   clear: 0.8,
@@ -83,6 +80,8 @@ export interface Ball {
   P: number[];
   T: number[];
   zone: string[];
+  /** The stated face of each triangle (0 the iris; then the sclera faces, the back). */
+  face: number[];
 }
 
 /**
@@ -111,46 +110,47 @@ export function eyeball(
     return p;
   };
   const P: V3[] = [];
-  const quad = (a: number) => [a, 180 - a, 180 + a, 360 - a];
-  const iris = quad(spec.irisAz).map(
-    (az) => (P.push(at(spec.irisAngle, az)), P.length - 1),
-  );
-  const scl = quad(spec.scleraAz).map(
-    (az) => (P.push(at(spec.scleraAngle, az)), P.length - 1),
-  );
-  const bk = [0, 90, 180, 270].map(
-    (az) => (P.push(at(spec.backAngle, az)), P.length - 1),
-  );
+  const n = spec.sides;
+  // corners at azimuths half a step off the eye's outer side, so one sclera face sits outward and
+  // one inward (the two that show beside the iris) and the others under the lids
+  const azs = Array.from({ length: n }, (_, k) => (360 / n) * (k + 0.5));
+  const ringAt = (polar: number) =>
+    azs.map((az) => (P.push(at(polar, az)), P.length - 1));
+  const iris = ringAt(spec.irisAngle);
+  const scl = ringAt(spec.scleraAngle);
+  const bk = ringAt(spec.backAngle);
   P.push(at(180, 0));
   const pole = P.length - 1;
   const T: number[] = [],
-    zone: string[] = [];
+    zone: string[] = [],
+    face: number[] = [];
+  let f = 0;
   const tri = (a: number, b: number, d: number, z: string) => (
     T.push(a, b, d),
-    zone.push(z)
+    zone.push(z),
+    face.push(f)
   );
-  // iris (corners counter-clockwise seen from the front, so its normal points along the gaze)
-  tri(iris[0], iris[1], iris[2], "iris");
-  tri(iris[0], iris[2], iris[3], "iris");
-  for (let k = 0; k < 4; k++) {
+  // the iris: one flat round-ish face (a fan over its corners)
+  for (let k = 1; k < n - 1; k++) tri(iris[0], iris[k], iris[k + 1], "iris");
+  f++;
+  for (let k = 0; k < n; k++, f++) {
     const a = iris[k],
-      b = iris[(k + 1) % 4],
+      b = iris[(k + 1) % n],
       sa = scl[k],
-      sb = scl[(k + 1) % 4];
+      sb = scl[(k + 1) % n];
     tri(a, sa, sb, "sclera");
     tri(a, sb, b, "sclera");
   }
-  // back ring: the back corner k sits between sclera corners k-1 and k (azimuths 0, 90, 180, 270)
-  for (let k = 0; k < 4; k++) {
-    const s0 = scl[(k + 3) % 4],
-      s1 = scl[k],
-      b0 = bk[k],
-      b1 = bk[(k + 1) % 4];
-    tri(s1, b0, b1, "sclera_back");
-    tri(s0, b0, s1, "sclera_back");
-    tri(b0, pole, b1, "sclera_back");
+  for (let k = 0; k < n; k++, f++) {
+    const a = scl[k],
+      b = scl[(k + 1) % n],
+      ba = bk[k],
+      bb = bk[(k + 1) % n];
+    tri(a, ba, bb, "sclera_back");
+    tri(a, bb, b, "sclera_back");
   }
-  // every face outward from the centre
+  for (let k = 0; k < n; k++, f++)
+    tri(bk[k], pole, bk[(k + 1) % n], "sclera_back"); // every face outward from the centre
   for (let t = 0; t < T.length; t += 3) {
     const [a, b, d] = [P[T[t]], P[T[t + 1]], P[T[t + 2]]];
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
@@ -168,7 +168,7 @@ export function eyeball(
     if (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < 0)
       [T[t + 1], T[t + 2]] = [T[t + 2], T[t + 1]];
   }
-  return { P: P.flat(), T, zone };
+  return { P: P.flat(), T, zone, face };
 }
 
 /** The nearest distance (mm) from the ball's centre to any of its faces (the lid's inner ring stays inside it). */

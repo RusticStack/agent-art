@@ -62,7 +62,7 @@ const tiles = [
 await sheet(
   out,
   [tiles],
-  [[`${sex}: zone colours, brow bars stand-in, eyeballs`, `${sex}: paint off`]],
+  [[`${sex}: zone colours, brow band, eyeballs`, `${sex}: paint off`]],
   `P7.10 ${sex} head at the target's scale (eye to chin ${ecPx} px)`,
 );
 console.log(out, `${(px / 1000).toFixed(2)} px per mm`);

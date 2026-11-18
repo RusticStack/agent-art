@@ -34,11 +34,15 @@ export function zoneColour(sex: string): Record<string, V3> {
     iris: [0.16, 0.1, 0.08],
     brow: [0.2, 0.14, 0.13],
     lash: [0.17, 0.11, 0.1],
+    mouth: [0.3, 0.12, 0.12],
   };
 }
 
-/** Paint stand-ins as thin geometry: brow bars on the brow planes (the eye is geometry: eyeball and lids). */
-export function decals(m: TemplateMesh): {
+/** Paint stand-ins as thin geometry: none now (the brow is a band of the template, the eye is eyeball and lids); kept for the old sheets. */
+export function decals(
+  m: TemplateMesh,
+  on = false,
+): {
   P: number[];
   T: number[];
   zone: string[];
@@ -60,7 +64,7 @@ export function decals(m: TemplateMesh): {
       (fl ? T.push(b, b + i + 1, b + i) : T.push(b, b + i, b + i + 1),
         zone.push(z));
   };
-  for (const side of ["", "R."]) {
+  for (const side of on ? ["", "R."] : []) {
     const q = (n: string) => at(n.startsWith("m_") ? n : side + n);
     const outw = (a: V3, b: V3, c: V3): V3 => {
       let n = norm(cross(sub(b, a), sub(c, a)));

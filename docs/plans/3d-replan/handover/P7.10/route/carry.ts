@@ -37,8 +37,8 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
           )
           .join("; "),
     );
-    {
-      const P = mixed(m, c, { jaw_open: 1 }).P;
+    for (const mn of ["jaw_open", "smile", "brow_down"]) {
+      const P = mixed(m, c, { [mn]: 1 }).P;
       const nt = m.T.length / 3;
       const area = (Q: ArrayLike<number>, t: number) => {
         const [a, b, d] = [0, 1, 2].map((q) => m.T[t * 3 + q]);
@@ -73,7 +73,7 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
         )
           out.push(`${nm} x${r.toFixed(2)}`);
       }
-      console.log("  jaw_open: " + out.join(", "));
+      console.log(`  ${mn}: ` + out.join(", "));
     }
     for (const wj of [0.3, 0.5]) {
       const r = morphCheck(m, mixed(m, c, { jaw_open: wj }).P, "jaw");

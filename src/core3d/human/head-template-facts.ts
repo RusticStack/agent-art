@@ -18,6 +18,7 @@ const norm = (a: V3): V3 => {
 
 export const FACE_ZONES = [
   "forehead",
+  "brow",
   "nose",
   "nostril",
   "socket",
@@ -38,7 +39,6 @@ const PROFILE = [
   "m_f",
   "m_g",
   "nb1",
-  "nb2",
   "nb3",
   "nt",
   "nc",
@@ -188,8 +188,7 @@ export function headTemplateFacts(
     left(t);
   const bridge = (t: number) =>
     m.zone[t] === "nose" &&
-    ["nb1", "nb2", "nb3", "R.nb1", "R.nb2", "R.nb3"].filter((n) => has(t, [n]))
-      .length >= 3;
+    ["nb1", "nb3", "R.nb1", "R.nb3"].filter((n) => has(t, [n])).length >= 3;
   const underLip = any([
     ["m_ll", "l_lm", "m_su"],
     ["l_lm", "c_s", "m_su"],
@@ -201,7 +200,7 @@ export function headTemplateFacts(
     upperOverLower: r2(shade(z("lip_u")) / shade(z("lip_l"))),
     underLipOverLower: r2(shade(underLip) / shade(z("lip_l"))),
   };
-  const bridgeMm = ["nb1", "nb2", "nb3"].map(
+  const bridgeMm = ["nb1", "nb3"].map(
     (n) => +(Math.abs(at(n)[0]) * 2000).toFixed(1),
   );
   let chordOff = 0;
@@ -303,7 +302,7 @@ import { eyeball, poseLids, LID_RING, type EyePose } from "./head-eye.ts";
 
 export interface EyeState {
   name: string;
-  /** Ball faces showing between the lids (each at least 3 % of the opening), iris share of the ball's visible area. */
+  /** Ball faces showing between the lids (each at least 3 % of the opening), iris share of the opening. */
   faces: number;
   irisShare: number;
   /** mm² inside the lid ring showing a back face or nothing; mm² of ball showing in front of skin (any head face but the lid's edge band). */
@@ -419,12 +418,10 @@ export function eyeState(
         }
       }
     }
-  // the two iris triangles are one face
-  const faces = new Map<string, number>();
+  // the ball's stated faces (the iris fan is one face)
+  const faces = new Map<number, number>();
   for (const [t, n] of per) {
-    const z = ball.zone[t - m.T.length / 3];
-    const key =
-      z === "iris" ? "iris" : String(Math.floor((t - m.T.length / 3) / 2));
+    const key = ball.face[t - m.T.length / 3];
     faces.set(key, (faces.get(key) ?? 0) + n);
   }
   const mm2 = (n: number) => +(n * (px * 1000) ** 2).toFixed(2);
@@ -432,7 +429,7 @@ export function eyeState(
     name,
     faces: [...faces.values()].filter((n) => n >= 0.03 * Math.max(open, 1))
       .length,
-    irisShare: +(irisPx / Math.max(1, ballPx)).toFixed(2),
+    irisShare: +(irisPx / Math.max(1, open)).toFixed(2),
     gap: mm2(gap),
     poke: mm2(poke),
     opening: mm2(open),

@@ -20,13 +20,13 @@ type Mesh = {
 /** Corners read above (+) or below (-) their place on the base, mm: the two rows of the mouth line. */
 export const MOUTH_ROWS: Record<string, number> = {
   m_ut: 4,
-  l_ut: 4,
-  m_st: 5,
-  l_sm: 5,
+  m_st: 4,
+  l_sm: 4,
+  l_um: 4,
   m_stl: -7,
   l_sml: -7,
-  m_lf: -6,
-  l_lf: -6,
+  m_lf: -7,
+  l_lm: -5,
 };
 /** Morphs that open the mouth: only these read the two rows apart; every other morph moves both rows alike. */
 export const MOUTH_OPENERS = ["jaw_open", "viseme_oo", "viseme_ee"];
@@ -37,6 +37,25 @@ export const MOUTH_COPY: Record<string, string> = {
   m_mbl: "m_stl",
   l_mbl: "l_sml",
 };
+/** The corners of each lip: each lip moves as one rigid piece (the best rigid fit of its corners' reads),
+ * so its planes keep their shape and area; the mouth corner between them takes the read of the base
+ * (the corner has a lower twin in its place: an opener parts them, the skin wedge to mc opens). */
+export const UPPER_LIP = [
+  "m_ul",
+  "l_pk",
+  "l_um",
+  "m_ut",
+  "m_st",
+  "l_sm",
+  "l_c",
+];
+export const LOWER_LIP = ["m_stl", "l_sml", "l_lm", "m_lf", "m_ll", "l_cl"];
+/** Corners that move with another for every morph but the openers (the mouth corner's lower twin). */
+export const CORNER_TWIN: Record<string, string> = { l_cl: "l_c" };
+/** Expressions that pull the mouth corners: each lip half follows its corner by one area-keeping
+ * affine map (stretched toward the corner, sheared with it, thinned by the same factor), so every lip
+ * plane keeps its area. */
+export const LIP_EXPRESSIONS = ["smile", "frown", "lips_press"];
 /** Morphs the template leaves to the eye rig (lid and gaze rotations). */
 export const LID_MORPHS = [
   "blink_left",
@@ -104,6 +123,68 @@ export function carryMorphs(
       }
       most = Math.max(most, Math.hypot(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]));
     });
+    if (!MOUTH_OPENERS.includes(name))
+      for (const [nm, a] of Object.entries(CORNER_TWIN))
+        for (const s of ["", "R."]) {
+          const i = idx.get(s + nm),
+            ia = idx.get(s + a);
+          if (i !== undefined && ia !== undefined)
+            for (let q = 0; q < 3; q++) d[i * 3 + q] = d[ia * 3 + q];
+        }
+    // an opener: each lip rigid, the corner split between them
+    const group = (ns: string[]) =>
+      ns
+        .flatMap((x) => (x.startsWith("m_") ? [x] : [x, "R." + x]))
+        .map((x) => idx.get(x)!)
+        .filter((i) => i !== undefined);
+    if (LIP_EXPRESSIONS.includes(name))
+      for (const lip of [UPPER_LIP, LOWER_LIP]) {
+        // one map for both lips (the mouth line's two rows stay together)
+        const mids = [...UPPER_LIP, ...LOWER_LIP]
+          .filter((x) => x.startsWith("m_"))
+          .map((x) => idx.get(x)!);
+        const dm: V3 = [0, 1, 2].map(
+          (q) => mids.reduce((s, i) => s + d[i * 3 + q], 0) / mids.length,
+        ) as V3;
+        const y0 = m.P[idx.get("m_st")! * 3 + 1],
+          z0 = m.P[idx.get("m_st")! * 3 + 2];
+        const dc0 = new Map<string, V3>();
+        for (const s of ["", "R."]) {
+          const ic = idx.get(s + "l_c")!;
+          dc0.set(s, [d[ic * 3], d[ic * 3 + 1], d[ic * 3 + 2]]);
+        }
+        const seen = new Set<number>();
+        for (const s of ["", "R."]) {
+          const ic = idx.get(s + "l_c")!;
+          const xc = m.P[ic * 3];
+          const dc = dc0.get(s)!;
+          const sx = 1 + (dc[0] - dm[0]) / xc;
+          for (const nm of lip) {
+            const i = idx.get(nm.startsWith("m_") ? nm : s + nm);
+            if (i === undefined || seen.has(i)) continue;
+            seen.add(i);
+            const x = m.P[i * 3],
+              y = m.P[i * 3 + 1];
+            const t = nm.startsWith("m_") ? 0 : x / xc;
+            d[i * 3] = dm[0] + t * (dc[0] - dm[0]);
+            d[i * 3 + 1] =
+              dm[1] + t * (dc[1] - dm[1]) + (y - y0) * (1 / sx - 1);
+            // no shear in depth; thinned in depth too, so a roll facing down keeps its area as well
+            d[i * 3 + 2] = dm[2] + (m.P[i * 3 + 2] - z0) * (1 / sx - 1);
+          }
+        }
+      }
+    if (MOUTH_OPENERS.includes(name)) {
+      // each lip moves as one piece: its corners' mean move (a translation stays exact at every
+      // weight, so a half-open mouth keeps its lips too); the skin just outside the corner (mc)
+      // goes with the lower lip, so the chin below the corner never turns over
+      shift(d, group(UPPER_LIP));
+      const lo = shift(d, group(LOWER_LIP));
+      for (const s of ["", "R."]) {
+        const i = idx.get(s + "mc")!;
+        for (let q = 0; q < 3; q++) d[i * 3 + q] = lo[q];
+      }
+    }
     for (const [nm, a] of Object.entries(MOUTH_COPY))
       for (const side of nm.startsWith("m_") ? [""] : ["", "R."]) {
         const i = idx.get(side + nm),
@@ -236,4 +317,77 @@ export function morphCheck(
     ).toFixed(1),
     lipArea: +lipArea.toFixed(2),
   };
+}
+
+/** Sets the deltas of corners `ids` to their mean; returns it. */
+function shift(d: Float64Array, ids: number[]): V3 {
+  const s: V3 = [0, 0, 0];
+  for (const i of ids)
+    for (let q = 0; q < 3; q++) s[q] += d[i * 3 + q] / ids.length;
+  for (const i of ids) for (let q = 0; q < 3; q++) d[i * 3 + q] = s[q];
+  return s;
+}
+
+/** 3x3 rotation nearest to M (polar decomposition by Higham's iteration). */
+function nearestRotation(M: number[]): number[] {
+  let R = M.slice();
+  for (let it = 0; it < 30; it++) {
+    const [a, b, c, d, e, f, g, h, k] = R;
+    const det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
+    if (Math.abs(det) < 1e-18) break;
+    // inverse transpose
+    const it_ = [
+      (e * k - f * h) / det,
+      -(d * k - f * g) / det,
+      (d * h - e * g) / det,
+      -(b * k - c * h) / det,
+      (a * k - c * g) / det,
+      -(a * h - b * g) / det,
+      (b * f - c * e) / det,
+      -(a * f - c * d) / det,
+      (a * e - b * d) / det,
+    ];
+    R = R.map((x, j) => (x + it_[j]) / 2);
+  }
+  return R;
+}
+
+/**
+ * Replaces the deltas of corners `ids` by the best rigid motion of their reads (Kabsch), and returns
+ * that motion for other points.
+ */
+function rigid(
+  P: ArrayLike<number>,
+  d: Float64Array,
+  ids: number[],
+): (p: V3) => V3 {
+  const n = ids.length;
+  const c0: V3 = [0, 0, 0],
+    c1: V3 = [0, 0, 0];
+  for (const i of ids)
+    for (let q = 0; q < 3; q++) {
+      c0[q] += P[i * 3 + q] / n;
+      c1[q] += (P[i * 3 + q] + d[i * 3 + q]) / n;
+    }
+  const H = new Array(9).fill(0);
+  for (const i of ids)
+    for (let r = 0; r < 3; r++)
+      for (let s = 0; s < 3; s++)
+        H[r * 3 + s] +=
+          (P[i * 3 + s] + d[i * 3 + s] - c1[s]) * (P[i * 3 + r] - c0[r]);
+  // H is sum (moved) (rest)^T laid out as H[r][s] = sum rest_r moved_s; the rotation is polar(H^T)
+  const Ht = [H[0], H[3], H[6], H[1], H[4], H[7], H[2], H[5], H[8]];
+  const R = nearestRotation(Ht);
+  const f = (p: V3): V3 => {
+    const x = [p[0] - c0[0], p[1] - c0[1], p[2] - c0[2]];
+    return [0, 1, 2].map(
+      (r) =>
+        c1[r] + R[r * 3] * x[0] + R[r * 3 + 1] * x[1] + R[r * 3 + 2] * x[2],
+    ) as V3;
+  };
+  for (const i of ids) {
+    const p = f([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+    for (let q = 0; q < 3; q++) d[i * 3 + q] = p[q] - P[i * 3 + q];
+  }
+  return f;
 }
