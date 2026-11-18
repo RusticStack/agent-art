@@ -68,8 +68,123 @@ export interface FormSpec {
   avoid?: { bones: string[]; gap?: number; nodes?: number[] };
   /** Largest fold across one band quad, degrees (default 8). */
   foldMax?: number;
+  /**
+   * Bands allowed to fold more, each with its reason (a socket, a ridge): the bands between
+   * stations whose `at` lie within `at` and nodes whose angles lie within `deg`, up to `max`.
+   */
+  folds?: {
+    at: [number, number];
+    deg: [number, number];
+    max: number;
+    why: string;
+  }[];
   /** Paint family (default "form": the dark level the plates sit on). */
   family?: string;
+  /**
+   * The designed shape from traced silhouettes: when given, a node stated as a standoff stands
+   * on the shape (its ray from the axis met with the section there), never nearer the skin than
+   * the standoff; a stated radius `{ r }` stays as stated.
+   */
+  shape?: ShapeSpec;
+}
+
+/**
+ * A shape from three silhouettes, along the form's axis (`t` 0 at the first point, 1 at the
+ * second): the side outline (front and back of the section, along the form's front, from the
+ * axis), the front outline (half width across) and the top outline as an egg (where along the
+ * section it is widest, 0 at the back, 1 at the front; how full: 2 an ellipse, more fuller).
+ * Lengths are in `unit` metres (a body measure, so the design scales with the body).
+ */
+export interface ShapeSpec {
+  /** Metres per unit (default 1); "axis": the form's axis length. */
+  unit?: number | "axis";
+  /** `[t, front, back]` from the axis along the form's front; back `null`: hug the skin. */
+  side: [number, number, number | null][];
+  /** `[t, half width]`. */
+  front: [number, number][];
+  /** `[t, widest at]` (default 0.45 everywhere). */
+  egg?: [number, number][];
+  /** Fullness of the section (default 2.4). */
+  round?: number;
+  /** Standoff over the skin where the side's back is `null`, metres (default 0.012). */
+  hug?: number;
+  /** Pits pressed into the shape (eye sockets): nodes within `at` (t) and `deg`, `depth` m in. */
+  dents?: { at: [number, number]; deg: [number, number]; depth: number }[];
+}
+
+/** Linear look-up in `[t, ...values]` rows at t, value column `c`. */
+function lookup(
+  rows: (number | null)[][],
+  t: number,
+  c: number,
+): number | null {
+  if (!rows.length) return null;
+  if (t <= (rows[0][0] as number)) return rows[0][c];
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const a = rows[i][0] as number,
+      b = rows[i + 1][0] as number;
+    if (t <= b) {
+      const va = rows[i][c],
+        vb = rows[i + 1][c];
+      if (va === null || vb === null) return t - a < b - t ? va : vb;
+      return va + ((vb - va) * (t - a)) / (b - a || 1);
+    }
+  }
+  return rows[rows.length - 1][c];
+}
+
+/**
+ * The shape's section at t, as a loop in (across, front) metres, and the distance from the axis
+ * to its border along a direction at `deg` (0 front, + toward the left).
+ */
+export function shapeSection(
+  sh: ShapeSpec,
+  t: number,
+  hugBack: () => number,
+): { loop: [number, number][]; rayAt: (deg: number) => number } {
+  const u = typeof sh.unit === "number" ? sh.unit : 1;
+  const zf = (lookup(sh.side, t, 1) as number) * u;
+  const zbRaw = lookup(sh.side, t, 2);
+  const zb = zbRaw === null ? -hugBack() : zbRaw * u;
+  const w = (lookup(sh.front, t, 1) as number) * u;
+  const tm = Math.min(
+    0.85,
+    Math.max(0.15, (sh.egg ? lookup(sh.egg, t, 1) : 0.45) ?? 0.45),
+  );
+  const a = Math.log(0.5) / Math.log(tm);
+  const ex = 2 / (sh.round ?? 2.4);
+  const n = 48;
+  const right: [number, number][] = [];
+  for (let i = 0; i <= n; i++) {
+    const q = i / n;
+    const x = w * Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(q, a))), ex);
+    right.push([x, zb + q * (zf - zb)]);
+  }
+  const loop: [number, number][] = [
+    ...right,
+    ...right
+      .slice(1, -1)
+      .reverse()
+      .map(([x, z]) => [-x, z] as [number, number]),
+  ];
+  const rayAt = (deg: number) => {
+    const dx = Math.sin(rad(deg)),
+      dz = Math.cos(rad(deg));
+    let best = 0;
+    for (let i = 0; i < loop.length; i++) {
+      const [x0, z0] = loop[i],
+        [x1, z1] = loop[(i + 1) % loop.length];
+      const ex1 = x1 - x0,
+        ez1 = z1 - z0;
+      const den = dx * ez1 - dz * ex1;
+      if (Math.abs(den) < 1e-12) continue;
+      const r = (x0 * ez1 - z0 * ex1) / den;
+      const v = (x0 * dz - z0 * dx) / den;
+      if (r > 0 && v >= -1e-9 && v <= 1 + 1e-9) best = Math.max(best, r);
+    }
+    return best;
+  };
+  return { loop, rayAt };
 }
 
 /** A plate region in the form's chart: `[degrees, along]` points. */
@@ -451,6 +566,16 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
   };
   const missing: string[] = [];
   const kept: string[] = [];
+  const sh = spec.shape;
+  const sections = sh
+    ? at.map((t) =>
+        shapeSection(
+          { ...sh, unit: sh.unit === "axis" ? L : (sh.unit ?? 1) },
+          t,
+          () => Math.max(0, hitAt(180, t)) + (sh.hug ?? 0.012),
+        ),
+      )
+    : null;
   const R: number[][] = spec.stations.map((st, i) =>
     st.ring.map(([deg, v], k) => {
       let r: number;
@@ -459,6 +584,18 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
         const e = env(i, k);
         if (e < 0) missing.push(`station ${i} at ${deg} deg`);
         r = Math.max(0, e) + under + v;
+        if (sections) {
+          let rs = sections[i].rayAt(deg);
+          for (const d of sh!.dents ?? [])
+            if (
+              at[i] >= d.at[0] &&
+              at[i] <= d.at[1] &&
+              deg >= d.deg[0] &&
+              deg <= d.deg[1]
+            )
+              rs -= d.depth;
+          r = Math.max(r, rs);
+        }
       }
       const lim = room(i, k, r);
       if (r > lim) {
@@ -505,6 +642,9 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
     };
     let worstFold = 0;
     let worstAt = "";
+    // bands over the limit with no stated reason, and the stated ones used
+    const over: string[] = [];
+    const allowed = new Map<string, number>();
     const Nn: V3[][] = P.map((row) => row.map(() => [0, 0, 0] as V3));
     for (let i = 0; i + 1 < S; i++)
       for (let k = 0; k < NK; k++) {
@@ -522,9 +662,24 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
           angleBetween(n1, n2),
           angleBetween(triNormal(a, b, d), triNormal(b, c, d)),
         );
-        if (fold > worstFold)
-          ((worstFold = fold),
-            (worstAt = `the band between stations ${i} and ${i + 1} at ${angles[k]} to ${angles[k1]} deg`));
+        const band = `stations ${i} to ${i + 1} at ${angles[k]} to ${angles[k1]} deg`;
+        const rule = (spec.folds ?? []).find(
+          (f) =>
+            at[i] >= f.at[0] - 1e-9 &&
+            at[i + 1] <= f.at[1] + 1e-9 &&
+            angles[k] >= f.deg[0] &&
+            angles[k1] <= f.deg[1],
+        );
+        if (rule && fold > foldMax) {
+          if (fold > rule.max)
+            over.push(
+              `${band} ${fold.toFixed(1)} deg (over ${rule.max} for ${rule.why})`,
+            );
+          else
+            allowed.set(rule.why, Math.max(allowed.get(rule.why) ?? 0, fold));
+        } else if (fold > foldMax) over.push(`${band} ${fold.toFixed(1)} deg`);
+        else if (fold > worstFold)
+          ((worstFold = fold), (worstAt = `the band between ${band}`));
         add(
           [
             [i, k, 0],
@@ -615,7 +770,7 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
         }
       }
     }
-    return { m, P, Nu, worstFold, worstAt, nodesOf };
+    return { m, P, Nu, worstFold, worstAt, nodesOf, over, allowed };
   };
   // clear of the skin at rest: a face through the skin of the form's own regions moves its nodes
   // out 3 mm a step (named in the reply); a returned edge through another part (an arm root, the
@@ -623,7 +778,8 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
   const own = leafSet(body, spec.regions);
   const suitP = new Float64Array(body.positions.length);
   for (let i = 0; i < suitP.length; i++)
-    suitP[i] = body.positions[i] + body.normals[i] * Math.max(under, 0.0035);
+    suitP[i] =
+      body.positions[i] + body.normals[i] * (Math.max(under, 0.003) + 0.002);
   const moved = new Map<string, number>();
   let built = build();
   for (let it = 0; it < 30; it++) {
@@ -663,7 +819,8 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
     }
     built = build();
   }
-  const { m, P, Nu, worstFold, worstAt } = built;
+  const { m, P, Nu, worstFold, worstAt, over, allowed } = built;
+  void worstAt;
   const others = crossPairs(
     Float64Array.from(m.P),
     Uint32Array.from(m.T),
@@ -671,9 +828,9 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
     body.triangles,
     (t) => !own.has(body.leafOfFace[t]),
   );
-  if (worstFold > foldMax)
+  if (over.length)
     throw new Error(
-      `armour form ${name}: ${worstAt} folds ${worstFold.toFixed(1)} deg (over ${foldMax}); move a node there, add a station, or state foldMax`,
+      `armour form ${name}: ${over.length} bands fold over ${foldMax} deg: ${over.slice(0, 8).join("; ")}${over.length > 8 ? "; ..." : ""}; move nodes there, add a station, or state folds with a reason`,
     );
   const movedText = [...moved]
     .filter(([, v]) => Math.abs(v) > 1e-9)
@@ -704,7 +861,7 @@ export function buildForm(body: WearBody, spec: FormSpec): FormPiece {
     t0,
   });
   const ms = Math.round(performance.now() - t0);
-  piece.reply = `armour form ${name}: ${S} stations x ${N} nodes on ${spec.bone}, ${piece.triangles.length / 3} faces, axis ${Math.round(L * 1000)} mm, mean radius ${Math.round(chart.R * 1000)} mm, folds under ${Math.ceil(worstFold)} deg, ends ${ends.from}/${ends.to}${kept.length ? `; kept off ${spec.avoid!.bones.join(", ")} at ${kept.join(", ")}` : ""}${missing.length ? `; no skin under ${missing.join(", ")} (standoff from the axis)` : ""}${movedText.length ? `; moved clear of the skin: ${movedText.join(", ")}` : ""}${others.count ? `; ${others.count} face pairs cross other body parts at rest (keep the nodes off them)` : ""}, ${ms} ms`;
+  piece.reply = `armour form ${name}: ${S} stations x ${N} nodes on ${spec.bone}, ${piece.triangles.length / 3} faces, axis ${Math.round(L * 1000)} mm, mean radius ${Math.round(chart.R * 1000)} mm, folds under ${Math.ceil(worstFold)} deg${allowed.size ? ` (more where stated: ${[...allowed].map(([w, f]) => `${w} ${Math.ceil(f)} deg`).join(", ")})` : ""}, ends ${ends.from}/${ends.to}${kept.length ? `; kept off ${spec.avoid!.bones.join(", ")} at ${kept.join(", ")}` : ""}${missing.length ? `; no skin under ${missing.join(", ")} (standoff from the axis)` : ""}${movedText.length ? `; moved clear of the skin: ${movedText.join(", ")}` : ""}${others.count ? `; ${others.count} face pairs cross other body parts at rest (keep the nodes off them)` : ""}, ${ms} ms`;
   return { ...piece, form: chart };
 }
 

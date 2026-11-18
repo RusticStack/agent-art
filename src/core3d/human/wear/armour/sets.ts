@@ -278,7 +278,7 @@ export function dressArmour(
   const poses = opts.poses ?? allPoses(body);
   const dressed =
     named && SUIT_SETS.has(named) && !opts.clothing
-      ? dressSuit(body, poses)
+      ? dressSuit(body, poses, { bare: [] })
       : dress(body, clothing, { poses });
   const under = dressed.pieces;
   let armour = buildStack(body, entries, under);

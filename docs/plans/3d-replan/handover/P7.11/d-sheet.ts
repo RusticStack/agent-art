@@ -18,8 +18,13 @@ const opt = (k: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const morphs: Record<string, number> = {};
-for (const a of args.slice(3)) if (/^[a-z_]+=[-\d.]+$/.test(a)) morphs[a.split("=")[0]] = Number(a.split("=")[1]);
-const body = wearBody(sex as "male" | "female", Object.keys(morphs).length ? { morphs } : {});
+for (const a of args.slice(3))
+  if (/^[a-z_]+=[-\d.]+$/.test(a))
+    morphs[a.split("=")[0]] = Number(a.split("=")[1]);
+const body = wearBody(
+  sex as "male" | "female",
+  Object.keys(morphs).length ? { morphs } : {},
+);
 const d = dressArmour(body, set, { poses: [], fix: false });
 console.log(d.reply);
 
@@ -42,14 +47,35 @@ const marks = new Map<string, Set<number>>();
 if (args.includes("--marks"))
   for (const p of d.armour) {
     const s = new Set<number>();
-    for (const t of crossPairs(p.positions, p.triangles, body.positions, body.triangles).a) s.add(t);
+    for (const t of crossPairs(
+      p.positions,
+      p.triangles,
+      body.positions,
+      body.triangles,
+    ).a)
+      s.add(t);
     for (const u of d.dressed.pieces)
-      for (const t of crossPairs(p.positions, p.triangles, u.positions, u.triangles).a) s.add(t);
+      for (const t of crossPairs(
+        p.positions,
+        p.triangles,
+        u.positions,
+        u.triangles,
+      ).a)
+        s.add(t);
     if (s.size) marks.set(p.name, s);
   }
 const items: Item[] = [
-  { P: body.positions, T: body.triangles, colour: () => skin, hidden: d.dressed.mask.hidden },
-  ...d.dressed.pieces.map((p) => ({ P: p.positions, T: p.triangles, colour: () => hex(FLAT.suit) })),
+  {
+    P: body.positions,
+    T: body.triangles,
+    colour: () => skin,
+    hidden: d.dressed.mask.hidden,
+  },
+  ...d.dressed.pieces.map((p) => ({
+    P: p.positions,
+    T: p.triangles,
+    colour: () => hex(FLAT.suit),
+  })),
   ...d.armour.map((p) => ({
     P: p.positions,
     T: p.triangles,
@@ -61,7 +87,10 @@ const items: Item[] = [
 ];
 const TW = 420,
   TH = 560;
-async function crop(path: string | undefined, part?: { top: number; height: number }): Promise<Tile | null> {
+async function crop(
+  path: string | undefined,
+  part?: { top: number; height: number },
+): Promise<Tile | null> {
   if (!path) return null;
   let img = sharp(path);
   if (part) {
@@ -96,21 +125,53 @@ const a2 = renderItems(items, viewAt(0, 10), TW, TH, [0, 1.38, 0.02], 560);
 const a3 = renderItems(items, viewAt(90, 0), TW, TH, [0, 1.38, 0.0], 560);
 const b1 = renderItems(items, viewAt(180, 0), TW, TH, [0, 1.0, 0], 290);
 const b2 = renderItems(items, viewAt(180, 0), TW, TH, [0, 1.38, 0.0], 560);
-const c1 = renderItems(items, viewAt(35, 8), TW, TH, [0, headY, 0.03], 1500);
-const c2 = renderItems(items, viewAt(90, 0), TW, TH, [0, headY, 0.03], 1500);
-const c3 = renderItems(items, viewAt(0, 0), TW, TH, [0, headY, 0.03], 1500);
+const c1 = renderItems(items, viewAt(35, 8), TW, TH, [0, headY, 0.03], 1000);
+const c2 = renderItems(items, viewAt(90, 0), TW, TH, [0, headY, 0.03], 1000);
+const c3 = renderItems(items, viewAt(0, 0), TW, TH, [0, headY, 0.03], 1000);
 const ta = await crop(opt("--a"), { top: 0, height: 0.5 });
 const tb = await crop(opt("--b"));
 const tb2 = await crop(opt("--b2"));
 const tc1 = await crop(opt("--c1"));
 const tc2 = await crop(opt("--c2"));
-const withT = (tiles: [Tile | null, string][]) => tiles.filter((t) => t[0]) as [Tile, string][];
+const withT = (tiles: [Tile | null, string][]) =>
+  tiles.filter((t) => t[0]) as [Tile, string][];
 const title = `${set} on ${sex}${Object.keys(morphs).length ? " " + JSON.stringify(morphs) : ""}`;
-const rowA = withT([[a1, "ours: 3/4 front from 25 deg above"], [ta, "target"], [a2, "ours: front"], [a3, "ours: left side"]]);
-await sheet(`${out}-a-upper.png`, [rowA.map((t) => t[0])], [rowA.map((t) => t[1])], `${title}: (a) upper half, flat colours`);
-const rowB = withT([[b1, "ours: back"], [b2, "ours: back, upper"], [tb, "target"], [tb2, "target"]]);
-await sheet(`${out}-b-back.png`, [rowB.map((t) => t[0])], [rowB.map((t) => t[1])], `${title}: (b) level back view`);
-const rowC = withT([[c1, "ours: 3/4"], [tc1, "target"], [c2, "ours: side"], [tc2, "target"], [c3, "ours: front"]]);
-await sheet(`${out}-c-helmet.png`, [rowC.map((t) => t[0])], [rowC.map((t) => t[1])], `${title}: (c) helmet`);
+const rowA = withT([
+  [a1, "ours: 3/4 front from 25 deg above"],
+  [ta, "target"],
+  [a2, "ours: front"],
+  [a3, "ours: left side"],
+]);
+await sheet(
+  `${out}-a-upper.png`,
+  [rowA.map((t) => t[0])],
+  [rowA.map((t) => t[1])],
+  `${title}: (a) upper half, flat colours`,
+);
+const rowB = withT([
+  [b1, "ours: back"],
+  [b2, "ours: back, upper"],
+  [tb, "target"],
+  [tb2, "target"],
+]);
+await sheet(
+  `${out}-b-back.png`,
+  [rowB.map((t) => t[0])],
+  [rowB.map((t) => t[1])],
+  `${title}: (b) level back view`,
+);
+const rowC = withT([
+  [c1, "ours: 3/4"],
+  [tc1, "target"],
+  [c2, "ours: side"],
+  [tc2, "target"],
+  [c3, "ours: front"],
+]);
+await sheet(
+  `${out}-c-helmet.png`,
+  [rowC.map((t) => t[0])],
+  [rowC.map((t) => t[1])],
+  `${title}: (c) helmet`,
+);
 void sharp;
 console.log(`sheets ${out}-a-upper.png, -b-back.png, -c-helmet.png`);

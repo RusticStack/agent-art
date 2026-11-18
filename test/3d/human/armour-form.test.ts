@@ -68,7 +68,7 @@ test("a form is bound wholly to its bone and refuses node angles that do not inc
   }
   assert.match(
     f.reply,
-    /armour form cuirass: 5 stations x 7 nodes on upper_chest/,
+    /armour form cuirass: 8 stations x 7 nodes on upper_chest/,
   );
   const bad = {
     ...cuirass,
@@ -78,12 +78,22 @@ test("a form is bound wholly to its bone and refuses node angles that do not inc
     })),
   };
   assert.throws(() => buildForm(male, bad), /node angles must increase/);
+  // a fold over the limit is allowed only where a rule states it, and the reply names it
+  assert.match(
+    f.reply,
+    /more where stated: the ribs swelling into the pectorals \d+ deg/,
+  );
+  assert.throws(
+    () => buildForm(male, { ...cuirass, folds: [] }),
+    /bands fold over 8 deg/,
+  );
 });
 
 test("plates on a form stand on it: the wall's foot 1.5 mm off the form, walls 10 mm up on the trunk", () => {
   for (const [name, on, wall] of [
     ["chest_plates", "cuirass", 0.015],
-    ["back_plate", "cuirass_back", 0.015],
+    ["back_blade", "cuirass_back", 0.015],
+    ["back_spine", "cuirass_back", 0.015],
     ["side_plates", "cuirass", 0.01],
   ] as const) {
     const p = piece(name),
