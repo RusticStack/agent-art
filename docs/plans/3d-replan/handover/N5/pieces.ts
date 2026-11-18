@@ -50,7 +50,7 @@ export const P = {
   wood: "#9a7652",
   earth: "#8e6c50",
   earthDark: "#5e4434",
-  stone: "#8a857b",
+  stone: "#6a625a",
   moss: "#4b6a22",
   mossLit: "#7d9a32",
   mossDeep: "#2e4618",
@@ -1533,7 +1533,7 @@ fam("sword_fern", {
   what: "sword-fern-like clumps: young 0.5 m, grown 0.85 m, old 1.2 m with dead rust fronds lying out; for drifts of 5 to 20",
   material: "fern_fronds",
   def: { colour: P.fern, roughness: 0.65, metallic: 0 },
-  layers: plantLayers(P.fernLit, "#356224", P.fernDeep),
+  layers: plantLayers("#5f8c2e", "#2e5a1e", "#1c3614"),
   variants: [
     {
       name: "young",
@@ -2344,7 +2344,7 @@ function skirt(v: string, R: number, seed: number): Variant {
     name: `${v}_bed`,
     rx: R,
     rz: R * 0.95,
-    h: 0.75,
+    h: 1.3,
     seed,
     material: "forest_floor",
     n: 22,
@@ -2410,8 +2410,8 @@ function skirt(v: string, R: number, seed: number): Variant {
     );
   }
   const moss: object[] = [];
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * 6.28 + rnd() * 0.5;
+  for (let i = 0; i < 11; i++) {
+    const a = (i / 11) * 6.28 + rnd() * 0.5;
     const r = 2.7 + rnd() * 0.4;
     const x = Math.cos(a) * r,
       z = Math.sin(a) * r * 0.95;
@@ -2419,8 +2419,8 @@ function skirt(v: string, R: number, seed: number): Variant {
       mound({
         name: `${v}_ms${i}`,
         at: [x, z],
-        rx: 0.5 + rnd() * 0.3,
-        rz: 0.35 + rnd() * 0.2,
+        rx: 0.8 + rnd() * 0.5,
+        rz: 0.5 + rnd() * 0.3,
         h: m.top(x, z) + 0.12 + rnd() * 0.08,
         rot: a,
         seed: seed + i,

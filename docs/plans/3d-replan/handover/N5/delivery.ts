@@ -30,7 +30,7 @@ const md = [
   "|---|---|---|---|---|---|---|---|---|",
   ...table,
   "",
-  "Material proposal: `kit/mat/litter_rust_c.png`, `_n.png`, `_orm.png` (2 m tile, 2048, the tile tool's litter kind in the target's rust palette, no green in it). The scene's floor uses it. The kit's `forest_floor` (M2) is dark brown; the target asks for a rust carpet. The material package owns that slot.",
+  "Material proposal: `kit/mat/litter_rust_{c,n,orm}.png`, `litter_rust_b_*`, `litter_rust_c_*` (2 m tiles at 2048, the tile tool's litter kind in the target's rust palette, no green; three seeds of the same colours). The scene lays them in broad patches at 2, 2.3 and 1.7 m, turned 0, 120 and 230 degrees, with a smooth +-18 % vertex tint, so no repeat lines up; the game's terrain should do the same (several tile seeds blended by a low-frequency mask, plus a macro tint). The kit's `forest_floor` (M2) is dark brown; the target asks for a rust carpet. The material package owns that slot.",
   "",
   recipe,
   "",

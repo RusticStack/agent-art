@@ -9,10 +9,10 @@ The scene proof (`scene.ts`) uses exactly these numbers for the deep-forest spot
 ### Everywhere on the forest floor (the base layer)
 
 - Terrain material: rust litter (`litter_rust` proposal) or `forest_floor`; no square metre is left bare.
-- Relief: the terrain carries rolling ground (0.1 to 0.15 m over 5 m) plus `dirt_mound` pieces:
-  one hummock per 60 m², one mound per 150 m², a bank along slope breaks; sink 0.05 to 0.1 m.
+- Relief: the terrain carries rolling ground (0.2 m over 7 m, smooth: no faceting finer than 1 m, smooth normals) plus `dirt_mound` pieces:
+  one hummock or mound per 60 m², a bank along slope breaks; sink 0.05 to 0.1 m.
   Height recipe for the terrain itself (the map may apply it instead of the pieces): add a mound of
-  0.6 to 0.75 m over a radius of 5 to 6.5 m round every giant (the skirt's profile: full height at
+  1 to 1.3 m over a radius of 5 to 6.5 m round every giant (the skirt's profile: 1.3 m at
   2.5 m from the axis, half at 4 m, gone at the skirt's radius), hummocks 0.3 to 0.5 m high, 1.5 to
   2.5 m across, every 8 to 12 m, and root ridges 0.1 to 0.25 m high and 0.3 to 0.5 m wide along the
   `surface_root` lines.
@@ -21,9 +21,9 @@ The scene proof (`scene.ts`) uses exactly these numbers for the deep-forest spot
 
 | piece | per m² | near | scale | sink | notes |
 |---|---|---|---|---|---|
-| `litter_patch_s` | 0.35 | x3 | 0.85-1.2 | 0.012 | none within 3.2 m of a trunk axis (the skirt is there) |
-| `litter_patch_m` | 0.2 | x3 | 0.85-1.2 | 0.015 | |
-| `litter_patch_l` | 0.08 | x2.5 | 0.9-1.15 | 0.02 | |
+| `litter_patch_s` | 0.2 | x3 | 0.85-1.2 | 0.012 | none within 3.2 m of a trunk axis (the skirt is there) |
+| `litter_patch_m` | 0.12 | x3 | 0.85-1.2 | 0.015 | |
+| `litter_patch_l` | 0.05 | x2.5 | 0.9-1.15 | 0.02 | |
 | `leaf_scatter` leaves and cluster | 1.2 | x2 | 0.8-1.3 | 0 | half as many on trails |
 | `leaf_scatter` needles | 0.8 | x2 | 0.8-1.3 | 0 | |
 | `twig_scatter` | 0.2 | x2.5 | 0.8-1.3 | 0.004 | |
@@ -34,16 +34,16 @@ The scene proof (`scene.ts`) uses exactly these numbers for the deep-forest spot
 | `dead_stem` | 0.04 | x2 | 0.8-1.2 | 0 | |
 | `grass_tuft` short, medium, dry | 0.04 | x1 | 0.8-1.2 | 0 | only in light gaps |
 | `mushroom` single, group | 0.01 | x5 | 0.9-1.3 | 0 | at log ends and trunk feet |
-| `sword_fern` | drifts | | 0.85-1.15 | 0 | one drift per 100 to 150 m²: 5 to 20 ferns within 1.5 to 3.5 m of the drift centre, ages mixed (young 25 %, grown 50 %, old 25 %), gaps of 4 to 10 m between drifts, none within 1.2 m of a trail centre |
-| `sapling` | 0.007 | | 0.8-1.2 | 0 | young and tall in light gaps, seedlings near logs |
+| `sword_fern` | drifts | | 0.85-1.15 | 0 | one drift per 80 m²: 7 to 20 ferns within 1.5 to 3.5 m of the drift centre, ages mixed (young 25 %, grown 50 %, old 25 %), gaps of 4 to 10 m between drifts, none within 1.2 m of a trail centre |
+| `sapling` | 0.015 | | 0.8-1.2 | 0 | young and tall in light gaps, seedlings near logs |
 
 ### Trunk foot (every giant)
 
 - `trunk_skirt` one per giant, centred on the trunk axis, turn free, sink 0.05 m; v1 for trunks of radius 1.6 to 2.2 m (scale 0.7 to 0.8), v2 for 2.2 to 2.8 m (scale 1), v3 for 2.8 to 3 m (scale 1.05). The skirt fits a trunk radius of 2.75 m at the soil (the N3 giant); scale it by trunk radius / 2.75.
 - `surface_root` three per giant: start 2.4 m from the axis (scaled with the trunk), pointing out along the gaps between buttress flanges, lengths mixed.
 - `moss_cushion` four per giant at 5.5 to 6.5 m, `ivy_runner` climb one or two per giant on the shaded side, origin on the bark.
-- `sword_fern` one drift of 6 to 14 between two flanges.
-- Litter patches keep off 3.2 m from the axis (the skirt carries its own litter).
+- In each of four bays between the flanges (3.3 to 5.5 m from the axis): a `sword_fern` drift of 4 to 7, one `litter_patch_l` at 3.6 m and one `litter_patch_m` at 4.6 m, a `bark_slab` at 3.2 m; a `branch_piece` mid or long in every second bay.
+- Scattered litter patches keep off 3.2 m from the axis (the skirt carries its own litter).
 
 ### Fallen log
 

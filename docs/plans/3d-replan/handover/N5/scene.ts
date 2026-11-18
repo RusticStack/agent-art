@@ -532,6 +532,21 @@ put("dirt_mound", "hummock", -13, -9, { sink: 0.05 });
 put("dirt_mound", "mound", 13, 11, { sink: 0.08 });
 put("dirt_mound", "bank", -12, 12.5, { sink: 0.1, turn: 0.2 });
 put("dirt_mound", "hummock", 2, 12, { sink: 0.05 });
+// more relief: hummocks and mounds across the patch (the floor rolls, it is not a plane)
+for (const [x, z, n, t] of [
+  [-4, -1, "hummock", 0.3],
+  [5, 4, "mound", 1.1],
+  [-9, 4, "hummock", 2.0],
+  [11, -8, "mound", 0.6],
+  [-2, 9, "hummock", 2.6],
+  [7, 13, "bank", 1.4],
+  [-14, -5, "mound", 0.9],
+  [14, 4, "hummock", 0.2],
+  [-6, -13, "bank", 2.9],
+  [3, -14, "hummock", 1.7],
+] as [number, number, string, number][])
+  if (trailDist(x, z) > 1.5)
+    put("dirt_mound", n, x, z, { sink: 0.06, turn: t });
 put("earth_patch", "v2", 10.5, -6.5, { turn: 0.4 });
 put("mud_rim", "small", 11.5, -11, { sink: 0.03 });
 // the trail trodden paler
@@ -551,13 +566,17 @@ for (let i = 0; i < 9; i++) {
 }
 // sword-fern drifts of 5 to 20, gaps between them
 const DRIFTS: [number, number, number][] = [
-  [-10, -6, 14],
-  [-2.5, -6.5, 8],
-  [12, 2, 12],
-  [4, 11, 10],
-  [-7, 9, 7],
-  [9, -13, 9],
-  [-13, 2, 6],
+  [-10, -6, 20],
+  [-2.5, -6.5, 12],
+  [12, 2, 18],
+  [4, 11, 16],
+  [-7, 9, 12],
+  [9, -13, 12],
+  [-13, 2, 10],
+  [1, 4, 8],
+  [13, 12, 14],
+  [-12, -13, 14],
+  [6, -4, 7],
 ];
 for (const [cx, cz, n] of DRIFTS)
   for (let i = 0; i < n; i++) {
@@ -636,6 +655,14 @@ for (const [x, z, n] of [
   [5, -6, "seedling"],
   [-8, 12, "young"],
   [1, 6, "seedling"],
+  [9, 9, "young"],
+  [-11, 6, "tall"],
+  [6, -10, "young"],
+  [-3, -12, "tall"],
+  [12, -6, "seedling"],
+  [-6, 2, "young"],
+  [2, -3, "seedling"],
+  [15, 13, "tall"],
 ] as [number, number, string][])
   put("sapling", n, x, z);
 for (const t of TRUNKS)
