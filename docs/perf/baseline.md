@@ -125,6 +125,20 @@ Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10/perf
 
 Corpus: `--check` and `--check --pow-legacy` passed on every case except the two 2000-canvas ones (not touched): all same.
 
+## OPT-N2 (dispose scopes in the backends), 2026-11-18, branch `wp/OPT-N2-dispose`
+
+Same machine, 3 runs each, one case at a time. "Before" on `next/core3d` at `3b0c5fbd` before the edits (24 GB free). "After" had 11 GB free (other agents on the machine). WASM memory is the size of the manifold-3d memory, read inside the run (stderr of `run3d.mjs mesh-boolean-loop`).
+
+| case | before wall ms | after wall ms | before / after node peak RSS MB | WASM memory at iteration 1 / 200, MB |
+|---|---|---|---|---|
+| mesh-boolean-loop | 16865 (16187-20295) | 16959 (16727-17277) | 2041.7 / 231.3 | before 19.4 / 1956.9, after 16.2 / 16.2 |
+| wear-fit | 2500 (2402-2747) | 2610 (2526-2699) | 198.8 / 229.4 | |
+| hard-build-cold | 552 (498-574) | 506 (475-511) | 213.5 / 215.5 | |
+
+wear-fit does not load the mesh or CAD backend. Its pair, rerun back to back at the same free memory: old 2510 (2485-2519) ms and 237.2 MB, new 2525 (2451-2564) ms and 231.9 MB. The gap in the first table is machine load.
+
+New case: `mesh-boolean-loop` (a box and a level-set ball, 200 x union + difference through the mesh kernel; triangle counts and the first positions of iterations 1 and 200 are hashed).
+
 ## OPT10b grip search step 2: packed base per call, data depth, native cost (branch `wp/OPT10c-grip-native`, 2026-11-18)
 
 Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10b/perf`. The machine was shared and loaded: free memory moved between 8 and 16 GB, and the same build's compose moved by up to 20 % between runs an hour apart.

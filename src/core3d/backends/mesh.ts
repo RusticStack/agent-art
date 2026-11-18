@@ -4,6 +4,8 @@
 // Units: the libraries are unitless; we hand them metres as they are (scale 1).
 // manifold-3d works with tolerances relative to the part size, so metres are safe.
 
+import { ScopeStack, type Scope } from "./scope.ts";
+
 export type Vec3 = [number, number, number];
 
 /** An opaque handle on a closed mesh solid. */
@@ -21,6 +23,12 @@ export interface MeshData {
 }
 
 export interface MeshLib {
+  /**
+   * Opens a dispose scope: every solid made while it is the innermost open scope is deleted when
+   * it closes (`using scope = lib.scope()`); `scope.keep(s)` hands one to the enclosing scope.
+   * Solids made with no scope open are not tracked (the caller owns them).
+   */
+  scope(): Scope;
   /** A closed solid from triangles; every triangle carries a face id. Throws when not closed. */
   solid(
     positions: ArrayLike<number>,
@@ -141,10 +149,13 @@ async function open(importer: Importer): Promise<MeshLib> {
 
 function makeLib(wasm: any, simplifier: any): MeshLib {
   const { Manifold, Mesh } = wasm;
-  const ref = (m: unknown): SolidRef => m as SolidRef;
+  // manifold-3d frees a Manifold only through delete() (exactly once; a second call throws)
+  const scopes = new ScopeStack((m) => m.delete());
+  const ref = (m: unknown): SolidRef => scopes.adopt(m) as SolidRef;
   const raw = (s: SolidRef): any => s as any;
 
   const lib: MeshLib = {
+    scope: () => scopes.open(),
     solid(positions, triangles, faceID) {
       const mesh = new Mesh({
         numProp: 3,
@@ -155,8 +166,10 @@ function makeLib(wasm: any, simplifier: any): MeshLib {
       // no asOriginal(): it would renumber face ids. A mesh made this way already gets a fresh original id.
       const m = new Manifold(mesh);
       const status = m.status();
-      if (status !== "NoError")
+      if (status !== "NoError") {
+        m.delete();
         throw new Error(`The mesh is not a closed solid (${status}).`);
+      }
       return ref(m);
     },
     box(min, max) {
@@ -192,6 +205,7 @@ function makeLib(wasm: any, simplifier: any): MeshLib {
       );
       // give every triangle face id 0 and a fresh original id
       const d = m.getMesh();
+      m.delete();
       const pos = new Float64Array(d.numVert * 3);
       for (let i = 0; i < d.numVert; i++)
         for (let k = 0; k < 3; k++)
@@ -292,7 +306,9 @@ function makeLib(wasm: any, simplifier: any): MeshLib {
     },
     minGap: (a, b, len) => raw(a).minGap(raw(b), len),
     curvature(s) {
-      const d = raw(s).calculateCurvature(0, 1).getMesh();
+      const c = raw(s).calculateCurvature(0, 1);
+      const d = c.getMesh();
+      c.delete();
       const tri = d.triVerts.length / 3;
       const mean = new Float64Array(tri);
       const gaussian = new Float64Array(tri);
@@ -313,11 +329,11 @@ function makeLib(wasm: any, simplifier: any): MeshLib {
     isEmpty: (s) => raw(s).isEmpty(),
   };
   function polys(cs: any): [number, number][][] {
-    return cs
-      .toPolygons()
-      .map((poly: any) =>
-        Array.from(poly, (p: any) => [p[0], p[1]] as [number, number]),
-      );
+    const list = cs.toPolygons();
+    cs.delete();
+    return list.map((poly: any) =>
+      Array.from(poly, (p: any) => [p[0], p[1]] as [number, number]),
+    );
   }
   return lib;
 }
