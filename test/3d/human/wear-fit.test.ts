@@ -30,7 +30,9 @@ test("the fit check reports every test pose; fixFit lowers the squat's crossings
     poses: FIT_POSES.filter((x) => x.name === "squat"),
   });
   assert.ok(
-    fx.piece.correctives.some((c) => /^fit_trousers_squat_[LR]$/.test(c.name)),
+    fx.piece.correctives.some((c) =>
+      /^fit_trousers_squat_\w+\.[LR]$/.test(c.name),
+    ),
   );
   const after = fitCheck(body, fx.piece);
   assert.ok(

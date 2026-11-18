@@ -5,7 +5,7 @@
 // that cross the pieces under it. `fixFit` pushes the piece out where it comes too near: at rest
 // by moving the piece, in a pose by a corrective key of that pose on the piece.
 import type { V3 } from "../../rig/math.ts";
-import { qConj, qRot } from "../../rig/math.ts";
+import { qConj, qOfAngles, qRot } from "../../rig/math.ts";
 import type { PoseSpec, Pose } from "../../rig/pose.ts";
 import { forward, restPose, solvePose } from "../../rig/pose.ts";
 import { TriTree, faceNormals, vertexNormals } from "../../rig/geom.ts";
@@ -325,19 +325,7 @@ export function fitCheck(
   // the body faces the piece lies on (within 5 cm of it at rest): a crossing there is the piece's;
   // a crossing with another part of the body (a hand pressed to the face through a glove, an arm
   // across the chest through a chest rig and the sleeve under it) is a contact, counted apart
-  const pieceTree = new TriTree({
-    positions: piece.positions,
-    triangles: piece.triangles,
-  });
-  const BT = body.triangles;
-  const own = new Uint8Array(BT.length / 3);
-  for (let t = 0; t < own.length; t++) {
-    const c: V3 = [0, 0, 0];
-    for (let k = 0; k < 3; k++)
-      for (let j = 0; j < 3; j++)
-        c[j] += body.positions[3 * BT[3 * t + k] + j] / 3;
-    if (pieceTree.closest(c, 0.05).tri >= 0) own[t] = 1;
-  }
+  const own = ownFaces(body, piece.positions, piece.triangles);
   const ownFace = (u: WearPiece, f: number) =>
     own[u.anchors.tri[u.triangles[3 * f]]] === 1;
   for (const { name, pose } of all) {
@@ -408,26 +396,183 @@ function mainBone(piece: { weights: WearPiece["weights"] }, v: number): number {
   return b;
 }
 
-/** Per pose: the posed skeleton, body surface and the pieces under, made once per fix. */
+/**
+ * Body faces a piece lies on (within 5 cm of it at rest): a crossing there is the piece's own; a
+ * crossing with any other body face is a contact (another part of the body coming onto it).
+ */
+export function ownFaces(
+  body: WearBody,
+  P: Float64Array,
+  T: Uint32Array,
+): Uint8Array {
+  const tree = new TriTree({ positions: P, triangles: T });
+  const BT = body.triangles;
+  const own = new Uint8Array(BT.length / 3);
+  for (let t = 0; t < own.length; t++) {
+    const c: V3 = [0, 0, 0];
+    for (let k = 0; k < 3; k++)
+      for (let j = 0; j < 3; j++)
+        c[j] += body.positions[3 * BT[3 * t + k] + j] / 3;
+    if (tree.closest(c, 0.05).tri >= 0) own[t] = 1;
+  }
+  return own;
+}
+
+/**
+ * The keys a fix writes. A push found in a pose is stored per vertex on the bone that moves it
+ * there (its moved bone of largest share, else the nearest moved bone above it), as a key at that
+ * bone's angles in the pose. Every bone that carries a push in any pose gets a key in every pose
+ * that turns it, so in a test pose each such bone sits exactly on its own key (weight 1) and no key
+ * made for another pose acts there: the poses are fixed apart. Between poses the keys blend by that
+ * one joint's angle. A new key carries what the bone's own correctives give at its angles (they
+ * drop out where it takes weight 1), and is keyed on direction only where they are (ball joints).
+ */
+interface KeyBook {
+  /** The correctives before the fix (what a new key carries). */
+  orig: Corrective[];
+  list: Corrective[];
+  /** "bone|angles" -> index in list. */
+  at: Map<string, number>;
+  prefix: string;
+  rest: Float64Array;
+}
+
+const moved = (a: { x: number; y: number; z: number }) =>
+  Math.abs(a.x) + Math.abs(a.y) + Math.abs(a.z) > 1e-3;
+
+/** Per vertex: the bone that carries its fix in this pose (-1: none moved). */
+function driversOf(
+  sk: WearBody["skeleton"],
+  pose: Pose,
+  w: WearPiece["weights"],
+  nv: number,
+  fallback: (v: number) => number,
+): Int32Array {
+  const out = new Int32Array(nv).fill(-1);
+  for (let v = 0; v < nv; v++) {
+    let best = -1,
+      bs = 0;
+    for (let k = 0; k < INFLUENCES; k++) {
+      const j = w.joints[v * INFLUENCES + k];
+      const s = w.shares[v * INFLUENCES + k];
+      if (j >= 0 && s > bs && moved(pose.angles[j])) ((bs = s), (best = j));
+    }
+    if (best < 0) {
+      let b = mainBone({ weights: w }, v);
+      while (b >= 0 && !moved(pose.angles[b])) b = sk.bones[b].parent;
+      best = b;
+    }
+    out[v] = best >= 0 ? best : fallback(v);
+  }
+  return out;
+}
+
+function keyId(
+  sk: WearBody["skeleton"],
+  bone: number,
+  pose: Pose,
+  swing: boolean,
+): string {
+  const a = pose.angles[bone];
+  if (!swing)
+    return `${sk.bones[bone].name}|${[a.x, a.y, a.z].map((x) => x.toFixed(3)).join(",")}`;
+  const d = qRot(qOfAngles(a), [0, 1, 0]);
+  return `${sk.bones[bone].name}|swing ${d.map((x) => x.toFixed(4)).join(",")}`;
+}
+
+/** The key of this bone at this pose's angles (made, carrying the bone's own correctives). */
+function keyFor(
+  book: KeyBook,
+  sk: WearBody["skeleton"],
+  pose: Pose,
+  poseName: string,
+  bone: number,
+  cwOrig: number[],
+): number {
+  const name = sk.bones[bone].name;
+  const own = book.orig
+    .map((c, k) => ({ c, k }))
+    .filter((x) => x.c.driver.bone === name);
+  const swing = own.length > 0 && own.every((x) => x.c.driver.swing);
+  const id = keyId(sk, bone, pose, swing);
+  const have = book.at.get(id);
+  if (have !== undefined) return have;
+  const offsets = new Float64Array(book.rest.length);
+  for (const { c, k } of own) {
+    const s = cwOrig[k];
+    if (s)
+      for (let i = 0; i < offsets.length; i++) offsets[i] += c.offsets[i] * s;
+  }
+  const a = pose.angles[bone];
+  book.list.push(
+    keyFrom(
+      `${book.prefix}_${poseName.replace(/\s+/g, "_")}_${name}`,
+      {
+        bone: name,
+        angles: { x: a.x, y: a.y, z: a.z },
+        ...(swing ? { swing: true } : {}),
+      },
+      offsets,
+      book.rest,
+    ),
+  );
+  book.at.set(id, book.list.length - 1);
+  return book.list.length - 1;
+}
+
+/** Adds a rest-space move per vertex to the key of its driver bone. */
+function addToKeys(
+  book: KeyBook,
+  drivers: Int32Array,
+  keyOfBone: Map<number, number>,
+  off: Float64Array,
+): void {
+  const touched = new Map<number, Float64Array>();
+  for (let v = 0; v < drivers.length; v++) {
+    const b = drivers[v];
+    if (b < 0) continue;
+    const l = Math.hypot(off[3 * v], off[3 * v + 1], off[3 * v + 2]);
+    if (!l) continue;
+    const k = keyOfBone.get(b);
+    if (k === undefined) continue;
+    let o = touched.get(k);
+    if (!o) touched.set(k, (o = Float64Array.from(book.list[k].offsets)));
+    for (let j = 0; j < 3; j++) o[3 * v + j] += off[3 * v + j];
+  }
+  for (const [k, o] of touched) {
+    const c = book.list[k];
+    book.list[k] = keyFrom(c.name, c.driver, o, book.rest);
+  }
+}
+
+/** Per pose: the posed skeleton, body surface, the pieces under and the keys of this pose. */
 interface PoseWork {
   fp: FitPose;
   pose: Pose;
   posed: ReturnType<typeof forward>;
   bp: Posed;
-  under: { P: Float64Array; T: Uint32Array }[];
-  /** Indices of this pose's keys in the piece's correctives, by side. */
-  keys: Map<string, number>;
+  under: { P: Float64Array; T: Uint32Array; keep: Uint8Array }[];
+  drivers: Int32Array;
+  keyOfBone: Map<number, number>;
 }
 
+/** The pose's fallback bone for a vertex (the pose's driver, on the vertex's side). */
+const fallbackOf =
+  (body: WearBody, fp: FitPose, P: ArrayLike<number>) => (v: number) => {
+    const side = fp.pose.mirror ? (P[3 * v] >= 0 ? "L" : "R") : null;
+    const name = side ? fp.driver.replace(/\.[LR]$/, `.${side}`) : fp.driver;
+    return body.skeleton.byName.get(name) ?? -1;
+  };
+
 /**
- * Pushes a piece out where it comes nearer the body (or a piece under it) than `gap` metres:
- * at rest the piece itself moves (out along the body's normal, its outer side with it); in each
- * test pose a corrective key of that pose is added to the piece (named `fit_<piece>_<pose>_L|R`,
- * driven by the pose's driver bone on each side). Keys of one bone blend by distance, so a key
- * made for one pose moves the cloth a little in a pose near it: the fix runs `passes` rounds over
- * all poses (default 3), each round adding to a pose's own key what the other keys undo there.
- * A push spreads two rings over the cloth, so the surface moves as a whole and does not fold.
- * Returns the new piece and the before/after counts.
+ * Pushes a piece out where it crosses the body faces it lies on or the pieces under it, or comes
+ * nearer the body than `gap` metres (and than it was at rest). At rest the piece itself moves (out
+ * along the body's normal, its outer side with it). In each test pose the push is found in steps
+ * (at most 16; the best step is kept, so a pose never ends worse than it started) and stored on
+ * keys per bone (see KeyBook), named `fit_<piece>_<pose>_<bone>`: a test pose sees only its own
+ * keys. A crossing with another part of the body that comes onto the piece (a contact) is not
+ * pushed. A push spreads two rings over the cloth, so the surface moves as a whole.
+ * Returns the new piece and the before/after counts per pose.
  */
 export function fixFit(
   body: WearBody,
@@ -445,22 +590,30 @@ export function fixFit(
   const rounds = Math.max(1, opts.passes ?? 2);
   const nv = piece.positions.length / 3;
   const P = Float64Array.from(piece.positions);
+  const PT = piece.triangles;
   // pairs: a soft piece's outer vertex v and inner vertex v + N move together
   const N = piece.kind === "soft" ? (piece.shell ?? nv / 2) : 0;
   // at rest: faces crossing the body or a piece under it step out (outer and inner together)
-  const restLeft = resolveRest(
-    body,
-    P,
-    piece.triangles,
-    N,
-    piece.anchors,
-    under,
-  );
-  const nbr = neighbours(piece.triangles, nv);
+  const restLeft = resolveRest(body, P, PT, N, piece.anchors, under);
+  const nbr = neighbours(PT, nv);
   const restSurf = posedSurface(body.positions, body.triangles);
   const restD = new Float64Array(nv);
   for (let v = 0; v < nv; v++) restD[v] = signedTo(restSurf, corner(P, v)).d;
-  let current: WearPiece = { ...piece, positions: P };
+  // what the check counts: the body faces the piece lies on, and those faces of the pieces under
+  const own = ownFaces(body, P, PT);
+  const underKeep = under.map((u) => {
+    const k = new Uint8Array(u.triangles.length / 3);
+    for (let f = 0; f < k.length; f++)
+      k[f] = own[u.anchors.tri[u.triangles[3 * f]]];
+    return k;
+  });
+  const book: KeyBook = {
+    orig: piece.correctives,
+    list: [...piece.correctives],
+    at: new Map(),
+    prefix: `fit_${piece.name}`,
+    rest: P,
+  };
   const work: PoseWork[] = poses.map((fp) => {
     const pose = solveFitPose(body, fp.pose);
     return {
@@ -468,43 +621,63 @@ export function fixFit(
       pose,
       posed: forward(body.skeleton, pose),
       bp: posedSurface(poseBody(body, pose), body.triangles),
-      // the pieces under, posed and joined (one crossing test per step)
       under: under.length
         ? [
             joinSurfaces(
-              under.map((u) => ({
+              under.map((u, i) => ({
                 P: posePiece(body, u, pose),
                 T: u.triangles,
+                keep: underKeep[i],
               })),
             ),
           ]
         : [],
-      keys: new Map(),
+      drivers: driversOf(
+        body.skeleton,
+        pose,
+        piece.weights,
+        nv,
+        fallbackOf(body, fp, P),
+      ),
+      keyOfBone: new Map(),
     };
   });
-  const moved = new Map<string, number>();
+  // every bone that carries a push in some pose gets a key in every pose that turns it
+  const carriers = new Set<number>();
+  for (const w of work) for (const b of w.drivers) if (b >= 0) carriers.add(b);
+  for (const w of work) {
+    const cw = correctiveWeights(body.skeleton, w.pose, book.orig);
+    for (const b of carriers)
+      if (moved(w.pose.angles[b]))
+        w.keyOfBone.set(
+          b,
+          keyFor(book, body.skeleton, w.pose, w.fp.name, b, cw),
+        );
+  }
+  const first = new Map<string, number>();
   const left = new Map<string, number>();
+  const pushes = new Map<string, number>();
   for (let round = 0; round < rounds; round++) {
     let any = false;
     for (const w of work) {
       const { fp, pose, posed, bp } = w;
-      // the pose's corrective mix of the piece (its own keys at weight 1), plus the push found here
-      const cw = correctiveWeights(body.skeleton, pose, current.correctives);
+      const cw = correctiveWeights(body.skeleton, pose, book.list);
       const mix = new Float64Array(nv * 3);
-      current.correctives.forEach((c, k) => {
+      book.list.forEach((c, k) => {
         if (cw[k])
           for (let i = 0; i < mix.length; i++) mix[i] += c.offsets[i] * cw[k];
       });
       const off = new Float64Array(nv * 3);
-      let count = 0,
-        hits = 0,
-        best = Infinity,
-        stall = 0;
+      const bestOff = new Float64Array(nv * 3);
+      let best = Infinity,
+        bestHits = 0,
+        stall = 0,
+        count = 0,
+        bestCount = 0;
       for (let it = 0; it < 16; it++) {
         const rest = new Float64Array(nv * 3);
         for (let i = 0; i < rest.length; i++) rest[i] = P[i] + mix[i] + off[i];
-        const pp = skinLinear(rest, current.weights, posed);
-        // per vertex the posed push it needs (the largest of what asks for one)
+        const pp = skinLinear(rest, piece.weights, posed);
         const want = new Float64Array(nv * 3);
         const wantLen = new Float64Array(nv);
         const ask = (v: number, n: V3, d: number) => {
@@ -513,18 +686,20 @@ export function fixFit(
           for (let k = 0; k < 3; k++) want[3 * v + k] = n[k] * d;
         };
         const near: { d: number; n: V3 }[] = [];
+        let close = 0;
         for (let v = 0; v < nv; v++) {
           const r = signedTo(bp, corner(pp, v));
           near.push(r);
           // only what the pose brought nearer than it is at rest (a point built close, a sole's
           // welt tucked into the shell, is left as it was built)
-          const want = Math.min(gap, restD[v]);
-          if (r.d < want - 0.0003) ask(v, r.n, Math.max(0.0015, want - r.d));
+          const g = Math.min(gap, restD[v]);
+          if (r.d < g - 0.0003) {
+            ask(v, r.n, Math.min(0.006, Math.max(0.0015, g - r.d)));
+            close++;
+          }
         }
-        // a face crossing another surface: its corners behind that face's plane step out along the
-        // face's normal (turned to the body's outward side), so a crease (the cloth of the calf
-        // pressed into the thigh) is left the way it came in, not by the nearest skin
-        const PT = piece.triangles;
+        // a face crossing another surface: its corners behind that face's plane step out along
+        // the face's normal (turned to the outward side), so a crease is left the way it came in
         const byPair = (
           pairs: [number, number][],
           OP: Float64Array,
@@ -535,37 +710,50 @@ export function fixFit(
             const a = corner(OP, OT[3 * fb]),
               b = corner(OP, OT[3 * fb + 1]),
               c = corner(OP, OT[3 * fb + 2]);
-            let n = unit3(cross3(sub3(b, a), sub3(c, a)));
+            const n = unit3(cross3(sub3(b, a), sub3(c, a)));
             for (let k = 0; k < 3; k++) {
               const v = PT[3 * fa + k];
               let nn = n;
               if (orient && dot3(nn, near[v].n) < 0) nn = scale3(n, -1);
               const h = dot3(sub3(corner(pp, v), a), nn);
-              if (h < gap) ask(v, nn, Math.min(0.02, Math.max(0.002, gap - h)));
+              if (h < gap)
+                ask(v, nn, Math.min(0.006, Math.max(0.0015, gap - h)));
             }
           }
         };
-        const cb = crossPairs(pp, PT, bp.P, body.triangles);
-        let hitCount = cb.count;
+        const cb = crossPairs(
+          pp,
+          PT,
+          bp.P,
+          body.triangles,
+          (t) => own[t] === 1,
+        );
+        let hits = cb.count;
         byPair(cb.pairs, bp.P, body.triangles, false);
         for (const u of w.under) {
-          const cu = crossPairs(pp, PT, u.P, u.T);
-          hitCount += cu.count;
+          const cu = crossPairs(pp, PT, u.P, u.T, (f) => u.keep[f] === 1);
+          hits += cu.count;
           byPair(cu.pairs, u.P, u.T, true);
         }
-        hits = hitCount;
-        // a crossing that no push undoes (a crease with no room) stops the pose after 4 steps
-        if (hits < best) ((best = hits), (stall = 0));
-        else if (hits && ++stall >= 4) break;
-        let pushes = 0;
-        for (let v = 0; v < nv; v++) if (wantLen[v] > 0) pushes++;
-        if (!pushes) break;
-        // this round's push, in rest space through each vertex's main bone
+        if (it === 0) first.set(fp.name, first.get(fp.name) ?? hits);
+        // crossings first, then the points nearer than the gap
+        const score = hits * 1000 + close;
+        if (score < best) {
+          best = score;
+          bestHits = hits;
+          bestOff.set(off);
+          bestCount = count;
+          stall = 0;
+        } else if (++stall >= 4) break;
+        let asks = 0;
+        for (let v = 0; v < nv; v++) if (wantLen[v] > 0) asks++;
+        if (!asks) break;
+        // this step's push, in rest space through each vertex's blend
         const delta = new Float64Array(nv * 3);
         const set = new Uint8Array(nv);
         for (let v = 0; v < nv; v++) {
-          if (!(wantLen[v] > 0)) continue;
-          const back = restPush(current, posed, v, corner(want, v));
+          if (!(wantLen[v] > 0) || w.drivers[v] < 0) continue;
+          const back = restPush(piece, posed, v, corner(want, v));
           if (!back) continue;
           for (let k = 0; k < 3; k++) delta[3 * v + k] = back[k];
           set[v] = 1;
@@ -612,12 +800,12 @@ export function fixFit(
         // outer and inner of a pair move by the larger push of the two
         if (N)
           for (let v = 0; v < N; v++) {
+            const u = v + N;
             const a = Math.hypot(
               delta[3 * v],
               delta[3 * v + 1],
               delta[3 * v + 2],
             );
-            const u = v + N;
             const b = Math.hypot(
               delta[3 * u],
               delta[3 * u + 1],
@@ -635,71 +823,28 @@ export function fixFit(
               for (let k = 0; k < 3; k++) off[3 * v + k] = off[3 * h + k];
           }
       }
-      left.set(fp.name, hits);
-      // every pose gets its own key in the first round, even with no push: at its own angles it
-      // then takes weight 1 and the other poses' keys on its bone drop out there
-      if (!count && w.keys.size) continue;
-      if (count) any = true;
-      moved.set(fp.name, (moved.get(fp.name) ?? 0) + count);
-      const sides = fp.pose.mirror
-        ? ["L", "R"]
-        : [fp.driver.endsWith(".R") ? "R" : "L"];
-      const list = [...current.correctives];
-      for (const S of sides) {
-        const bone = fp.driver.replace(/\.[LR]$/, `.${S}`);
-        const bi = body.skeleton.byName.get(bone);
-        if (bi === undefined) continue;
-        const mine = (v: number) =>
-          !fp.pose.mirror || (S === "L" ? P[3 * v] >= 0 : P[3 * v] < 0);
-        const k0 = w.keys.get(S);
-        if (k0 !== undefined) {
-          // the pose's own key has weight 1 here: the push adds to it
-          const c = list[k0];
-          const offsets = Float64Array.from(c.offsets);
-          for (let v = 0; v < nv; v++)
-            if (mine(v))
-              for (let k = 0; k < 3; k++) offsets[3 * v + k] += off[3 * v + k];
-          list[k0] = keyFrom(c.name, c.driver, offsets, P);
-          continue;
-        }
-        // a new key carries what the piece's own correctives on its bone give in this pose (they
-        // drop out when this key takes weight 1), plus the push
-        const offsets = new Float64Array(nv * 3);
-        current.correctives.forEach((c, k) => {
-          if (c.driver.bone !== bone || !cw[k]) return;
-          for (let i = 0; i < offsets.length; i++)
-            offsets[i] += c.offsets[i] * cw[k];
-        });
-        for (let v = 0; v < nv; v++)
-          if (mine(v))
-            for (let k = 0; k < 3; k++) offsets[3 * v + k] += off[3 * v + k];
-        w.keys.set(S, list.length);
-        list.push(
-          keyFrom(
-            `fit_${piece.name}_${fp.name.replace(/\s+/g, "_")}_${S}`,
-            { bone, angles: { ...pose.angles[bi] } },
-            offsets,
-            P,
-          ),
-        );
-      }
-      current = { ...current, correctives: list };
+      left.set(fp.name, bestHits);
+      if (!bestCount) continue;
+      any = true;
+      pushes.set(fp.name, (pushes.get(fp.name) ?? 0) + bestCount);
+      addToKeys(book, w.drivers, w.keyOfBone, bestOff);
     }
     if (!any) break;
   }
-  const lines = work.map(({ fp, keys }) => {
-    const m = moved.get(fp.name) ?? 0;
-    if (!m) return `  ${fp.name}: nothing within ${gap * 1000} mm`;
-    const l = left.get(fp.name) ?? 0;
-    return `  ${fp.name}: ${m} vertex pushes (corrective key${keys.size > 1 ? "s" : ""} on ${[
-      ...keys.keys(),
-    ]
-      .map((s) => fp.driver.replace(/\.[LR]$/, `.${s}`))
-      .join(", ")})${l ? `; ${l} faces still crossing at the last step` : ""}`;
+  const current: WearPiece = {
+    ...piece,
+    positions: P,
+    correctives: book.list,
+  };
+  const lines = work.map(({ fp, keyOfBone }) => {
+    const m = pushes.get(fp.name) ?? 0;
+    const a = first.get(fp.name) ?? 0,
+      b = left.get(fp.name) ?? 0;
+    return `  ${fp.name}: ${a} -> ${b} crossings${m ? `, ${m} vertex pushes` : ""} (${keyOfBone.size} keys)`;
   });
   return {
     piece: current,
-    reply: `fixFit ${piece.name}: ${restLeft ? `${restLeft} face pairs still cross at rest` : "clear at rest"}\n${lines.join("\n")}`,
+    reply: `fixFit ${piece.name}: ${restLeft ? `${restLeft} face pairs still cross at rest` : "clear at rest"}; ${book.list.length - book.orig.length} keys\n${lines.join("\n")}`,
   };
 }
 
@@ -758,12 +903,13 @@ function restPush(
 
 /**
  * Flesh under cloth gives way: in each test pose, skin covered by the pieces (within `reach` of
- * one at rest) that a piece still crosses, where the body folds onto itself (the crotch and the
- * hip front in a squat, the back of the knee in a kneel, the inner elbow), moves in behind the
- * cloth, at most `depth` metres, spread two rings. Each pose gets body keys
- * `fit_body_<pose>_L|R` on its driver bone (carrying the body's own keys of that bone, which drop
- * out when the key takes weight 1); `passes` rounds as in fixFit. Uncovered skin never moves.
- * Returns the body with the keys added (rest positions unchanged) and a reply per pose.
+ * one at rest) that a piece still crosses where it lies on that skin (where the body folds onto
+ * itself: the crotch and the hip front in a squat, the back of the knee in a kneel, the inner
+ * elbow) moves in behind the cloth, at most `depth` metres, spread two rings. The moves are body
+ * keys per bone as in fixFit, named `fit_body_<pose>_<bone>`; the best step per pose is kept, so a
+ * pose never ends with more crossings than it started with, and a test pose sees only its own
+ * keys. Uncovered skin never moves; rest positions never move.
+ * Returns the body with the keys added and a reply per pose.
  */
 export function compressBody(
   body: WearBody,
@@ -795,6 +941,18 @@ export function compressBody(
       if (!covered[v] && tree.closest(corner(BP, v), reach).tri >= 0)
         covered[v] = 1;
   }
+  // per piece the body faces it lies on (what the check counts); per joined face its piece
+  const owns = pieces.map((p) => ownFaces(body, p.positions, p.triangles));
+  const pieceOf = new Int32Array(
+    pieces.reduce((s, p) => s + p.triangles.length / 3, 0),
+  );
+  {
+    let o = 0;
+    pieces.forEach((p, i) => {
+      pieceOf.fill(i, o, o + p.triangles.length / 3);
+      o += p.triangles.length / 3;
+    });
+  }
   // skin already crossed at rest is a fault of the piece's build, not of a pose: left alone
   const restJoined = joinSurfaces(
     pieces.map((p) => ({ P: p.positions, T: p.triangles })),
@@ -802,34 +960,58 @@ export function compressBody(
   const crossedAtRest = crossPairs(BP, BT, restJoined.P, restJoined.T).a;
   const nbr = neighbours(BT, nv);
   const carrier = { weights: body.weights };
-  let correctives = [...body.correctives];
-  const keysOf = new Map<string, Map<string, number>>();
+  const book: KeyBook = {
+    orig: body.correctives,
+    list: [...body.correctives],
+    at: new Map(),
+    prefix: "fit_body",
+    rest: BP,
+  };
+  const work = poses.map((fp) => {
+    const pose = solveFitPose(body, fp.pose);
+    const drivers = driversOf(
+      body.skeleton,
+      pose,
+      body.weights,
+      nv,
+      fallbackOf(body, fp, BP),
+    );
+    for (let v = 0; v < nv; v++) if (!covered[v]) drivers[v] = -1;
+    return {
+      fp,
+      pose,
+      posed: forward(body.skeleton, pose),
+      // the pieces posed and joined into one surface (one crossing test per step)
+      joined: joinSurfaces(
+        pieces.map((p) => ({ P: posePiece(body, p, pose), T: p.triangles })),
+      ),
+      drivers,
+      keyOfBone: new Map<number, number>(),
+      acc: new Float64Array(nv * 3),
+    };
+  });
+  const carriers = new Set<number>();
+  const used = new Set<number>();
   const left = new Map<
     string,
-    { pairs: number; moved: number; largest: number }
+    { first: number; pairs: number; moved: number; largest: number }
   >();
   for (let round = 0; round < rounds; round++) {
-    for (const fp of poses) {
-      const pose = solveFitPose(body, fp.pose);
-      const posed = forward(body.skeleton, pose);
-      // the pieces posed and joined into one surface (one crossing test per step)
-      const posedPieces = [
-        joinSurfaces(
-          pieces.map((p) => ({ P: posePiece(body, p, pose), T: p.triangles })),
-        ),
-      ];
-      const cw = correctiveWeights(body.skeleton, pose, correctives);
+    let any = false;
+    for (const w of work) {
+      const { fp, pose, posed, joined } = w;
+      const cw = correctiveWeights(body.skeleton, pose, book.list);
       const mix = new Float64Array(nv * 3);
-      correctives.forEach((c, k) => {
+      book.list.forEach((c, k) => {
         if (cw[k])
           for (let i = 0; i < mix.length; i++) mix[i] += c.offsets[i] * cw[k];
       });
       const off = new Float64Array(nv * 3);
-      let pairs = 0,
-        count = 0,
+      let count = 0,
         bestPairs = Infinity,
-        firstPairs = 0,
-        stall = 0;
+        bestCount = 0,
+        stall = 0,
+        firstPairs = -1;
       const bestOff = new Float64Array(nv * 3);
       for (let it = 0; it < 20; it++) {
         const rest = new Float64Array(nv * 3);
@@ -838,35 +1020,34 @@ export function compressBody(
         const vn = vertexNormals({ positions: bp, triangles: BT });
         const want = new Float64Array(nv * 3);
         const wantLen = new Float64Array(nv);
-        pairs = 0;
-        for (const q of posedPieces) {
-          const c = crossPairs(bp, BT, q.P, q.T);
-          for (const [fb, fq] of c.pairs) {
-            if (crossedAtRest.has(fb)) continue;
-            pairs++;
-            const a = corner(q.P, q.T[3 * fq]),
-              b = corner(q.P, q.T[3 * fq + 1]),
-              cc = corner(q.P, q.T[3 * fq + 2]);
-            const n0 = unit3(cross3(sub3(b, a), sub3(cc, a)));
-            for (let k = 0; k < 3; k++) {
-              const v = BT[3 * fb + k];
-              if (!covered[v]) continue;
-              const own: V3 = [vn[3 * v], vn[3 * v + 1], vn[3 * v + 2]];
-              // the cloth face's outward side is the skin's outward side
-              const n = dot3(n0, own) < 0 ? scale3(n0, -1) : n0;
-              const h = dot3(sub3(corner(bp, v), a), n);
-              const d = Math.min(0.004, Math.max(0.0015, h + gap));
-              if (d > wantLen[v]) {
-                wantLen[v] = d;
-                for (let j = 0; j < 3; j++) want[3 * v + j] = -n[j] * d;
-              }
+        let pairs = 0;
+        const c = crossPairs(bp, BT, joined.P, joined.T);
+        for (const [fb, fq] of c.pairs) {
+          if (!owns[pieceOf[fq]][fb] || crossedAtRest.has(fb)) continue;
+          pairs++;
+          const a = corner(joined.P, joined.T[3 * fq]),
+            b = corner(joined.P, joined.T[3 * fq + 1]),
+            cc = corner(joined.P, joined.T[3 * fq + 2]);
+          const n0 = unit3(cross3(sub3(b, a), sub3(cc, a)));
+          for (let k = 0; k < 3; k++) {
+            const v = BT[3 * fb + k];
+            if (w.drivers[v] < 0) continue;
+            const own: V3 = [vn[3 * v], vn[3 * v + 1], vn[3 * v + 2]];
+            // the cloth face's outward side is the skin's outward side
+            const n = dot3(n0, own) < 0 ? scale3(n0, -1) : n0;
+            const h = dot3(sub3(corner(bp, v), a), n);
+            const d = Math.min(0.004, Math.max(0.0015, h + gap));
+            if (d > wantLen[v]) {
+              wantLen[v] = d;
+              for (let j = 0; j < 3; j++) want[3 * v + j] = -n[j] * d;
             }
           }
         }
-        if (it === 0) firstPairs = pairs;
+        if (firstPairs < 0) firstPairs = pairs;
         if (pairs < bestPairs) {
           bestPairs = pairs;
           bestOff.set(off);
+          bestCount = count;
           stall = 0;
         } else if (++stall >= 4) break;
         if (!pairs) break;
@@ -884,7 +1065,7 @@ export function compressBody(
           const next = new Uint8Array(set);
           const add = new Float64Array(nv * 3);
           for (let v = 0; v < nv; v++) {
-            if (set[v] || !covered[v]) continue;
+            if (set[v] || w.drivers[v] < 0) continue;
             let n = 0;
             const s: V3 = [0, 0, 0];
             for (const u of nbr[v])
@@ -901,99 +1082,94 @@ export function compressBody(
         }
         for (let v = 0; v < nv; v++) {
           for (let k = 0; k < 3; k++) off[3 * v + k] += delta[3 * v + k];
-          // never deeper than `depth` in all (the key's own share included)
-          const l = Math.hypot(off[3 * v], off[3 * v + 1], off[3 * v + 2]);
+          // never deeper than depth in this pose (with what earlier rounds gave it)
+          const l = Math.hypot(
+            off[3 * v] + w.acc[3 * v],
+            off[3 * v + 1] + w.acc[3 * v + 1],
+            off[3 * v + 2] + w.acc[3 * v + 2],
+          );
           if (l > depth)
-            for (let k = 0; k < 3; k++) off[3 * v + k] *= depth / l;
+            for (let k = 0; k < 3; k++)
+              off[3 * v + k] =
+                ((off[3 * v + k] + w.acc[3 * v + k]) * depth) / l -
+                w.acc[3 * v + k];
         }
       }
-      // the best step is kept; a pose the skin could not help gets no key
-      off.set(bestOff);
-      pairs = bestPairs === Infinity ? 0 : bestPairs;
-      if (bestPairs >= firstPairs) count = 0;
-      let largest = 0;
+      // the best step is kept; a pose the skin could not help gets nothing
+      const prev = left.get(fp.name);
+      let largest = prev?.largest ?? 0;
       for (let v = 0; v < nv; v++)
         largest = Math.max(
           largest,
-          Math.hypot(off[3 * v], off[3 * v + 1], off[3 * v + 2]),
+          Math.hypot(bestOff[3 * v], bestOff[3 * v + 1], bestOff[3 * v + 2]),
         );
-      const prev = left.get(fp.name);
       left.set(fp.name, {
-        pairs,
-        moved: (prev?.moved ?? 0) + count,
-        largest: Math.max(prev?.largest ?? 0, largest),
+        first: prev?.first ?? firstPairs,
+        pairs: bestPairs === Infinity ? 0 : bestPairs,
+        moved: (prev?.moved ?? 0) + bestCount,
+        largest,
       });
-      if (!count) continue;
-      const keys = keysOf.get(fp.name) ?? new Map<string, number>();
-      keysOf.set(fp.name, keys);
-      const sides = fp.pose.mirror
-        ? ["L", "R"]
-        : [fp.driver.endsWith(".R") ? "R" : "L"];
-      const list = [...correctives];
-      for (const S of sides) {
-        const bone = fp.driver.replace(/\.[LR]$/, `.${S}`);
-        const bi = body.skeleton.byName.get(bone);
-        if (bi === undefined) continue;
-        const mine = (v: number) =>
-          !fp.pose.mirror || (S === "L" ? BP[3 * v] >= 0 : BP[3 * v] < 0);
-        const k0 = keys.get(S);
-        const offsets =
-          k0 !== undefined
-            ? Float64Array.from(list[k0].offsets)
-            : new Float64Array(nv * 3);
-        if (k0 === undefined)
-          correctives.forEach((c, k) => {
-            if (c.driver.bone !== bone || !cw[k]) return;
-            for (let i = 0; i < offsets.length; i++)
-              offsets[i] += c.offsets[i] * cw[k];
-          });
-        for (let v = 0; v < nv; v++)
-          if (mine(v))
-            for (let k = 0; k < 3; k++) offsets[3 * v + k] += off[3 * v + k];
-        const key = keyFrom(
-          `fit_body_${fp.name.replace(/\s+/g, "_")}_${S}`,
-          k0 !== undefined
-            ? list[k0].driver
-            : { bone, angles: { ...pose.angles[bi] } },
-          offsets,
-          BP,
-        );
-        if (k0 !== undefined) list[k0] = key;
-        else {
-          keys.set(S, list.length);
-          list.push(key);
-        }
+      if (!bestCount || bestPairs >= firstPairs) continue;
+      any = true;
+      // the bones that carry this pose's push get their keys (in every pose that turns them)
+      for (let v = 0; v < nv; v++) {
+        const b = w.drivers[v];
+        if (
+          b >= 0 &&
+          Math.hypot(bestOff[3 * v], bestOff[3 * v + 1], bestOff[3 * v + 2])
+        )
+          used.add(b);
       }
-      correctives = list;
+      for (const b of used)
+        if (!carriers.has(b)) {
+          carriers.add(b);
+          for (const x of work)
+            if (moved(x.pose.angles[b]))
+              x.keyOfBone.set(
+                b,
+                keyFor(
+                  book,
+                  body.skeleton,
+                  x.pose,
+                  x.fp.name,
+                  b,
+                  correctiveWeights(body.skeleton, x.pose, book.orig),
+                ),
+              );
+        }
+      addToKeys(book, w.drivers, w.keyOfBone, bestOff);
+      for (let i = 0; i < bestOff.length; i++) w.acc[i] += bestOff[i];
     }
+    if (!any) break;
   }
   const lines = poses.map((fp) => {
     const l = left.get(fp.name);
     if (!l?.moved) return `  ${fp.name}: no covered skin crossed`;
-    return `  ${fp.name}: covered skin moved in up to ${(l.largest * 1000).toFixed(1)} mm${l.pairs ? `; ${l.pairs} pairs still crossing at the last step` : ""}`;
+    return `  ${fp.name}: ${l.first} -> ${l.pairs} pairs; covered skin moved in up to ${(l.largest * 1000).toFixed(1)} mm`;
   });
   return {
-    body: { ...body, correctives },
-    reply: `compressBody: ${correctives.length - body.correctives.length} body keys\n${lines.join("\n")}`,
+    body: { ...body, correctives: book.list },
+    reply: `compressBody: ${book.list.length - body.correctives.length} body keys\n${lines.join("\n")}`,
   };
 }
 
-/** Several surfaces as one (positions and faces appended). */
-function joinSurfaces(parts: { P: Float64Array; T: Uint32Array }[]): {
-  P: Float64Array;
-  T: Uint32Array;
-} {
+/** Several surfaces as one (positions and faces appended; per-face keep flags joined, default 1). */
+function joinSurfaces(
+  parts: { P: Float64Array; T: Uint32Array; keep?: Uint8Array }[],
+): { P: Float64Array; T: Uint32Array; keep: Uint8Array } {
   const P = new Float64Array(parts.reduce((s, x) => s + x.P.length, 0));
   const T = new Uint32Array(parts.reduce((s, x) => s + x.T.length, 0));
+  const keep = new Uint8Array(T.length / 3).fill(1);
   let o = 0,
     ot = 0;
   for (const x of parts) {
     P.set(x.P, o);
     for (let i = 0; i < x.T.length; i++) T[ot + i] = x.T[i] + o / 3;
+    if (x.keep) keep.set(x.keep, ot / 3);
     o += x.P.length;
     ot += x.T.length;
   }
-  return { P, T };
+  return { P, T, keep };
 }
 
 function keyFrom(

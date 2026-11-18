@@ -45,7 +45,7 @@ test("trousers: the fix and the skin giving way take the deep poses from hundred
   const fixed = fixFit(female, raw, { poses }).piece;
   const c = compressBody(female, [fixed], { poses });
   assert.ok(
-    c.body.correctives.some((k) => /^fit_body_squat_[LR]$/.test(k.name)),
+    c.body.correctives.some((k) => /^fit_body_squat_\w+\.[LR]$/.test(k.name)),
   );
   assert.match(c.reply, /^compressBody: \d+ body keys/);
   // a pose the skin cannot help gets no key: compressing never adds crossings to a boot
