@@ -112,3 +112,15 @@ Median of 3, one case at a time. "js" = same code with `AGENT_ART_KERNELS=js`, r
 |---|---|---|---|---|---|---|---|---|---|
 | wear-fit | 2408 (2407-2673) | 1786 (1779-1813) | 2634 (2552-2773) | 227.5 | 180 | 204.7 | 7801 | 1903 | 7763 |
 | grip-compose | 4770 (4524-5065) | 4294 (4263-4396) | 4398 (4338-4599) | 199.9 | 127.8 | 190.1 | 18703 | 15249 | 18674 |
+
+## OPT10 step 1: grip search on packed frames, in TypeScript (branch `wp/OPT10-grip`, 2026-11-18)
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10/perf`. Wall time is the whole child process: about 1.4 s of it is loading the base and building the rig (`baseRig`, mesh validity), which this package does not touch. The compose and report alone (the `[run3d] compose + report` line): grip 2484 to 1147 ms, pistol in two hands 5388 to 2657 ms.
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after | CPU user ms before | after |
+|---|---|---|---|---|---|---|---|---|
+| grip-compose | 4087 (3970-4540) | 2547 (2534-2572) | 203.4 | 196.2 | 18641 | 7326 | 4641 | 2937 |
+| grip-compose-male | 4102 (4093-4159) | 2726 (2715-2820) | 205.3 | 209.7 | 18887 | 7903 | 4641 | 3313 |
+| pistol-two-compose | 8084 (8067-8087) | 3970 (3958-4031) | 202.8 | 203.7 | 47500 | 11450 | 8547 | 4563 |
+
+Corpus: `--check` and `--check --pow-legacy` passed on every case except the two 2000-canvas ones (not touched): all same.
