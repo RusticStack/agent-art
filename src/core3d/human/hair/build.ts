@@ -1288,6 +1288,8 @@ export async function buildHair(
   // records: one per piece triangle (a facet keeps its tone when the union splits it)
   const records: HairRecord[] = [];
   const lib = opts.lib ?? (await loadMesh());
+  // every solid made below is freed when this call returns
+  using _scope = lib.scope();
   const solids: SolidRef[] = [];
   pieces.forEach(({ piece, part, kind }, pi) => {
     const ids: number[] = [];

@@ -235,6 +235,13 @@
    },
    "removed": []
   },
+  "mesh-boolean-loop": {
+   "reply": "986d67bea5a39f828b1a7efb51b0cd0d5555b19fe1e985c3f66f89e7e7f4328a",
+   "files": {
+    "out/result.json": "8c1cad3b1ed4e8a58d7ead400ed0e7657c602879c5784ae95e282ec7b76b973c"
+   },
+   "removed": []
+  },
   "pistol-two-compose": {
    "reply": "af796eb3986ac5c9beca5dfff3c9e93c5f4ac4e4685bc2936cca8ed9a51be713",
    "files": {
