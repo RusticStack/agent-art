@@ -45,7 +45,7 @@ import {
   fpBase,
   fpForward,
   fpForwardMoved,
-  fpSkin,
+  fpSkinAt,
   handGoal,
   solveArm,
 } from "./fparms.ts";
@@ -597,9 +597,10 @@ export function graspPlace(
         turns: [],
       };
       arm = solveArm(rig, pose, goal, aim);
-      const P = fpSkin(rig, pose);
+      const palmV = g.thumb === "opposed" ? hd.palmHand : hd.palm;
+      const P = fpSkinAt(rig, pose, palmV);
       let pen = 0;
-      for (const v of g.thumb === "opposed" ? hd.palmHand : hd.palm)
+      for (const v of palmV)
         pen = Math.max(
           pen,
           -ps.sdf(rApply(inv, [P[3 * v], P[3 * v + 1], P[3 * v + 2]])),
@@ -913,7 +914,7 @@ export function graspFingers(
   const fingerOf = new Map<number, number>();
   for (const f of wrapF) hs.fingers[f].forEach((b) => fingerOf.set(b, f));
   for (let round = 0; round < 4; round++) {
-    const P = fpSkin(rig, pose);
+    const P = fpSkinAt(rig, pose, hd.verts);
     // the deepest skin per finger bone (the bone that leads the vertex)
     const deep = new Map<number, number>();
     const note = (b: number, d: number) => {
@@ -957,7 +958,7 @@ export function graspFingers(
   let backed = 0,
     worst = 0;
   for (let it = 0; it < 80; it++) {
-    const P = fpSkin(rig, pose);
+    const P = fpSkinAt(rig, pose, hd.verts);
     const pt = (v: number): V3 =>
       rApply(inv, [P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
     worst = 0;
@@ -1110,7 +1111,7 @@ export function graspReport(
   ]);
   const nW = qRot(inv.q, n);
   const normalDeg = Math.acos(Math.max(-1, Math.min(1, -dot(nW, grad)))) / DEG;
-  const Sk = fpSkin(rig, pose);
+  const Sk = fpSkinAt(rig, pose, hd.verts);
   const pt = (v: number): V3 => g([Sk[3 * v], Sk[3 * v + 1], Sk[3 * v + 2]]);
   let skin = 0;
   const vset = new Set(hd.verts);

@@ -49,6 +49,7 @@ import { INFLUENCES, packWeights } from "./weights.ts";
 import type { Corrective } from "./corrective.ts";
 import {
   correctiveWeights,
+  skinCorrectedAt,
   skinLinear,
   withCorrectives,
 } from "./corrective.ts";
@@ -551,6 +552,31 @@ export function fpSkin(rig: FpRig, pose: FpPose): Float64Array {
     withCorrectives(rig.mesh.positions, rig.correctives, cw),
     rig.w,
     fpForward(rig, pose),
+  );
+}
+
+/**
+ * fpSkin for the listed vertices only (the hand's, in the grip search): the same bits at those
+ * vertices; the others are 0.
+ */
+export function fpSkinAt(
+  rig: FpRig,
+  pose: FpPose,
+  verts: Iterable<number>,
+): Float64Array {
+  if (FP_REFERENCE.full) return fpSkin(rig, pose);
+  const cw = correctiveWeights(
+    rig.sk,
+    { name: pose.name, angles: pose.angles, root: [0, 0, 0] },
+    rig.correctives,
+  );
+  return skinCorrectedAt(
+    rig.mesh.positions,
+    rig.correctives,
+    cw,
+    rig.w,
+    fpForward(rig, pose),
+    verts,
   );
 }
 
