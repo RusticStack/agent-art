@@ -12,7 +12,6 @@ import type { Rigid, V3 } from "./math.ts";
 import {
   DEG,
   add,
-  len,
   cross,
   dist,
   dot,
@@ -41,15 +40,20 @@ import type {
   HandGoal,
   Side,
 } from "./fparms.ts";
+import type { FpPacked } from "./fparms.ts";
 import {
+  FP_REFERENCE,
   fpBase,
   fpForward,
   fpForwardMoved,
+  fpForwardPacked,
+  fpPack,
   fpSkinAt,
   handGoal,
   solveArm,
 } from "./fparms.ts";
 import { FINGER_RANGES, spreadNeutral } from "./fpfingers.ts";
+import { packedOut, rotAddS, rotS } from "./pose.ts";
 
 type P2 = [number, number];
 
@@ -109,7 +113,13 @@ export interface PartShape {
   section: P2[];
   top: number;
   sdf: (q: V3) => number;
+  /** sdf on scalars (same bits), when the shape has one: the search's form, no tuple per call. */
+  sdf3?: (x: number, y: number, z: number) => number;
 }
+
+/** A part's signed distance on scalars (its sdf3, or its sdf on a tuple). */
+export const sdfOf = (ps: PartShape) =>
+  ps.sdf3 ?? ((x: number, y: number, z: number) => ps.sdf([x, y, z]));
 
 /** Convex hull of 2D points, counter-clockwise. */
 export function hull2(points: P2[]): P2[] {
@@ -199,32 +209,71 @@ export function partShape(part: GripPart, mesh: TriMesh): PartShape {
     const L = Math.hypot(ex, ey);
     return { a, ex, ey, L, nx: ey / L, ny: -ex / L };
   });
-  const sdf = (q: V3): number => {
-    const d = sub(q, part.frame.at);
-    const s = dot(d, side),
-      u = dot(d, up),
-      a = dot(d, axis);
+  // the prism as data: per edge a0, a1, ex, ey, L * L, nx, ny
+  const E = new Float64Array(7 * n);
+  edges.forEach((e, i) =>
+    E.set([e.a[0], e.a[1], e.ex, e.ey, e.L * e.L, e.nx, e.ny], 7 * i),
+  );
+  const [f0, f1, f2] = part.frame.at;
+  const [s0, s1, s2] = side,
+    [u0, u1, u2] = up,
+    [x0, x1, x2] = axis;
+  const D2 = new Float64Array(n),
+    DX = new Float64Array(2 * n);
+  const lo = part.span[0],
+    hi = part.span[1];
+  const sdf3 = (qx: number, qy: number, qz: number): number => {
+    const d0 = qx - f0,
+      d1 = qy - f1,
+      d2_ = qz - f2;
+    const s = d0 * s0 + d1 * s1 + d2_ * s2,
+      u = d0 * u0 + d1 * u1 + d2_ * u2,
+      a = d0 * x0 + d1 * x1 + d2_ * x2;
     let inside = true,
-      dOut = Infinity,
       dIn = -Infinity;
-    for (const e of edges) {
-      const k = (s - e.a[0]) * e.nx + (u - e.a[1]) * e.ny;
-      if (k > 0) inside = false;
+    for (let o = 0; o < E.length; o += 7) {
+      const k = (s - E[o]) * E[o + 5] + (u - E[o + 1]) * E[o + 6];
+      // outside one edge: outside the prism, and the inside depth is not used
+      if (k > 0) {
+        inside = false;
+        break;
+      }
       dIn = Math.max(dIn, k);
-      const t = Math.max(
-        0,
-        Math.min(1, ((s - e.a[0]) * e.ex + (u - e.a[1]) * e.ey) / (e.L * e.L)),
-      );
-      dOut = Math.min(
-        dOut,
-        Math.hypot(s - e.a[0] - t * e.ex, u - e.a[1] - t * e.ey),
-      );
     }
-    const d2 = inside ? dIn : dOut;
-    const dz = Math.max(part.span[0] - a, a - part.span[1]);
+    let d2 = dIn;
+    if (!inside) {
+      // the nearest edge: squared distances pick the candidates (within a relative 1e-6 of the
+      // least, far wider than either form's rounding), and the least hypot among them is the
+      // least over every edge, the same bits as taking hypot of each
+      let m2 = Infinity;
+      for (let o = 0, j = 0; o < E.length; o += 7, j++) {
+        const sa = s - E[o],
+          ua = u - E[o + 1];
+        const ex = E[o + 2],
+          ey = E[o + 3];
+        const t = Math.max(0, Math.min(1, (sa * ex + ua * ey) / E[o + 4]));
+        const px = sa - t * ex,
+          py = ua - t * ey;
+        const q = px * px + py * py;
+        D2[j] = q;
+        DX[2 * j] = px;
+        DX[2 * j + 1] = py;
+        if (q < m2) m2 = q;
+        else if (q !== q) m2 = NaN;
+      }
+      // a NaN (a degenerate edge) reaches the min as it did: every edge then takes the hypot
+      const cut = m2 === m2 ? m2 * (1 + 1e-6) + 1e-200 : Infinity;
+      let dOut = Infinity;
+      for (let j = 0; j < n; j++)
+        if (D2[j] <= cut || cut === Infinity)
+          dOut = Math.min(dOut, Math.hypot(DX[2 * j], DX[2 * j + 1]));
+      d2 = dOut;
+    }
+    const dz = Math.max(lo - a, a - hi);
     return dz <= 0 ? d2 : d2 <= 0 ? dz : Math.hypot(d2, dz);
   };
-  return { part, side, up, axis, section, top, sdf };
+  const sdf = (q: V3): number => sdf3(q[0], q[1], q[2]);
+  return { part, side, up, axis, section, top, sdf, sdf3 };
 }
 
 /** The outward direction (weapon space) at contact angle `phi` (degrees) for hand side `S`. */
@@ -437,6 +486,55 @@ export function segDist(a: V3, b: V3, c: V3, d: V3): number {
     s = A > 1e-14 ? Math.max(0, Math.min(1, (B - D) / A)) : 0;
   }
   return dist(add(a, scl(u, s)), add(c, scl(v, t)));
+}
+
+/** One number a packed cost hands back beside its value. */
+const COV = new Float64Array(1);
+
+/** segDist on scalars (the same expressions). */
+function segDistS(
+  a0: number,
+  a1: number,
+  a2: number,
+  b0: number,
+  b1: number,
+  b2: number,
+  c0: number,
+  c1: number,
+  c2: number,
+  d0: number,
+  d1: number,
+  d2: number,
+): number {
+  const u0 = b0 - a0,
+    u1 = b1 - a1,
+    u2 = b2 - a2;
+  const v0 = d0 - c0,
+    v1 = d1 - c1,
+    v2 = d2 - c2;
+  const w0 = a0 - c0,
+    w1 = a1 - c1,
+    w2 = a2 - c2;
+  const A = u0 * u0 + u1 * u1 + u2 * u2,
+    B = u0 * v0 + u1 * v1 + u2 * v2,
+    C = v0 * v0 + v1 * v1 + v2 * v2,
+    D = u0 * w0 + u1 * w1 + u2 * w2,
+    E = v0 * w0 + v1 * w1 + v2 * w2;
+  const den = A * C - B * B;
+  let s = den > 1e-14 ? Math.max(0, Math.min(1, (B * E - C * D) / den)) : 0;
+  let t = C > 1e-14 ? (B * s + E) / C : 0;
+  if (t < 0) {
+    t = 0;
+    s = A > 1e-14 ? Math.max(0, Math.min(1, -D / A)) : 0;
+  } else if (t > 1) {
+    t = 1;
+    s = A > 1e-14 ? Math.max(0, Math.min(1, (B - D) / A)) : 0;
+  }
+  return Math.hypot(
+    a0 + u0 * s - (c0 + v0 * t),
+    a1 + u1 * s - (c1 + v1 * t),
+    a2 + u2 * s - (c2 + v2 * t),
+  );
 }
 
 const boxDepth = (q: V3, b: { min: V3; max: V3 }) => {
@@ -713,6 +811,97 @@ export function graspFingers(
     P.world[b].t,
     rApply(P.world[b], [0, sk.bones[b].length, 0]),
   ];
+  // the packed kernel: the same expressions on packed frames and scalars (FP_REFERENCE.full runs the
+  // tuple forms above, the reference the differential test compares against)
+  const packed = !FP_REFERENCE.full;
+  const sdf3 = sdfOf(ps);
+  const [i0, i1, i2, i3] = inv.q,
+    [it0, it1, it2] = inv.t;
+  const PK = packedOut();
+  const nb = sk.bones.length;
+  const LEN = new Float64Array(nb),
+    RAD = new Float64Array(nb);
+  for (let b = 0; b < nb; b++) LEN[b] = sk.bones[b].length;
+  for (const b of [...hs.thumb, ...hs.fingers.flat()]) RAD[b] = rad(b);
+  const SAMPLES = [0.15, 0.4, 0.65, 0.9, 1];
+  const [a0, a1, a2] = ps.part.frame.at;
+  /** capGap on packed frames. */
+  const capGapP = (W: Float64Array, b: number, extra = 0) => {
+    let m = Infinity;
+    const L = LEN[b];
+    const r = RAD[b] + extra;
+    const o = 7 * b;
+    for (let k = 0; k < 5; k++) {
+      rotAddS(
+        W[o],
+        W[o + 1],
+        W[o + 2],
+        W[o + 3],
+        0,
+        SAMPLES[k] * L,
+        0,
+        W[o + 4],
+        W[o + 5],
+        W[o + 6],
+      );
+      rotAddS(i0, i1, i2, i3, PK[4], PK[5], PK[6], it0, it1, it2);
+      const qx = PK[4],
+        qy = PK[5],
+        qz = PK[6];
+      m = Math.min(m, sdf3(qx, qy, qz) - r);
+      for (const bx of keep) m = Math.min(m, -boxDepth([qx, qy, qz], bx) - r);
+    }
+    return m;
+  };
+  /**
+   * segDist of two bones' segments on packed frames, when it can be under `near` metres; Infinity
+   * when the segments' bounding spheres are surely farther apart than that (callers only use the
+   * distance below it).
+   */
+  const segGapP = (W: Float64Array, b: number, c: number, near: number) => {
+    const o = 7 * b,
+      p = 7 * c;
+    rotAddS(
+      W[o],
+      W[o + 1],
+      W[o + 2],
+      W[o + 3],
+      0,
+      LEN[b],
+      0,
+      W[o + 4],
+      W[o + 5],
+      W[o + 6],
+    );
+    const b0 = PK[4],
+      b1 = PK[5],
+      b2 = PK[6];
+    rotAddS(
+      W[p],
+      W[p + 1],
+      W[p + 2],
+      W[p + 3],
+      0,
+      LEN[c],
+      0,
+      W[p + 4],
+      W[p + 5],
+      W[p + 6],
+    );
+    const a0 = W[o + 4],
+      a1 = W[o + 5],
+      a2 = W[o + 6],
+      c0 = W[p + 4],
+      c1 = W[p + 5],
+      c2 = W[p + 6];
+    const mx = (a0 + b0 - c0 - PK[4]) / 2,
+      my = (a1 + b1 - c1 - PK[5]) / 2,
+      mz = (a2 + b2 - c2 - PK[6]) / 2;
+    const reach = (LEN[b] + LEN[c]) / 2 + near;
+    if (mx * mx + my * my + mz * mz > reach * reach * (1 + 1e-6) + 1e-12)
+      return Infinity;
+    return segDistS(a0, a1, a2, b0, b1, b2, c0, c1, c2, PK[4], PK[5], PK[6]);
+  };
   for (const b of [...hs.thumb, ...hs.fingers.flat()])
     pose.angles[b] = { x: 0, y: 0, z: 0 };
   // per finger: extra capsule radius the skin check found needed (metres)
@@ -758,14 +947,69 @@ export function graspFingers(
       const above = dot(tip, ps.up) + rad(ch[2]) - ps.top;
       return { gaps, over: Math.max(over, above) };
     };
-    const cost = (t: number[]) => {
-      const e = evalA(t);
+    // the packed form of evalA and its cost's gap terms: the chain's angles set in place
+    let pk: FpPacked | null = null;
+    if (packed) {
+      for (const b of ch) pose.angles[b] = { ...pose.angles[b] };
+      pk = fpPack(rig, pose, base);
+    }
+    const c2 = ch[2];
+    const costGaps = (t: number[]): number => {
+      for (let k = 0; k < 3; k++) pose.angles[ch[k]].x = t[k];
+      fpForwardPacked(rig, pose, pk!, ch);
+      const W = pk!.world;
       let c = 0;
-      e.gaps.forEach((q, k) => {
-        const mm = q * 1000;
+      for (let k = 0; k < 3; k++) {
+        const mm = capGapP(W, ch[k], extra.get(ch[k]) ?? 0) * 1000;
         c += mm > 0 ? mm * mm * (k === 2 ? 1.5 : 1) : 60 * mm * mm;
-      });
-      const ov = Math.max(0, e.over * 1000);
+      }
+      let over = 0;
+      for (let k = 0; k < 3; k++) {
+        const b = ch[k];
+        for (const o of done)
+          over = Math.max(
+            over,
+            RAD[b] + RAD[o] - segGapP(W, b, o, RAD[b] + RAD[o]),
+          );
+      }
+      const o = 7 * c2;
+      rotAddS(
+        W[o],
+        W[o + 1],
+        W[o + 2],
+        W[o + 3],
+        0,
+        LEN[c2],
+        0,
+        W[o + 4],
+        W[o + 5],
+        W[o + 6],
+      );
+      rotAddS(i0, i1, i2, i3, PK[4], PK[5], PK[6], it0, it1, it2);
+      const above =
+        (PK[4] - a0) * ps.up[0] +
+        (PK[5] - a1) * ps.up[1] +
+        (PK[6] - a2) * ps.up[2] +
+        RAD[c2] -
+        ps.top;
+      COV[0] = Math.max(over, above);
+      return c;
+    };
+    const cost = (t: number[]) => {
+      let c = 0,
+        eover: number;
+      if (packed) {
+        c = costGaps(t);
+        eover = COV[0];
+      } else {
+        const e = evalA(t);
+        e.gaps.forEach((q, k) => {
+          const mm = q * 1000;
+          c += mm > 0 ? mm * mm * (k === 2 ? 1.5 : 1) : 60 * mm * mm;
+        });
+        eover = e.over;
+      }
+      const ov = Math.max(0, eover * 1000);
       // over the top plane: a linear term as well, so a tenth of a millimetre still counts
       c += 60 * ov * ov + 100 * ov;
       const tie = Math.max(0, t[1] / 3 - t[2], t[2] - (t[1] * 0.9 + 15));
@@ -874,6 +1118,44 @@ export function graspFingers(
     }
     return c;
   };
+  const W8 = [0.2, 0.6, 1];
+  let tpk: FpPacked | null = null;
+  if (packed) {
+    for (const b of th) pose.angles[b] = { x: 0, y: 0, z: 0 };
+    tpk = fpPack(rig, pose, thumbBase);
+  }
+  const [td0, td1, td2] = thumbDir;
+  const evalTP = (t: number[]) => {
+    const A0 = pose.angles[th[0]],
+      A1 = pose.angles[th[1]],
+      A2 = pose.angles[th[2]];
+    A0.x = t[0];
+    A0.y = t[1];
+    A0.z = t[2];
+    A1.x = t[3];
+    A1.y = 0;
+    A1.z = 0;
+    A2.x = t[4];
+    A2.y = 0;
+    A2.z = 0;
+    fpForwardPacked(rig, pose, tpk!, th);
+    const W = tpk!.world;
+    let c = 0;
+    for (let k = 0; k < 3; k++) {
+      const q = capGapP(W, th[k]) * 1000;
+      c += q > 0 ? q * q * W8[k] : 60 * q * q;
+    }
+    const o = 7 * th[2];
+    rotS(W[o], W[o + 1], W[o + 2], W[o + 3], 0, 1, 0);
+    rotS(i0, i1, i2, i3, PK[4], PK[5], PK[6]);
+    c += 600 * (1 - (PK[4] * td0 + PK[5] * td1 + PK[6] * td2)) ** 2;
+    for (const b of hs.fingers[0]) {
+      const di =
+        segGapP(W, th[2], b, RAD[th[2]] + RAD[b]) - RAD[th[2]] - RAD[b];
+      if (di < 0) c += 60 * (di * 1000) ** 2;
+    }
+    return c;
+  };
   let tb = Infinity,
     ta: number[] = [0, 0, 0, 0, 0];
   for (let x = -15; x <= 45; x += 10)
@@ -881,7 +1163,7 @@ export function graspFingers(
       for (let z = -35; z <= 35; z += 10)
         for (const t2 of [0, 20, 40])
           for (const t3 of [0, 20, 40]) {
-            const c = evalT([x, y, z, t2, t3]);
+            const c = (packed ? evalTP : evalT)([x, y, z, t2, t3]);
             if (c < tb) ((tb = c), (ta = [x, y, z, t2, t3]));
           }
   for (let step = 5; step >= 0.6; step /= 2)
@@ -889,10 +1171,10 @@ export function graspFingers(
       for (const s of [-1, 1]) {
         const t = [...ta];
         t[k] = Math.max(lo5[k], Math.min(hi5[k], t[k] + s * step));
-        const c = evalT(t);
+        const c = (packed ? evalTP : evalT)(t);
         if (c < tb) ((tb = c), (ta = t));
       }
-  evalT(ta);
+  (packed ? evalTP : evalT)(ta);
   // step 7: the skinned mesh. A finger whose skin enters more than 1.5 mm closes again with a
   // thicker capsule (keeps its curl); what is left (the thumb) backs its worst joint off
   const fingerBones = new Set([...wrapF.flatMap((f) => hs.fingers[f]), ...th]);
@@ -1261,13 +1543,6 @@ export function handCapsules(
   ];
 }
 
-/** Distance from a point to a segment, metres. */
-const pointSeg = (p: V3, a: V3, b: V3) => {
-  const ab = sub(b, a);
-  const t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
-  return len(sub(p, add(a, scl(ab, t))));
-};
-
 /**
  * A part joined with the other hand's capsules (a pistol's second hand closing over the firing
  * hand): the signed distance is the least of the part's and the capsules'. `handSdf` is the
@@ -1277,14 +1552,64 @@ export function partWithHand(
   ps: PartShape,
   caps: { a: V3; b: V3; r: number }[],
 ): PartShape & { handSdf: (q: V3) => number } {
-  const handSdf = (q: V3) => {
+  // the capsules as data: per capsule a, ab = b - a, dot(ab, ab), r
+  const nc = caps.length;
+  const C = new Float64Array(8 * nc);
+  caps.forEach((c, i) => {
+    const ab = sub(c.b, c.a);
+    C.set(
+      [c.a[0], c.a[1], c.a[2], ab[0], ab[1], ab[2], dot(ab, ab), c.r],
+      8 * i,
+    );
+  });
+  const DX = new Float64Array(3 * nc),
+    AP = new Float64Array(nc);
+  /**
+   * Distance from the point to each capsule's segment less its radius, least over the capsules: square roots pick the candidates (within 1e-9 m
+   * of the least, far wider than either form's rounding), hypot is taken for those only, so the
+   * least is the same bits as taking hypot of each.
+   */
+  const handSdf3 = (x: number, y: number, z: number) => {
+    let best = Infinity,
+      bad = false;
+    for (let i = 0, o = 0; i < nc; i++, o += 8) {
+      const a0 = C[o],
+        a1 = C[o + 1],
+        a2 = C[o + 2],
+        b0 = C[o + 3],
+        b1 = C[o + 4],
+        b2 = C[o + 5];
+      const t = Math.max(
+        0,
+        Math.min(1, ((x - a0) * b0 + (y - a1) * b1 + (z - a2) * b2) / C[o + 6]),
+      );
+      const px = x - (a0 + b0 * t),
+        py = y - (a1 + b1 * t),
+        pz = z - (a2 + b2 * t);
+      DX[3 * i] = px;
+      DX[3 * i + 1] = py;
+      DX[3 * i + 2] = pz;
+      const ap = Math.sqrt(px * px + py * py + pz * pz) - C[o + 7];
+      AP[i] = ap;
+      if (ap < best) best = ap;
+      else if (ap !== ap) bad = true;
+    }
+    const cut = best + 1e-9;
     let m = Infinity;
-    for (const c of caps) m = Math.min(m, pointSeg(q, c.a, c.b) - c.r);
+    for (let i = 0; i < nc; i++)
+      if (bad || AP[i] <= cut)
+        m = Math.min(
+          m,
+          Math.hypot(DX[3 * i], DX[3 * i + 1], DX[3 * i + 2]) - C[8 * i + 7],
+        );
     return m;
   };
+  const handSdf = (q: V3) => handSdf3(q[0], q[1], q[2]);
+  const own = sdfOf(ps);
   return {
     ...ps,
     sdf: (q) => Math.min(ps.sdf(q), handSdf(q)),
+    sdf3: (x, y, z) => Math.min(own(x, y, z), handSdf3(x, y, z)),
     handSdf,
   };
 }
