@@ -113,6 +113,27 @@ Median of 3, one case at a time. "js" = same code with `AGENT_ART_KERNELS=js`, r
 | wear-fit | 2408 (2407-2673) | 1786 (1779-1813) | 2634 (2552-2773) | 227.5 | 180 | 204.7 | 7801 | 1903 | 7763 |
 | grip-compose | 4770 (4524-5065) | 4294 (4263-4396) | 4398 (4338-4599) | 199.9 | 127.8 | 190.1 | 18703 | 15249 | 18674 |
 
+## OPT5: `art_model` render path (branch `wp/OPT5-render`, 2026-11-18)
+
+Median of 3, one case at a time, same machine, free memory 12.6 to 13.1 GB. Before = the code at `a5614126` (cases recorded there first). Outputs identical (corpus `--check` and `--check --pow-legacy`: 33 of 33 same).
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after |
+|---|---|---|---|---|---|---|
+| kit-render-owner (new: 16 frames 520 x 480) | 787 (763-806) | 666 (666-754) | 230.5 | 210.2 | 2451 | 2011 |
+| kit-render-clip | 284 (271-289) | 273 (272-280) | 129.6 | 131.8 | 382 | 319 |
+| kit-render-angles | 266 (263-275) | 298 (238-410) | 127 | 123.6 | 368 | 268 |
+| kit-render-skin | 160 (155-175) | 182 (181-185) | 96.8 | 97.6 | 135 | 131 |
+| kit-render-lit (new) | 170 (169-187) | 191 (180-192) | 107.8 | 99.2 | 163 | 157 |
+| kit-render-quant (new) | 237 (217-241) | 221 (221-238) | 127 | 129 | 234 | 203 |
+| kit-render-near (new) | 201 (195-203) | 213 (202-216) | 108.5 | 100.1 | 188 | 166 |
+| kit-preview-mood (new) | 314 (300-321) | 321 (317-335) | 121.4 | 124.8 | 532 | 542 |
+| kit-preview | 255 (230-286) | 260 (249-261) | 122.2 | 125.3 | 267 | 275 |
+| kit-preview-clip | 253 (243-256) | 259 (245-275) | 129.5 | 130.2 | 311 | 300 |
+| kit-render-after-40 | 290 (274-292) | 286 (272-304) | 130.1 | 132.1 | 388 | 316 |
+
+Rerun back to back later (old, then new): skin 180 / 202, lit 190 / 192, near 235 / 210 ms. The small cases move with machine load in both directions.
+
+Target (owner call under 0.6 s and 160 MB) not reached. In the owner call the render itself now takes about 65 ms; the rest is `packImages` in `src/sheet.js` (about 240 ms and most of the 2 GB allocated: arrays per pixel), PNG deflate of the contact sheet and the canvas (about 130 ms), and the canvas save. Those files are outside this package.
 ## OPT10 step 1: grip search on packed frames, in TypeScript (branch `wp/OPT10-grip`, 2026-11-18)
 
 Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10/perf`. Wall time is the whole child process: about 1.4 s of it is loading the base and building the rig (`baseRig`, mesh validity), which this package does not touch. The compose and report alone (the `[run3d] compose + report` line): grip 2484 to 1147 ms, pistol in two hands 5388 to 2657 ms.

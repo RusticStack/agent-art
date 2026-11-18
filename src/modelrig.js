@@ -322,13 +322,97 @@ export function posedWorld(info, pose = new Map(), opts = {}) {
   if (opts.mesh !== false) {
     const show = opts.only && opts.only.length ? subtree(info, opts.only) : null;
     const hide = opts.hide && opts.hide.length ? subtree(info, opts.hide) : null;
-    mesh = new Mesh();
-    for (const n of info.nodes) {
-      if (!n.mesh.triangles || (show && !show.has(n.name)) || (hide && hide.has(n.name))) continue;
-      mesh.add(n.mesh.clone().transform(world.get(n.name)));
+    const visible = info.nodes.filter((n) => n.mesh.triangles && !(show && !show.has(n.name)) && !(hide && hide.has(n.name)));
+    if (opts.mesh === 'bounds') mesh = posedBounds(visible, world);
+    else if (opts.mesh === 'packed') mesh = packPosed(visible, world);
+    else {
+      mesh = new Mesh();
+      for (const n of visible) mesh.add(n.mesh.clone().transform(world.get(n.name)));
     }
   }
   return { world, sockets, mesh };
+}
+
+// Cofactor matrix (= det * inverse-transpose), as model3d.js transforms normals.
+function cofactor(M) {
+  const [a, b, c, , d, e, f, , g, h, i] = M;
+  return [e * i - f * h, f * g - d * i, d * h - e * g, 0, c * h - b * i, a * i - c * g, b * g - a * h, 0, b * f - c * e, c * d - a * f, a * e - b * d, 0];
+}
+const det3 = (M) => M[0] * (M[5] * M[10] - M[6] * M[9]) - M[1] * (M[4] * M[10] - M[6] * M[8]) + M[2] * (M[4] * M[9] - M[5] * M[8]);
+const keyOf = (o) => (o.overlay ? `ov:${o.tex.key}` : o.tex.key);
+const boundsOf = (min, max) => (min[0] === Infinity ? { min: [0, 0, 0], max: [0, 0, 0] } : { min, max });
+
+/**
+ * Bounds of the posed mesh (what `mesh.clone().transform(W)` then `bounds()` gives), with no mesh
+ * made: positions use the same arithmetic as Mesh.transform. -> {bounds(), groups: empty}
+ */
+function posedBounds(nodes, world) {
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const n of nodes) {
+    const M = world.get(n.name);
+    for (const o of n.mesh.groups.values()) {
+      const P = o.pos;
+      for (let i = 0; i < P.length; i += 3) {
+        const x = P[i], y = P[i + 1], z = P[i + 2];
+        const p0 = M[0] * x + M[1] * y + M[2] * z + M[3], p1 = M[4] * x + M[5] * y + M[6] * z + M[7], p2 = M[8] * x + M[9] * y + M[10] * z + M[11];
+        if (p0 < min[0]) min[0] = p0; if (p0 > max[0]) max[0] = p0;
+        if (p1 < min[1]) min[1] = p1; if (p1 > max[1]) max[1] = p1;
+        if (p2 < min[2]) min[2] = p2; if (p2 > max[2]) max[2] = p2;
+      }
+    }
+  }
+  const b = boundsOf(min, max);
+  return { groups: new Map(), bounds: () => b };
+}
+
+/**
+ * The posed render mesh in typed arrays: the same groups, order, vertex values and triangles as
+ * `mesh.add(n.mesh.clone().transform(W))` over the nodes, without face records, rig node lists
+ * or the per-node copy. Read-only: for rendering and bounds. -> {groups: Map, bounds(), triangles}
+ */
+function packPosed(nodes, world) {
+  const G = new Map();
+  for (const n of nodes) for (const o of n.mesh.groups.values()) {
+    const k = keyOf(o);
+    let g = G.get(k);
+    if (!g) G.set(k, (g = { tex: o.tex, overlay: !!o.overlay, nv: 0, ni: 0 }));
+    g.nv += o.pos.length / 3; g.ni += o.idx.length;
+  }
+  for (const g of G.values()) {
+    const s = { tex: g.tex, pos: new Float64Array(g.nv * 3), nrm: new Float64Array(g.nv * 3), uv: new Float64Array(g.nv * 2), idx: new Uint32Array(g.ni) };
+    if (g.overlay) Object.assign(s, { overlay: true, uv0: new Float64Array(g.nv * 2), alpha: new Float64Array(g.nv) });
+    s.v = 0; s.i = 0;
+    G.set(keyOf(g), s);
+  }
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const n of nodes) {
+    const M = world.get(n.name), C = cofactor(M), sg = Math.sign(det3(M)) || 1;
+    for (const o of n.mesh.groups.values()) {
+      const g = G.get(keyOf(o)), P = o.pos, N = o.nrm, base = g.v;
+      for (let i = 0, j = base * 3; i < P.length; i += 3, j += 3) {
+        const x = P[i], y = P[i + 1], z = P[i + 2];
+        const p0 = M[0] * x + M[1] * y + M[2] * z + M[3], p1 = M[4] * x + M[5] * y + M[6] * z + M[7], p2 = M[8] * x + M[9] * y + M[10] * z + M[11];
+        g.pos[j] = p0; g.pos[j + 1] = p1; g.pos[j + 2] = p2;
+        if (p0 < min[0]) min[0] = p0; if (p0 > max[0]) max[0] = p0;
+        if (p1 < min[1]) min[1] = p1; if (p1 > max[1]) max[1] = p1;
+        if (p2 < min[2]) min[2] = p2; if (p2 > max[2]) max[2] = p2;
+        const nx = N[i], ny = N[i + 1], nz = N[i + 2];
+        const q0 = (C[0] * nx + C[1] * ny + C[2] * nz + C[3]) * sg, q1 = (C[4] * nx + C[5] * ny + C[6] * nz + C[7]) * sg, q2 = (C[8] * nx + C[9] * ny + C[10] * nz + C[11]) * sg;
+        const l = Math.hypot(q0, q1, q2) || 1;
+        g.nrm[j] = q0 / l; g.nrm[j + 1] = q1 / l; g.nrm[j + 2] = q2 / l;
+      }
+      g.uv.set(o.uv, base * 2);
+      if (g.overlay) { g.uv0.set(o.uv0, base * 2); g.alpha.set(o.alpha, base); }
+      const I = o.idx, i0 = g.i;
+      if (sg < 0) for (let t = 0; t < I.length; t += 3) { g.idx[i0 + t] = base + I[t]; g.idx[i0 + t + 1] = base + I[t + 2]; g.idx[i0 + t + 2] = base + I[t + 1]; }
+      else for (let t = 0; t < I.length; t++) g.idx[i0 + t] = base + I[t];
+      g.v += P.length / 3; g.i += I.length;
+    }
+  }
+  let tris = 0;
+  for (const g of G.values()) { delete g.v; delete g.i; tris += g.idx.length / 3; }
+  const b = boundsOf(min, max);
+  return { groups: G, bounds: () => b, triangles: tris };
 }
 
 /** Model rotation for render angles: yaw about Y, pitch about X, roll about Z (about the model origin or pivot). */

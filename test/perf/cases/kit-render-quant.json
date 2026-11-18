@@ -1,0 +1,22 @@
+{
+  "name": "kit-render-quant",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_rig",
+    "canvas": "r_q",
+    "clip": "sway",
+    "frames": 4,
+    "camera": "iso",
+    "size": [
+      96,
+      96
+    ],
+    "quantize": {
+      "colors": 8,
+      "dither": true
+    },
+    "outline": true
+  }
+}
