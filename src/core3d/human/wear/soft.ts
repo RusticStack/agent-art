@@ -1465,6 +1465,8 @@ export function buildSoft(
  * (outer and inner together) step out along the body's normal, a few times. Returns the
  * crossings left.
  */
+const FOOT = /^(?:left|right)_(?:toe_[1-5]|foot)$/;
+
 export function resolveRest(
   body: WearBody,
   P: Float64Array,
@@ -1491,6 +1493,10 @@ export function resolveRest(
         const v = N && v0 < 2 * N ? v0 % N : v0;
         // only skin of another part than the one the point stands on
         if (body.leafOfFace[fb] === body.leafOfFace[anchors.tri[v0]]) continue;
+        // ...and not from a point standing on the foot (the foot is under one calm last: a sideways
+        // step there opens a boot's shell)
+        if (FOOT.test(body.leafNames[body.leafOfFace[anchors.tri[v0]]] ?? ""))
+          continue;
         const a = away.get(v) ?? [0, 0, 0];
         for (let j = 0; j < 3; j++) a[j] += body.faceNormals[3 * fb + j];
         away.set(v, a);

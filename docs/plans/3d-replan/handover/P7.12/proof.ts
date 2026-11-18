@@ -122,15 +122,33 @@ const rest0 = itemsFor((i) => d.pieces[i].positions, body.positions);
 const six = [0, 60, 120, 180, 240, 300].map((az) =>
   renderItems(rest0, viewAt(az, 5), 300, 560, [0, 0.88, 0], 300),
 );
+const lm = (n: string) =>
+  landmarkAt(person.base, n, body.positions) as [number, number, number];
+const mid = (a: number[], b: number[]) =>
+  a.map((x, k) => (x + b[k]) / 2) as [number, number, number];
 const hand = (az: number) =>
-  renderItems(rest0, viewAt(az, 10), 300, 560, [0.62, 0.95, 0.02], 1400);
+  renderItems(rest0, viewAt(az, 10), 300, 560, lm("left_knuckle_middle"), 1400);
 const close = [
   renderItems(rest0, viewAt(20, 8), 300, 560, [0, 1.52, 0.02], 1300),
   renderItems(rest0, viewAt(200, 8), 300, 560, [0, 1.52, 0], 1300),
   renderItems(rest0, viewAt(25, 5), 300, 560, [0, 1.0, 0.03], 750),
   hand(60),
-  renderItems(rest0, viewAt(35, 5), 300, 560, [0.1, 0.12, 0.05], 1100),
-  renderItems(rest0, viewAt(160, 5), 300, 560, [0.1, 0.12, 0.0], 1100),
+  renderItems(
+    rest0,
+    viewAt(35, 5),
+    300,
+    560,
+    mid(lm("left_ankle"), lm("left_toe_2_tip")),
+    1100,
+  ),
+  renderItems(
+    rest0,
+    viewAt(160, 5),
+    300,
+    560,
+    mid(lm("left_ankle"), lm("left_heel")),
+    1100,
+  ),
 ];
 await bigSheet(
   `${prefix}-rest.png`,
