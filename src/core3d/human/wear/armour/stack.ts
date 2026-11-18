@@ -44,6 +44,24 @@ export function buildStack(
 }
 
 /**
+ * The clothing pieces a statement lies on: those anchored on its regions (a gloved hand near the
+ * helmet is a contact, not a layer under it). All of them when the statement names no regions.
+ */
+export function clothingUnder(
+  body: WearBody,
+  spec: ArmourSpec,
+  under: WearPiece[],
+): WearPiece[] {
+  const leaves = spec.regions?.length ? leafSet(body, spec.regions) : null;
+  if (!leaves) return under;
+  return under.filter((u) => {
+    for (let v = 0; v < u.anchors.tri.length; v++)
+      if (leaves.has(body.leafOfFace[u.anchors.tri[v]])) return true;
+    return false;
+  });
+}
+
+/**
  * The fit fix of a built stack in the poses: a plate rides out as one (`fixArmour`), a body-bound
  * piece (a carrier) takes the cloth fix (`fixFit`); each over the clothing and the pieces it lies over.
  */
@@ -60,17 +78,7 @@ export function fixStack(
     const e = entries[i];
     const names = e.over === "all" ? out.map((q) => q.name) : (e.over ?? []);
     const over = out.filter((q) => names.includes(q.name));
-    // clothing counts only where the piece lies (a gloved hand near the helmet is a contact)
-    const leaves = e.spec.regions?.length
-      ? leafSet(body, e.spec.regions)
-      : null;
-    const mine = leaves
-      ? under.filter((u) => {
-          for (let v = 0; v < u.anchors.tri.length; v++)
-            if (leaves.has(body.leafOfFace[u.anchors.tri[v]])) return true;
-          return false;
-        })
-      : under;
+    const mine = clothingUnder(body, e.spec, under);
     if (e.spec.bind === "body") {
       const r = fixFit(body, p, { poses, under: [...mine, ...over] });
       out.push({ ...p, ...r.piece } as ArmourPiece);
