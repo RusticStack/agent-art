@@ -918,17 +918,27 @@ export function graspFingers(
     [f - 1, f + 1]
       .filter((h) => wrapF.includes(h) && !(forward && h === 0))
       .map(sumOf);
+  // one packed base per call: packed from fpBase once, then the hand's bones (the only angles this
+  // function changes) posed again in place before each search (fpForwardPacked: the same bits)
+  const handBones = [...hs.thumb, ...hs.fingers.flat()];
+  let hpk: FpPacked | null = null;
+  const syncPk = (): FpPacked => {
+    if (!hpk) hpk = fpPack(rig, pose, fpBase(rig, pose));
+    else fpForwardPacked(rig, pose, hpk, handBones);
+    return hpk;
+  };
   // nb: neighbours' total curl to stay within 40 degrees of (a wrap reads as one fist)
   const closeFinger = (f: number, done: number[], nb: number[] = []) => {
     const ch = hs.fingers[f];
     pose.angles[ch[0]] = { x: 0, y: 0, z: zs[f] };
     // only this finger's bones move in the search: the rest of the skeleton is posed once
-    const base = fpBase(rig, pose);
+    // (the reference path; the packed path keeps one packed base per call, synced below)
+    const base = packed ? null : fpBase(rig, pose);
     const set = (a: number[]) =>
       ch.forEach((b, k) => (pose.angles[b] = { ...pose.angles[b], x: a[k] }));
     const evalA = (a: number[]) => {
       set(a);
-      const P = fpForwardMoved(rig, pose, base, ch);
+      const P = fpForwardMoved(rig, pose, base!, ch);
       const gaps = ch.map((b) => capGap(P, b, extra.get(b) ?? 0));
       // overlap with the fingers already closed
       let over = 0;
@@ -951,7 +961,7 @@ export function graspFingers(
     let pk: FpPacked | null = null;
     if (packed) {
       for (const b of ch) pose.angles[b] = { ...pose.angles[b] };
-      pk = fpPack(rig, pose, base);
+      pk = syncPk();
     }
     const c2 = ch[2];
     const costGaps = (t: number[]): number => {
@@ -1097,12 +1107,12 @@ export function graspFingers(
   const lo5 = [TR[0].x[0], TR[0].y[0], TR[0].z[0], TR[1].x[0], TR[2].x[0]],
     hi5 = [TR[0].x[1], TR[0].y[1], TR[0].z[1], TR[1].x[1], TR[2].x[1]];
   // only the thumb's bones move in the search: the rest of the skeleton is posed once
-  const thumbBase = fpBase(rig, pose);
+  const thumbBase = packed ? null : fpBase(rig, pose);
   const evalT = (t: number[]) => {
     pose.angles[th[0]] = { x: t[0], y: t[1], z: t[2] };
     pose.angles[th[1]] = { x: t[3], y: 0, z: 0 };
     pose.angles[th[2]] = { x: t[4], y: 0, z: 0 };
-    const P = fpForwardMoved(rig, pose, thumbBase, th);
+    const P = fpForwardMoved(rig, pose, thumbBase!, th);
     let c = 0;
     th.forEach((b, k) => {
       const q = capGap(P, b) * 1000;
@@ -1122,7 +1132,7 @@ export function graspFingers(
   let tpk: FpPacked | null = null;
   if (packed) {
     for (const b of th) pose.angles[b] = { x: 0, y: 0, z: 0 };
-    tpk = fpPack(rig, pose, thumbBase);
+    tpk = syncPk();
   }
   const [td0, td1, td2] = thumbDir;
   const evalTP = (t: number[]) => {
