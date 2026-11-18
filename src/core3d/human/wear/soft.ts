@@ -1478,6 +1478,26 @@ export function resolveRest(
   rounds = 10,
 ): number {
   let left = 0;
+  // points on an open edge of the outer side (a cut rim): with no cloth beyond them to hold them
+  // straight, they step out along their own skin as well as away from the other part
+  const rim = new Set<number>();
+  if (N) {
+    const edges = new Map<number, number>();
+    for (let t = 0; t < T.length; t += 3) {
+      if (T[t] >= N || T[t + 1] >= N || T[t + 2] >= N) continue;
+      for (let k = 0; k < 3; k++) {
+        const p = T[t + k];
+        const q = T[t + ((k + 1) % 3)];
+        const e = Math.min(p, q) * N + Math.max(p, q);
+        edges.set(e, (edges.get(e) ?? 0) + 1);
+      }
+    }
+    for (const [e, n] of edges)
+      if (n === 1) {
+        rim.add(Math.floor(e / N));
+        rim.add(e % N);
+      }
+  }
   for (let it = 0; it < rounds; it++) {
     const hit = new Set<number>();
     left = 0;
@@ -1525,9 +1545,14 @@ export function resolveRest(
         anchors.bary,
         3 * v,
       );
-      // away from the other part and out along its own skin together: a point squeezed between
-      // two parts (a cut tip between two fingers) leaves the gap instead of swinging in it
-      const n = a && len3(a) > 1e-9 ? unit3(add3(unit3(a), own)) : own;
+      // away from the other part; a rim point (a cut tip between two fingers) out along its own
+      // skin as well, so it leaves the gap instead of swinging in it
+      const n =
+        a && len3(a) > 1e-9
+          ? rim.has(N && v < 2 * N ? v % N : v)
+            ? unit3(add3(unit3(a), own))
+            : unit3(a)
+          : own;
       for (let k = 0; k < 3; k++) P[3 * v + k] += n[k] * step;
     }
   }

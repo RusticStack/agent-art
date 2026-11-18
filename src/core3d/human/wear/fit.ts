@@ -584,6 +584,37 @@ const fallbackOf =
     return body.skeleton.byName.get(name) ?? -1;
   };
 
+const halves = new WeakMap<WearBody, Float64Array>();
+/** Half the thickness of each body part (leaf): half the smallest side of its box at rest. */
+function partHalf(body: WearBody): Float64Array {
+  const had = halves.get(body);
+  if (had) return had;
+  const n = body.leafNames.length;
+  const lo = new Float64Array(3 * n).fill(Infinity);
+  const hi = new Float64Array(3 * n).fill(-Infinity);
+  const T = body.triangles;
+  for (let t = 0; t < T.length / 3; t++) {
+    const l = body.leafOfFace[t];
+    if (l < 0) continue;
+    for (let k = 0; k < 3; k++)
+      for (let j = 0; j < 3; j++) {
+        const x = body.positions[3 * T[3 * t + k] + j];
+        if (x < lo[3 * l + j]) lo[3 * l + j] = x;
+        if (x > hi[3 * l + j]) hi[3 * l + j] = x;
+      }
+  }
+  const half = new Float64Array(n);
+  for (let l = 0; l < n; l++)
+    half[l] =
+      Math.min(
+        hi[3 * l] - lo[3 * l],
+        hi[3 * l + 1] - lo[3 * l + 1],
+        hi[3 * l + 2] - lo[3 * l + 2],
+      ) / 2;
+  halves.set(body, half);
+  return half;
+}
+
 /**
  * Pushes a piece out where it crosses the body faces it lies on or the pieces under it, or comes
  * nearer the body than `gap` metres (and than it was at rest). At rest the piece itself moves (out
@@ -636,6 +667,15 @@ export function fixFit(
     }
   }
   const nbr = neighbours(PT, nv);
+  // a push at a crossing goes no deeper than half the part the point stands on is thick (a
+  // finger's push past that comes out through the next finger), between 10 and 25 mm
+  const half = partHalf(body);
+  const deep = new Float64Array(nv);
+  for (let v = 0; v < nv; v++)
+    deep[v] = Math.min(
+      0.025,
+      Math.max(0.01, half[body.leafOfFace[piece.anchors.tri[v]]] ?? 0.025),
+    );
   const restSurf = posedSurface(body.positions, body.triangles);
   const restD = new Float64Array(nv);
   for (let v = 0; v < nv; v++) restD[v] = signedTo(restSurf, corner(P, v)).d;
@@ -757,7 +797,7 @@ export function fixFit(
               if (orient && dot3(nn, near[v].n) < 0) nn = scale3(n, -1);
               const h = dot3(sub3(corner(pp, v), a), nn);
               if (h < gap)
-                ask(v, nn, Math.min(0.025, Math.max(0.0015, gap - h)));
+                ask(v, nn, Math.min(deep[v], Math.max(0.0015, gap - h)));
             }
           }
         };
