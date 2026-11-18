@@ -134,3 +134,52 @@ Median of 3, one case at a time, same machine, free memory 12.6 to 13.1 GB. Befo
 Rerun back to back later (old, then new): skin 180 / 202, lit 190 / 192, near 235 / 210 ms. The small cases move with machine load in both directions.
 
 Target (owner call under 0.6 s and 160 MB) not reached. In the owner call the render itself now takes about 65 ms; the rest is `packImages` in `src/sheet.js` (about 240 ms and most of the 2 GB allocated: arrays per pixel), PNG deflate of the contact sheet and the canvas (about 130 ms), and the canvas save. Those files are outside this package.
+## OPT10 step 1: grip search on packed frames, in TypeScript (branch `wp/OPT10-grip`, 2026-11-18)
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10/perf`. Wall time is the whole child process: about 1.4 s of it is loading the base and building the rig (`baseRig`, mesh validity), which this package does not touch. The compose and report alone (the `[run3d] compose + report` line): grip 2484 to 1147 ms, pistol in two hands 5388 to 2657 ms.
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after | CPU user ms before | after |
+|---|---|---|---|---|---|---|---|---|
+| grip-compose | 4087 (3970-4540) | 2547 (2534-2572) | 203.4 | 196.2 | 18641 | 7326 | 4641 | 2937 |
+| grip-compose-male | 4102 (4093-4159) | 2726 (2715-2820) | 205.3 | 209.7 | 18887 | 7903 | 4641 | 3313 |
+| pistol-two-compose | 8084 (8067-8087) | 3970 (3958-4031) | 202.8 | 203.7 | 47500 | 11450 | 8547 | 4563 |
+
+Corpus: `--check` and `--check --pow-legacy` passed on every case except the two 2000-canvas ones (not touched): all same.
+
+## OPT-N2 (dispose scopes in the backends), 2026-11-18, branch `wp/OPT-N2-dispose`
+
+Same machine, 3 runs each, one case at a time. "Before" on `next/core3d` at `3b0c5fbd` before the edits (24 GB free). "After" had 11 GB free (other agents on the machine). WASM memory is the size of the manifold-3d memory, read inside the run (stderr of `run3d.mjs mesh-boolean-loop`).
+
+| case | before wall ms | after wall ms | before / after node peak RSS MB | WASM memory at iteration 1 / 200, MB |
+|---|---|---|---|---|
+| mesh-boolean-loop | 16865 (16187-20295) | 16959 (16727-17277) | 2041.7 / 231.3 | before 19.4 / 1956.9, after 16.2 / 16.2 |
+| wear-fit | 2500 (2402-2747) | 2610 (2526-2699) | 198.8 / 229.4 | |
+| hard-build-cold | 552 (498-574) | 506 (475-511) | 213.5 / 215.5 | |
+
+wear-fit does not load the mesh or CAD backend. Its pair, rerun back to back at the same free memory: old 2510 (2485-2519) ms and 237.2 MB, new 2525 (2451-2564) ms and 231.9 MB. The gap in the first table is machine load.
+
+New case: `mesh-boolean-loop` (a box and a level-set ball, 200 x union + difference through the mesh kernel; triangle counts and the first positions of iterations 1 and 200 are hashed).
+
+## OPT10b grip search step 2: packed base per call, data depth, native cost (branch `wp/OPT10c-grip-native`, 2026-11-18)
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10b/perf`. The machine was shared and loaded: free memory moved between 8 and 16 GB, and the same build's compose moved by up to 20 % between runs an hour apart.
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after | CPU user ms before | after |
+|---|---|---|---|---|---|---|---|---|
+| grip-compose | 2482 (2431-2522) | 2047 (2023-2093) | 132.4 | 133.0 | 3885 | 2092 | 2765 | 2343 |
+| grip-compose-male | 3180 (2510-3505) | 2155 (2142-2217) | 127.3 | 128.3 | 3821 | 2072 | 3453 | 2531 |
+| pistol-two-compose | 4159 (3930-4767) | 4631 (4503-4697) | 130.0 | 130.5 | 8066 | 4530 | 4531 | 4906 |
+
+The compose alone (run3d's `compose + report` line, median of 3 or 5), pairs run back to back:
+
+| step | grip ms | grip-male ms | pistol two-hand ms |
+|---|---|---|---|
+| before (next/core3d) | 1336 | 1203 | 2818 |
+| step 1 (one packed base) | 1184 | 1310 | 2682 |
+| step 2 (data depth), and step 1 again right after it | 1137 / 1135 | 1138 / 1143 | 3077 / 3081 |
+| step 4 native | 856 to 917 | 873 to 925 | 2627 to 2910 |
+| last pair: `AGENT_ART_KERNELS=js` / native | 1197 / 1099 | 1180 / 1132 | 3720 / 3857 |
+
+The pistol's wall-time row is worse: that run was under the heavier load. In the back-to-back pair the pistol's native and js runs are within noise, and the grip gains 8 to 25 %. Allocation (independent of load) halved on every case. The native step gives the pistol under 20 % over step 3. That is the brief's stop rule: stopped there.
+
+Corpus: `--check` and `--check --pow-legacy` all same (2000-canvas cases not run).

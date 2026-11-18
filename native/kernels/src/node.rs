@@ -77,3 +77,10 @@ pub fn skin(
     // SAFETY: see the file header.
     skin_into(&s, if all { None } else { Some(verts) }, unsafe { out.as_mut() });
 }
+
+/// The grip search's cost on one chain (grip.rs header layout); writes `s[0]`.
+#[napi]
+pub fn grip_cost(mut s: Float64ArraySlice) -> f64 {
+    // SAFETY: see the file header.
+    crate::grip::grip_cost(unsafe { s.as_mut() })
+}

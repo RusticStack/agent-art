@@ -55,6 +55,7 @@ export { bounds, meshVolume, areaByRegion, neighbours } from "./query.ts";
 export { box } from "./make.ts";
 export { checkMesh };
 
+/** Every method frees the library solids it made before it returns (its result is plain data). */
 export class MeshKernel {
   readonly lib: MeshLib;
   constructor(lib: MeshLib) {
@@ -77,16 +78,20 @@ export class MeshKernel {
     return make.box(op, min, max, role);
   }
   field(args: field.FieldSolidArgs): RegionMesh {
+    using _scope = this.lib.scope();
     return field.fieldSolid(this.lib, args);
   }
 
   union(a: RegionMesh, b: RegionMesh, op: string): RegionMesh {
+    using _scope = this.lib.scope();
     return solid.combine(this.lib, "union", a, b, op);
   }
   difference(a: RegionMesh, b: RegionMesh, op: string): RegionMesh {
+    using _scope = this.lib.scope();
     return solid.combine(this.lib, "difference", a, b, op);
   }
   intersection(a: RegionMesh, b: RegionMesh, op: string): RegionMesh {
+    using _scope = this.lib.scope();
     return solid.combine(this.lib, "intersection", a, b, op);
   }
   /** Batch: union / intersection of all, or the first minus all the others, in one call. */
@@ -96,9 +101,11 @@ export class MeshKernel {
     op: string,
     check?: CheckOptions,
   ): RegionMesh {
+    using _scope = this.lib.scope();
     return solid.combineMany(this.lib, kind, meshes, op, check);
   }
   hull(meshes: RegionMesh[], op: string): RegionMesh {
+    using _scope = this.lib.scope();
     return solid.hull(this.lib, meshes, op);
   }
   split(
@@ -107,9 +114,11 @@ export class MeshKernel {
     offset: number,
     op: string,
   ): [RegionMesh | null, RegionMesh | null] {
+    using _scope = this.lib.scope();
     return solid.splitByPlane(this.lib, m, normal, offset, op);
   }
   pieces(m: RegionMesh): RegionMesh[] {
+    using _scope = this.lib.scope();
     return solid.pieces(this.lib, m);
   }
 
@@ -117,6 +126,7 @@ export class MeshKernel {
     m: RegionMesh,
     opts: facetMod.FacetOptions,
   ): { mesh: RegionMesh; stats: facetMod.FacetStats } {
+    using _scope = this.lib.scope();
     return facetMod.facet(this.lib, m, opts);
   }
 
@@ -124,6 +134,7 @@ export class MeshKernel {
     return mirror.mirrorCopy(m, plane);
   }
   mirrorJoin(m: RegionMesh, op: string, plane?: mirror.Plane): RegionMesh {
+    using _scope = this.lib.scope();
     return mirror.mirrorJoin(this.lib, m, op, plane);
   }
 
@@ -131,21 +142,25 @@ export class MeshKernel {
     return checkMesh(m, opts);
   }
   slice(m: RegionMesh, normal: Vec3, offset: number): Vec3[][] {
+    using _scope = this.lib.scope();
     return query.sliceAt(this.lib, m, normal, offset);
   }
   outline(
     m: RegionMesh,
     axis: Vec3,
   ): { loops: [number, number][][]; u: Vec3; v: Vec3 } {
+    using _scope = this.lib.scope();
     return query.outlineAlong(this.lib, m, axis);
   }
   rayCast(m: RegionMesh, origin: Vec3, end: Vec3): query.Hit[] {
     return query.rayCast(m, origin, end);
   }
   gap(a: RegionMesh, b: RegionMesh, searchLength?: number): number {
+    using _scope = this.lib.scope();
     return query.gap(this.lib, a, b, searchLength);
   }
   curvature(m: RegionMesh): query.RegionCurvature[] {
+    using _scope = this.lib.scope();
     return query.curvatureByRegion(this.lib, m);
   }
 }

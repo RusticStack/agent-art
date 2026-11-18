@@ -143,3 +143,10 @@ pub unsafe extern "C" fn skin(
     let list = rd(verts, nverts);
     skin_into(&s, if all != 0 { None } else { Some(list) }, wr(out, nrest));
 }
+
+/// # Safety
+/// `s` comes from `alloc` and holds `ns` values (grip.rs header layout); `s[0]` is written.
+#[no_mangle]
+pub unsafe extern "C" fn grip_cost(s: *mut f64, ns: usize) -> f64 {
+    crate::grip::grip_cost(wr(s, ns))
+}

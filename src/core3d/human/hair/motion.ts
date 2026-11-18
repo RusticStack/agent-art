@@ -207,6 +207,8 @@ export async function hairMotionCheck(
   reply: string;
 }> {
   const lib = opts.lib ?? (await loadMesh());
+  // every solid made below is freed when this call returns
+  using _scope = lib.scope();
   const motions = opts.motions ?? HAIR_MOTIONS;
   const hr = hairRig(hairs, rig.skeleton, {
     triangles: f.triangles,
