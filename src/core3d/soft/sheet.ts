@@ -361,6 +361,22 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
       droop: d0 + (d1 - d0) * rnd(),
     });
   }
+  // a pointed outline (no width at its base and its tip) laid with one station has no triangles:
+  // it is laid with two, and the reply says so
+  const raised = new Set<string>();
+  const laid = (n: number, shape: SheetShape, broad: boolean, what: string) => {
+    const s = Math.max(1, Math.round(n));
+    if (
+      s < 2 &&
+      !broad &&
+      shapeAt(shape, 0) < 1e-5 &&
+      shapeAt(shape, 1) < 1e-5
+    ) {
+      raised.add(what);
+      return 2;
+    }
+    return s;
+  };
   const bl = new Builder();
   const thin = th === 0;
   const rBlade = 0,
@@ -383,7 +399,12 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
       droop: (spec.droop ?? 0) + c.droop,
       twist: spec.twist ?? 0,
       fold: spec.fold ?? 0,
-      stations: Math.max(1, Math.round(spec.stations ?? 8)),
+      stations: laid(
+        spec.stations ?? 8,
+        spec.shape ?? (lf ? "strap" : "lance"),
+        false,
+        "blade",
+      ),
     };
     ribTris += layBlade(bl, rib, rBlade);
     if (!lf) continue;
@@ -436,7 +457,12 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
             droop: lf.droop ?? 20,
             twist: 0,
             fold: lf.fold ?? 0,
-            stations: Math.max(1, Math.round(lf.stations ?? 2)),
+            stations: laid(
+              lf.stations ?? 2,
+              lf.shape ?? "lance",
+              lf.base === "broad",
+              "leaflets",
+            ),
           },
           rLeaf,
           lf.base === "broad" ? q.t : undefined,
@@ -603,6 +629,10 @@ export function buildSheets(op: string, spec: SheetSpec): SoftBody {
     ...(ar
       ? [`array: ${ar.count} round [${base.join(", ")}], seed ${ar.seed ?? 1}`]
       : []),
+    ...[...raised].map(
+      (w) =>
+        `${w}: pointed at both ends: laid with 2 stations (one station gives no triangles)`,
+    ),
   ];
   return { mesh, lines: [], landmarks: [], report };
 }
