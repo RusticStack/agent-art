@@ -29,14 +29,18 @@ import {
   qRot,
   rApply,
   rInv,
-  rMul,
   scl,
   sub,
 } from "./math.ts";
 import type { TriMesh } from "./geom.ts";
 import { vcount } from "./geom.ts";
 import type { Pose, Posed } from "./pose.ts";
-import { forward } from "./pose.ts";
+import {
+  affectedBones,
+  forwardWorld,
+  forwardWorldMoved,
+  skinOf,
+} from "./pose.ts";
 import type { Skeleton } from "./skeleton.ts";
 import { boneIndex, buildSkeleton, skeletonStatement } from "./skeleton.ts";
 import type { BoneSpec } from "./skeleton.ts";
@@ -472,19 +476,56 @@ const rootOf = (sk: Skeleton, i: number): number => {
 
 /** The posed frames: each root at its stated head, the rest by angles. */
 export function fpForward(rig: FpRig, pose: FpPose): Posed {
+  const world = fpBase(rig, pose).world;
+  return { world, skin: skinOf(rig.sk, world) };
+}
+
+/**
+ * Test only: when `full` is set, fpForwardMoved and fpSkinAt run the whole recomputation (the
+ * reference path the differential test compares against).
+ */
+export const FP_REFERENCE = { full: false };
+
+/** World frames of a pose before (raw) and after the roots are moved to their stated heads. */
+export interface FpBase {
+  raw: Rigid[];
+  world: Rigid[];
+}
+
+const placeRoot = (rig: FpRig, pose: FpPose, i: number, wr: Rigid): Rigid => {
   const sk = rig.sk;
-  const P = forward(sk, {
+  const r = rootOf(sk, i);
+  const d = sub(pose.at[r], sk.bones[r].rest.t);
+  return { q: wr.q, t: add(wr.t, d) };
+};
+
+/** The posed frames of a pose, kept for fpForwardMoved. */
+export function fpBase(rig: FpRig, pose: FpPose): FpBase {
+  const raw = forwardWorld(rig.sk, {
     name: pose.name,
     angles: pose.angles,
     root: [0, 0, 0],
   });
-  const world = P.world.map((wr, i) => {
-    const r = rootOf(sk, i);
-    const d = sub(pose.at[r], sk.bones[r].rest.t);
-    return { q: wr.q, t: add(wr.t, d) };
-  });
-  const skin = world.map((wr, i) => rMul(wr, rInv(sk.bones[i].rest)));
-  return { world, skin };
+  return { raw, world: raw.map((wr, i) => placeRoot(rig, pose, i, wr)) };
+}
+
+/**
+ * The posed world frames after only the angles of `moved` changed since `base` (no root moved):
+ * the same bits as fpForward(rig, pose).world, computing only the bones that move.
+ */
+export function fpForwardMoved(
+  rig: FpRig,
+  pose: FpPose,
+  base: FpBase,
+  moved: readonly number[],
+): FpBase {
+  if (FP_REFERENCE.full) return fpBase(rig, pose);
+  const p = { name: pose.name, angles: pose.angles, root: [0, 0, 0] as V3 };
+  const raw = forwardWorldMoved(rig.sk, p, base.raw, moved);
+  const world = base.world.slice();
+  for (const i of affectedBones(rig.sk, moved))
+    world[i] = placeRoot(rig, pose, i, raw[i]);
+  return { raw, world };
 }
 
 /** A root's world placement set (rotation and head). */

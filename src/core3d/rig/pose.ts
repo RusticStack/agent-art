@@ -122,8 +122,66 @@ function effectiveAngles(sk: Skeleton, angles: Pose["angles"]): Pose["angles"] {
   return eff;
 }
 
-/** Forward kinematics: posed world frames and skin transforms. */
-export function forward(sk: Skeleton, pose: Pose): Posed {
+/**
+ * Per skeleton constants of forward kinematics: each bone's rest relative to its parent's rest
+ * and each rest's inverse. They are the same values forward computed inline, so results keep
+ * their bits. Checked against the bones' rest objects, so a skeleton built again is read again.
+ */
+interface SkConst {
+  rests: Rigid[];
+  rel: (Rigid | null)[];
+  inv: Rigid[];
+  /** Bones that follow another bone's angle, in bone order. */
+  followers: number[];
+  /** Follower index to whether it is an ancestor of its lead. */
+  ancestorOfLead: boolean[];
+  /** Children per bone. */
+  children: number[][];
+  /** Order position per bone. */
+  rank: Int32Array;
+  moved: Map<string, number[]>;
+}
+const skConsts = new WeakMap<Skeleton, SkConst>();
+function skConst(sk: Skeleton): SkConst {
+  const c = skConsts.get(sk);
+  if (
+    c &&
+    c.rests.length === sk.bones.length &&
+    c.rests.every((r, i) => r === sk.bones[i].rest)
+  )
+    return c;
+  const isAncestor = (a: number, b: number) => {
+    for (let p = sk.bones[b].parent; p >= 0; p = sk.bones[p].parent)
+      if (p === a) return true;
+    return false;
+  };
+  const children: number[][] = sk.bones.map(() => []);
+  for (const b of sk.bones) if (b.parent >= 0) children[b.parent].push(b.index);
+  const rank = new Int32Array(sk.bones.length);
+  sk.order.forEach((i, k) => (rank[i] = k));
+  const followers = sk.bones.filter((b) => b.follow).map((b) => b.index);
+  const ancestorOfLead: boolean[] = [];
+  for (const f of followers)
+    ancestorOfLead[f] = isAncestor(f, sk.bones[f].follow!.bone);
+  const n: SkConst = {
+    rests: sk.bones.map((b) => b.rest),
+    rel: sk.bones.map((b) =>
+      b.parent < 0 ? null : rMul(rInv(sk.bones[b.parent].rest), b.rest),
+    ),
+    inv: sk.bones.map((b) => rInv(b.rest)),
+    followers,
+    ancestorOfLead,
+    children,
+    rank,
+    moved: new Map(),
+  };
+  skConsts.set(sk, n);
+  return n;
+}
+
+/** Posed world frames only (forward without the skin transforms). */
+export function forwardWorld(sk: Skeleton, pose: Pose): Rigid[] {
+  const C = skConst(sk);
   const eff = effectiveAngles(sk, pose.angles);
   const world: Rigid[] = new Array(sk.bones.length);
   for (const i of sk.order) {
@@ -131,13 +189,81 @@ export function forward(sk: Skeleton, pose: Pose): Posed {
     const local: Rigid = { q: qOfAngles(eff[i]), t: [0, 0, 0] };
     if (b.parent < 0)
       world[i] = rMul({ q: QI, t: pose.root }, rMul(b.rest, local));
-    else {
-      const p = sk.bones[b.parent];
-      world[i] = rMul(world[b.parent], rMul(rMul(rInv(p.rest), b.rest), local));
-    }
+    else world[i] = rMul(world[b.parent], rMul(C.rel[i]!, local));
   }
-  const skin = world.map((w, i) => rMul(w, rInv(sk.bones[i].rest)));
-  return { world, skin };
+  return world;
+}
+
+/** Skin transforms of posed world frames (world posed times rest inverse). */
+export function skinOf(sk: Skeleton, world: Rigid[]): Rigid[] {
+  const C = skConst(sk);
+  return world.map((w, i) => rMul(w, C.inv[i]));
+}
+
+/**
+ * The bones whose world frame changes when the angles of `moved` change, in parent-before-child
+ * order: the moved bones, the bones that follow one of them, and every descendant.
+ */
+export function affectedBones(
+  sk: Skeleton,
+  moved: readonly number[],
+): number[] {
+  const C = skConst(sk);
+  const key = moved.join(",");
+  const got = C.moved.get(key);
+  if (got) return got;
+  const on = new Uint8Array(sk.bones.length);
+  const stack = [...moved];
+  for (const f of C.followers)
+    if (moved.includes(sk.bones[f].follow!.bone)) stack.push(f);
+  while (stack.length) {
+    const i = stack.pop()!;
+    if (on[i]) continue;
+    on[i] = 1;
+    for (const c of C.children[i]) stack.push(c);
+  }
+  const out = sk.order.filter((i) => on[i]);
+  C.moved.set(key, out);
+  return out;
+}
+
+/**
+ * World frames after only the angles of `moved` changed since `base` was computed (forwardWorld
+ * of the same skeleton and root): the affected bones are computed again with the same
+ * expressions, the others are taken from `base`. Same bits as forwardWorld.
+ */
+export function forwardWorldMoved(
+  sk: Skeleton,
+  pose: Pose,
+  base: Rigid[],
+  moved: readonly number[],
+): Rigid[] {
+  const C = skConst(sk);
+  const aff = affectedBones(sk, moved);
+  const world = base.slice();
+  for (const i of aff) {
+    // the effective angles of bone i, added in the order effectiveAngles adds them
+    const a = pose.angles[i];
+    const e = { x: a.x, y: a.y, z: a.z };
+    for (const f of C.followers) {
+      const fb = sk.bones[f].follow!;
+      if (f === i) e[fb.axis] += pose.angles[fb.bone][fb.axis] * fb.share;
+      else if (fb.bone === i && C.ancestorOfLead[f])
+        e[fb.axis] -= pose.angles[fb.bone][fb.axis] * fb.share;
+    }
+    const b = sk.bones[i];
+    const local: Rigid = { q: qOfAngles(e), t: [0, 0, 0] };
+    if (b.parent < 0)
+      world[i] = rMul({ q: QI, t: pose.root }, rMul(b.rest, local));
+    else world[i] = rMul(world[b.parent], rMul(C.rel[i]!, local));
+  }
+  return world;
+}
+
+/** Forward kinematics: posed world frames and skin transforms. */
+export function forward(sk: Skeleton, pose: Pose): Posed {
+  const world = forwardWorld(sk, pose);
+  return { world, skin: skinOf(sk, world) };
 }
 
 /** Posed head and tail of a bone. */

@@ -27,7 +27,6 @@ import {
   scl,
   sub,
 } from "./math.ts";
-import type { Posed } from "./pose.ts";
 import { alignRotation, objectDepth } from "./grip.ts";
 import type { GripObject } from "./grip.ts";
 import type { TriMesh } from "./geom.ts";
@@ -42,7 +41,14 @@ import type {
   HandGoal,
   Side,
 } from "./fparms.ts";
-import { fpForward, fpSkin, handGoal, solveArm } from "./fparms.ts";
+import {
+  fpBase,
+  fpForward,
+  fpForwardMoved,
+  fpSkin,
+  handGoal,
+  solveArm,
+} from "./fparms.ts";
 import { FINGER_RANGES, spreadNeutral } from "./fpfingers.ts";
 
 type P2 = [number, number];
@@ -691,7 +697,7 @@ export function graspFingers(
   const { hs, rad } = hd;
   const inv = rInv(place);
   const keep = ps.part.keepOut ?? [];
-  const capGap = (P: Posed, b: number, extra = 0) => {
+  const capGap = (P: { world: Rigid[] }, b: number, extra = 0) => {
     let m = Infinity;
     const L = sk.bones[b].length;
     const r = rad(b) + extra;
@@ -702,7 +708,7 @@ export function graspFingers(
     }
     return m;
   };
-  const seg = (P: Posed, b: number): [V3, V3] => [
+  const seg = (P: { world: Rigid[] }, b: number): [V3, V3] => [
     P.world[b].t,
     rApply(P.world[b], [0, sk.bones[b].length, 0]),
   ];
@@ -726,11 +732,13 @@ export function graspFingers(
   const closeFinger = (f: number, done: number[], nb: number[] = []) => {
     const ch = hs.fingers[f];
     pose.angles[ch[0]] = { x: 0, y: 0, z: zs[f] };
+    // only this finger's bones move in the search: the rest of the skeleton is posed once
+    const base = fpBase(rig, pose);
     const set = (a: number[]) =>
       ch.forEach((b, k) => (pose.angles[b] = { ...pose.angles[b], x: a[k] }));
     const evalA = (a: number[]) => {
       set(a);
-      const P = fpForward(rig, pose);
+      const P = fpForwardMoved(rig, pose, base, ch);
       const gaps = ch.map((b) => capGap(P, b, extra.get(b) ?? 0));
       // overlap with the fingers already closed
       let over = 0;
@@ -843,11 +851,13 @@ export function graspFingers(
   const TR = FINGER_RANGES.thumb;
   const lo5 = [TR[0].x[0], TR[0].y[0], TR[0].z[0], TR[1].x[0], TR[2].x[0]],
     hi5 = [TR[0].x[1], TR[0].y[1], TR[0].z[1], TR[1].x[1], TR[2].x[1]];
+  // only the thumb's bones move in the search: the rest of the skeleton is posed once
+  const thumbBase = fpBase(rig, pose);
   const evalT = (t: number[]) => {
     pose.angles[th[0]] = { x: t[0], y: t[1], z: t[2] };
     pose.angles[th[1]] = { x: t[3], y: 0, z: 0 };
     pose.angles[th[2]] = { x: t[4], y: 0, z: 0 };
-    const P = fpForward(rig, pose);
+    const P = fpForwardMoved(rig, pose, thumbBase, th);
     let c = 0;
     th.forEach((b, k) => {
       const q = capGap(P, b) * 1000;
