@@ -53,3 +53,20 @@ Median of 3, one case at a time, same machine. Outputs identical (corpus check s
 | wear-fit | 3051 (2985-3149) | 2750 (2744-2778) | 1.11 x | 257.6 / 248.8 |
 
 New cases: `grip-compose-male` (the male support-hand compose), `pistol-two-compose` (the proof pistol in two hands, female, pose and both hands' reports hashed).
+
+## OPT-N1 (Node 26 floor, compile cache), 2026-11-18, branch `wp/OPT-N1-node26`
+
+Same machine, 3 runs each, one case at a time. "Before" was measured the same day on `next/core3d` at `1040e093` right before the edits (the machine was slower than in the OPT1 table). "After" runs with a warm compile cache (`<PERF_DIR>/compile-cache`); the one cold run (empty cache) is shown on its own. Free memory at start was 9 to 23 GB (other work on the machine).
+
+| case | before wall ms | after wall ms (warm) | after node peak RSS MB | allocated MB |
+|---|---|---|---|---|
+| empty-model-list | 231 (230-238) | 100 (98-103) | 84 | 100.5 |
+| kit-export-skin-glb | 271 (267-277) | 161 (160-162) | 92 | 135.3 |
+| hard-build-store | 398 (376-439) | 247 (230-440) | 166.4 | 159.1 |
+| cold first run (audio-sfx, empty cache) | | 206 | 98.3 | |
+
+Every other case: not slower than the OPT1 table (full after-table in `C:\dev-overflow\claude-tmp\OPT-N1\measure-after.log`; for example grip-compose 4549, wear-fit 2551, look-textured 2002 ms). Allocated MB for the grip compose: 18,677.
+
+Pack proof (installed package, spawn to `tools/list`): first start 117 ms with an empty cache, warm starts 68, 73, 70 ms (40% less). Unbuilt sources: 225, 163, 131 ms.
+
+Corpus: `--check` passed twice (cold, then warm cache) and `--check --pow-legacy` passed twice: 25 of 25 same each time.

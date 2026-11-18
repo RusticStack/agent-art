@@ -1,0 +1,38 @@
+# Output identity
+
+Same input, same output (rule 6). This file lists the runtime decisions that keep output bytes fixed, and how each one is proven. Later packages (OPT8 and on, the native kernels) extend it.
+
+## Runtime
+
+Node.js 26.13 or later is the only runtime that ships. The corpus (`test/perf/corpus.json`) stores a `runtime` block next to the hashes: `node`, `v8`, `zlib`, `icu`, `brotli`, `platform`, `arch` of the build it was written on. `node scripts/perf/corpus.mjs --check` prints one line before any case runs when the running build differs from it. That line is the first place to look when a Node update moves a byte.
+
+## `Math.pow`
+
+- From Node 24, `Math.pow` and `**` call the C library's `pow` (`std::pow`). V8's own fdlibm code is behind the flag `--no-use-std-math-pow`. On Windows x64 about 10% of general-exponent results differ between the two, each by 1 ULP. Exponents 2 and 0.5 are equal in both.
+- Decision: keep the Node default. The product sets no V8 flag. The flag costs about 30 ms on every process start, is refused in `NODE_OPTIONS` and in a worker's `execArgv`, and is undocumented.
+- Gate: `node scripts/perf/corpus.mjs --check --pow-legacy` runs every case with the legacy `pow` in every process (the preload `scripts/perf/pow-legacy.mjs`, passed as `NODE_OPTIONS=--import=<file URL>`; it checks itself with `Math.pow(10, -4) === 9.999999999999999e-5`) and compares with the same stored hashes. Every case must say "same". A new case is recorded with `--write` under the default and must pass this mode before it is accepted.
+- Meaning: if moving 10% of all `pow` results by 1 ULP changes no byte, a C library whose `pow` differs from ours by 1 ULP changes no byte either. This is a proof by perturbation, run on Windows x64 so far, not a guarantee by construction.
+- If a case fails the gate, that call site lets the last bit of a transcendental reach a file. Fix it at that site (a fixed routine in `src/base`), never with a process-wide flag.
+- Native kernels compute no general power: `x * x` and `sqrt` only; any other power is computed in JS and passed in.
+- `v8.setFlagsFromString` appears only in `scripts/perf/pow-legacy.mjs` (guard in `test/quality.test.js`).
+
+## Locale
+
+- Every sort or comparison that can reach an output names its locale: `a.localeCompare(b, 'en')`. `'en'` is the root collation with no tailoring. On a machine with an `en-*` or `pt-*` default locale it gives the same order as the default (proven in `test/base/locale.test.js`).
+- No `toLocale*()` and no `new Intl.*()` without a locale. Timestamps are written with `toISOString()` only. Guard: `test/quality.test.js` scans `src/`, `bin/` and `scripts/`.
+- ICU: what we use is the root collation for names and `normalize('NFD')`. Both are stable for assigned characters. ICU is recorded in the runtime block and not pinned.
+
+## zlib
+
+- PNG layers are deflate level 9 from Node's zlib (Chromium's fork; no other encoder gives the same bytes). Its bytes can move between Node releases. The floor is 26.13.0 for this reason, and the corpus records the zlib version.
+- Rule for a Node update: if only PNG or zip bytes move and the decoded pixels are equal, the corpus is re-recorded with a note. That is not an output change of ours.
+- `crc32` in `src/base/png.js` uses `zlib.crc32` for byte arrays; the table loop is kept for other input and as the reference (`test/base/crc32.test.js`).
+- zstd and brotli are never used for anything hashed or exported (zstd bytes differ between library versions). Caches may use them.
+
+## Buffers
+
+- From Node 26.3 the `Buffer` pool is 64 KiB. A view made from `x.buffer` alone reads pool memory when `x` is a small pooled `Buffer`. Always pass `x.byteOffset` and `x.byteLength`. Guard: no one-argument `Buffer.from(<name>.buffer)` in `src/`, `bin/` and `scripts/`.
+
+## Compile cache
+
+The entry turns on Node's compile cache. It holds compiled code only and cannot change a result; the corpus runs with it on (cold, then warm).

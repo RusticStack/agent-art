@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: Node.js 26.13 or later is required** (`engines.node` is `>=26.13.0`). On Node 20 to 25 the `agent-art` command prints one line (`Agent Art needs Node.js 26.13 or newer. ...`) and exits with code 1. Install the current LTS from nodejs.org.
+- Faster start: the entry turns on Node's compile cache, kept in the user cache folder (`%LOCALAPPDATA%\agent-art\compile-cache\<version>` on Windows, `~/Library/Caches/agent-art/...` on macOS, `$XDG_CACHE_HOME` or `~/.cache/agent-art/...` on Linux). The first start after an install fills it; later starts are about a third faster. `NODE_COMPILE_CACHE` chooses another folder and `NODE_DISABLE_COMPILE_CACHE=1` turns it off. Folders of other versions are removed when a new version first starts.
+- Name lists are sorted with the fixed locale `en`, so every machine lists names in the same order. On machines whose default locale has its own sort rules (for example Swedish, Spanish or Turkish) names with non-English letters may now come in a different order. No other output changes.
+
 ## 1.0.1
 
 - MCP: the handshake (`initialize`, `tools/list`, prompts) is answered before the workspace loads, in about 0.2 s instead of the workspace load time (about 5 s on a large workspace). Clients with a short connect timeout, such as Qoder, showed Agent Art as disconnected. Tool calls wait for the load as before, and the web UI starts right after the handshake.

@@ -22,6 +22,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(HERE, '..', '..');
 export const CASES_DIR = path.join(ROOT, 'test', 'perf', 'cases');
 export const PERF_DIR = process.env.PERF_DIR || (process.platform === 'win32' ? 'C:/dev-overflow/claude-tmp/OPT1/perf' : path.join(os.tmpdir(), 'agent-art-perf'));
+/** Node's compile cache for every measured child, so runs are warm and repeatable. */
+export const COMPILE_CACHE = path.join(PERF_DIR, 'compile-cache');
 
 export function loadCases(names = []) {
   const all = fs.readdirSync(CASES_DIR).filter((f) => f.endsWith('.json')).sort().map((f) => {
@@ -120,8 +122,9 @@ function startMonitor(pid) {
   return { ready, done };
 }
 
-/** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes. */
-export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000 } = {}) {
+/** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes.
+ *  `cold` is true when the compile cache folder did not exist before this run. */
+export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv = {} } = {}) {
   const fix = await fixtureHome(c);
   const work = path.join(PERF_DIR, 'runs', `${c.name}-${i}`);
   fs.rmSync(work, { recursive: true, force: true });
@@ -139,7 +142,9 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000 } = {}) {
     if (c.profile) argv.push('--profile', c.profile);
   }
   const freeMb = Math.round(os.freemem() / 1048576);
-  const env = { ...process.env, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '' };
+  const cold = !fs.existsSync(COMPILE_CACHE);
+  const env = { ...process.env, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, ...extraEnv };
+  delete env.NODE_DISABLE_COMPILE_CACHE;
   const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(HERE, 'probe.mjs')).href, ...argv], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '', stderr = '';
   child.stdout.on('data', (d) => (stdout += d));
@@ -160,7 +165,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000 } = {}) {
   const removed = Object.keys(before).filter((k) => !(k in after));
   const reply = untimed(normalize(stdout, home));
   return {
-    case: c.name, run: i, code, free_mb_at_start: freeMb, wall_ms: wall, ...probe, ...tree,
+    case: c.name, run: i, cold, code, free_mb_at_start: freeMb, wall_ms: wall, ...probe, ...tree,
     outputs: { reply: sha(reply), files, removed },
     reply_head: reply.slice(0, 300), stderr_tail: stderr.slice(-300),
   };
@@ -168,7 +173,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000 } = {}) {
 
 const r1 = (x) => Math.round(x * 10) / 10;
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
-const METRICS = [['wall_ms', 'wall ms'], ['peak_rss_mb', 'node peak RSS MB'], ['tree_peak_ws_mb', 'tree peak WS MB'], ['tree_sum_own_peak_mb', 'tree sum of peaks MB'], ['peak_heap_mb', 'heap MB'], ['peak_external_mb', 'external MB'], ['cpu_user_ms', 'CPU user ms'], ['cpu_sys_ms', 'CPU sys ms'], ['gpu_util_peak_pct', 'GPU peak %'], ['gpu_dedicated_peak_mb', 'GPU ded. MB']];
+const METRICS = [['wall_ms', 'wall ms'], ['peak_rss_mb', 'node peak RSS MB'], ['tree_peak_ws_mb', 'tree peak WS MB'], ['tree_sum_own_peak_mb', 'tree sum of peaks MB'], ['peak_heap_mb', 'heap MB'], ['peak_external_mb', 'external MB'], ['allocated_mb', 'allocated MB'], ['cpu_user_ms', 'CPU user ms'], ['cpu_sys_ms', 'CPU sys ms'], ['gpu_util_peak_pct', 'GPU peak %'], ['gpu_dedicated_peak_mb', 'GPU ded. MB']];
 
 /** Median and spread (min-max) of each metric over a case's runs. */
 export function summarize(runs) {
@@ -192,13 +197,15 @@ export async function measure(cases, runs = 3, log = () => {}) {
   const out = [];
   for (const c of cases) {
     const rs = [];
-    for (let i = 0; i < runs; i++) {
+    let cold;
+    for (let i = 0; rs.length < runs; i++) {
       const r = await runOnce(c, i);
-      log(`${c.name} #${i}: code ${r.code}, ${r.wall_ms} ms, node ${r.peak_rss_mb} MB, tree ${r.tree_peak_ws_mb} MB, free ${r.free_mb_at_start} MB`);
+      log(`${c.name} #${i}${r.cold ? ' (cold compile cache, not counted)' : ''}: code ${r.code}, ${r.wall_ms} ms, node ${r.peak_rss_mb} MB, tree ${r.tree_peak_ws_mb} MB, free ${r.free_mb_at_start} MB`);
       if (r.code !== 0) log(`  stderr: ${r.stderr_tail}`);
-      rs.push(r);
+      if (r.cold && !cold) cold = r;
+      else rs.push(r);
     }
-    out.push({ summary: summarize(rs), runs: rs });
+    out.push({ summary: summarize(rs), runs: rs, ...(cold ? { cold } : {}) });
   }
   return out;
 }
@@ -211,5 +218,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const res = await measure(loadCases(a.filter((x) => !x.startsWith('--'))), runs, (l) => console.error(l));
   if (json) fs.writeFileSync(json, JSON.stringify(res, null, 1));
   console.log(tableOf(res.map((r) => r.summary)));
+  for (const r of res) if (r.cold) console.log(`cold first run (empty compile cache): ${r.cold.case} ${r.cold.wall_ms} ms wall, node ${r.cold.peak_rss_mb} MB`);
   if (res.some((r) => !r.summary.ok)) process.exitCode = 1;
 }

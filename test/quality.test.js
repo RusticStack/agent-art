@@ -146,3 +146,35 @@ test('mcp: help tool, prompts and compact tool list', async () => {
   assert.ok(replies.get(4).result.prompts.length >= 5);
   assert.match(replies.get(5).result.messages[0].content.text, /cells/);
 });
+
+test('guard: fixed locale, full Buffer views, no V8 flags in src/, bin/ and scripts/', () => {
+  const files = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p); } else if (/\.(m?js|ts)$/.test(e.name)) files.push(p); } };
+  for (const d of ['src', 'bin', 'scripts']) walk(path.join(ROOT, d));
+  /** Top-level argument count of the call whose '(' is at i. */
+  const argCount = (s, i) => {
+    let depth = 0, n = 0, any = false, q = null;
+    for (let j = i; j < s.length; j++) {
+      const c = s[j];
+      if (q) { if (c === '\\') j++; else if (c === q) q = null; continue; }
+      if (c === '"' || c === "'" || c === '`') { q = c; any = true; continue; }
+      if ('([{'.includes(c)) { depth++; if (depth > 1) any = true; continue; }
+      if (')]}'.includes(c)) { depth--; if (depth === 0) return any ? n + 1 : 0; continue; }
+      if (depth === 1 && c === ',') n++;
+      else if (depth === 1 && !/\s/.test(c)) any = true;
+    }
+    return -1;
+  };
+  const bad = [];
+  for (const f of files) {
+    const s = fs.readFileSync(f, 'utf8');
+    const rel = path.relative(ROOT, f).split(path.sep).join('/');
+    const at = (i) => `${rel}:${s.slice(0, i).split('\n').length}`;
+    for (const m of s.matchAll(/\.localeCompare\(/g)) if (argCount(s, m.index + m[0].length - 1) < 2) bad.push(`${at(m.index)}: localeCompare without a locale`);
+    for (const m of s.matchAll(/\.toLocale\w*\(/g)) if (argCount(s, m.index + m[0].length - 1) < 1) bad.push(`${at(m.index)}: toLocale* without a locale`);
+    for (const m of s.matchAll(/new Intl\.\w+\(/g)) if (argCount(s, m.index + m[0].length - 1) < 1) bad.push(`${at(m.index)}: Intl without a locale`);
+    for (const m of s.matchAll(/Buffer\.from\([\w$.[\]]+\.buffer\)/g)) bad.push(`${at(m.index)}: Buffer.from(x.buffer) needs byteOffset and byteLength`);
+    if (rel !== 'scripts/perf/pow-legacy.mjs') for (const m of s.matchAll(/setFlagsFromString/g)) bad.push(`${at(m.index)}: V8 flags are set only in scripts/perf/pow-legacy.mjs`);
+  }
+  assert.deepEqual(bad, []);
+});

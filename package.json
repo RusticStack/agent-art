@@ -9,6 +9,7 @@
   "files": [
     "dist/ui/",
     "dist/agent-art.js",
+    "dist/main.js",
     "dist/look/",
     "dist/samples/",
     "dist/elevenlabs-request.js",
@@ -23,7 +24,8 @@
     "build:ui": "vite build",
     "dev:ui": "vite",
     "check:ui": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --test test/",
+    "test": "node --import ./scripts/preload.mjs --test test/",
+    "t": "node --import ./scripts/preload.mjs --test",
     "test:ui": "vitest run",
     "check:build": "node scripts/check-ui-build.js",
     "test:e2e": "npm run build:ui && node scripts/pw.mjs test",
@@ -67,7 +69,7 @@
     "access": "public"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=26.13.0"
   },
   "license": "MIT",
   "devDependencies": {

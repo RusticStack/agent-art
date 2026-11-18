@@ -11,7 +11,17 @@ const CRC_TABLE = (() => {
   return t;
 })();
 
+/** CRC-32 (the zlib polynomial). Byte arrays (Buffer, Uint8Array, Uint8ClampedArray) go through
+ *  zlib.crc32; anything else (plain arrays, wider typed arrays, read element by element)
+ *  through the table loop, which gives the same value. */
 export function crc32(buf, crc = 0) {
+  if (buf instanceof Uint8Array) return zlib.crc32(buf, crc >>> 0);
+  if (buf instanceof Uint8ClampedArray) return zlib.crc32(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), crc >>> 0);
+  return crc32Table(buf, crc);
+}
+
+/** The table loop: kept for non-typed input and as the reference for the differential test. */
+function crc32Table(buf, crc = 0) {
   let c = (crc ^ 0xffffffff) >>> 0;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;

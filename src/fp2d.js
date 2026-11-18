@@ -198,7 +198,7 @@ export function sources2d(engine) {
     if (m.slot && !s.slot) s.slot = m.slot;
     (m.override ? s.overrides : s.docs).push(d);
   }
-  for (const s of out.values()) { s.docs.sort((a, b) => a.name.localeCompare(b.name)); s.overrides.sort((a, b) => a.name.localeCompare(b.name)); }
+  for (const s of out.values()) { s.docs.sort((a, b) => a.name.localeCompare(b.name, 'en')); s.overrides.sort((a, b) => a.name.localeCompare(b.name, 'en')); }
   return out;
 }
 /** Cache key of a source (every canvas's version): a redraw re-sweeps. */

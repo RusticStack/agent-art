@@ -137,7 +137,7 @@ export class Engine extends EventEmitter {
     this.emit('event', ev);
   }
   projectDocs(name) {
-    return [...this.docs.values()].filter((d) => d.project === name).sort((a, b) => a.name.localeCompare(b.name));
+    return [...this.docs.values()].filter((d) => d.project === name).sort((a, b) => a.name.localeCompare(b.name, 'en'));
   }
 
   /** Load (downloading once from Mojang's official servers if needed) a vanilla client jar. */

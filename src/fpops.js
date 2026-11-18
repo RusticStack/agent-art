@@ -594,7 +594,7 @@ function keepOverrides(engine, sw, olds, news, source) {
   const before = unpackSheets(sw, olds), after = unpackSheets(sw, news);
   const yaws = steps(sw.yaw), out = [], ref = sw.source2d.kind === 'gun' || sw.source2d.kind === 'item' ? 'grip' : 'mount';
   for (let i = 0; i < after.length; i++) {
-    if (Buffer.compare(Buffer.from(before[i].buffer), Buffer.from(after[i].buffer)) === 0) continue;
+    if (Buffer.compare(Buffer.from(before[i].buffer, before[i].byteOffset, before[i].byteLength), Buffer.from(after[i].buffer, after[i].byteOffset, after[i].byteLength)) === 0) continue;
     const yaw = +(sw.yaw[0] + (i % yaws) * sw.yaw[2]).toFixed(6), pitch = +(sw.pitch[0] + Math.floor(i / yaws) * sw.pitch[2]).toFixed(6);
     const name = `fpo_${sw.source2d.name}${sw.source2d.state ? `_${sw.source2d.state}` : ''}_${yaw}_${pitch}`.replace(/-/g, 'm').replace(/[^\w.]/g, '_');
     if (engine.docs.has(name)) engine.docs.delete(name);
