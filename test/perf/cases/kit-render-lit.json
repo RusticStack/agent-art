@@ -1,0 +1,118 @@
+{
+  "name": "kit-render-lit",
+  "fixture": "kit",
+  "pre": [
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "create",
+        "name": "kit_lab",
+        "unwrap": false,
+        "parts": [
+          {
+            "type": "box",
+            "name": "base",
+            "w": 24,
+            "h": 6,
+            "d": 24,
+            "at": [
+              0,
+              0,
+              0
+            ],
+            "texture": "kit_metal",
+            "material": "bare_metal",
+            "bump": {
+              "strength": 1,
+              "auto": "luminance"
+            }
+          },
+          {
+            "type": "box",
+            "name": "coat",
+            "w": 8,
+            "h": 10,
+            "d": 8,
+            "at": [
+              -7,
+              8,
+              -7
+            ],
+            "texture": "kit_cloth",
+            "material": {
+              "preset": "painted_metal",
+              "clearcoat": 1
+            }
+          },
+          {
+            "type": "box",
+            "name": "pane",
+            "w": 10,
+            "h": 10,
+            "d": 2,
+            "at": [
+              12,
+              16,
+              12
+            ],
+            "texture": "kit_cloth",
+            "opacity": 0.5
+          },
+          {
+            "type": "holo",
+            "w": 12,
+            "h": 8,
+            "at": [
+              0,
+              16,
+              -8
+            ],
+            "color": "#40ffb0"
+          },
+          {
+            "type": "sign",
+            "text": "AB",
+            "h": 6,
+            "at": [
+              0,
+              8,
+              11
+            ]
+          },
+          {
+            "type": "light",
+            "color": "#ff8040",
+            "intensity": 2,
+            "range": 64,
+            "at": [
+              0,
+              20,
+              10
+            ],
+            "bulb": true
+          }
+        ]
+      }
+    }
+  ],
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_lab",
+    "canvas": "r_lab",
+    "camera": "front",
+    "size": [
+      128,
+      128
+    ],
+    "light": {
+      "dir": [
+        -1,
+        2,
+        1
+      ],
+      "ambient": 0.3,
+      "color": "#ffe0c0"
+    }
+  }
+}

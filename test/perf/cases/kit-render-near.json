@@ -1,0 +1,27 @@
+{
+  "name": "kit-render-near",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_rig",
+    "canvas": "r_near",
+    "camera": {
+      "pos": [
+        0,
+        40,
+        2
+      ],
+      "look": [
+        0,
+        40,
+        -40
+      ],
+      "fov": 100
+    },
+    "size": [
+      96,
+      96
+    ]
+  }
+}

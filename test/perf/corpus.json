@@ -174,6 +174,13 @@
    },
    "removed": []
   },
+  "kit-preview-mood": {
+   "reply": "98b60b583fcde209f1db45423ff73c1c8a16192b66111fc5e0d7a2b11fc46302",
+   "files": {
+    "views/view.png": "e04606cf02b617f1355779ad64a3cd6779f42ca330430daf5fce0afc6f8e8b33"
+   },
+   "removed": []
+  },
   "kit-render-after-40": {
    "reply": "f7eac7213f9a9d10a2e3f4c8fc3e8822f4314ac41475f32067383f72a2711b05",
    "files": {
@@ -195,6 +202,38 @@
    "files": {
     "canvases/r_clip.json": "a68517555eace0ed13ebe2b5e2fba55f68b62e67b35c2d62d87ecfbed0745bbb",
     "views/view.png": "4fe01c20842c2564e6d4fde1ed66409f15409c4f507bc5b024dd8091fef9eda9"
+   },
+   "removed": []
+  },
+  "kit-render-lit": {
+   "reply": "1450263679a1e1b65979db6066d675347dee02daea27e72d9736bb69778b4890",
+   "files": {
+    "canvases/r_lab.json": "da70f26af4726e09c03667b34371a6f9f646d66b73b78463d6bf903192dec8a4",
+    "views/view.png": "2f4b665fd6b4df5b23e5f2609bcd5e189aeddf21876bc266d73081677c5f872f"
+   },
+   "removed": []
+  },
+  "kit-render-near": {
+   "reply": "f19aa4fe85fdcf44d85a88bb387cc34f30eb9e6dbb4dd86e2ccb8a6747c3780a",
+   "files": {
+    "canvases/r_near.json": "3ca0e6211b799ad05a5bc38616982974404cd2a1fb80b036b61f9a76a17fcf54",
+    "views/view.png": "eec19222e2a7df192bc2d45a60172e6381c73c30c207a53ea58a732a05d9b17e"
+   },
+   "removed": []
+  },
+  "kit-render-owner": {
+   "reply": "cfb167e12a3fde475e52b2223c5dddab62d39db6bb213d8dfe691fcdcc8f385f",
+   "files": {
+    "canvases/r_own.json": "96f96c707321489c1f2f91f3e099b2717e981cee27aa202c15c240aba28f0ecc",
+    "views/view.png": "57534bf0624c91e5e178f0ab1bbc611f0b59e32d820bf54c8979e4185c0a92c5"
+   },
+   "removed": []
+  },
+  "kit-render-quant": {
+   "reply": "8af29c243420b0d499112940c578b736e2745bbb652c2ac90c69764ddb99daaa",
+   "files": {
+    "canvases/r_q.json": "ba5530b5e8b226f5fdd9db5c977fbfa829715abeb7f547a86a0121d9d97b0ac5",
+    "views/view.png": "380c65bbc4cd2f1d63214f5e9b2ceeef0a1c0e067cdffe43f749523eb6889192"
    },
    "removed": []
   },
