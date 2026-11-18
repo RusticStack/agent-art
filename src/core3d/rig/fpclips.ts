@@ -42,6 +42,7 @@ import {
 } from "./fparms.ts";
 import { handShape } from "./thumb.ts";
 import { crossings } from "./measure.ts";
+import { clampFingers } from "./fpfingers.ts";
 
 export type SupportAt = "fore" | "magazine" | "bolt" | "point" | "hang";
 
@@ -482,6 +483,8 @@ export function fpClip(rig: FpRig, spec: FpClipSpec): FpClip {
     if (fid)
       for (const S of [F, Sd])
         for (const bi of fingerBones[S]) pose.angles[bi].x += fid * 0.5;
+    // every finger joint inside its range in every frame
+    clampFingers(rig, pose);
     times.push(t);
     poses.push(pose);
     const P = fpSkin(rig, pose);
