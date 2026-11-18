@@ -72,6 +72,8 @@ export interface FpGunFrames extends HoldFrames {
   bolt?: { at: V3; pull: V3 };
   /** The muzzle's end. */
   muzzle?: V3;
+  /** The rear of the receiver (the frame target's "rear" anchor; default the butt, then the rear sight). */
+  rear?: V3;
 }
 
 /** A weapon for the arms: meshes in weapon space, its parts that move in clips, its frames. */
