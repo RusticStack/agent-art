@@ -93,7 +93,7 @@ export const FP_TARGETS: Record<string, FpTarget> = {
   ready: {
     name: "ready",
     weapon: [
-      { from: [0.6, -1.12], to: [0.07, 0.0], w: [700, 185] },
+      { from: [0.66, -1.3], to: [0.07, 0.0], w: [700, 185] },
       { from: [0.36, -0.55], to: [0.24, -1.05], w: [140, 150] }, // magazine
     ],
     hands: {
@@ -901,8 +901,8 @@ export function fpSolveTo(
         c += 250;
     }
     const sh = wr.share;
-    // one per cent of share outside its range weighs like 400 px of anchor miss
-    c += over(sh, target.shares.weapon) * 40000;
+    // one per cent of share outside its range weighs like 1000 px of anchor miss
+    c += over(sh, target.shares.weapon) * 100000;
     const tu = gunTurn(rig, pl, F);
     c +=
       (over(tu.yaw, target.turn.yaw) +
@@ -968,7 +968,7 @@ export function fpSolveTo(
         k +=
           (n.startsWith("exit") ? 0.6 : 1) *
           (m.anchors[n] ? pxDist(m.anchors[n], want[n]) : 1500);
-    k += over(m.shares.arms, target.shares.arms) * 3000;
+    k += over(m.shares.arms, target.shares.arms) * 10000;
     // the upper arms stay out of view (one per cent of frame weighs like 200 px)
     k += m.shares.upper * 20000;
     if (target.supportWidth)
