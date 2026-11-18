@@ -5,7 +5,7 @@
 import type { V3 } from "./math.ts";
 import type { TriMesh } from "./geom.ts";
 import { makeMesh } from "../kernel/mesh/types.ts";
-import { checkMesh } from "../kernel/mesh/validity.ts";
+import { selfCrossings } from "../kernel/mesh/validity.ts";
 import { rApply } from "./math.ts";
 import type { Skeleton } from "./skeleton.ts";
 import { boneIndex, segmentPoint } from "./skeleton.ts";
@@ -46,24 +46,23 @@ export function crossings(
   positions: ArrayLike<number>,
   triangles: ArrayLike<number>,
 ): Crossings {
-  const r = checkMesh(
+  // only the self-intersection pass of checkMesh: the same count and pairs in the same order
+  const r = selfCrossings(
     makeMesh({
       positions: Float64Array.from(positions),
       triangles: Uint32Array.from(triangles),
     }),
-    { listLimit: 100000 },
+    100000,
   );
   const tris = new Set<number>();
   const at: V3[] = [];
   const pairs: [number, number][] = [];
-  for (const f of r.faults)
-    if (f.kind === "self-intersection") {
-      for (const t of f.triangles) tris.add(t);
-      if (f.triangles.length === 2)
-        pairs.push([f.triangles[0], f.triangles[1]]);
-      if (at.length < 4) at.push(f.at as V3);
-    }
-  return { count: r.counts["self-intersection"], triangles: tris, at, pairs };
+  for (const f of r.pairs) {
+    for (const t of f.triangles) tris.add(t);
+    pairs.push([f.triangles[0], f.triangles[1]]);
+    if (at.length < 4) at.push(f.at as V3);
+  }
+  return { count: r.count, triangles: tris, at, pairs };
 }
 
 /**
