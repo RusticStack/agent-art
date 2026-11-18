@@ -7,7 +7,7 @@ import { buildModel, PART_DOCS, matMul, rigLayout, detailOf } from './model3d.js
 import { generateCTM, CTM_METHODS } from './ctm.js';
 import { Doc, MAX_SIZE } from './doc.js';
 import { writeGLB, trsMatrix } from './glb.js';
-import { renderViews, makeCamera, renderCamera } from './raster3d.js';
+import { renderViews, makeCamera, renderCamera, renderScratch } from './raster3d.js';
 import { encodePNG } from './png.js';
 import { packImages } from './sheet.js';
 import { BAYER4 } from './util.js';
@@ -355,13 +355,14 @@ function previewImage(engine, def, a) {
       // contact sheet of the clip from one view
       const { samples } = clipSamples(def, info, a.clip, a.frames ?? 6);
       const S = Math.max(32, Math.min(512, Math.round(a.size ?? 192)));
-      const posed = samples.map((s) => posedWorld(info, s.pose, filter));
-      const full = samples.map((s) => (a.only || a.hide ? posedWorld(info, s.pose) : null));
+      const posed = samples.map((s) => posedWorld(info, s.pose, { ...filter, mesh: 'packed' }));
+      const full = samples.map((s) => (a.only || a.hide ? posedWorld(info, s.pose, { mesh: 'bounds' }) : null));
       const fit = [];
       posed.forEach((p, i) => { const b = (full[i] || p).mesh.bounds(); for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) fit.push([x, y, z]); });
       const view = a.view ?? (a.views && a.views.length === 1 ? a.views[0] : 'side');
       const cam = makeCamera(view, S, S, fit, { fov: a.fov });
-      const items = posed.map((p, i) => ({ img: renderCamera(groupsOf(p.mesh), cam, S, S), label: `t=${samples[i].time.toFixed(2)}s` }));
+      const scratch = renderScratch();
+      const items = posed.map((p, i) => ({ img: renderCamera(groupsOf(p.mesh), cam, S, S, {}, scratch), label: `t=${samples[i].time.toFixed(2)}s` }));
       const img = packImages(items, { labels: true, checker: false, columns: Math.min(items.length, a.columns ?? 3) });
       return { image: encodePNG(img.width, img.height, img.data), clip: a.clip, view: cam.label, frames: samples.map((s) => +s.time.toFixed(3)), triangles: built.mesh.triangles, ms: Math.round(performance.now() - t0) };
     }
@@ -674,8 +675,13 @@ export const MODEL_OPS = {
    * per-frame socket anchors in meta.anchors[animation] (spritesheet json frames[].anchors).
    */
   model_render(a, source) {
-    const def = expandDef(freshDef(this, getModel(this, a.name), source));
-    let built = build(this, def);
+    // one build per render: the build made for the atlas check is kept when the atlas is current
+    // and the model has nothing to expand (then it is the same input as the render's build)
+    const raw = getModel(this, a.name);
+    const pre = raw.unwrap && expandDef(raw) === raw ? build(this, raw) : null;
+    const fresh = raw.unwrap ? autoUnwrap(this, raw, source, pre ? { built: pre } : {}) : null;
+    const def = expandDef(fresh?.built ? getModel(this, raw.name) : raw);
+    let built = pre && !fresh?.built ? pre : build(this, def);
     if (a.damage !== undefined && a.damage !== null) {
       if (isSkinned(def)) throw new Error('damage renders a static state of a rigid model; skinned models: preview {name, damage}');
       built = damagedBuilt(def, built, a.damage);
@@ -720,8 +726,11 @@ export const MODEL_OPS = {
     for (const ang of angles) for (const s of samples) frames.push({ ang, s });
     if (frames.length > 400) throw new Error(`${frames.length} frames: max 400 per render (fewer frames or angles)`);
     const filter = { only: a.only, hide: a.hide };
+    // pose pass: bounds and sockets of every frame. Rigid rigs keep no mesh here: each frame is
+    // posed again into typed arrays, rendered and released (render pass below)
+    const preOf = (ang) => (ang.yaw || ang.pitch || ang.roll ? angleMatrix(ang, pivot) : null);
     const posed = frames.map(({ ang, s }) => {
-      const pre = ang.yaw || ang.pitch || ang.roll ? angleMatrix(ang, pivot) : null;
+      const pre = preOf(ang);
       if (s.skin) { const full = skinPosed(skinned.S, skinned.sk, s.state, pre); return { full, shown: full }; }
       if (s.self) {
         const full = holdPosed(s.self, pre);
@@ -729,10 +738,9 @@ export const MODEL_OPS = {
         const shown = a.only || a.hide ? holdPosed(s.self, pre, filter) : full;
         return { full, shown };
       }
-      const full = posedWorld(info, s.pose, { pre });
-      const shown = a.only || a.hide ? posedWorld(info, s.pose, { pre, ...filter }) : full;
-      return { full, shown };
+      return { full: posedWorld(info, s.pose, { pre, mesh: 'bounds' }), rigid: { pose: s.pose, pre } };
     });
+    const shownGroups = (p) => (p.rigid ? groupsOf(posedWorld(info, p.rigid.pose, { pre: p.rigid.pre, ...filter, mesh: 'packed' }).mesh) : groupsOf(p.shown.mesh));
     // one camera for every frame (fitted to the FULL model, so layers rendered with only/hide line up)
     const fit = [];
     for (const p of posed) { const b = p.full.mesh.bounds(); for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) fit.push([x, y, z]); }
@@ -752,7 +760,9 @@ export const MODEL_OPS = {
     if (L.dir) { const d = L.dir.map(Number), l = Math.hypot(...d) || 1; lopts.light = d.map((v) => v / l); }
     if (L.ambient !== undefined) lopts.ambient = Math.max(0, Math.min(1, Number(L.ambient)));
     if (L.color) { const c = parseColor(L.color); lopts.color = [c[0] / 255, c[1] / 255, c[2] / 255]; }
-    const imgs = posed.map((p) => renderCamera(groupsOf(p.shown.mesh), cam, FW, FH, lopts).data);
+    // render pass: one frame at a time; the z-buffer and screen arrays are reused across frames
+    const scratch = renderScratch();
+    const imgs = posed.map((p) => { const d = renderCamera(shownGroups(p), cam, FW, FH, lopts, scratch).data; p.shown = null; p.full = { sockets: p.full.sockets }; return d; });
     let colors, qpal;
     if (a.quantize) {
       const q = a.quantize === true ? { colors: 16 } : a.quantize;
@@ -798,8 +808,14 @@ export const MODEL_OPS = {
     // contact sheet for the agent (frames scaled up to >= 96 px)
     const k = Math.max(1, Math.min(8, Math.ceil(96 / Math.max(FW, FH))));
     const shown = imgs.slice(0, 24).map((d, i) => {
+      if (k === 1) return { img: { width: FW, height: FH, data: d }, label: String(start + i) };
       const W = FW * k, H = FH * k, big = new Uint8ClampedArray(W * H * 4);
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const s = (Math.floor(y / k) * FW + Math.floor(x / k)) * 4; big.set(d.subarray(s, s + 4), (y * W + x) * 4); }
+      // nearest upscale: each source row is widened once, then copied to its k output rows
+      for (let y = 0; y < FH; y++) {
+        const o = y * k * W * 4;
+        for (let x = 0; x < FW; x++) { const s = (y * FW + x) * 4; for (let r = 0; r < k; r++) { const q = o + (x * k + r) * 4; big[q] = d[s]; big[q + 1] = d[s + 1]; big[q + 2] = d[s + 2]; big[q + 3] = d[s + 3]; } }
+        for (let r = 1; r < k; r++) big.copyWithin(o + r * W * 4, o, o + W * 4);
+      }
       return { img: { width: W, height: H, data: big }, label: String(start + i) };
     });
     const sheet = packImages(shown, { labels: true, checker: true, columns: grid ? Math.min(grid.columns, 8) : Math.min(shown.length, 6) });
