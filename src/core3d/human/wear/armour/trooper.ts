@@ -3,15 +3,14 @@
 // each side), a back plate and a back unit on the back, and a helmet form (crest, face mask with breather stubs, glass eye sockets, ear
 // plates). Upper body only for now; arms and legs follow as forms of their own.
 import type { FormNode, FormPlateSpec, FormSpec } from "./form.ts";
-import { helmet_cheek, helmet_mask, helmet_trooper } from "./trooper-helmet.ts";
+import { helmet_ear, helmet_tooth, helmet_trooper } from "./trooper-helmet.ts";
 import {
-  back_blades,
-  back_low,
-  back_shell,
-  back_spine,
-  breast_plate,
-  mantle,
-  mantle_r,
+  back_unit,
+  belt,
+  bolt,
+  cuirass as statedCuirass,
+  lames,
+  pauldron,
 } from "./trooper-torso.ts";
 import type { StackEntry } from "./stack.ts";
 
@@ -242,21 +241,52 @@ export const spine_plates: FormPlateSpec = {
 };
 
 /**
- * The trooper's upper body as a stack over the under-suit: the stated torso (breast plate, back
- * shell with its stacked plates, shoulder mantles) and the stated helmet (shell, mask, side
- * plates). The forms above stay as examples of the form route.
+ * The trooper's upper body as a stack over the under-suit: the stated helmet (shell with its white
+ * front planes, ear plates, jaw brackets) and the stated torso (cuirass with gorget, back unit,
+ * bolt caps, pauldrons in the arms' frames, belly lames tucked under the cuirass, belt and
+ * canisters). The forms above stay as examples of the form route.
  */
 export const TROOPER: StackEntry[] = [
-  { spec: breast_plate },
-  { spec: back_shell },
-  { spec: back_blades, over: ["back_shell"] },
-  { spec: back_low, over: ["back_shell"] },
-  { spec: back_spine, over: ["back_shell"] },
-  ...[mantle, mantle_r].map((spec) => ({
-    spec,
-    over: ["breast_plate", "back_shell", "back_blades", "back_spine"],
-  })),
   { spec: helmet_trooper },
-  { spec: helmet_mask, over: ["helmet_trooper"] },
-  { spec: helmet_cheek, over: ["helmet_trooper"] },
+  { spec: helmet_ear, over: ["helmet_trooper"] },
+  { spec: helmet_tooth, over: ["helmet_trooper"] },
+  { spec: statedCuirass },
+  { spec: back_unit, over: ["cuirass"] },
+  ...(["left", "right"] as const).map((s) => ({
+    spec: bolt(
+      s === "left" ? "bolt" : "bolt_r",
+      "cuirass",
+      "upper_chest",
+      [100, -100],
+      22,
+      11,
+      s,
+    ),
+    over: ["cuirass"],
+  })),
+  ...(["left", "right"] as const).map((s) => ({
+    spec: pauldron(s),
+    over: ["cuirass"],
+  })),
+  { spec: lames, over: ["cuirass"] },
+  { spec: belt, over: ["lames"] },
+  ...(["left", "right"] as const).flatMap((s) =>
+    (
+      [
+        ["can_a", 52],
+        ["can_b", 112],
+      ] as const
+    ).map(([n, x]) => ({
+      spec: bolt(
+        s === "left" ? n : `${n}_r`,
+        "belt",
+        "hips",
+        [x, -445],
+        25,
+        24,
+        s,
+      ),
+      over: ["belt"],
+    })),
+  ),
 ];

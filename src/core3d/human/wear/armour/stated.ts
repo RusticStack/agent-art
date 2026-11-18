@@ -8,7 +8,10 @@
 // midline. Faces carry a zone: the borders between zones are cut as grooves, open edges are
 // returned inward as a rim, and a piece on a host (`host`) stands raised on it with a chamfer and a
 // wall down to it (a mask panel on a shell). A bend over `foldMax` inside one zone must be stated
-// in `folds` with its reason.
+// in `folds` with its reason, for a zone or for named edges. A frame can also run along a bone (a
+// pauldron in the arm's frame), corners can be ratios of the body's width and depth at their
+// height (so one statement fits both bases), and a piece can be kept nested inside an earlier one
+// (lames tucked under the cuirass's edge).
 import type { V3 } from "../../../rig/math.ts";
 import type { WearBody, WearPoint } from "../body.ts";
 import {
@@ -21,6 +24,7 @@ import {
   scale3,
   sub3,
   unit3,
+  wearBody,
 } from "../body.ts";
 import type { Layer, WearPiece } from "../soft.ts";
 import { TriTree } from "../../../rig/geom.ts";
@@ -35,6 +39,12 @@ import { MeshB, finish } from "./form.ts";
  */
 export type StatedPoint =
   | [number, number, number]
+  /**
+   * A ratio corner `[fx, y, fz]`: y frame mm; x = fx times the body's half width at that height;
+   * z = fz times its front depth (fz >= 0) or -fz times its back depth (fz < 0), measured from the
+   * frame's origin over the piece's regions. One statement then fits the male and the female.
+   */
+  | { rel: [number, number, number] }
   | { front: [number, number]; off?: number | V3 }
   | { back: [number, number]; off?: number | V3 }
   | { side: [number, number]; off?: number | V3 }
@@ -62,7 +72,14 @@ export interface StatedSpec {
      * (distance between two landmarks, mm). An axis without a measure takes the y scale.
      */
     frame: {
-      origin: WearPoint[];
+      /** Origin: the mean of these points (a landmark frame, axes x left, y up, z forward). */
+      origin?: WearPoint[];
+      /**
+       * Or a frame along a bone (the left one; side "right" takes its mirror): origin the bone's
+       * head, corners `[along, front, up]` mm, along the bone, "up" world up made square to it.
+       * Needs `side`; rays and ratio corners are for landmark frames only.
+       */
+      bone?: string;
       offset?: V3;
       size?: {
         x?: [string, string, number];
@@ -78,12 +95,18 @@ export interface StatedSpec {
     chamfer?: number;
     /** Open edges returned inward by this many mm (a shell's visible thickness; default 6). */
     rim?: number;
-    /** Zone borders cut as V grooves: width and depth, mm. */
-    grooves?: { width: number; depth: number };
+    /** Zone borders cut as V grooves: width and depth, mm; their paint family (default "groove"). */
+    grooves?: { width: number; depth: number; family?: string };
     /** A point inside the piece, frame mm (faces turn away from it; default the origin). */
     inside?: V3;
     /** Largest move of a corner to flatten its planes, mm (default 2). */
     cap?: number;
+    /**
+     * "ratio": every `[x, y, z]` corner is read as mm on the male base and placed as a ratio
+     * corner (its share of the male's half width, front or back depth at its height), so the
+     * statement keeps its fit on the female and on morphed bodies.
+     */
+    fit?: "ratio";
     /**
      * One side only, not mirrored (a shoulder piece): "left" as stated, "right" the statement
      * mirrored (x negated, side rays from the right).
@@ -106,13 +129,37 @@ export interface StatedSpec {
   family?: string;
   /** Largest bend between two planes of one zone without a stated reason, degrees (default 8). */
   foldMax?: number;
-  folds?: { zones: string[]; max: number; why: string }[];
+  /**
+   * Stated folds: a bend over `foldMax` is allowed up to `max` on the named `edges` (corner
+   * pairs, mirrored too) or anywhere in the named `zones`, each with its reason. Edge rules win.
+   */
+  folds?: {
+    zones?: string[];
+    edges?: [string, string][];
+    max: number;
+    why: string;
+  }[];
+  /**
+   * Kept inside earlier pieces: corners that lie under piece `in` (within `reach` mm, default 40)
+   * are drawn in until they are `mm` inside its outer faces (lames tucked under a cuirass's edge).
+   */
+  nest?: { in: string; mm: number; reach?: number; corners?: string[] }[];
   /** Report helmet facts (size, length over width, chin point, nearest head point). */
   facts?: "helmet";
 }
 
 export type StatedPiece = ArmourPiece & {
-  stated: { names: string[]; P: V3[] };
+  /** Corner names and positions; every bend over `foldMax` inside a zone, with the rule it used. */
+  stated: {
+    names: string[];
+    P: V3[];
+    bends: {
+      edge: [string, string];
+      zone: string;
+      deg: number;
+      why?: string;
+    }[];
+  };
   helmetFacts?: {
     W: number;
     L: number;
@@ -195,6 +242,40 @@ function vertexNormals(P: ArrayLike<number>, T: ArrayLike<number>): V3[] {
   return n.map((x) => (len3(x) > 0 ? unit3(x) : ([0, 1, 0] as V3)));
 }
 
+/** The body's half width, front and back depth (from `O`, metres) in its section at height `yW`. */
+function bandOf(
+  body: WearBody,
+  leaves: Set<number> | null,
+  O: V3,
+  yW: number,
+): [number, number, number] | null {
+  let hw = 0,
+    zf = 0,
+    zb = 0,
+    n = 0;
+  const P = body.positions,
+    T = body.triangles;
+  for (let f = 0; f < T.length / 3; f++) {
+    if (leaves && !leaves.has(body.leafOfFace[f])) continue;
+    for (let k = 0; k < 3; k++) {
+      const a = T[3 * f + k],
+        b = T[3 * f + ((k + 1) % 3)];
+      const ya = P[3 * a + 1] - yW,
+        yb = P[3 * b + 1] - yW;
+      if (ya > 0 === yb > 0) continue;
+      const t = ya / (ya - yb);
+      const x = P[3 * a] + (P[3 * b] - P[3 * a]) * t,
+        z = P[3 * a + 2] + (P[3 * b + 2] - P[3 * a + 2]) * t;
+      n++;
+      hw = Math.max(hw, Math.abs(x - O[0]));
+      zf = Math.max(zf, z - O[2]);
+      zb = Math.min(zb, z - O[2]);
+    }
+  }
+  return n ? [hw, zf, zb] : null;
+}
+let maleRef: WearBody | null = null;
+
 const mean = (ps: V3[]): V3 =>
   scale3(
     ps.reduce((s, p) => add3(s, p), [0, 0, 0] as V3),
@@ -229,7 +310,34 @@ export function buildStated(
   const name = spec.name;
   const fam = spec.family ?? (st.host ? "mask" : "form");
   // ---- frame
-  const O0 = mean(st.frame.origin.map((p) => pointOf(body, p)));
+  const fb = st.frame.bone;
+  let EX: V3 = [1, 0, 0],
+    EY: V3 = [0, 1, 0],
+    EZ: V3 = [0, 0, 1];
+  let O0: V3;
+  if (fb) {
+    if (!st.side)
+      throw new Error(
+        `armour stated ${name}: a frame along a bone needs a side ("left" or "right")`,
+      );
+    const bn = st.side === "right" ? fb.replace(/\.L$/, ".R") : fb;
+    const bi = body.skeleton.byName.get(bn);
+    if (bi === undefined)
+      throw new Error(`armour stated ${name}: no bone "${bn}" for the frame`);
+    const B = body.skeleton.bones[bi];
+    const a = unit3(sub3(B.tail, B.head));
+    const d = unit3(sub3([0, 1, 0], scale3(a, a[1])));
+    EX = a;
+    EY = scale3(cross3(a, d), st.side === "right" ? -1 : 1);
+    EZ = d;
+    O0 = [...B.head] as V3;
+  } else {
+    if (!st.frame.origin?.length)
+      throw new Error(
+        `armour stated ${name}: the frame needs origin points or a bone`,
+      );
+    O0 = mean(st.frame.origin.map((p) => pointOf(body, p)));
+  }
   const measure = (m?: [string, string, number]) => {
     if (!m) return undefined;
     const a = pointOf(body, { landmark: m[0] }),
@@ -240,11 +348,86 @@ export function buildStated(
   const sx = measure(st.frame.size?.x) ?? sy;
   const sz = measure(st.frame.size?.z) ?? sy;
   const off0 = st.frame.offset ?? [0, 0, 0];
-  const O: V3 = add3(O0, [
-    (off0[0] * sx) / 1000,
-    (off0[1] * sy) / 1000,
-    (off0[2] * sz) / 1000,
-  ]);
+  /** Frame mm to a world offset at frame scale g. */
+  const toW = (v: V3, g: number): V3 =>
+    add3(
+      add3(
+        scale3(EX, (v[0] * sx * g) / 1000),
+        scale3(EY, (v[1] * sy * g) / 1000),
+      ),
+      scale3(EZ, (v[2] * sz * g) / 1000),
+    );
+  const O: V3 = add3(O0, toW(off0, 1));
+  // the body's half width, front and back depth at a height (ratio corners), over the regions
+  const bandLeaves = spec.regions?.length ? leafSet(body, spec.regions) : null;
+  const bands = new Map<number, [number, number, number]>();
+  const bandAt = (yW: number): [number, number, number] => {
+    const k = Math.round(yW * 1000);
+    const c = bands.get(k);
+    if (c) return c;
+    const r = bandOf(body, bandLeaves, O, yW);
+    if (!r)
+      throw new Error(
+        `armour stated ${name}: a ratio corner at height ${Math.round((yW - O[1]) * 1000)} mm finds no body in the regions ${(spec.regions ?? []).join(", ")}`,
+      );
+    bands.set(k, r);
+    return r;
+  };
+  // "ratio" fit: a corner's mm on the male base as its share of the male's width and depth
+  const ratioOf = (() => {
+    if (st.fit !== "ratio" || fb) return null;
+    maleRef ??= wearBody("male");
+    const mb = maleRef;
+    const mO0 = mean(st.frame.origin!.map((q) => pointOf(mb, q)));
+    const mm1 = (m?: [string, string, number]) =>
+      m
+        ? (len3(
+            sub3(
+              pointOf(mb, { landmark: m[0] }),
+              pointOf(mb, { landmark: m[1] }),
+            ),
+          ) *
+            1000) /
+          m[2]
+        : undefined;
+    const my = mm1(st.frame.size?.y) ?? 1;
+    const mx = mm1(st.frame.size?.x) ?? my;
+    const mz = mm1(st.frame.size?.z) ?? my;
+    const mO: V3 = add3(mO0, [
+      (off0[0] * mx) / 1000,
+      (off0[1] * my) / 1000,
+      (off0[2] * mz) / 1000,
+    ]);
+    const leaves = spec.regions?.length ? leafSet(mb, spec.regions) : null;
+    const cache = new Map<number, [number, number, number]>();
+    return (v: V3): [number, number, number] => {
+      const yW = mO[1] + (v[1] * my) / 1000;
+      const k = Math.round(yW * 1000);
+      let b = cache.get(k);
+      if (!b) {
+        const r = bandOf(mb, leaves, mO, yW);
+        if (!r)
+          throw new Error(
+            `armour stated ${name}: a corner at height ${v[1]} mm finds no male body in the regions to take its ratio from`,
+          );
+        b = r;
+        cache.set(k, b);
+      }
+      const xw = (v[0] * mx) / 1000,
+        zw = (v[2] * mz) / 1000;
+      return [
+        b[0] > 1e-4 ? xw / b[0] : 0,
+        v[1],
+        zw >= 0
+          ? b[1] > 1e-4
+            ? zw / b[1]
+            : 0
+          : b[2] < -1e-4
+            ? -(zw / b[2])
+            : 0,
+      ];
+    };
+  })();
   // ---- the surface rays land on
   let surf: Surf;
   const host = st.host ? under.find((u) => u.name === st.host) : undefined;
@@ -344,14 +527,10 @@ export function buildStated(
   const cap = (st.cap ?? 2) / 1000;
   const foldMax = spec.foldMax ?? 8;
   const fs = st.faces;
-  const Rs = st.side === "right" ? -1 : 1;
+  const Rs = st.side === "right" && !fb ? -1 : 1;
   // ---- build at a frame scale g (helmets keep their room by scaling)
   const build = (g: number) => {
-    const mm = (v: V3): V3 => [
-      (v[0] * sx * g) / 1000,
-      (v[1] * sy * g) / 1000,
-      (v[2] * sz * g) / 1000,
-    ];
+    const mm = (v: V3): V3 => toW(v, g);
     const ins = st.inside ?? [0, 0, 0];
     const insideW = () => add3(O, mm([ins[0] * Rs, ins[1], ins[2]]));
     const names: string[] = [];
@@ -362,12 +541,33 @@ export function buildStated(
     const meanS = ((sx + sy + sz) / 3) * g;
     for (const [n, sp] of half) {
       let p: V3, b: V3, nn: V3;
-      if (Array.isArray(sp)) {
-        p = add3(O, mm([sp[0] * Rs, sp[1], sp[2]]));
+      if (Array.isArray(sp) || "rel" in sp) {
+        let fm: V3;
+        if (Array.isArray(sp) && !ratioOf) fm = [sp[0], sp[1], sp[2]];
+        else {
+          if (fb)
+            throw new Error(
+              `armour stated ${name}: corner ${n} is a ratio corner; a frame along a bone takes [along, front, up] mm`,
+            );
+          const [fx, y, fz] = Array.isArray(sp)
+            ? ratioOf!([sp[0], sp[1], sp[2]])
+            : sp.rel;
+          const [hw, zf, zb] = bandAt(O[1] + (y * sy * g) / 1000);
+          fm = [
+            (fx * hw * 1000) / (sx * g),
+            y,
+            ((fz >= 0 ? fz * zf : -fz * zb) * 1000) / (sz * g),
+          ];
+        }
+        p = add3(O, mm([fm[0] * Rs, fm[1], fm[2]]));
         b = p;
         nn = unit3(sub3(p, insideW()));
         p = add3(p, scale3(nn, ((extra.get(n) ?? 0) * meanS) / 1000));
       } else {
+        if (fb)
+          throw new Error(
+            `armour stated ${name}: corner ${n} is a ray; a frame along a bone takes [along, front, up] mm`,
+          );
         const [axis, dir, u, v] =
           "front" in sp
             ? ([2, 1, sp.front[0] * Rs, sp.front[1]] as const)
@@ -503,6 +703,7 @@ export function buildStated(
     const pc = polys.map((q) => mean(q.ids.map((i) => P[i])));
     const over: string[] = [];
     const used = new Map<string, number>();
+    const bends: StatedPiece["stated"]["bends"] = [];
     let worst = 0;
     for (const [e, fl] of edgeFaces) {
       if (fl.length > 2)
@@ -521,7 +722,15 @@ export function buildStated(
         continue;
       }
       const z = polys[f1].zone;
-      const rule = (spec.folds ?? []).find((r) => r.zones.includes(z));
+      const [ia, ib] = e.split(",").map((i) => names[+i].replace(/^R\./, ""));
+      const rules = spec.folds ?? [];
+      const rule =
+        rules.find((r) =>
+          r.edges?.some(
+            ([x, y]) => (x === ia && y === ib) || (x === ib && y === ia),
+          ),
+        ) ?? rules.find((r) => r.zones?.includes(z));
+      bends.push({ edge: [ia, ib], zone: z, deg: a, why: rule?.why });
       if (rule && a <= rule.max)
         used.set(rule.why, Math.max(used.get(rule.why) ?? 0, a));
       else
@@ -535,6 +744,7 @@ export function buildStated(
         );
     }
     // ---- grooves along zone borders
+    const gfam = st.grooves?.family ?? "groove";
     const W = (st.grooves?.width ?? 0) / 2000,
       D = (st.grooves?.depth ?? 0) / 1000;
     const copyOf = new Map<string, V3>(); // `${vertex}|${zone}` -> inset position
@@ -655,7 +865,7 @@ export function buildStated(
         addPolyMesh(
           [at(a, z), at(b, z), floorOf.get(b)!, floorOf.get(a)!],
           FACE.panelRim,
-          "groove",
+          gfam,
           add3(scale3(pn[f], 0.3), scale3(p, -1)),
         );
       }
@@ -724,9 +934,9 @@ export function buildStated(
           const inA = sub3(at(v, z1), scale3(unit3(vn[v]), rim)),
             inB = sub3(at(v, z2), scale3(unit3(vn[v]), rim));
           const out = unit3(sub3(P[v], P[v === a ? b : a]));
-          addPolyMesh([at(v, z1), fl, inA], FACE.rim, "groove", out);
-          addPolyMesh([fl, at(v, z2), inB], FACE.rim, "groove", out);
-          addPolyMesh([fl, inB, inA], FACE.rim, "groove", out);
+          addPolyMesh([at(v, z1), fl, inA], FACE.rim, gfam, out);
+          addPolyMesh([fl, at(v, z2), inB], FACE.rim, gfam, out);
+          addPolyMesh([fl, inB, inA], FACE.rim, gfam, out);
         }
     return {
       m,
@@ -738,6 +948,7 @@ export function buildStated(
       worst,
       over,
       used,
+      bends,
       grooves: grooveEdges.length,
     };
   };
@@ -858,6 +1069,69 @@ export function buildStated(
     dmin = r.dm;
     nearest = r.nr;
   }
+  // nested: corners under an earlier piece are drawn in until they lie `mm` inside its outer faces
+  let nested = 0;
+  for (const ns of spec.nest ?? []) {
+    const u = under.find((x) => x.name === ns.in) as ArmourPiece | undefined;
+    if (!u)
+      throw new Error(
+        `armour stated ${name}: nested in "${ns.in}", which is not built before it; list it earlier and name it in over`,
+      );
+    const TT: number[] = [];
+    for (let f = 0; f < u.triangles.length / 3; f++)
+      if (u.faceKind[f] === FACE.top)
+        TT.push(
+          u.triangles[3 * f],
+          u.triangles[3 * f + 1],
+          u.triangles[3 * f + 2],
+        );
+    const tree = new TriTree({
+      positions: Float64Array.from(u.positions),
+      triangles: Uint32Array.from(TT),
+    });
+    const uat = (i: number): V3 => [
+      u.positions[3 * i],
+      u.positions[3 * i + 1],
+      u.positions[3 * i + 2],
+    ];
+    const reach = (ns.reach ?? 40) / 1000;
+    for (let it = 0; it < 12; it++) {
+      const want = new Map<string, number>();
+      built.P.forEach((p, i) => {
+        if (
+          ns.corners &&
+          !ns.corners.includes(built.names[i].replace(/^R\./, ""))
+        )
+          return;
+        const c = tree.closest(p, reach);
+        if (c.tri < 0 || c.dist > reach) return;
+        if (Math.min(c.bary[0], c.bary[1], c.bary[2]) < -0.02) return;
+        const n = unit3(
+          cross3(
+            sub3(uat(TT[3 * c.tri + 1]), uat(TT[3 * c.tri])),
+            sub3(uat(TT[3 * c.tri + 2]), uat(TT[3 * c.tri])),
+          ),
+        );
+        const sgn = dot3(sub3(p, c.point), n);
+        if (sgn > -ns.mm / 1000 + 0.0002) {
+          const nm = built.names[i].replace(/^R\./, "");
+          want.set(
+            nm,
+            Math.max(want.get(nm) ?? 0, (sgn + ns.mm / 1000) * 1000 + 0.3),
+          );
+        }
+      });
+      if (!want.size) break;
+      for (const [n, w] of want) extra.set(n, (extra.get(n) ?? 0) - w);
+      nested = Math.max(nested, want.size);
+      built = build(g);
+    }
+  }
+  if (nested && clear > 0) {
+    const r = measureRoom(built);
+    dmin = r.dm;
+    nearest = r.nr;
+  }
   // a raised piece's planes stay above the host's creases: corners of a plane the host comes
   // through (or within the chamfer and a millimetre of) are raised
   let raised = 0;
@@ -909,10 +1183,10 @@ export function buildStated(
     thickness: (st.rim ?? 6) / 1000,
     t0,
   }) as StatedPiece;
-  piece.stated = { names: built.names, P: built.P };
+  piece.stated = { names: built.names, P: built.P, bends: built.bends };
   const planes = built.polys.length;
   const ms = Math.round(performance.now() - t0);
-  piece.reply = `armour stated ${name}: ${half.length} corners stated (${built.names.length} with the mirror), ${planes} planes, ${piece.triangles.length / 3} triangles on ${spec.bone}; planes flat within ${(built.flatWorst * 1000).toFixed(1)} mm, corners moved up to ${(built.moveWorst * 1000).toFixed(1)} mm to flatten; bends inside zones under ${Math.ceil(built.worst)} deg${built.used.size ? ` (more where stated: ${[...built.used].map(([w, a]) => `${w} ${Math.ceil(a)} deg`).join(", ")})` : ""}${built.grooves ? `; ${built.grooves} groove edges ${st.grooves!.width} x ${st.grooves!.depth} mm` : ""}${host ? `; raised on ${host.name}${raised ? ` (${raised} corners lifted clear of its creases, up to ${Math.max(...extra.values()).toFixed(1)} mm)` : ""}` : `; rim ${st.rim ?? 6} mm`}; frame scale x${sx.toFixed(3)} y${sy.toFixed(3)} z${sz.toFixed(3)}${clear > 0 ? `; nearest body point ${(dmin * 1000).toFixed(1)} mm${g !== 1 ? ` (scaled x${g.toFixed(3)} for ${clear * 1000} mm)` : ""}${pushed ? ` (${pushed} corners pushed out for ${clear * 1000} mm)` : ""}` : ""}, ${ms} ms`;
+  piece.reply = `armour stated ${name}: ${half.length} corners stated (${built.names.length} with the mirror), ${planes} planes, ${piece.triangles.length / 3} triangles on ${spec.bone}; planes flat within ${(built.flatWorst * 1000).toFixed(1)} mm, corners moved up to ${(built.moveWorst * 1000).toFixed(1)} mm to flatten; bends inside zones under ${Math.ceil(built.worst)} deg${built.used.size ? ` (more where stated: ${[...built.used].map(([w, a]) => `${w} ${Math.ceil(a)} deg`).join(", ")})` : ""}${built.grooves ? `; ${built.grooves} groove edges ${st.grooves!.width} x ${st.grooves!.depth} mm` : ""}${host ? `; raised on ${host.name}${raised ? ` (${raised} corners lifted clear of its creases, up to ${Math.max(...extra.values()).toFixed(1)} mm)` : ""}` : `; rim ${st.rim ?? 6} mm`}; frame scale x${sx.toFixed(3)} y${sy.toFixed(3)} z${sz.toFixed(3)}${clear > 0 ? `; nearest body point ${(dmin * 1000).toFixed(1)} mm${g !== 1 ? ` (scaled x${g.toFixed(3)} for ${clear * 1000} mm)` : ""}${pushed ? ` (${pushed} corners pushed out for ${clear * 1000} mm)` : ""}` : ""}${spec.nest?.length ? `; nested in ${spec.nest.map((x) => `${x.in} by ${x.mm} mm`).join(", ")}${nested ? ` (${nested} corners drawn in)` : ""}` : ""}${fb ? `; frame along ${st.side === "right" ? fb.replace(/\.L$/, ".R") : fb}` : ""}, ${ms} ms`;
   if (spec.facts === "helmet") {
     const lo = [Infinity, Infinity, Infinity],
       hi = [-Infinity, -Infinity, -Infinity];

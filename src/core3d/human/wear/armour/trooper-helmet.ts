@@ -1,12 +1,13 @@
-// The trooper's helmet as a stated model (our own design). Corners in millimetres in the head
-// frame: origin between the ear tops, x to the left, y up, z forward, scaled by the head's width
-// (ear top to ear top) and height (chin to crown) of the body it is built on. The side profile
-// was traced from the target pictures and simplified: a long egg sloping forward, a brow ridge
-// with a recess under it, the chin jutting forward to a point, the long back of the skull. The
-// dark shell is cut into a network of panels by shallow grooves; the white face is one pointed
-// panel standing raised on it, with two angular eye sockets and a mouth slot cut through it and a
-// crest band sweeping from the brow back over the dome; a white plate on each side of the skull.
+// The trooper's helmet as a stated model (our own design): one shell of planes on a grid of rows
+// and columns traced from the side and three-quarter views, its front planes painted white (the
+// forehead plate, the brow band, the nose ridge, the cheek bar, the chin wedge), dark angular
+// sockets recessed into them, dark cuts in the white, red lines in the grooves on zone borders, a
+// separate dark crown running long behind, a white ear plate and a jaw bracket raised on the shell.
+// Corners in millimetres in the head frame: origin between the ear tops, x to the left, y up, z
+// forward, scaled by the ear tops' spacing and by chin to crown.
 import type { StatedFace, StatedPoint, StatedSpec } from "./stated.ts";
+
+type V3 = [number, number, number];
 
 const HEAD_FRAME: StatedSpec["stated"]["frame"] = {
   origin: [{ landmark: "left_ear_top" }, { landmark: "right_ear_top" }],
@@ -17,118 +18,265 @@ const HEAD_FRAME: StatedSpec["stated"]["frame"] = {
 };
 
 /**
- * Shell corners by rows (A the bottom rim, B the mouth, N the nose, C under the brow, D the brow,
- * E the forehead, F the upper dome, G the top ring) and columns (0 the front midline, 1 the face's
- * edge, 2 the cheek, 3 the side, 4 the back corner, Q the back of the skull, 5 the back midline).
- * The rows rise toward the back: the rim runs up to the nape.
+ * The shell's grid, bottom to top: R rim, M mouth, K under the sockets, S over them, B brow, F
+ * forehead, U crown rim. Columns 0 (front midline) to 7 (back midline): nose ridge edge, face
+ * corner, cheek side, over the ear, rear side, back corner.
  */
-const SHELL_POINTS: Record<string, StatedPoint> = {
-  m_A0: [0, -167, 123],
-  A1: [38, -156, 112],
-  A2: [74, -125, 70],
-  A3: [89, -100, 15],
-  A4: [79, -92, -52],
-  AQ: [48, -91, -86],
-  m_A5: [0, -90, -100],
-  m_B0: [0, -112, 152],
-  B1: [45, -110, 138],
-  B2: [81, -98, 86],
-  B3: [96, -72, 15],
-  B4: [87, -68, -60],
-  BQ: [55, -66, -100],
-  m_B5: [0, -64, -114],
-  m_N0: [0, -68, 160],
-  N1: [48, -70, 140],
-  N2: [96, -60, 88],
-  N3: [108, -38, 15],
-  N4: [101, -34, -64],
-  NQ: [58, -32, -106],
-  m_N5: [0, -30, -120],
-  m_C0: [0, -40, 146],
-  C1: [52, -42, 126],
-  C2: [91, -28, 86],
-  C3: [99, -8, 15],
-  C4: [94, -4, -66],
-  CQ: [59, -2, -108],
-  m_C5: [0, 0, -121],
-  m_D0: [0, -14, 155],
-  D1: [55, -13, 138],
-  D2: [91, 4, 84],
-  D3: [97, 22, 14],
-  D4: [90, 26, -64],
-  DQ: [57, 28, -103],
-  m_D5: [0, 30, -115],
-  m_E0: [0, 28, 136],
-  E1: [55, 30, 118],
-  E2: [85, 44, 70],
-  E3: [88, 54, 10],
-  E4: [80, 57, -58],
-  EQ: [50, 60, -88],
-  m_E5: [0, 62, -98],
-  m_F0: [0, 66, 106],
-  F1: [47, 68, 90],
-  F2: [68, 76, 50],
-  F3: [70, 82, 4],
-  F4: [62, 83, -46],
-  FQ: [38, 86, -62],
-  m_F5: [0, 87, -70],
-  m_G0: [0, 92, 62],
-  G1: [36, 95, 40],
-  G2: [39, 99, 2],
-  G3: [33, 97, -38],
-  m_G5: [0, 95, -40],
-  m_T: [0, 103, 8],
+const GRID: Record<string, V3[]> = {
+  R: [
+    [0, -188, 154],
+    [16, -184, 146],
+    [54, -162, 108],
+    [86, -134, 52],
+    [98, -108, -6],
+    [92, -90, -60],
+    [56, -78, -98],
+    [0, -74, -108],
+  ],
+  M: [
+    [0, -112, 172],
+    [27, -96, 164],
+    [72, -70, 130],
+    [103, -72, 56],
+    [112, -64, -8],
+    [105, -54, -68],
+    [63, -44, -114],
+    [0, -40, -126],
+  ],
+  K: [
+    [0, -58, 170],
+    [24, -64, 165],
+    [86, -30, 122],
+    [112, -24, 58],
+    [115, -20, -10],
+    [108, -14, -72],
+    [66, -8, -120],
+    [0, -4, -133],
+  ],
+  S: [
+    [0, -14, 162],
+    [15, -10, 160],
+    [92, 45, 112],
+    [110, 24, 56],
+    [113, 24, -12],
+    [106, 26, -74],
+    [64, 30, -122],
+    [0, 32, -135],
+  ],
+  B: [
+    [0, 22, 162],
+    [28, 24, 160],
+    [88, 52, 116],
+    [103, 46, 54],
+    [106, 48, -12],
+    [98, 52, -72],
+    [60, 56, -120],
+    [0, 60, -134],
+  ],
+  F: [
+    [0, 76, 120],
+    [30, 77, 115],
+    [72, 76, 86],
+    [88, 74, 40],
+    [91, 74, -16],
+    [84, 74, -70],
+    [52, 74, -112],
+    [0, 76, -126],
+  ],
+  U: [
+    [0, 97, 78],
+    [30, 97, 73],
+    [58, 96, 50],
+    [72, 96, 14],
+    [74, 95, -26],
+    [66, 94, -68],
+    [40, 92, -102],
+    [0, 92, -114],
+  ],
 };
+const ROWS = ["R", "M", "K", "S", "B", "F", "U"];
+const hn = (r: string, c: number) =>
+  c === 0 || c === 7 ? `m_${r}${c}` : `${r}${c}`;
+const points: Record<string, StatedPoint> = {};
+for (const r of ROWS) GRID[r].forEach((p, c) => (points[hn(r, c)] = p));
+// the crown: a low top ring running long behind, and its apex
+Object.assign(points, {
+  m_T0: [0, 107, 24],
+  T2: [34, 107, 6],
+  T4: [40, 106, -34],
+  T6: [28, 104, -74],
+  m_T7: [0, 103, -88],
+  m_A: [0, 110, -32],
+});
 
-const ROWS = ["A", "B", "N", "C", "D", "E", "F"];
-const COLS = ["0", "1", "2", "3", "4", "Q", "5"];
-const col = (r: string, c: number) =>
-  c === 0 || c === COLS.length - 1 ? `m_${r}${COLS[c]}` : `${r}${COLS[c]}`;
-/** Zone of the band between row i and i + 1, columns c and c + 1: the panels the grooves cut. */
-function zoneOf(i: number, c: number): string {
-  if (c === 0) return i <= 4 ? "face" : "crown";
-  if (c === 1) return i <= 1 ? "jaw" : i <= 3 ? "cheek" : "temple";
-  if (c === 2) return i <= 1 ? "jaw" : i <= 3 ? "side" : "temple";
-  if (c === 3) return i <= 2 ? "nape" : "rear";
-  return i <= 2 ? "nape_back" : "back";
+/** Zone and paint of each grid cell (rows R-M up to F-U, columns 0 to 6). */
+type Cell = [string, string];
+const Wh: Cell = ["mask", "mask"];
+const dk = (z: string): Cell => [z, "form"];
+const CELLS: Cell[][] = [
+  /* R-M */ [
+    Wh,
+    dk("jaw"),
+    dk("jaw"),
+    dk("nape"),
+    dk("nape"),
+    dk("back_lo"),
+    dk("back_lo"),
+  ],
+  /* M-K */ [Wh, Wh, Wh, dk("low"), dk("low"), dk("back_lo"), dk("back_lo")],
+  /* K-S */ [
+    Wh,
+    ["socket", "glass"],
+    dk("side"),
+    dk("side"),
+    dk("ear"),
+    dk("back_lo"),
+    dk("back_lo"),
+  ],
+  /* S-B */ [Wh, Wh, Wh, dk("temple"), dk("ear"), dk("back_hi"), dk("back_hi")],
+  /* B-F */ [
+    Wh,
+    Wh,
+    dk("temple"),
+    dk("temple"),
+    dk("top"),
+    dk("back_hi"),
+    dk("back_hi"),
+  ],
+  /* F-U */ [Wh, ...Array<Cell>(6).fill(["crown", "plate"])],
+];
+
+const faces: StatedFace[] = [];
+const lerp = (a: V3, b: V3, t: number): V3 => [
+  a[0] + (b[0] - a[0]) * t,
+  a[1] + (b[1] - a[1]) * t,
+  a[2] + (b[2] - a[2]) * t,
+];
+const r1 = (p: V3): V3 => p.map((x) => Math.round(x * 10) / 10) as V3;
+/** A cell's point at (u along the bottom row, v up), bilinear. */
+const cellAt = (q: string[], u: number, v: number): V3 => {
+  const [a, b, c, d] = q.map((n) => points[n] as V3);
+  return r1(lerp(lerp(a, b, u), lerp(d, c, u), v));
+};
+/**
+ * A dark triangle cut into a white cell, ringed by seven white triangles: `ta` near the top-left,
+ * `tb` near the right, `tc` near the bottom, at cell coordinates.
+ */
+function cut(
+  q: string[],
+  key: string,
+  ta: [number, number],
+  tb: [number, number],
+  tc: [number, number],
+) {
+  const [a, b, c] = [`${key}a`, `${key}b`, `${key}c`];
+  points[a] = cellAt(q, ...ta);
+  points[b] = cellAt(q, ...tb);
+  points[c] = cellAt(q, ...tc);
+  const [c0, c1, c2, c3] = q;
+  for (const v of [
+    [c0, c1, c],
+    [c1, b, c],
+    [c1, c2, b],
+    [c2, a, b],
+    [c2, c3, a],
+    [c3, c, a],
+    [c3, c0, c],
+  ])
+    faces.push({ v, zone: "mask", family: "mask" });
+  faces.push({ v: [a, b, c], zone: "cut", family: "glass" });
 }
-const SHELL_FACES: StatedFace[] = [];
 for (let i = 0; i + 1 < ROWS.length; i++)
-  for (let c = 0; c + 1 < COLS.length; c++)
-    SHELL_FACES.push({
-      v: [
-        col(ROWS[i], c),
-        col(ROWS[i], c + 1),
-        col(ROWS[i + 1], c + 1),
-        col(ROWS[i + 1], c),
-      ],
-      zone: zoneOf(i, c),
-    });
-SHELL_FACES.push(
-  { v: ["m_F0", "F1", "G1", "m_G0"], zone: "crown" },
-  { v: ["F1", "F2", "G2", "G1"], zone: "crown" },
-  { v: ["F2", "F3", "G2"], zone: "crown" },
-  { v: ["F3", "F4", "G3", "G2"], zone: "crown" },
-  { v: ["F4", "FQ", "G3"], zone: "crown" },
-  { v: ["FQ", "m_F5", "m_G5", "G3"], zone: "crown" },
-  { v: ["m_G0", "G1", "m_T"], zone: "crown" },
-  { v: ["G1", "G2", "m_T"], zone: "crown" },
-  { v: ["G2", "G3", "m_T"], zone: "crown" },
-  { v: ["G3", "m_G5", "m_T"], zone: "crown" },
+  for (let c = 0; c < 7; c++) {
+    const [zone, family] = CELLS[i][c];
+    const q = [
+      hn(ROWS[i], c),
+      hn(ROWS[i], c + 1),
+      hn(ROWS[i + 1], c + 1),
+      hn(ROWS[i + 1], c),
+    ];
+    if (i === 2 && c === 1) {
+      // the socket: an angular recess, its floor drawn in 28 % and 15 mm toward the head, dark glass
+      const P = q.map((n) => points[n] as V3);
+      const cen = lerp(lerp(P[0], P[2], 0.5), lerp(P[1], P[3], 0.5), 0.5);
+      const inn: V3 = [-cen[0], -20 - cen[1], 10 - cen[2]];
+      const l = Math.hypot(...inn);
+      const e = q.map((n, k) => {
+        const f = lerp(P[k], cen, 0.28);
+        points[`e${n}`] = r1([
+          f[0] + (inn[0] / l) * 15,
+          f[1] + (inn[1] / l) * 15,
+          f[2] + (inn[2] / l) * 15,
+        ]);
+        return `e${n}`;
+      });
+      for (let k = 0; k < 4; k++)
+        faces.push({
+          v: [q[k], q[(k + 1) % 4], e[(k + 1) % 4], e[k]],
+          zone,
+          family,
+        });
+      faces.push({ v: e, zone, family });
+    } else if (i === 4 && c === 1) {
+      // the brow cell: a dark triangle cut in the white, point down and inward
+      cut(q, "t", [0.2, 0.84], [0.94, 0.68], [0.42, 0.12]);
+    } else if (i === 1 && c === 2) {
+      // the cheek bar: a dark cut under the socket's outer corner
+      cut(q, "k", [0.22, 0.82], [0.86, 0.6], [0.4, 0.16]);
+    } else if (i === 1 && c === 1) {
+      // and one under the socket's inner corner, beside the nose
+      cut(q, "n", [0.2, 0.8], [0.84, 0.7], [0.5, 0.18]);
+    } else if (i === 4 && c === 0) {
+      // the forehead's centre: a dark diamond on the midline (a half, mirrored)
+      points.m_fa = cellAt(q, 0, 0.78);
+      points.fb = cellAt(q, 0.62, 0.48);
+      points.m_fc = cellAt(q, 0, 0.18);
+      faces.push(
+        { v: [q[0], q[1], "fb", "m_fc"], zone: "mask", family: "mask" },
+        { v: [q[1], q[2], "fb"], zone: "mask", family: "mask" },
+        { v: [q[2], q[3], "m_fa", "fb"], zone: "mask", family: "mask" },
+        { v: ["m_fa", "m_fc", "fb"], zone: "cut", family: "glass" },
+      );
+    } else if (i === 5 && c === 0) {
+      // the forehead plate ends in a point on the midline under the crown
+      faces.push(
+        { v: [q[0], q[1], q[3]], zone: "mask", family: "mask" },
+        { v: [q[1], q[2], q[3]], zone: "crown", family: "plate" },
+      );
+    } else faces.push({ v: q, zone, family });
+  }
+const crown = (v: string[]): StatedFace => ({
+  v,
+  zone: "crown",
+  family: "plate",
+});
+faces.push(
+  crown(["m_U0", "U1", "T2", "m_T0"]),
+  crown(["U1", "U2", "T2"]),
+  crown(["U2", "U3", "T4", "T2"]),
+  crown(["U3", "U4", "T4"]),
+  crown(["U4", "U5", "T6", "T4"]),
+  crown(["U5", "U6", "T6"]),
+  crown(["U6", "m_U7", "m_T7", "T6"]),
+  crown(["m_T0", "T2", "m_A"]),
+  crown(["T2", "T4", "m_A"]),
+  crown(["T4", "T6", "m_A"]),
+  crown(["T6", "m_T7", "m_A"]),
 );
 
-/** The dark shell. */
+/** The shell: dark planes, white front planes, red lines in 8 mm grooves on the zone borders. */
 export const helmet_trooper: StatedSpec = {
   name: "helmet_trooper",
   kind: "armour",
   bone: "head",
   stated: {
     frame: HEAD_FRAME,
-    points: SHELL_POINTS,
-    faces: SHELL_FACES,
-    rim: 7,
-    grooves: { width: 4, depth: 2.5 },
+    points,
+    faces,
+    rim: 9,
+    grooves: { width: 8, depth: 3, family: "accent" },
     inside: [0, -20, 10],
+    cap: 3,
   },
   regions: ["head", "neck"],
   clear: { mm: 8, by: "scale" },
@@ -136,66 +284,87 @@ export const helmet_trooper: StatedSpec = {
   family: "form",
   folds: [
     {
-      zones: ["face"],
-      max: 46,
-      why: "the face turns from the brow down into the recess and out to the jutting chin",
+      edges: [["S2", "eS2"]],
+      max: 107,
+      why: "the socket's wall drops from the raised outer brow corner almost straight in",
     },
     {
-      zones: ["jaw"],
-      max: 36,
-      why: "the jaw wraps from the chin round to the cheek",
+      edges: [["K1", "eK1"]],
+      max: 85,
+      why: "the socket's wall under the inner corner drops in beside the nose",
     },
     {
-      zones: ["cheek"],
-      max: 24,
-      why: "the cheek turns from the face to the side",
+      zones: ["socket"],
+      max: 66,
+      why: "the socket's walls fall from its rim to its floor and the floor turns from them",
     },
     {
-      zones: ["side"],
-      max: 17,
-      why: "the side of the shell rounds over the ear",
+      zones: ["mask"],
+      max: 51,
+      why: "the white front planes turn from the nose ridge round to the cheek and the brow",
     },
     {
-      zones: ["temple"],
-      max: 31,
-      why: "the temple turns from the brow round to the side",
+      zones: ["back_hi"],
+      max: 41,
+      why: "the upper back of the shell rounds over the skull",
     },
     {
-      zones: ["nape"],
-      max: 35,
-      why: "the nape turns in under the back of the skull",
-    },
-    {
-      zones: ["nape_back"],
-      max: 39,
-      why: "the low back of the shell turns in toward the neck",
-    },
-    {
-      zones: ["rear"],
-      max: 21,
-      why: "the rear of the shell rounds from side to back",
-    },
-    {
-      zones: ["back"],
-      max: 39,
-      why: "the back of the shell rounds over the skull",
+      zones: ["back_lo"],
+      max: 40,
+      why: "the lower back of the shell turns in toward the neck",
     },
     {
       zones: ["crown"],
-      max: 34,
-      why: "the crown rounds over the top of the head",
+      max: 38,
+      why: "the crown rounds from its rim over the top",
     },
+    {
+      zones: ["jaw"],
+      max: 20,
+      why: "the jaw turns from the chin round to the side",
+    },
+    {
+      zones: ["temple"],
+      max: 20,
+      why: "the temple turns from the brow to the side",
+    },
+    {
+      zones: ["side"],
+      max: 19,
+      why: "the side under the socket rounds toward the ear",
+    },
+    { zones: ["ear"], max: 19, why: "the shell rounds over the ear" },
+    { zones: ["cut"], max: 16, why: "a dark cut's halves meet on the midline" },
+    { zones: ["low"], max: 15, why: "the cheek's side rounds toward the ear" },
+    { zones: ["nape"], max: 16, why: "the nape turns in under the ear" },
   ],
 };
 
-/**
- * The white face: one pointed panel, 5 mm proud of the shell, from the crest on the dome down
- * over the brow to the chin point, with an angular socket each side and a mouth slot through it.
- * Corners are rays from the front (`front: [x, y]`) or from above (`top: [x, z]`) onto the shell.
- */
-const H = 5;
-export const helmet_mask: StatedSpec = {
-  name: "helmet_mask",
+/** A white plate over each ear, raised 6 mm, swept back and up. Rays from the side: [z, y]. */
+export const helmet_ear: StatedSpec = {
+  name: "helmet_ear",
+  kind: "armour",
+  bone: "head",
+  stated: {
+    frame: HEAD_FRAME,
+    host: "helmet_trooper",
+    chamfer: 2.5,
+    points: {
+      a0: { side: [9, -66], off: 6 },
+      a1: { side: [-78, -50], off: 6 },
+      a2: { side: [-102, 10], off: 6 },
+      a3: { side: [-68, 46], off: 6 },
+      a4: { side: [-5, 8], off: 6 },
+    },
+    faces: [{ v: ["a0", "a1", "a2", "a3", "a4"] }],
+  },
+  family: "mask",
+  folds: [],
+};
+
+/** A white strip along each side of the jaw rising to the ear plate, a breather block at its front. */
+export const helmet_tooth: StatedSpec = {
+  name: "helmet_tooth",
   kind: "armour",
   bone: "head",
   stated: {
@@ -203,114 +372,27 @@ export const helmet_mask: StatedSpec = {
     host: "helmet_trooper",
     chamfer: 2,
     points: {
-      // crest band over the dome, down the forehead
-      m_k0: { top: [0, -62], off: H },
-      k0: { top: [12, -60], off: H },
-      m_k1: { top: [0, -10], off: H },
-      k1: { top: [14, -10], off: H },
-      m_k2: { top: [0, 40], off: H },
-      k2: { top: [15, 40], off: H },
-      m_k3: { front: [0, 62], off: H },
-      k3: { front: [15, 62], off: H },
-      m_k4: { front: [0, 29], off: H },
-      k4: { front: [12, 29], off: H },
-      // the crest splits into the brow bars (the forehead beside it stays dark)
-      m_b0: { front: [0, 6], off: H },
-      b1: { front: [24, 10], off: H },
-      b2: { front: [62, 2], off: H },
-      b3: { front: [74, -22], off: H },
-      // socket (a hole): large, angular, its inner corner running down beside the nose
-      s1: { front: [12, -8], off: H },
-      s2: { front: [56, -12], off: H },
-      s3: { front: [66, -38], off: H },
-      s4: { front: [30, -66], off: H },
-      s5: { front: [11, -46], off: H },
-      // nose bridge, cheek bar, mouth slot, chin
-      m_n0: { front: [0, -8], off: H },
-      m_n1: { front: [0, -48], off: H },
-      m_n2: { front: [0, -76], off: H },
-      n2: { front: [12, -76], off: H },
-      c1: { front: [74, -50], off: H },
-      c2: { front: [58, -92], off: H },
-      // a dark cell in each cheek, framed by bars
-      h1: { front: [42, -60], off: H },
-      h2: { front: [62, -54], off: H },
-      h3: { front: [50, -82], off: H },
-      h4: { front: [32, -80], off: H },
-      m_mt0: { front: [0, -93], off: H },
-      mt0: { front: [28, -97], off: H },
-      mt1: { front: [30, -104], off: H },
-      m_mt1: { front: [0, -103], off: H },
-      c3: { front: [36, -122], off: H },
-      m_ch: { front: [0, -150], off: H },
+      b0: { side: [100, -150], off: 8 },
+      b1: { side: [100, -128], off: 8 },
+      b2: { side: [70, -134], off: 8 },
+      b3: { side: [72, -118], off: 5 },
+      b4: { side: [40, -120], off: 5 },
+      b5: { side: [40, -108], off: 5 },
+      b6: { side: [2, -102], off: 5 },
+      b7: { side: [2, -91], off: 5 },
     },
     faces: [
-      { v: ["m_k0", "k0", "k1", "m_k1"] },
-      { v: ["m_k1", "k1", "k2", "m_k2"] },
-      { v: ["m_k2", "k2", "k3", "m_k3"] },
-      { v: ["m_k3", "k3", "k4", "m_k4"] },
-      { v: ["m_k4", "k4", "b1", "m_b0"] },
-      { v: ["m_b0", "b1", "s1", "m_n0"] },
-      { v: ["b1", "b2", "s2", "s1"] },
-      { v: ["b2", "b3", "s3", "s2"] },
-      { v: ["m_n0", "s1", "s5", "m_n1"] },
-      { v: ["s3", "b3", "c1"] },
-      { v: ["m_n1", "s5", "s4", "n2"] },
-      { v: ["m_n1", "n2", "m_n2"] },
-      { v: ["s4", "s3", "h2", "h1"] },
-      { v: ["s3", "c1", "h2"] },
-      { v: ["h2", "c1", "c2", "h3"] },
-      { v: ["s4", "h1", "h4", "n2"] },
-      { v: ["n2", "h4", "mt0"] },
-      { v: ["h4", "h3", "c2", "mt0"] },
-      { v: ["m_n2", "n2", "mt0", "m_mt0"] },
-      { v: ["mt0", "c2", "c3", "mt1"] },
-      { v: ["m_mt1", "mt1", "c3", "m_ch"] },
+      { v: ["b0", "b2", "b3", "b1"] },
+      { v: ["b2", "b4", "b5", "b3"] },
+      { v: ["b4", "b6", "b7", "b5"] },
     ],
   },
   family: "mask",
   folds: [
     {
       zones: ["main"],
-      max: 45,
-      why: "the face panel turns from the brow down over the sockets to the chin, following the shell",
-    },
-  ],
-};
-
-/** A white plate on each side of the skull, over the ear (rays from the side: `side: [z, y]`). */
-export const helmet_cheek: StatedSpec = {
-  name: "helmet_cheek",
-  kind: "armour",
-  bone: "head",
-  stated: {
-    frame: HEAD_FRAME,
-    host: "helmet_trooper",
-    chamfer: 2,
-    points: {
-      t0: { side: [8, 16], off: 4 },
-      t1: { side: [-28, 18], off: 4 },
-      t2: { side: [-56, 18], off: 4 },
-      c0: { side: [8, -7.6], off: 4 },
-      c1: { side: [-28, -5.8], off: 4 },
-      c2: { side: [-56, -4.4], off: 4 },
-      b0: { side: [6, -30], off: 4 },
-      b1: { side: [-28, -30], off: 4 },
-      b2: { side: [-50, -27], off: 4 },
-    },
-    faces: [
-      { v: ["t0", "t1", "c1", "c0"] },
-      { v: ["t1", "t2", "c2", "c1"] },
-      { v: ["c0", "c1", "b1", "b0"] },
-      { v: ["c1", "c2", "b2", "b1"] },
-    ],
-  },
-  family: "mask",
-  folds: [
-    {
-      zones: ["main"],
-      max: 25,
-      why: "the cheek plate follows the shell's rows round the side",
+      max: 13,
+      why: "the jaw bracket steps down from the strip to the breather block",
     },
   ],
 };
