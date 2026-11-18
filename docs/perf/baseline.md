@@ -103,3 +103,12 @@ Every other case: not slower than the OPT1 table (full after-table in `C:\dev-ov
 Pack proof (installed package, spawn to `tools/list`): first start 117 ms with an empty cache, warm starts 68, 73, 70 ms (40% less). Unbuilt sources: 225, 163, 131 ms.
 
 Corpus: `--check` passed twice (cold, then warm cache) and `--check --pow-legacy` passed twice: 25 of 25 same each time.
+
+## OPT8: kernel crate (branch `wp/OPT8-kernels`, 2026-11-18)
+
+Median of 3, one case at a time. "js" = same code with `AGENT_ART_KERNELS=js`, run right after native. Outputs identical in native, WASM and js (corpus same).
+
+| case | wall ms before | after native | after js | node peak RSS MB before | native | js | allocated MB before | native | js |
+|---|---|---|---|---|---|---|---|---|---|
+| wear-fit | 2408 (2407-2673) | 1786 (1779-1813) | 2634 (2552-2773) | 227.5 | 180 | 204.7 | 7801 | 1903 | 7763 |
+| grip-compose | 4770 (4524-5065) | 4294 (4263-4396) | 4398 (4338-4599) | 199.9 | 127.8 | 190.1 | 18703 | 15249 | 18674 |
