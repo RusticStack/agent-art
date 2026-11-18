@@ -427,7 +427,7 @@ function setupLook(scene, rig, model, L) {
   const key = rig.userData.key;
   const keyStrength = L.key ?? key.intensity;
   key.intensity = 0; // the shadow key below takes its place, in its direction
-  const sk = new THREE.DirectionalLight(0xffffff, keyStrength);
+  const sk = new THREE.DirectionalLight(L.key_colour ?? 0xffffff, keyStrength);
   if (L.shadows !== false) {
     sk.castShadow = true;
     sk.shadow.mapSize.set(mapSize, mapSize);
@@ -472,7 +472,7 @@ function setupLook(scene, rig, model, L) {
   for (const o of scene.children)
     if (o.isHemisphereLight) {
       o.intensity = L.ambient ?? 0.55;
-      o.color.set("#ffffff");
+      o.color.set(L.sky ?? "#ffffff");
       o.groundColor.set(L.underside ?? "#2a2e34");
       look.hemi = o;
     }

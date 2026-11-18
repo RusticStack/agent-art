@@ -459,6 +459,10 @@ export type LookLight = {
 
 /** The look's parts that the preset leaves to the sheet. */
 export type LookExtras = {
+  /** The key's colour (default white), e.g. "#ffd2a0" for a low warm sun. */
+  key_colour?: string;
+  /** The ambient's colour from above (default white), e.g. "#b8c8e0" for a blue sky in the shade. */
+  sky?: string;
   /** The mat lies under the model along this direction, model axes (default [0, 1, 0]); the light from above follows it. */
   up?: V3;
   /** Shadow softness on the mat and on the model, mm (default 2.5). */
@@ -573,7 +577,13 @@ function lookOf(l: SheetOptions["look"]): LookLight | null {
     if (v !== undefined && !(typeof v === "number" && v >= 0 && v <= 3))
       throw new Error(`look: ${k} ${String(v)} must be a number from 0 to 3`);
   }
-  for (const k of ["ground", "underside", "backdrop"] as const) {
+  for (const k of [
+    "ground",
+    "underside",
+    "backdrop",
+    "key_colour",
+    "sky",
+  ] as const) {
     const v = out[k];
     if (typeof v === "string") cssColour(v, `look ${k}`);
   }

@@ -1,6 +1,6 @@
 // A weight per mesh vertex, 0 to 1, from a stated rule: the distance from a point (a crown, a
-// root), the height along an axis, or values given. The export writes it as the vertex colour
-// (`COLOR_0`), so a game can sway foliage by it (0 still at the base, 1 at the tips).
+// root), the height along an axis, or values given. The export writes it as the vertex
+// attribute `_SWAY` (base colour untouched), so a game can sway foliage by it (0 still at the base, 1 at the tips).
 // The bake and the maps do not change it: it rides on the mesh's own vertices.
 // Axes: metres, Y up.
 import type { RegionMesh, Vec3 } from "../kernel/mesh/types.ts";

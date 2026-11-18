@@ -21,7 +21,7 @@ import {
   type DisplaceSpec,
   type FramePoint,
 } from "./displace.ts";
-import { BoxBins, fieldBody, smin } from "./field-body.ts";
+import { BoxBins, fieldBody, smin, yWarp } from "./field-body.ts";
 import { noise3 } from "../surface/effects.ts";
 import { withMaterial } from "./rails-paint.ts";
 import type { SoftBody } from "./types.ts";
@@ -94,12 +94,41 @@ export interface FlangeSpec {
 
 export interface BranchesSpec {
   branches: BranchSpec[];
-  /** A ground plane: the body ends `depth` metres under it (default 0.3), flat. */
-  ground?: { y: number; depth?: number };
+  /**
+   * A ground plane: the body ends `depth` metres under it (default 0.3), flat. `skirt`: "cut"
+   * (default) cuts the body as it is; "in" draws it in under the ground (a metre in for a metre
+   * down), so no band of it shows past its footprint at ground level; "wall" carries the body's
+   * outline at ground level straight down to the cut, so a wide low dome meets it at a steep
+   * edge (no thin slivers where a grazing surface met the cut).
+   */
+  ground?: { y: number; depth?: number; skirt?: "cut" | "in" | "wall" };
+  /**
+   * A rock's form, cut into the body by flat planes (faceted faces): "boulder" (chips all round),
+   * "slab" (flat top and bottom, chipped edges), "shard" (a few large steep faces, a tilted top),
+   * "split" (a boulder with a crack through it, open at the top). `chips`: how many small cuts
+   * (default by form); `seed`: same seed, same cuts.
+   */
+  rock?: {
+    form: "boulder" | "slab" | "shard" | "split";
+    chips?: number;
+    seed?: number;
+  };
   /** Grid step, metres (default: two and a half steps across the thinnest wall, 0.02 to 0.25). */
   resolution?: number;
+  /**
+   * A grid whose step along y changes with height, for a tall body (a giant trunk): `steps`
+   * `[[y, step], ...]` metres, heights rising, straight between stops and held beyond them; x and
+   * z keep `resolution`. Fine at the foot, coarse up the column, one closed surface (no seam).
+   */
+  grid?: { steps: [number, number][] };
   /** Facet size, metres (default 0.25), or a triangle count; false keeps the dense surface. */
   facets?: { size?: number; triangles?: number } | false;
+  /**
+   * Keep the facet budget (default false: the budget rises until the surface stays closed): the
+   * grid is sampled coarser until each closed piece reduces to its share, and the reply says
+   * what was left out. For a whole tree of many thin limbs on a small budget.
+   */
+  strict?: boolean;
   displace?: DisplaceSpec;
   material?: string;
   /** Varies each flange (top, reach, thickness within 15 %) and the torn ends: same seed, same body. */
@@ -783,6 +812,8 @@ export function buildBranches(
   if (spec.displace) checkDisplace(spec.displace, `${op}: displace`);
   const ground = spec.ground;
   const gDepth = ground ? (ground.depth ?? 0.3) : 0;
+  const skirtIn = ground?.skirt === "in";
+  const skirtWall = ground?.skirt === "wall";
   // the grid: two and a half steps across the thinnest wall, within a cell budget
   const lo: V3 = [Infinity, Infinity, Infinity];
   const hi: V3 = [-Infinity, -Infinity, -Infinity];
@@ -791,12 +822,52 @@ export function buildBranches(
       lo[k] = Math.min(lo[k], x.lo[k]);
       hi[k] = Math.max(hi[k], x.hi[k]);
     }
-  if (ground) lo[1] = Math.max(lo[1], ground.y - gDepth - 0.05);
+  if (ground)
+    lo[1] =
+      ground.skirt === "wall"
+        ? ground.y - gDepth - 0.05
+        : Math.max(lo[1], ground.y - gDepth - 0.05);
   const notes: string[] = [];
   let res = spec.resolution ?? Math.min(0.25, Math.max(0.02, thinnest / 2.5));
   const vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
   const cap = 6e6;
-  if (vol / res ** 3 > cap) {
+  let ySteps = spec.grid?.steps;
+  if (ySteps) {
+    const ok =
+      ySteps.length > 0 &&
+      ySteps.every(
+        (s, i) =>
+          s[1] > 0 &&
+          Number.isFinite(s[0]) &&
+          (i === 0 || s[0] > ySteps![i - 1][0]),
+      );
+    if (!ok)
+      throw new KernelError(
+        "branches.spec",
+        `${op}: grid.steps must be [height, step] pairs with heights rising and steps above 0 m`,
+        op,
+        '"grid": { "steps": [[0, 0.07], [12, 0.07], [30, 0.4], [72, 0.5]] }',
+      );
+    // samples: x and z at the resolution, y layer by layer as the steps say
+    const k0 = res;
+    const layers = (r: number) =>
+      yWarp(
+        ySteps!.map(([y, s]) => [y, (s * r) / k0] as [number, number]),
+        lo[1],
+        hi[1],
+      ).layers;
+    const count = (r: number) =>
+      ((hi[0] - lo[0]) / r) * ((hi[2] - lo[2]) / r) * layers(r);
+    if (count(res) > cap) {
+      let r2 = res;
+      while (count(r2) > cap) r2 *= 1.05;
+      notes.push(
+        `grid coarsened from ${r3(res)} to ${r3(r2)} m (and its steps up the height alike) to stay within ${cap / 1e6} million samples`,
+      );
+      ySteps = ySteps.map(([y, s]) => [y, (s * r2) / res]);
+      res = r2;
+    }
+  } else if (vol / res ** 3 > cap) {
     const r2 = Math.cbrt(vol / cap);
     notes.push(
       `grid coarsened from ${r3(res)} to ${r3(r2)} m to stay within ${cap / 1e6} million samples; walls under ${r3(2 * r2)} m may break: state a smaller body or accept thicker fins`,
@@ -816,7 +887,7 @@ export function buildBranches(
   const dF = new Float64Array(B);
   const disp = spec.displace;
   const dispReach = Math.max(0.3, 4 * (disp?.depth ?? 0), 3 * res);
-  const dist = (p: V3): number => {
+  const raw = (p: V3): number => {
     dB.fill(Infinity);
     dF.fill(Infinity);
     // the displacement is a weighted mean over the nearby segments' frames (weight falls with
@@ -872,7 +943,35 @@ export function buildBranches(
     // to nothing at the reach (dividing by the weight alone left a cliff of the full depth there,
     // which folded the grid's surface into itself)
     if (disp && wSum > 0) total -= oSum / Math.max(wSum, 1);
-    if (ground) total = Math.max(total, ground.y - gDepth - p[1]);
+    return total;
+  };
+  // the rock's cuts are set against the body's own box (path points and radii, no padding)
+  const bLo: V3 = [Infinity, Infinity, Infinity];
+  const bHi: V3 = [-Infinity, -Infinity, -Infinity];
+  for (const g of segs)
+    for (const [q, r] of [
+      [g.a, g.ra],
+      [
+        [g.a[0] + g.d[0] * g.L, g.a[1] + g.d[1] * g.L, g.a[2] + g.d[2] * g.L],
+        g.rb,
+      ],
+    ] as [V3, number][])
+      for (let k = 0; k < 3; k++) {
+        bLo[k] = Math.min(bLo[k], q[k] - r);
+        bHi[k] = Math.max(bHi[k], q[k] + r);
+      }
+  const cuts = spec.rock ? rockCuts(spec.rock, bLo, bHi, op) : null;
+  const dist = (p: V3): number => {
+    let total =
+      skirtWall && ground && p[1] < ground.y
+        ? raw([p[0], ground.y, p[2]])
+        : raw(p);
+    if (total === Infinity) return Infinity;
+    if (cuts) total = cuts.apply(p, total);
+    if (ground) {
+      if (skirtIn && p[1] < ground.y) total += ground.y - p[1];
+      total = Math.max(total, ground.y - gDepth - p[1]);
+    }
     return total;
   };
   const partAt = (p: V3): number => {
@@ -910,6 +1009,8 @@ export function buildBranches(
     hi,
     resolution: res,
     facets: spec.facets === undefined ? { size: 0.25 } : spec.facets,
+    ...(spec.strict ? { strict: true } : {}),
+    ...(ySteps ? { yStep: ySteps } : {}),
   });
   // root plates: faces near a branch's start that look back along it take their own region
   const plateWords: string[] = [];
@@ -1084,12 +1185,13 @@ export function buildBranches(
       })()
     : [0, 0, 0];
   const report = [
-    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
+    `branches ${op}: ${list.length} branches (${list.map((b) => b.name).join(", ")}), ${nFins} fins, ${out.triangles} triangles (faceted from ${out.dense}${out.crumbs ? `, ${out.crumbs} triangles of loose crumbs left out` : ""}), box ${box.join(" x ")} m, ${out.mesh.check?.ok ? "closed" : `not closed: ${out.mesh.check?.message}`}${out.pieces > 1 ? `, ${out.pieces} pieces` : ""}; thinnest wall ${r3(thinnest)} m (${thinWhat}); grid ${r3(res)} m${ySteps ? ` across, along y ${ySteps.map(([y, st]) => `${r3(st)} m at ${r3(y)} m`).join(", ")} (one grid, one surface)` : ""}, ${(out.ms / 1000).toFixed(1)} s${out.raised ? `; ${out.raised}` : ""}${out.untangled ? `; ${out.untangled}` : ""}`,
+    ...(cuts ? [cuts.words] : []),
     ...(unjoined.length ? [`not blended: ${unjoined.join("; ")}`] : []),
     ...(joints.length ? [`joints blended: ${joints.join(", ")}`] : []),
     ...(ground
       ? [
-          `ground at y ${ground.y} m: cut flat ${gDepth} m under it${dives.length ? `; ${dives.join("; ")}` : "; no branch runs under it"}`,
+          `ground at y ${ground.y} m: cut flat ${gDepth} m under it${skirtIn ? ", the skirt drawn in under the ground (nothing past the footprint)" : skirtWall ? ", the outline at ground level carried straight down to the cut (a steep edge, no slivers)" : ""}${dives.length ? `; ${dives.join("; ")}` : "; no branch runs under it"}`,
         ]
       : []),
     ...(disp
@@ -1159,5 +1261,88 @@ export function buildBranches(
     })),
     report,
     branchLines: lines,
+  };
+}
+
+/**
+ * A rock's form as flat cuts into its distance: planes (normal, offset from the body's centre,
+ * as a share of its half size along the normal) and, for "split", a crack open at the top.
+ */
+export function rockCuts(
+  r: NonNullable<BranchesSpec["rock"]>,
+  lo: V3,
+  hi: V3,
+  op: string,
+) {
+  const forms = ["boulder", "slab", "shard", "split"];
+  if (!forms.includes(r.form))
+    throw new KernelError(
+      "branches.spec",
+      `${op}: rock.form must be one of ${forms.join(", ")}`,
+      op,
+      '"rock": { "form": "boulder", "chips": 9 }',
+    );
+  const rnd = rngOf(r.seed ?? 1);
+  const c: V3 = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2) as V3;
+  const h: V3 = [0, 1, 2].map((k) => (hi[k] - lo[k]) / 2) as V3;
+  const reach = (n: V3) => Math.hypot(n[0] * h[0], n[1] * h[1], n[2] * h[2]);
+  const planes: { n: V3; d: number }[] = [];
+  const add = (n: V3, share: number) => {
+    const l = Math.hypot(...n);
+    const u: V3 = [n[0] / l, n[1] / l, n[2] / l];
+    planes.push({ n: u, d: share * reach(u) });
+  };
+  const randDir = (yMin: number, yMax: number): V3 => {
+    const a = rnd() * Math.PI * 2;
+    const y = yMin + (yMax - yMin) * rnd();
+    const q = Math.sqrt(Math.max(0, 1 - y * y));
+    return [Math.cos(a) * q, y, Math.sin(a) * q];
+  };
+  const chips =
+    r.chips ?? { boulder: 9, slab: 7, shard: 3, split: 7 }[r.form] ?? 8;
+  if (r.form === "slab") {
+    add([0.08 * (rnd() - 0.5), 1, 0.08 * (rnd() - 0.5)], 0.4);
+    add([0, -1, 0], 0.55);
+  }
+  if (r.form === "shard") {
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + rnd() * 0.6;
+      add([Math.cos(a), 0.15 + rnd() * 0.25, Math.sin(a)], 0.45 + rnd() * 0.15);
+    }
+    add([0.5 * (rnd() - 0.5), 1, 0.5 * (rnd() - 0.5)], 0.6);
+  }
+  for (let i = 0; i < chips; i++)
+    add(
+      randDir(r.form === "slab" ? -0.3 : -0.2, r.form === "slab" ? 0.5 : 0.95),
+      0.72 + rnd() * 0.2,
+    );
+  // the split: a vertical crack through the centre, widest at the top, closed in the lowest third
+  const sa = rnd() * Math.PI;
+  const sn: V3 = [Math.cos(sa), 0, Math.sin(sa)];
+  const w = 0.07 * Math.min(h[0], h[2]) + 0.02;
+  const y0 = c[1] - h[1] * 0.35;
+  const words = `rock ${r.form}: ${planes.length} flat cut(s) (${chips} chip(s))${r.form === "split" ? `, a crack ${Math.round(2 * w * 1000)} mm wide at the top, closed below ${Math.round((y0 - lo[1]) * 1000) / 1000} m over the body's foot` : ""}`;
+  return {
+    words,
+    apply(p: V3, d: number): number {
+      let out = d;
+      for (const q of planes) {
+        const s =
+          q.n[0] * (p[0] - c[0]) +
+          q.n[1] * (p[1] - c[1]) +
+          q.n[2] * (p[2] - c[2]) -
+          q.d;
+        if (s > out) out = s;
+      }
+      if (r.form === "split" && p[1] > y0) {
+        const t = Math.min(1, (p[1] - y0) / Math.max(1e-6, hi[1] - y0));
+        const s = Math.abs(
+          sn[0] * (p[0] - c[0]) + sn[1] * (p[1] - c[1]) + sn[2] * (p[2] - c[2]),
+        );
+        const cr = w * t - s;
+        if (cr > out) out = cr;
+      }
+      return out;
+    },
   };
 }
