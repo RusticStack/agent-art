@@ -31,6 +31,7 @@ import { damageOps, damageExport, wantsDamage, damagedBuilt } from './damageops.
 import { uvOps, uvAuto, applyUnwrap, unwrapSummary, anchorOf, defaultUnwrap } from './uvops.js';
 import { normUnwrap, storedUnwrap } from './uvunwrap.js';
 import { cohesionCheck } from './uvcheck.js';
+import { FileIndex, LazyMap, Stub } from './base/index.js';
 
 const NAME_RE = /^[A-Za-z0-9_\-.]{1,64}$/;
 
@@ -39,8 +40,34 @@ function modelDir(engine) {
   fs.mkdirSync(d, { recursive: true });
   return d;
 }
+/** The listing fields of a model; null when they cannot be stored as they are. */
+function modelRow(m) {
+  try {
+    const types = [...new Set(m.parts.map((p) => p.type))];
+    if (types.some((t) => typeof t !== 'string')) return null;
+    return { name: m.name, parts: m.parts.length, types, project: m.project, updated: m.updated };
+  } catch {
+    return null;
+  }
+}
 function models(engine) {
   if (engine.models) return engine.models;
+  if (process.env.AGENT_ART_EAGER !== '1') {
+    // model files are read on first use; the index holds the names and the listing fields
+    const dir = modelDir(engine);
+    const index = new FileIndex(path.join(engine.home, 'cache', 'model-index.json'), 1);
+    const map = new LazyMap((name, st) => {
+      try { return JSON.parse(fs.readFileSync(path.join(dir, st.file), 'utf8')); } catch (e) { process.stderr.write(`[agent-art] could not load model ${st.file}: ${e.message}\n`); return null; }
+    });
+    map.index = index;
+    for (const r of index.scan(dir, (buf) => { const m = JSON.parse(buf.toString('utf8')); return { name: m.name, row: modelRow(m) }; })) {
+      if (r.data.bad !== undefined) { process.stderr.write(`[agent-art] could not load model ${r.file}: ${r.data.bad}\n`); continue; }
+      map.stub(r.data.name, new Stub({ file: r.file, row: r.data.row }));
+    }
+    index.save();
+    engine.models = map;
+    return map;
+  }
   engine.models = new Map();
   for (const f of fs.readdirSync(modelDir(engine))) {
     if (!f.endsWith('.json')) continue;
@@ -57,9 +84,12 @@ function getModel(engine, name) {
 function saveModel(engine, def, source, label) {
   def.updated = Date.now();
   const file = path.join(modelDir(engine), `${def.name}.json`);
-  fs.writeFileSync(file + '.tmp', JSON.stringify(def, null, 1));
+  const text = JSON.stringify(def, null, 1);
+  fs.writeFileSync(file + '.tmp', text);
   fs.renameSync(file + '.tmp', file);
-  models(engine).set(def.name, def);
+  const map = models(engine);
+  map.set(def.name, def);
+  if (map.index) { map.index.put(modelDir(engine), `${def.name}.json`, text, { name: def.name, row: modelRow(JSON.parse(text)) }); map.index.save(); }
   engine.emit('event', { type: 'model', model: def.name, source, label, ts: Date.now() });
 }
 
@@ -817,7 +847,11 @@ export const MODEL_OPS = {
     };
   },
   model_list() {
-    return { models: [...models(this).values()].sort((x, y) => (y.updated || 0) - (x.updated || 0)).map((m) => ({ name: m.name, parts: m.parts.length, types: [...new Set(m.parts.map((p) => p.type))], project: m.project, updated: m.updated })), part_types: Object.keys(PART_DOCS) };
+    const rowOf = (m) => ({ name: m.name, parts: m.parts.length, types: [...new Set(m.parts.map((p) => p.type))], project: m.project, updated: m.updated });
+    const all = models(this);
+    // listing rows come from the index for models not read yet
+    const rows = all.rawEntries ? [...all.keys()].map((n) => { const v = all.raw(n); if (v instanceof Stub && v.row) return v.row; const m = all.get(n); return m && rowOf(m); }).filter(Boolean) : [...all.values()].map(rowOf);
+    return { models: rows.sort((x, y) => (y.updated || 0) - (x.updated || 0)), part_types: Object.keys(PART_DOCS) };
   },
   model_delete(a, source) {
     const def0 = getModel(this, a.name);

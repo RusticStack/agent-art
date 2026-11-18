@@ -276,7 +276,9 @@ export class Activity {
     let versions = null;
     if (mutating) {
       versions = new Map();
-      for (const d of e.docs.values()) versions.set(d.name, d.version);
+      // a canvas not read yet cannot change unread: take its version without reading it
+      if (e.docs.rawEntries) for (const [n, d] of e.docs.rawEntries()) versions.set(n, d.version);
+      else for (const d of e.docs.values()) versions.set(d.name, d.version);
       for (const as of entry.assets) {
         let d = null;
         if (as.kind === 'canvas') d = e.docs.get(as.name);
@@ -337,7 +339,7 @@ export class Activity {
     const e = this.engine;
     // canvases created or changed by this op (rig animate output, model render, normal maps, ...)
     let n = 0;
-    for (const d of e.docs.values()) {
+    for (const d of e.docs.loadedValues ? e.docs.loadedValues() : e.docs.values()) {
       if (versions.get(d.name) === d.version && versions.has(d.name)) continue;
       if (n++ >= MAX_ASSETS) break;
       let as = entry.assets.find((x) => x.kind === 'canvas' && x.name === d.name);

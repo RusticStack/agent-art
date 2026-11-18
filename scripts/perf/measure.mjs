@@ -7,7 +7,7 @@
 //   no case names = every case. Work folders go under PERF_DIR (default
 //   C:/dev-overflow/claude-tmp/OPT1/perf, or <os tmp>/agent-art-perf off Windows).
 //
-// A case file: {name, fixture: "empty"|"canvases-200"|"kit"|"hard-store", seed?,
+// A case file: {name, fixture: "empty"|"canvases-200"|"canvases-2000"|"kit"|"hard-store", seed?,
 //   profile?, pre?: [{tool, args}] (unmeasured, after the fixture), and either
 //   tool + args (one `agent-art tool` call) or op3d (scripts/perf/run3d.mjs op)}.
 import fs from 'node:fs';

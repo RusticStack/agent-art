@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-export const FIXTURES = ['empty', 'canvases-200', 'kit', 'hard-store'];
+export const FIXTURES = ['empty', 'canvases-200', 'canvases-2000', 'kit', 'hard-store'];
 
 /** mulberry32: small seeded PRNG. */
 export function rng(seed) {
@@ -37,7 +37,7 @@ export async function buildFixture(name, home, seed = 1) {
   }
   const { Engine } = await import('../../src/engine.js');
   const { runTool } = await import('../../src/mcp.js');
-  const engine = new Engine({ home });
+  let engine = new Engine({ home });
   let calls = 0;
   const tool = async (t, args) => {
     calls++;
@@ -49,6 +49,31 @@ export async function buildFixture(name, home, seed = 1) {
   const r = rng(seed);
   try {
     if (name === 'canvases-200') await canvases(tool, r, 200);
+    // canvases-2000 also holds the kit models, so the kit cases run on a big home
+    if (name === 'canvases-2000') {
+      // model "updated" stamps are in the list reply: a fixed clock keeps the reply the same per build
+      const now = Date.now;
+      Date.now = () => 1_700_000_000_000;
+      try { await kit(tool, rng(seed)); engine.flush(); } finally { Date.now = now; }
+    }
+    if (name === 'canvases-2000') {
+      // 2,000 canvases, made 100 at a time in a side home each (one home slows every call down
+      // with its size), then moved into the fixture's canvases folder. Same seed sequence.
+      const main = engine;
+      const side = path.join(home, '..', `${path.basename(home)}-side`);
+      await canvases(tool, r, 2000, (i) => {
+        if (i % 100) return;
+        if (engine !== main) { engine.flush(); moveCanvases(side, home); }
+        fs.rmSync(side, { recursive: true, force: true });
+        engine = new Engine({ home: side });
+      });
+      engine.flush();
+      moveCanvases(side, home);
+      fs.rmSync(side, { recursive: true, force: true });
+      engine = main;
+      // one start on the full home, so its canvas index (when the engine keeps one) is in the fixture
+      new Engine({ home }).flush();
+    }
     if (name === 'kit') await kit(tool, r);
   } finally {
     engine.flush();
@@ -58,8 +83,15 @@ export async function buildFixture(name, home, seed = 1) {
 
 const SIZES = [[16, 16], [32, 32], [64, 64], [128, 128], [256, 128], [64, 96], [512, 512]];
 
-async function canvases(tool, r, n) {
+function moveCanvases(from, to) {
+  const src = path.join(from, 'canvases'), dst = path.join(to, 'canvases');
+  fs.mkdirSync(dst, { recursive: true });
+  for (const f of fs.readdirSync(src)) if (f.endsWith('.json')) fs.renameSync(path.join(src, f), path.join(dst, f));
+}
+
+async function canvases(tool, r, n, before = null) {
   for (let i = 0; i < n; i++) {
+    if (before) before(i);
     const [w, h] = SIZES[Math.floor(r() * SIZES.length)];
     const frames = r() < 0.2 ? 4 : 1;
     const name = `c${String(i).padStart(3, '0')}`;

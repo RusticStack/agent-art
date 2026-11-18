@@ -2,7 +2,8 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Doc, Layer, checkSize, COMMAND_NAMES } from './doc.js';
+import { Doc, Layer, checkSize, COMMAND_NAMES, eagerPixels, heldBytes, checkCanvasJSON } from './doc.js';
+import { FileIndex, LazyMap, Stub } from './base/index.js';
 import { parseColor, toHex, makeRamp } from './color.js';
 import { decodePNG, encodePNG } from './png.js';
 import { createZip, readZip } from './zip.js';
@@ -81,7 +82,12 @@ export class Engine extends EventEmitter {
     this.projectDir = path.join(this.home, 'projects');
     this.vanillaDir = path.join(this.home, 'vanilla');
     for (const d of [this.canvasDir, this.exportDir, this.packDir, this.projectDir]) fs.mkdirSync(d, { recursive: true });
-    this.docs = new Map();
+    // canvases are read on first use (AGENT_ART_EAGER=1: all of them, decoded, at start)
+    this.lazy = !eagerPixels();
+    this.loadedAt = Date.now();
+    this.activeOps = 0;
+    this.docs = this.lazy ? new LazyMap((name, stub) => this.loadStub(name, stub)) : new Map();
+    this.canvasIndex = this.lazy ? new FileIndex(path.join(this.home, 'cache', 'canvas-index.json'), 1) : null;
     this.projects = new Map();
     this.jars = new Map();
     this.log = [];
@@ -106,6 +112,15 @@ export class Engine extends EventEmitter {
         process.stderr.write(`[agent-art] could not load project ${f}: ${e.message}\n`);
       }
     }
+    if (this.lazy) {
+      const rows = this.canvasIndex.scan(this.canvasDir, (buf) => canvasEntry(JSON.parse(buf.toString('utf8'))));
+      for (const r of rows) {
+        if (r.data.bad !== undefined) { process.stderr.write(`[agent-art] could not load ${r.file}: ${r.data.bad}\n`); continue; }
+        this.docs.stub(r.data.name, new Stub({ file: r.file, info: r.data, version: 0, updated: this.loadedAt, loadVersion: 0 }));
+      }
+      this.canvasIndex.save();
+      return;
+    }
     for (const f of fs.readdirSync(this.canvasDir)) {
       if (!f.endsWith('.json')) continue;
       try {
@@ -114,6 +129,50 @@ export class Engine extends EventEmitter {
       } catch (e) {
         process.stderr.write(`[agent-art] could not load ${f}: ${e.message}\n`);
       }
+    }
+  }
+
+  /** Read a canvas known only by its index entry (lazy workspace). Null when it cannot be read. */
+  loadStub(name, s) {
+    const file = path.join(this.canvasDir, s.file);
+    try {
+      const st = fs.statSync(file);
+      const canonical = !!s.info?.canonical && this.canvasIndex.fresh(s.file, st);
+      const d = Doc.fromJSON(JSON.parse(fs.readFileSync(file, 'utf8')), { lazy: true, canonical });
+      d.version = s.version;
+      d.updated = s.updated;
+      d.loadVersion = s.version;
+      d.inherit = () => (d.project && this.projects.get(d.project)?.palette) || null;
+      return d;
+    } catch (e) {
+      process.stderr.write(`[agent-art] could not load ${s.file}: ${e.message}\n`);
+      return null;
+    }
+  }
+
+  /** Listing fields of a canvas without reading its file when it is not loaded yet. */
+  docSummary(name) {
+    const v = this.docs.raw ? this.docs.raw(name) : this.docs.get(name);
+    if (v instanceof Stub) return { name, project: v.info.project, width: v.info.width, height: v.info.height, frames: v.info.frames, layers: v.info.layers, version: v.version, updated: v.updated, texture: v.info.texture };
+    return { name: v.name, project: v.project, width: v.width, height: v.height, frames: v.frames, layers: v.layers.length, version: v.version, updated: v.updated, texture: v.meta?.texture };
+  }
+
+  /** Drop clean canvases (never changed here, no undo, nothing unsaved) above the memory budget. */
+  evict() {
+    if (!this.lazy) return;
+    const budget = (Number(process.env.AGENT_ART_MEMORY_MB) || 512) * 1048576;
+    const held = [];
+    let total = 0;
+    for (const d of this.docs.loadedValues()) { const b = heldBytes(d); total += b; held.push([d, b]); }
+    if (total <= budget) return;
+    held.sort((a, b) => (this.docs.uses.get(a[0].name) || 0) - (this.docs.uses.get(b[0].name) || 0));
+    for (const [d, b] of held) {
+      if (total <= budget) break;
+      if (d.loadVersion === undefined || d.version !== d.loadVersion || d.undoStack.length || d.redoStack.length || this.saveTimers.has(d.name)) continue;
+      const file = `${d.name}.json`;
+      const info = { ...docEntry(d), canonical: !!this.canvasIndex.entries[file]?.data?.canonical };
+      this.docs.evict(d.name, new Stub({ file, info, version: d.version, updated: d.updated }));
+      total -= b;
     }
   }
 
@@ -136,8 +195,14 @@ export class Engine extends EventEmitter {
     this.pushLog({ ...ev, canvas: p.name });
     this.emit('event', ev);
   }
+  /** How many canvases a project has (the lazy workspace answers from the index). */
+  projectCount(name) {
+    if (!this.lazy) return this.projectDocs(name).length;
+    return [...this.docs.keys()].filter((n) => this.docSummary(n).project === name).length;
+  }
   projectDocs(name) {
-    return [...this.docs.values()].filter((d) => d.project === name).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    if (!this.lazy) return [...this.docs.values()].filter((d) => d.project === name).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    return [...this.docs.keys()].filter((n) => this.docSummary(n).project === name).map((n) => this.docs.get(n)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'en'));
   }
 
   /** Load (downloading once from Mojang's official servers if needed) a vanilla client jar. */
@@ -177,8 +242,13 @@ export class Engine extends EventEmitter {
     this.saveTimers.delete(doc.name);
     if (this.docs.get(doc.name) !== doc) return;
     const file = path.join(this.canvasDir, `${doc.name}.json`);
-    fs.writeFileSync(file + '.tmp', JSON.stringify(doc.toJSON()));
+    const text = JSON.stringify(doc.toJSON());
+    fs.writeFileSync(file + '.tmp', text);
     fs.renameSync(file + '.tmp', file);
+    if (this.canvasIndex) {
+      this.canvasIndex.put(this.canvasDir, `${doc.name}.json`, text, { ...docEntry(doc), canonical: true });
+      if (!this.indexTimer) { this.indexTimer = setTimeout(() => { this.indexTimer = null; this.canvasIndex.save(); }, 1000); this.indexTimer.unref?.(); }
+    }
   }
   flush() {
     for (const [name, t] of this.saveTimers) {
@@ -186,6 +256,7 @@ export class Engine extends EventEmitter {
       const d = this.docs.get(name);
       if (d) this.saveNow(d);
     }
+    if (this.canvasIndex) { clearTimeout(this.indexTimer); this.indexTimer = null; this.canvasIndex.save(); }
   }
 
   changed(doc, { op, source, label, dirty = null, structural = false }) {
@@ -221,7 +292,22 @@ export class Engine extends EventEmitter {
     const fn = OPS[op];
     if (!fn) throw new Error(`Unknown op "${op}". Valid: ${Object.keys(OPS).join(', ')}`);
     args = msysArgs(args);
-    return this.activity.record(op, args, source, ctx, () => fn.call(this, args, source));
+    if (!this.lazy) return this.activity.record(op, args, source, ctx, () => fn.call(this, args, source));
+    // memory budget: clean canvases are dropped only when no op is running
+    this.activeOps++;
+    let r;
+    try {
+      r = this.activity.record(op, args, source, ctx, () => fn.call(this, args, source));
+    } catch (e) {
+      this.opDone();
+      throw e;
+    }
+    if (r && typeof r.then === 'function') return r.then((v) => { this.opDone(); return v; }, (e) => { this.opDone(); throw e; });
+    this.opDone();
+    return r;
+  }
+  opDone() {
+    if (--this.activeOps === 0) try { this.evict(); } catch { /* eviction is best effort */ }
   }
   /** Run a read-only op without recording it in the activity timeline (UI reads). */
   peek(op, args = {}) {
@@ -230,6 +316,16 @@ export class Engine extends EventEmitter {
     return fn.call(this, args, 'user');
   }
 }
+
+/** Index fields of a parsed canvas file; throws what loading it would throw. */
+function canvasEntry(j) {
+  Doc.fromJSON(j, { lazy: true });
+  const canonical = checkCanvasJSON(j);
+  const fh = j.frameHeight && j.frameHeight < j.height ? j.frameHeight : null;
+  return { name: j.name, project: j.project || null, width: j.width, height: j.height, frames: fh ? Math.floor(j.height / fh) : 1, layers: j.layers.length, texture: j.meta?.texture, canonical };
+}
+/** The same fields of a loaded doc (its layers are not decoded). */
+const docEntry = (d) => ({ name: d.name, project: d.project, width: d.width, height: d.height, frames: d.frames, layers: d.layers.length, texture: d.meta?.texture });
 
 const isRigPartsDoc = (d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object';
 
@@ -274,11 +370,10 @@ function frameImage(d, f, scale = 1, opts = {}) {
 const OPS = {
   list(a = {}) {
     return {
-      canvases: [...this.docs.values()]
+      canvases: [...this.docs.keys()].map((n) => this.docSummary(n))
         .filter((d) => !a.project || d.project === a.project)
-        .sort((x, y) => y.updated - x.updated)
-        .map((d) => ({ name: d.name, project: d.project, width: d.width, height: d.height, frames: d.frames, layers: d.layers.length, version: d.version, updated: d.updated, texture: d.meta?.texture })),
-      projects: [...this.projects.values()].map((p) => ({ name: p.name, description: p.description, canvases: this.projectDocs(p.name).length })),
+        .sort((x, y) => y.updated - x.updated),
+      projects: [...this.projects.values()].map((p) => ({ name: p.name, description: p.description, canvases: this.projectCount(p.name) })),
       ui: this.uiUrl,
     };
   },
@@ -306,7 +401,7 @@ const OPS = {
   },
 
   project_list() {
-    return { projects: [...this.projects.values()].map((p) => ({ name: p.name, description: p.description, canvases: this.projectDocs(p.name).length, meta: p.meta })) };
+    return { projects: [...this.projects.values()].map((p) => ({ name: p.name, description: p.description, canvases: this.projectCount(p.name), meta: p.meta })) };
   },
 
   project_info(a) {
@@ -621,6 +716,7 @@ const OPS = {
     this.docs.delete(d.name);
     clearTimeout(this.saveTimers.get(d.name));
     fs.rmSync(path.join(this.canvasDir, `${d.name}.json`), { force: true });
+    this.canvasIndex?.drop(`${d.name}.json`);
     const ev = { type: 'deleted', canvas: d.name, source, ts: Date.now() };
     this.pushLog(ev);
     this.emit('event', ev);

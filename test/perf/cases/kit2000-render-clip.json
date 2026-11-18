@@ -1,0 +1,17 @@
+{
+  "name": "kit2000-render-clip",
+  "fixture": "canvases-2000",
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_rig",
+    "canvas": "r_clip",
+    "clip": "sway",
+    "frames": 16,
+    "camera": "side",
+    "size": [
+      160,
+      120
+    ]
+  }
+}
