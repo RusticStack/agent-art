@@ -61,6 +61,7 @@ import { indexPads, surfaceAlong, triggerOn } from "./hold.ts";
 import type { CutPart } from "./cut.ts";
 import { cutOffsets, cutPart, cutWeights } from "./cut.ts";
 import { crossings } from "./measure.ts";
+import { END_FOLLOWS, FINGER_RANGES, clampFingers } from "./fpfingers.ts";
 
 export type Side = "L" | "R";
 
@@ -403,7 +404,15 @@ export function fpRig(
     armsT,
     parts,
     sideOf,
-    ring: [...ringSet],
+    // the cut ring: the closed loops on a cut plane (a worn piece's own openings, closed too, are
+    // not the cut)
+    ring: [...ringSet].filter((v) => {
+      const o = part.from[v];
+      if (o < 0) return false;
+      const p: V3 = [P0[3 * o], P0[3 * o + 1], P0[3 * o + 2]];
+      const S: Side = sideOf[v] ? "R" : "L";
+      return Math.abs(dot(sub(p, planes[S].at), planes[S].d)) < 0.02;
+    }),
     triFrom,
     gun: g,
     camera,
@@ -692,14 +701,15 @@ export function gripGoals(
     // under the fore-end, turned a little toward the support side so the fingers wrap the far side
     const down0 = norm(perp(qRot(place.q, [0, -1, 0]), fAx));
     const out1 = norm(perp(qRot(place.q, [-sF, 0, 0]), fAx));
-    const down = norm(add(down0, scl(out1, 0.35)));
+    const down = norm(add(down0, scl(out1, 0.15)));
     const r = surfaceAlong(depth, fAt, down);
     const palm = add(fAt, scl(down, r + 0.008));
     out.push({
       ...handGoal(rig, Sd, palm, scl(down, -1), fAx),
       turns: [
-        { name: "round the fore-end", axis: fAx, pivot: fAt, range: 50 },
-        { name: "spin", axis: down, pivot: palm, range: 70 },
+        { name: "round the fore-end", axis: fAx, pivot: fAt, range: 30 },
+        // past about 30 degrees of spin the fingers lie along the fore-end instead of round it
+        { name: "spin", axis: down, pivot: palm, range: 30 },
         {
           name: "slide along the fore-end (mm)",
           axis: fAx,
@@ -1124,6 +1134,13 @@ export function closeHands(
       pose.angles[b] = { x: 0, y: 0, z: 0 };
   }
   let contacts = 0;
+  // fingers that touch something, per side (0 index .. 3 little); the rest take a relaxed curl
+  const order = ["index", "middle", "ring", "little"];
+  const touched: Record<Side, Set<number>> = { L: new Set(), R: new Set() };
+  const mark = (S: Side, cs: { finger: string }[]) => {
+    for (const c of cs)
+      if (order.includes(c.finger)) touched[S].add(order.indexOf(c.finger));
+  };
   const hF = rig.sides[F];
   let p = sidePose(rig, pose, F);
   const fc = closeFingers(hF, p, F, {
@@ -1132,11 +1149,13 @@ export function closeHands(
   });
   p = fc.pose;
   contacts += fc.contacts.length;
+  mark(F, fc.contacts);
   let trig: number | undefined;
   if (opts.trigger !== "along" && fr.trigger) {
     const r = triggerOn(hF, p, F, rApply(place, fr.trigger), depth);
     p = r.pose;
     trig = r.mm;
+    touched[F].add(0);
   } else {
     const c = closeFingers(hF, p, F, {
       fingers: ["index"],
@@ -1199,6 +1218,7 @@ export function closeHands(
     });
     q = sc.pose;
     contacts += sc.contacts.length;
+    mark(Sd, sc.contacts);
     const st = closeThumb(hS, q, Sd, { object: target });
     q = st.pose;
     copyFingers(q, Sd);
@@ -1209,7 +1229,91 @@ export function closeHands(
       copyFingers(ft.pose, F);
     }
   }
+  // every joint inside its range; free fingers curl (the index laid along the frame stays straight)
+  const free = {} as Record<Side, number[]>;
+  for (const S of ["L", "R"] as Side[])
+    free[S] = [0, 1, 2, 3].filter(
+      (f) =>
+        !touched[S].has(f) && !(S === F && f === 0 && opts.trigger === "along"),
+    );
+  clampFingers(rig, pose, { free });
+  if (trig !== undefined && fr.trigger) {
+    trig = triggerMm(rig, pose, F) ?? trig;
+    // the clamp may have pulled the pad off the trigger: search again inside the ranges
+    if (trig > 3) trig = triggerInRange(rig, pose, F, depth);
+  }
   return { ...(trig !== undefined ? { trigger: trig } : {}), contacts };
+}
+
+/**
+ * Puts the trigger finger's pad on the trigger with every index joint inside its range
+ * (`FINGER_RANGES`): a pattern search over the three flexions and the base spread, keeping the
+ * finger out of the weapon. Changes `pose` in place; returns the pad's miss in millimetres.
+ */
+function triggerInRange(
+  rig: FpRig,
+  pose: FpPose,
+  F: Side,
+  depth: (p: V3) => number,
+): number {
+  const sk = rig.sk;
+  const hs = handShape(rig.sides[F], F);
+  const idx = hs.fingers[0];
+  const rad = idx.map((b) => hs.radius.get(b)!);
+  const R = FINGER_RANGES.finger;
+  const lo = [R[0].x[0], R[1].x[0], R[2].x[0], R[0].z[0]];
+  const hi = [R[0].x[1], R[1].x[1], R[2].x[1], R[0].z[1]];
+  const set = (a: number[]) => {
+    idx.forEach((b, k) => (pose.angles[b] = { ...pose.angles[b], x: a[k] }));
+    pose.angles[idx[0]] = { ...pose.angles[idx[0]], z: a[3] };
+  };
+  const evalA = (a: number[]) => {
+    set(a);
+    const P = fpForward(rig, pose);
+    const t = rApply(P.world[rig.roots.weapon], rig.gun.frames.trigger!);
+    const d = dist(padPoint(sk, P, idx[2], rad[2]), t);
+    let over = 0;
+    idx.forEach((b, k) => {
+      for (const f of [0.4, 0.8]) {
+        const q = rApply(P.world[b], [0, f * sk.bones[b].length, 0]);
+        over = Math.max(over, depth(q) + rad[k]);
+      }
+    });
+    // the end joint follows the middle joint
+    const tendon = Math.max(0, a[1] * END_FOLLOWS - a[2]);
+    return { cost: d + 0.3 * Math.max(0, over - 0.004) + 0.001 * tendon, d };
+  };
+  let a = [
+    pose.angles[idx[0]].x,
+    pose.angles[idx[1]].x,
+    pose.angles[idx[2]].x,
+    pose.angles[idx[0]].z,
+  ];
+  let best = evalA(a);
+  for (let a0 = 0; a0 <= 80; a0 += 10)
+    for (let a1 = 0; a1 <= 100; a1 += 10)
+      for (const z of [lo[3], 0, hi[3]]) {
+        const c = [a0, a1, Math.max(a1 * END_FOLLOWS, 10), z];
+        const e = evalA(c);
+        if (e.cost < best.cost) ((best = e), (a = c));
+      }
+  const step = [5, 5, 5, 4];
+  for (let round = 0; round < 40; round++) {
+    let moved = false;
+    for (let k = 0; k < 4; k++)
+      for (const s of [-1, 1]) {
+        const c = [...a];
+        c[k] = Math.max(lo[k], Math.min(hi[k], c[k] + s * step[k]));
+        const e = evalA(c);
+        if (e.cost < best.cost) ((best = e), (a = c), (moved = true));
+      }
+    if (!moved) {
+      for (let k = 0; k < 4; k++) step[k] /= 2;
+      if (step[0] < 0.3) break;
+    }
+  }
+  set(a);
+  return best.d * 1000;
 }
 
 /** The index pad's distance to the trigger point (mm) in a pose. */

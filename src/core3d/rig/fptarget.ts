@@ -69,6 +69,11 @@ export interface FpTarget {
   supportWidth?: number;
   /** Least distance of every cut-ring point outside the frame, pixels at 720p (default 60). */
   cutPx?: number;
+  /** The rear sight's distance in front of the eye, metres (aim down sights: the stock under the face). */
+  eyeRelief?: [number, number];
+  /** The weapon camera's near plane range, metres, when the solve may move it (aim down sights: the
+   * stock beside the cheek is clipped, as the eye does not see it). */
+  near?: [number, number];
 }
 
 const FW = 1280,
@@ -88,7 +93,7 @@ export const FP_TARGETS: Record<string, FpTarget> = {
   ready: {
     name: "ready",
     weapon: [
-      { from: [0.64, -1.45], to: [0.07, 0.0], w: [700, 185] },
+      { from: [0.6, -1.12], to: [0.07, 0.0], w: [700, 185] },
       { from: [0.36, -0.55], to: [0.24, -1.05], w: [140, 150] }, // magazine
     ],
     hands: {
@@ -111,6 +116,8 @@ export const FP_TARGETS: Record<string, FpTarget> = {
       { from: [0.03, -0.5], to: [0.05, -1.0], w: [150, 160] },
     ],
     sight: [0, -0.07],
+    eyeRelief: [0.06, 0.12],
+    near: [0.02, 0.14],
     hands: {
       support: { at: [-0.14, -0.7], r: 105, thumb: [0.7, 0.7] },
       firing: { at: [0.2, -0.95], r: 105, thumb: [-0.6, 0.8] },
@@ -343,12 +350,16 @@ export function targetAnchors(t: FpTarget): Record<string, F2> {
 export interface FpMeasure {
   /** Anchor points measured in the frame (frame coordinates). */
   anchors: Record<string, F2>;
-  shares: { weapon: number; arms: number };
+  /** Cover shares (0..1); `upper` is the part of `arms` that is upper arm or cut cap. */
+  shares: { weapon: number; arms: number; upper: number };
   /** Support forearm width where it leaves the frame, pixels at 720p (0 when it does not leave by an edge). */
   supportWidth: number;
   /** Least cut-ring distance outside the frame, pixels at 720p (negative: inside). */
   cutPx: number;
+  /** Arm skin crossings between triangles that cross nothing at rest (the pose's own). */
   crossings: number;
+  /** All arm skin crossings in the pose (worn pieces may cross at rest by construction). */
+  crossingsAll: number;
   /** Weapon yaw (muzzle in), pitch (muzzle up), roll (top in), degrees. */
   turn: { yaw: number; pitch: number; roll: number };
   trigger?: number;
@@ -375,6 +386,36 @@ function handVerts(rig: FpRig): Record<Side, number[]> {
   return out;
 }
 const handCache = new WeakMap<FpRig, Record<Side, number[]>>();
+const restCache = new WeakMap<FpRig, Set<number>>();
+const upperCache = new WeakMap<FpRig, Uint8Array>();
+
+/**
+ * Arm skin crossings in a pose: all, and those between triangles that cross nothing at rest. Worn
+ * pieces cross themselves at rest by construction (detail strips laid over the shell, glove
+ * fingers touching); those triangles are left out of the count a pose is judged by.
+ */
+export function poseCrossings(
+  rig: FpRig,
+  P: Float64Array,
+): { all: number; added: number } {
+  const T = Uint32Array.from(rig.mesh.triangles).subarray(0, rig.armsT * 3);
+  let rest = restCache.get(rig);
+  if (!rest) {
+    rest = new Set<number>();
+    for (const [a, b] of crossings(
+      Float64Array.from(rig.mesh.positions).subarray(0, rig.armsV * 3),
+      T,
+    ).pairs) {
+      rest.add(a);
+      rest.add(b);
+    }
+    restCache.set(rig, rest);
+  }
+  const c = crossings(P.subarray(0, rig.armsV * 3), T);
+  let added = 0;
+  for (const [a, b] of c.pairs) if (!rest.has(a) && !rest.has(b)) added++;
+  return { all: c.count, added };
+}
 
 /** The weapon's turn in view: yaw (muzzle in for the firing side), pitch, roll (top in). */
 export function gunTurn(
@@ -408,7 +449,8 @@ function exitOf(cam: FpCam, pts: V3[]): F2 | null {
       const p = lerp(pts[k], pts[k + 1], s);
       const f = p[2] < cam.near ? null : toFrame(cam, p);
       if (!f || Math.abs(f[0]) > 1 || Math.abs(f[1]) > 1) {
-        if (!last) return null;
+        // the wrist itself is out of frame: its own place is where the arm leaves
+        if (!last) return f;
         if (!f) return [last[0], -1];
         // the crossing on the edge, along the last step
         const t = Math.min(
@@ -480,6 +522,26 @@ export function fpMeasure(
   const [W, H] = opts.raster ?? [320, 180];
   const zb = new Float64Array(W * H);
   const cls = new Uint8Array(W * H);
+  const upw = new Uint8Array(W * H);
+  let upper = upperCache.get(rig);
+  if (!upper) {
+    // upper arm triangles: a cut cap, or a corner owned most by an upper arm root
+    upper = new Uint8Array(rig.armsT);
+    const roots = new Set([rig.roots.arm.L, rig.roots.arm.R]);
+    const Tm = rig.mesh.triangles;
+    for (let t = 0; t < rig.armsT; t++) {
+      const v = Tm[3 * t];
+      let b = -1,
+        s = 0;
+      for (let q = 0; q < INFLUENCES; q++)
+        if (rig.w.shares[v * INFLUENCES + q] > s) {
+          s = rig.w.shares[v * INFLUENCES + q];
+          b = rig.w.joints[v * INFLUENCES + q];
+        }
+      if (rig.triFrom[t] < 0 || roots.has(b)) upper[t] = 1;
+    }
+    upperCache.set(rig, upper);
+  }
   const ty = Math.tan((cam.weaponFov * DEG) / 2);
   const tx = ty * cam.aspect;
   const T = rig.mesh.triangles;
@@ -498,6 +560,7 @@ export function fpMeasure(
       c = proj(T[3 * t + 2]);
     if (!a || !b || !c) continue;
     const k = t >= rig.armsT ? 3 : rig.sideOf[T[3 * t]] ? 2 : 1;
+    const isUp = t < rig.armsT && upper[t] === 1;
     const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (Math.abs(area) < 1e-9) continue;
     const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0])));
@@ -519,13 +582,18 @@ export function fpMeasure(
         if (z <= zb[i]) continue;
         zb[i] = z;
         cls[i] = k;
+        upw[i] = isUp ? 1 : 0;
       }
   }
   let wpn = 0,
-    arm = 0;
+    arm = 0,
+    up = 0;
   for (let i = 0; i < cls.length; i++)
     if (cls[i] === 3) wpn++;
-    else if (cls[i]) arm++;
+    else if (cls[i]) {
+      arm++;
+      up += upw[i];
+    }
   // support forearm width at its exit: the run of its pixels along that edge through the exit point
   let supportWidth = 0;
   const ex = anchors[`exit_support`];
@@ -570,18 +638,19 @@ export function fpMeasure(
     cutPx = Math.min(cutPx, Math.max(-x, x - FW, -y, y - FH));
   }
   const tr = triggerMm(rig, pose, F);
+  const cr =
+    opts.crossings === false ? { all: 0, added: 0 } : poseCrossings(rig, P);
   return {
     anchors,
-    shares: { weapon: wpn / (W * H), arms: arm / (W * H) },
+    shares: {
+      weapon: wpn / (W * H),
+      arms: arm / (W * H),
+      upper: up / (W * H),
+    },
     supportWidth,
     cutPx: cutPx === Infinity ? 9999 : cutPx,
-    crossings:
-      opts.crossings === false
-        ? 0
-        : crossings(
-            P.subarray(0, rig.armsV * 3),
-            Uint32Array.from(T).subarray(0, rig.armsT * 3),
-          ).count,
+    crossings: cr.added,
+    crossingsAll: cr.all,
     turn: gunTurn(rig, place, F),
     ...(tr !== undefined ? { trigger: tr } : {}),
   };
@@ -628,7 +697,8 @@ export function targetResiduals(
     misses.push(
       `cut ${m.cutPx.toFixed(0)} px outside the frame (least ${t.cutPx ?? 60})`,
     );
-  if (m.crossings > 2) misses.push(`${m.crossings} crossings (most 2)`);
+  if (m.crossings > 2)
+    misses.push(`${m.crossings} crossings added by the pose (most 2)`);
   return { anchors, misses };
 }
 
@@ -684,10 +754,21 @@ const over = (v: number, r: [number, number]) =>
 
 /** The weapon-only cover share at a placement (a 160 x 90 raster). */
 function weaponShare(rig: FpRig, place: Rigid): number {
+  return weaponRaster(rig, place).share;
+}
+
+/**
+ * The weapon alone rastered at a placement (160 x 90): its cover share, and whether a view-space
+ * point lies behind it (a grip point the weapon hides from the eye).
+ */
+function weaponRaster(
+  rig: FpRig,
+  place: Rigid,
+): { share: number; hidden: (p: V3) => boolean } {
   const cam = rig.camera;
   const W = 160,
     H = 90;
-  const hit = new Uint8Array(W * H);
+  const hit = new Float64Array(W * H);
   const ty = Math.tan((cam.weaponFov * DEG) / 2);
   const tx = ty * cam.aspect;
   const Pm = rig.mesh.positions;
@@ -702,7 +783,7 @@ function weaponShare(rig: FpRig, place: Rigid): number {
         : [
             ((-p[0] / p[2] / tx + 1) / 2) * W,
             ((1 - p[1] / p[2] / ty) / 2) * H,
-            0,
+            1 / p[2],
           ];
     cache.set(v, r);
     return r;
@@ -728,12 +809,23 @@ function weaponShare(rig: FpRig, place: Rigid): number {
         const w1 =
           ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area;
         if (w0 < 0 || w1 < 0 || 1 - w0 - w1 < 0) continue;
-        hit[y * W + x] = 1;
+        const z = w0 * a[2] + w1 * b[2] + (1 - w0 - w1) * c[2];
+        if (z > hit[y * W + x]) hit[y * W + x] = z;
       }
   }
   let n = 0;
-  for (let i = 0; i < hit.length; i++) n += hit[i];
-  return n / (W * H);
+  for (let i = 0; i < hit.length; i++) if (hit[i] > 0) n++;
+  return {
+    share: n / (W * H),
+    hidden: (p: V3) => {
+      if (p[2] < cam.near) return false;
+      const x = Math.floor(((-p[0] / p[2] / tx + 1) / 2) * W),
+        y = Math.floor(((1 - p[1] / p[2] / ty) / 2) * H);
+      if (x < 0 || y < 0 || x >= W || y >= H) return false;
+      // behind the weapon by more than 2 cm
+      return hit[y * W + x] > 1 / (p[2] - 0.02);
+    },
+  };
 }
 
 /**
@@ -775,20 +867,42 @@ export function fpSolveTo(
   const fov0 = rig.camera.weaponFov;
   const costA = (x: number[]) => {
     if (useFov) rig.camera.weaponFov = x[6];
+    rig.camera.near = x[7];
     const pl = placeGun(rig.gun, placeOf(x), F);
     let c = 0;
     const fp = (p: V3) => toFrame(rig.camera, rApply(pl, p)) ?? ([0, -4] as F2);
     if (mz && want.muzzle) c += pxDist(fp(mz), want.muzzle);
-    if (rear && want.rear) c += 0.5 * pxDist(fp(rear), want.rear);
+    // a rear clipped by the near plane is where the target wants it when that is off the frame
+    const rearClipped =
+      !!rear &&
+      !!want.rear &&
+      rApply(pl, rear)[2] < rig.camera.near &&
+      (Math.abs(want.rear[0]) > 1 || Math.abs(want.rear[1]) > 1);
+    if (rear && want.rear && !rearClipped)
+      c += 1.5 * pxDist(fp(rear), want.rear);
     if (fr.sight && want.sight) c += 2 * pxDist(fp(fr.sight.rear), want.sight);
+    // eye relief: one centimetre outside the range weighs like 100 px
+    if (fr.sight && target.eyeRelief)
+      c += over(rApply(pl, fr.sight.rear)[2], target.eyeRelief) * 10000;
     const goals = gripGoals(rig, pl, F, role);
+    const wr = weaponRaster(rig, pl);
     for (const g of goals) {
       const r = g.side === F ? "firing" : "support";
       const f = toFrame(rig.camera, g.palm);
-      if (want[r]) c += 0.7 * (f ? pxDist(f, want[r]) : 2000);
+      if (want[r]) c += f ? pxDist(f, want[r]) : 2000;
+      // a hand the target shows must not sit behind the weapon (weighs like 250 px)
+      if (
+        want[r] &&
+        f &&
+        Math.abs(f[0]) < 1 &&
+        Math.abs(f[1]) < 1 &&
+        wr.hidden(g.palm)
+      )
+        c += 250;
     }
-    const sh = weaponShare(rig, pl);
-    c += over(sh, target.shares.weapon) * 4000;
+    const sh = wr.share;
+    // one per cent of share outside its range weighs like 400 px of anchor miss
+    c += over(sh, target.shares.weapon) * 40000;
     const tu = gunTurn(rig, pl, F);
     c +=
       (over(tu.yaw, target.turn.yaw) +
@@ -806,30 +920,40 @@ export function fpSolveTo(
     p0.pitch ?? 0,
     p0.roll ?? 0,
     rig.camera.weaponFov,
+    rig.camera.near,
   ];
+  const nearR = target.near ?? [rig.camera.near, rig.camera.near];
+  xa[7] = Math.max(nearR[0], Math.min(nearR[1], xa[7]));
   const ta = performance.now();
   const A = patternSearch(
     xa,
-    [0.03, 0.03, 0.05, 4, 4, 6, useFov ? 4 : 0],
-    [-0.3, -0.3, 0.08, -80, -60, -60, useFov ? fovR[0] : fov0],
-    [0.4, 0.5, 0.7, 80, 60, 70, useFov ? fovR[1] : fov0],
+    [0.03, 0.03, 0.05, 4, 4, 6, useFov ? 4 : 0, target.near ? 0.03 : 0],
+    [-0.3, -0.3, 0.08, -80, -60, -60, useFov ? fovR[0] : fov0, nearR[0]],
+    [0.4, 0.5, 0.7, 80, 60, 70, useFov ? fovR[1] : fov0, nearR[1]],
     costA,
     opts.rounds ?? 160,
   );
   if (useFov) rig.camera.weaponFov = A.x[6];
+  rig.camera.near = A.x[7];
   stages.push({
     name: "weapon and camera",
     evals: A.evals,
     ms: performance.now() - ta,
     cost: A.cost,
   });
-  // stage B: the elbow targets
+  // stage B: the elbow targets and how low each shoulder sits
   const sup = start.support ?? start.firing;
   const comp = (x: number[]): FpComposition => ({
     ...start,
     place: placeOf(A.x),
-    firing: { elbow: [x[0], x[1], x[2]], shoulder: start.firing.shoulder },
-    support: { elbow: [x[3], x[4], x[5]], shoulder: sup.shoulder },
+    firing: {
+      elbow: [x[0], x[1], x[2]],
+      shoulder: [start.firing.shoulder[0], x[6], start.firing.shoulder[2]],
+    },
+    support: {
+      elbow: [x[3], x[4], x[5]],
+      shoulder: [sup.shoulder[0], x[7], sup.shoulder[2]],
+    },
   });
   const costB = (x: number[], fingers = false) => {
     const c = fpCompose(rig, comp(x), { hand: F, fingers, name: target.name });
@@ -845,6 +969,8 @@ export function fpSolveTo(
           (n.startsWith("exit") ? 0.6 : 1) *
           (m.anchors[n] ? pxDist(m.anchors[n], want[n]) : 1500);
     k += over(m.shares.arms, target.shares.arms) * 3000;
+    // the upper arms stay out of view (one per cent of frame weighs like 200 px)
+    k += m.shares.upper * 20000;
     if (target.supportWidth)
       k += Math.max(0, target.supportWidth - m.supportWidth) * 2;
     k += Math.max(0, (target.cutPx ?? 60) - m.cutPx) * 3;
@@ -852,15 +978,20 @@ export function fpSolveTo(
       k += Math.max(0, a.mm - 3) * 40 + Math.max(0, a.elbowAngle - 140) * 5;
     return k;
   };
-  const xb = [...start.firing.elbow, ...sup.elbow];
+  const xb = [
+    ...start.firing.elbow,
+    ...sup.elbow,
+    start.firing.shoulder[1],
+    sup.shoulder[1],
+  ];
   const tb = performance.now();
   const B = patternSearch(
     xb,
-    [0.06, 0.06, 0.06, 0.06, 0.06, 0.06],
-    [-0.1, 0.1, -0.3, -0.5, 0.1, -0.3],
-    [0.6, 0.9, 0.4, 0.3, 0.9, 0.5],
+    [0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06],
+    [-0.1, 0.1, -0.3, -0.5, 0.1, -0.3, 0.2, 0.2],
+    [0.6, 0.9, 0.4, 0.3, 0.9, 0.5, 0.6, 0.6],
     costB,
-    opts.elbowRounds ?? 24,
+    opts.elbowRounds ?? 20,
   );
   stages.push({
     name: "elbows",

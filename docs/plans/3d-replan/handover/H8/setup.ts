@@ -45,7 +45,7 @@ export function person(sex: Sex, dress: Dress = "dressed") {
   // the joined mesh: visible body faces (all vertices kept), then each piece
   const P: number[] = Array.from(body.positions);
   const T: number[] = [];
-  const src: { kind: "body" | "piece"; tri: number; colour?: V3 }[] = [];
+  const src: { kind: "body" | "piece"; tri: number; colour?: V3; piece?: number }[] = [];
   const BT = body.triangles;
   for (let t = 0; t < BT.length / 3; t++) {
     if (mask?.hidden[t]) continue;
@@ -55,13 +55,13 @@ export function person(sex: Sex, dress: Dress = "dressed") {
   const joints: number[] = Array.from(body.weights.joints);
   const shares: number[] = Array.from(body.weights.shares);
   const offs: number[] = [nb];
-  for (const p of pieces) {
+  for (const [pk, p] of pieces.entries()) {
     const o = P.length / 3;
     for (let i = 0; i < p.positions.length; i++) P.push(p.positions[i]);
     const colour = p.name.startsWith("glove") ? CLOTH.glove : CLOTH.sleeve;
     for (let t = 0; t < p.triangles.length / 3; t++) {
       T.push(p.triangles[3 * t] + o, p.triangles[3 * t + 1] + o, p.triangles[3 * t + 2] + o);
-      src.push({ kind: "piece", tri: t, colour });
+      src.push({ kind: "piece", tri: t, colour, piece: pk });
     }
     for (let i = 0; i < (p.positions.length / 3) * INFLUENCES; i++) {
       joints.push(p.weights.joints[i]);

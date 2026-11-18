@@ -292,7 +292,7 @@ export function carbine(): FpGun & { colours: { body: V3[]; magazine: V3[]; bolt
       { chamfer: 0.002 },
     ),
   );
-  parts.push(extrude([...arc([0.035, -0.03], [0.04, -0.056], 0.006, 4), [0.035, -0.056], ...arc([0.03, -0.054], [0.03, -0.03], -0.004, 3)], 0.006, C.steel, { chamfer: 0.001 }));
+  parts.push(extrude([...arc([0.027, -0.03], [0.032, -0.056], 0.006, 4), [0.027, -0.056], ...arc([0.022, -0.054], [0.022, -0.03], -0.004, 3)], 0.006, C.steel, { chamfer: 0.001 }));
   const body = join(parts);
   // curved magazine
   const front = arc([0.158, -0.03], [0.215, -0.235], -0.018, 8);
@@ -314,8 +314,8 @@ export function carbine(): FpGun & { colours: { body: V3[]; magazine: V3[]; bolt
     tris,
     frames: {
       grip: { at: [0, -0.085, -0.035], axis: gAxis, front: [0, 0, 1] },
-      trigger: [0, -0.05, 0.036],
-      fore: { at: [0, by, 0.32], axis: [0, 0, 1] },
+      trigger: [0, -0.05, 0.029],
+      fore: { at: [0, by, 0.22], axis: [0, 0, 1] },
       butt: [0, -0.012, -0.342],
       sight: { rear: [0, 0.092, -0.07], front: [0, 0.092, 0.43] },
       magazine: { at: [0, -0.04, 0.12], out: norm([0, -1, 0.25]) },
