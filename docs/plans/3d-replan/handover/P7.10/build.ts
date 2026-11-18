@@ -1435,6 +1435,7 @@ const HM = remeshHead(
     mirror: (f) => fIdx.get(mirror[fCorners[f]]) ?? -1,
   },
   Number(process.env.P710_ROUNDS ?? 10),
+  process.env.P710_EAR === "faceted" ? undefined : HS.densePositions(frame),
 );
 for (const l of HM.lines) out(l);
 // combos of the subdivided source head (exact linear mixes), for weights and the base position

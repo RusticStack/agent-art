@@ -761,6 +761,8 @@ export const HEAD_SMOOTH = {
     lips: 0.06,
     eye: 0.06,
     ear: 0,
+    /** The skin round the pinna (the source ear label's outer part). */
+    ear_skin: 0,
   } as Record<string, number>,
   iterations: 60,
   subdivisions: 2,
@@ -795,3 +797,13 @@ export const HEAD_FEATURES: string[][] = [
   ["mouth_m", "ml", "corner"], // mouth line
   ["colu_m", "nostril", "wing_b"], // nostril base
 ];
+
+/**
+ * P7.10 ear: one standard ear for every body, the source's own pinna (its dense triangles, exact
+ * in every shape and morph). The head's facets round it start at `rootEdge` (m) on its root loop
+ * and grow by `grade` per metre away from it.
+ */
+export const EAR = {
+  rootEdge: 0.004,
+  grade: 0.35,
+};

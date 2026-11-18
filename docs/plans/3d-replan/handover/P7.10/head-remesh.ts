@@ -6,6 +6,7 @@
 // a point of S (`s`: subdivided vertices and weights); build.ts turns these into combos plus a
 // smoothing offset per shape.
 import type { HeadSource } from "./head.ts";
+import { EAR } from "../../../../../src/core3d/human/statement.ts";
 import { HEAD_SIZING } from "../../../../../src/core3d/human/statement.ts";
 import { SurfaceGrid } from "../../../../../src/core3d/soft/remesh/closest.ts";
 import { blendMask } from "../../../../../src/core3d/soft/remesh/smooth.ts";
@@ -94,6 +95,21 @@ export function sizingField(hs: HeadSource, Ss: Float64Array[]): Float64Array {
     }
     if (!ch) break;
   }
+  // round the ear (the source pinna, fine): from its border's size, growing EAR.grade per metre
+  const Le = new Float64Array(n).fill(Infinity);
+  for (let v = 0; v < n; v++) if (ear(v) && hs.rings[v].some((u) => !ear(u))) Le[v] = EAR.rootEdge;
+  for (let pass = 0; pass < 400; pass++) {
+    let ch = 0;
+    for (let v = 0; v < n; v++) {
+      if (ear(v)) continue;
+      for (const u of hs.rings[v]) {
+        const d = Math.hypot(S0[u * 3] - S0[v * 3], S0[u * 3 + 1] - S0[v * 3 + 1], S0[u * 3 + 2] - S0[v * 3 + 2]);
+        if (Le[v] > Le[u] + EAR.grade * d + 1e-9) ((Le[v] = Le[u] + EAR.grade * d), ch++);
+      }
+    }
+    if (!ch) break;
+  }
+  for (let v = 0; v < n; v++) if (!ear(v)) L[v] = Math.min(L[v], Le[v]);
   return L;
 }
 
@@ -103,6 +119,8 @@ export function remeshHead(
   size: Float64Array,
   fm: FacetedMesh,
   rounds = 10,
+  /** Dense head frame positions (local ids): with it, the ear is the template (step 4). */
+  Dframe?: Float64Array,
 ): HeadMesh {
   const lines: string[] = [];
   const T = fm.tris;
@@ -131,35 +149,48 @@ export function remeshHead(
     }
   }
   lines.push(`head: ${head.size} of ${nf} faceted triangles above the neck ring`);
-  // 2. the left half by a cut at x = 0; a half vertex is a faceted vertex or a cut point
-  type HV = { f?: number; cut?: [number, number, number] };
+  // 2. the start: the dense source head's left half at its S positions (cut at x = 0); a half
+  // vertex is a dense vertex (a point of S), a neck ring corner (a faceted vertex), or a cut point
+  if (!Dframe) throw new Error("remeshHead needs the dense head");
+  type HV = { f?: number; cut?: [number, number, number]; s?: [number, number][] };
   const hv: HV[] = [];
   const hvOf = new Map<string, number>();
-  const vOfF = (f: number) => {
-    const k = `f${f}`;
-    if (!hvOf.has(k)) (hvOf.set(k, hv.length), hv.push({ f }));
+  const neckF = new Map<number, number>();
+  hs.neck.forEach((u, i) => neckF.set(u, fm.neck[i]));
+  const vOfU = (u: number) => {
+    const k = `u${u}`;
+    if (!hvOf.has(k)) (hvOf.set(k, hv.length), hv.push(neckF.has(u) ? { f: neckF.get(u)! } : { s: [[u, 1]] }));
     return hvOf.get(k)!;
   };
   const eps = 1e-4; // the source midline is within 0.1 mm of x = 0
-  const sideOf = (f: number) => (X[f * 3] > eps ? 1 : X[f * 3] < -eps ? -1 : 0);
+  const xs = (u: number) => Sframe[u * 3];
+  const sideOf = (u: number) => (xs(u) > eps ? 1 : xs(u) < -eps ? -1 : 0);
   const cuts: { a: number; b: number; h: number }[] = [];
   const cutOf = (a: number, b: number) => {
     const [p, q] = a < b ? [a, b] : [b, a];
     const k = `c${p},${q}`;
     if (!hvOf.has(k)) {
-      const t = X[p * 3] / (X[p * 3] - X[q * 3]);
+      const t = xs(p) / (xs(p) - xs(q));
       hvOf.set(k, hv.length);
-      cuts.push({ a: p, b: q, h: hv.length });
-      hv.push({ cut: [p, q, t] });
+      if (neckF.has(p) && neckF.has(q)) {
+        cuts.push({ a: neckF.get(p)!, b: neckF.get(q)!, h: hv.length });
+        hv.push({ cut: [neckF.get(p)!, neckF.get(q)!, t] });
+      } else hv.push({ s: [[p, 1 - t], [q, t]] });
     }
     return hvOf.get(k)!;
   };
+  const HT = hs.T;
+  const pinnaT: number[][] = [];
   const halfT: number[][] = [];
-  for (const t of head) {
-    const v = [T[t * 3], T[t * 3 + 1], T[t * 3 + 2]];
+  for (let t = 0; t < HT.length; t += 3) {
+    const v = [HT[t], HT[t + 1], HT[t + 2]];
+    if (v.every((u) => zoneOf(hs.label[u]) === "ear" && xs(u) > 0)) {
+      pinnaT.push(v);
+      continue;
+    }
     const s = v.map(sideOf);
     if (s.every((x) => x >= 0)) {
-      if (s.some((x) => x > 0)) halfT.push(v.map(vOfF));
+      if (s.some((x) => x > 0)) halfT.push(v.map(vOfU));
       continue;
     }
     if (s.every((x) => x <= 0)) continue;
@@ -167,7 +198,7 @@ export function remeshHead(
     for (let k = 0; k < 3; k++) {
       const a = v[k],
         b = v[(k + 1) % 3];
-      if (s[k] >= 0) poly.push(vOfF(a));
+      if (s[k] >= 0) poly.push(vOfU(a));
       if ((s[k] > 0 && s[(k + 1) % 3] < 0) || (s[k] < 0 && s[(k + 1) % 3] > 0)) poly.push(cutOf(a, b));
     }
     for (let k = 1; k + 1 < poly.length; k++) halfT.push([poly[0], poly[k], poly[k + 1]]);
@@ -175,13 +206,21 @@ export function remeshHead(
   const pos = (h: number): V3 => {
     const s = hv[h];
     if (s.f !== undefined) return [Math.abs(X[s.f * 3]) < eps ? 0 : X[s.f * 3], X[s.f * 3 + 1], X[s.f * 3 + 2]];
+    if (s.s) {
+      const p: V3 = [0, 0, 0];
+      for (const [u, w] of s.s) for (let k = 0; k < 3; k++) p[k] += w * Sframe[u * 3 + k];
+      if (Math.abs(p[0]) < eps) p[0] = 0;
+      return p;
+    }
     const [a, b, t] = s.cut!;
-    return [0, 1, 2].map((k) => X[a * 3 + k] * (1 - t) + X[b * 3 + k] * t) as V3;
+    const p = [0, 1, 2].map((k) => X[a * 3 + k] * (1 - t) + X[b * 3 + k] * t) as V3;
+    p[0] = 0;
+    return p;
   };
-  // 3. the ear: faces with three ear corners are set aside; the hole's border is the root loop
-  const isEar = (h: number) => hv[h].f !== undefined && zoneOf(fm.label[hv[h].f!]) === "ear";
-  const earT = halfT.filter((t) => t.every(isEar));
-  const keepT = halfT.filter((t) => !t.every(isEar));
+  const isNeck = (h: number) => hv[h].f !== undefined || hv[h].cut !== undefined;
+  const keepT = halfT;
+  const earT: number[][] = [];
+  // 3. borders: the neck ring and the pinna's root loop are kept; the midline slides
   const cnt = new Map<string, [number, number, number]>();
   for (const t of keepT)
     for (let k = 0; k < 3; k++) {
@@ -193,31 +232,32 @@ export function remeshHead(
       else cnt.set(key, [a, b, 1]);
     }
   const bedges = [...cnt.values()].filter((c) => c[2] === 1);
-  const neckSet = new Set(fm.neck);
-  const isNeck = (h: number) =>
-    (hv[h].f !== undefined && neckSet.has(hv[h].f!)) ||
-    (hv[h].cut !== undefined && neckSet.has(hv[h].cut![0]) && neckSet.has(hv[h].cut![1]));
   const fixed = new Set<number>();
   const locked = new Set<string>();
-  let earEdges = 0;
   for (const [a, b] of bedges) {
     const neck = isNeck(a) && isNeck(b);
-    const ear = isEar(a) || isEar(b);
-    // every border off the midline is kept: the neck ring and the ear's root loop
-    const mid = Math.abs(pos(a)[0]) < 1e-6 && Math.abs(pos(b)[0]) < 1e-6;
+    const mid = pos(a)[0] === 0 && pos(b)[0] === 0;
     if (neck || !mid) (locked.add(ek(a, b)), fixed.add(a), fixed.add(b));
-    if (ear) earEdges++;
   }
-  for (const ch of fm.features) {
-    const hs2 = ch.map((f) => hvOf.get(`f${f}`));
-    for (const h of hs2) if (h !== undefined) fixed.add(h);
-    for (let i = 0; i + 1 < hs2.length; i++)
-      if (hs2[i] !== undefined && hs2[i + 1] !== undefined) locked.add(ek(hs2[i]!, hs2[i + 1]!));
-  }
+  // features: the dense corner nearest each stated feature point stays
+  let feat = 0;
+  for (const ch of fm.features)
+    for (const f of ch) {
+      const q: V3 = [X[f * 3], X[f * 3 + 1], X[f * 3 + 2]];
+      let best = -1,
+        bd = 0.004;
+      for (let h = 0; h < hv.length; h++) {
+        const s = hv[h];
+        if (!s.s || s.s.length !== 1) continue;
+        const p = pos(h);
+        const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+        if (d < bd) ((bd = d), (best = h));
+      }
+      if (best >= 0) (fixed.add(best), feat++);
+    }
   lines.push(
-    `head left half: ${keepT.length} triangles, ${earT.length} ear triangles set aside (root loop ${earEdges} edges); ${fixed.size} fixed corners, ${locked.size} locked edges`,
-  );
-  // 4. S (left half, no ears) to project on and to read the size from
+    `head left half (dense source on S): ${keepT.length} triangles, ${pinnaT.length} pinna triangles set aside; ${fixed.size} fixed corners (${feat} feature points), ${locked.size} locked edges`,
+  );  // 4. S (left half, no ears) to project on and to read the size from
   const ST = hs.sub.triangles;
   const grid = new SurfaceGrid(
     Sframe,
@@ -298,6 +338,7 @@ export function remeshHead(
   const specOfHv = (o: number): VSpec => {
     const s = hv[o];
     if (s.f !== undefined) return { f: s.f };
+    if (s.s) return { s: s.s };
     const [a, b, t] = s.cut!;
     return { mix: [[a, 1 - t], [b, t]] };
   };
@@ -343,19 +384,69 @@ export function remeshHead(
     tris.push([Lid[a], Lid[b], Lid[c]]);
     tris.push([Rid[a], Rid[c], Rid[b]]);
   }
-  // the ear, as on the faceted base, both sides
-  const hvId = (h: number) => {
-    const v = back.get(h);
-    if (v !== undefined) return [Lid[v], Rid[v]];
-    const s = specOfHv(h);
-    return [add(s, fm.label[hv[h].f!]), add(mirrorSpec(s), swapSide(fm.label[hv[h].f!]))];
-  };
-  for (const t of earT) {
-    const ids = t.map(hvId);
-    tris.push([ids[0][0], ids[1][0], ids[2][0]]);
-    tris.push([ids[0][1], ids[2][1], ids[1][1]]);
-  }
-  // 6. the body: faceted triangles outside the head; a chord cut by the midline split at its cut point
+  if (Dframe) {
+    // the ear template on the root loop: the left half's border edges off the midline and the neck
+    const dir = new Map<number, number>();
+    const cntE = new Map<string, number>();
+    for (let t = 0; t < cf.triangles.length; t += 3)
+      for (let k = 0; k < 3; k++) {
+        const key = ek(cf.triangles[t + k], cf.triangles[t + ((k + 1) % 3)]);
+        cntE.set(key, (cntE.get(key) ?? 0) + 1);
+      }
+    for (let t = 0; t < cf.triangles.length; t += 3)
+      for (let k = 0; k < 3; k++) {
+        const a = cf.triangles[t + k],
+          b = cf.triangles[t + ((k + 1) % 3)];
+        if (cntE.get(ek(a, b)) !== 1) continue;
+        if (onMid(a) && onMid(b)) continue;
+        const oa = r.from[a],
+          ob = r.from[b];
+        if (oa >= 0 && ob >= 0 && isNeck(oa) && isNeck(ob)) continue;
+        dir.set(a, b);
+      }
+    // the head runs a -> b; the ear runs the other way
+    const loop: number[] = [];
+    const first = [...dir.keys()][0];
+    for (let v = first, i = 0; i <= dir.size; i++) {
+      loop.push(v);
+      v = dir.get(v)!;
+      if (v === first) break;
+    }
+    if (loop.length !== dir.size) throw new Error(`ear root loop: ${loop.length} of ${dir.size} edges chained`);
+    // the pinna's own triangles on the root loop (its corners are the remesh's fixed root corners)
+    const atLoop = new Map<number, number>();
+    for (const v of loop) {
+      const o = r.from[v];
+      const s = o >= 0 ? hv[o].s : undefined;
+      if (s && s.length === 1) atLoop.set(s[0][0], v);
+    }
+    const idOf = new Map<number, number[]>();
+    const pid = (u: number) => {
+      if (!idOf.has(u)) {
+        const v = atLoop.get(u);
+        idOf.set(u, v !== undefined ? [Lid[v], Rid[v]] : [add({ s: [[u, 1]] }, "left_ear"), add(mirrorSpec({ s: [[u, 1]] }), "right_ear")]);
+      }
+      return idOf.get(u)!;
+    };
+    for (const t of pinnaT) {
+      const ids = t.map(pid);
+      tris.push([ids[0][0], ids[1][0], ids[2][0]]);
+      tris.push([ids[0][1], ids[2][1], ids[1][1]]);
+    }
+    lines.push(`ear: the source pinna, ${pinnaT.length} triangles per ear on a root loop of ${loop.length} corners (${atLoop.size} matched)`);  } else {
+    // the ear, as on the faceted base, both sides
+    const hvId = (h: number) => {
+      const v = back.get(h);
+      if (v !== undefined) return [Lid[v], Rid[v]];
+      const s = specOfHv(h);
+      return [add(s, fm.label[hv[h].f!]), add(mirrorSpec(s), swapSide(fm.label[hv[h].f!]))];
+    };
+    for (const t of earT) {
+      const ids = t.map(hvId);
+      tris.push([ids[0][0], ids[1][0], ids[2][0]]);
+      tris.push([ids[0][1], ids[2][1], ids[1][1]]);
+    }
+  }  // 6. the body: faceted triangles outside the head; a chord cut by the midline split at its cut point
   const cutOnChord = new Map<string, number>();
   for (const c of cuts) if (chords.has(ek(c.a, c.b)) && back.has(c.h)) cutOnChord.set(ek(c.a, c.b), Lid[back.get(c.h)!]);
   const bodyTris: number[][] = [];

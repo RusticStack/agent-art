@@ -23,6 +23,9 @@ export interface Snap {
 const HEAD_SMOOTH_ZONES = HEAD_SMOOTH.zones;
 export const HEAD_SMOOTH_ITERATIONS = Number(process.env.P710_SMOOTH_IT ?? HEAD_SMOOTH.iterations);
 export const HEAD_SUBDIVISIONS = HEAD_SMOOTH.subdivisions;
+/** The pinna inside the source ear label: skin is coarser (mean edge over `fine` m near the
+ * membrane, or over `coarse` m anywhere); `membrane` m off a membrane spanned over the label. */
+const PINNA = { membrane: 0.004, fine: 0.0045, coarse: 0.006, far: 0.007 };
 
 export interface HeadSource {
   /** Snapshot (dense) ids of the head vertices; local index = position in this list. */
@@ -39,6 +42,9 @@ export interface HeadSource {
   subMirror: Int32Array;
   rings: Int32Array[];
   mask: Float64Array;
+  /** The source ear label before the pinna split (1), and the membrane spanned over it (frame). */
+  earLabel: Uint8Array;
+  membrane: Float64Array;
   /** S evaluated for an array per dense head vertex (stride values each). */
   smooth(X: ArrayLike<number>, stride?: number): Float64Array;
   /** Local dense head positions of a source shape. */
@@ -111,6 +117,47 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
     }
   }
   const label = ids.map((v) => snap.label[v]);
+  // the pinna: the source "ear" label also covers a patch of skin round the ear; that skin is
+  // flooded in from the label's border (coarse, or near a membrane spanned over the label) and
+  // becomes scalp, so it is smoothed and remeshed with the head
+  const earLabel = new Uint8Array(n);
+  const earSkin = new Uint8Array(n);
+  const membrane = P.slice();
+  {
+    const R = vertexRings(T, n);
+    const isE = (v: number) => zone(label[v]) === "ear";
+    for (let v = 0; v < n; v++) earLabel[v] = isE(v) ? 1 : 0;
+    const Q = membrane;
+    for (let it = 0; it < 800; it++)
+      for (let v = 0; v < n; v++)
+        if (isE(v))
+          for (let k = 0; k < 3; k++) {
+            let s = 0;
+            for (const u of R[v]) s += Q[u * 3 + k];
+            Q[v * 3 + k] = s / R[v].length;
+          }
+    const edge = new Float64Array(n);
+    for (let v = 0; v < n; v++) {
+      let s = 0;
+      for (const u of R[v]) s += Math.hypot(P[v * 3] - P[u * 3], P[v * 3 + 1] - P[u * 3 + 1], P[v * 3 + 2] - P[u * 3 + 2]);
+      edge[v] = s / (R[v].length || 1);
+    }
+    const disp = (v: number) => Math.hypot(P[v * 3] - Q[v * 3], P[v * 3 + 1] - Q[v * 3 + 1], P[v * 3 + 2] - Q[v * 3 + 2]);
+    const skin = new Uint8Array(n);
+    const st: number[] = [];
+    for (let v = 0; v < n; v++) if (isE(v) && R[v].some((u) => !isE(u))) ((skin[v] = 1), st.push(v));
+    while (st.length) {
+      const v = st.pop()!;
+      for (const u of R[v])
+        if (!skin[u] && isE(u) && ((disp(u) < PINNA.membrane && edge[u] > PINNA.fine) || (edge[u] > PINNA.coarse && disp(u) < PINNA.far)))
+          ((skin[u] = 1), st.push(u));
+    }
+    // both sides alike
+    for (let v = 0; v < n; v++) if (skin[v] && mirror[v] >= 0) skin[mirror[v]] = 1;
+    let moved = 0;
+    for (let v = 0; v < n; v++) if (skin[v]) ((label[v] = "scalp"), (earSkin[v] = 1), moved++);
+    void moved;
+  }
   const neck = snap.neck.map((v) => local.get(v)!);
   const sub = subdivideLinear(T, n, HEAD_SUBDIVISIONS);
   const subLabel: string[] = label.slice();
@@ -123,6 +170,22 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
     subLabel.push((HEAD_SMOOTH_ZONES[zone(la)] ?? 1) <= (HEAD_SMOOTH_ZONES[zone(lb)] ?? 1) ? la : lb);
   }
   const subMirror = subdivideMirror(sub, mirror);
+  {
+    // a midpoint whose mirrored edge does not exist (a few source faces are not mirrored): the
+    // nearest subdivided vertex to its mirrored place
+    const Xs = applySubdivision(sub, P, 3);
+    const miss: number[] = [];
+    for (let v = 0; v < sub.count; v++) if (subMirror[v] < 0) miss.push(v);
+    for (const v of miss) {
+      let best = -1,
+        bd = Infinity;
+      for (let u = 0; u < sub.count; u++) {
+        const d = Math.hypot(Xs[u * 3] + Xs[v * 3], Xs[u * 3 + 1] - Xs[v * 3 + 1], Xs[u * 3 + 2] - Xs[v * 3 + 2]);
+        if (d < bd) ((bd = d), (best = u));
+      }
+      subMirror[v] = best;
+    }
+  }
   const rings = vertexRings(sub.triangles, sub.count);
   // boundary (the neck ring chords): kept
   const bnd = new Uint8Array(sub.count);
@@ -141,7 +204,10 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
       }
   }
   const raw = new Float64Array(sub.count);
-  for (let v = 0; v < sub.count; v++) raw[v] = bnd[v] ? 0 : (HEAD_SMOOTH_ZONES[zone(subLabel[v])] ?? 1);
+  // the skin round the pinna (the crease behind it) is smoothed only a little
+  const subSkin = Array.from(applySubdivision(sub, earSkin, 1), (x) => x > 0);
+  for (let v = 0; v < sub.count; v++)
+    raw[v] = bnd[v] ? 0 : subSkin[v] ? (HEAD_SMOOTH_ZONES.ear_skin ?? 0.15) : (HEAD_SMOOTH_ZONES[zone(subLabel[v])] ?? 1);
   // ears stay exact; the rest blends over a few rings
   const isEar = (v: number) => zone(subLabel[v]) === "ear" || bnd[v] === 1;
   const mask = blendMask(raw, rings, 12, isEar);
@@ -154,5 +220,5 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
     const all = Src.evalCombos(ids.map((v) => snap.combos[v]), shape);
     return all;
   };
-  return { ids, T: Uint32Array.from(T), label, mirror, neck, sub, subLabel, subMirror, rings, mask, smooth, densePositions };
+  return { ids, T: Uint32Array.from(T), label, mirror, neck, sub, subLabel, subMirror, rings, mask, smooth, densePositions, earLabel, membrane };
 }
