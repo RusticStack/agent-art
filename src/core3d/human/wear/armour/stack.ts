@@ -8,10 +8,17 @@ import { buildArmour } from "./plate.ts";
 import type { FitPose } from "../fit.ts";
 import { fixFit } from "../fit.ts";
 import { fixArmour } from "./fix.ts";
+import type { FormPlateSpec, FormSpec } from "./form.ts";
+import { buildForm, buildFormPlate } from "./form.ts";
+import type { HelmetSpec } from "./helmet-form.ts";
+import { buildHelmetForm } from "./helmet-form.ts";
+
+/** Any armour statement: a plate on the body, a form, a plate on a form, a helmet form. */
+export type AnySpec = ArmourSpec | FormSpec | FormPlateSpec | HelmetSpec;
 
 /** One piece of a stack: its statement and the names of earlier pieces it lies over. */
 export interface StackEntry {
-  spec: ArmourSpec;
+  spec: AnySpec;
   /** Earlier pieces of the stack it stands over ("all" for every one). */
   over?: string[] | "all";
 }
@@ -38,10 +45,27 @@ export function buildStack(
         );
       return p;
     });
-    out.push(buildArmour(body, e.spec, [...under, ...over], extra));
+    out.push(buildPiece(body, e.spec, [...under, ...over], extra));
   }
   return out;
 }
+
+/** Builds one statement of any kind (a form, a plate on a form, a helmet form, a plate). */
+export function buildPiece(
+  body: WearBody,
+  spec: AnySpec,
+  under: WearPiece[] = [],
+  extra: { positions: ArrayLike<number>; triangles: ArrayLike<number> }[] = [],
+): ArmourPiece {
+  if ("stations" in spec) return buildForm(body, spec);
+  if ("on" in spec) return buildFormPlate(body, spec, under);
+  if ("helmet" in spec) return buildHelmetForm(body, spec);
+  return buildArmour(body, spec, under, extra);
+}
+
+/** A rigid piece of the form kind (a form, a plate on a form, a helmet): built clear, never fixed. */
+export const isFormKind = (spec: AnySpec) =>
+  "stations" in spec || "on" in spec || "helmet" in spec;
 
 /**
  * The clothing pieces a statement lies on: those anchored on its regions (a gloved hand near the
@@ -49,10 +73,11 @@ export function buildStack(
  */
 export function clothingUnder(
   body: WearBody,
-  spec: ArmourSpec,
+  spec: AnySpec,
   under: WearPiece[],
 ): WearPiece[] {
-  const leaves = spec.regions?.length ? leafSet(body, spec.regions) : null;
+  const regions = "regions" in spec ? spec.regions : undefined;
+  const leaves = regions?.length ? leafSet(body, regions) : null;
   if (!leaves) return under;
   return under.filter((u) => {
     for (let v = 0; v < u.anchors.tri.length; v++)
@@ -79,7 +104,10 @@ export function fixStack(
     const names = e.over === "all" ? out.map((q) => q.name) : (e.over ?? []);
     const over = out.filter((q) => names.includes(q.name));
     const mine = clothingUnder(body, e.spec, under);
-    if (e.spec.bind === "body") {
+    if (isFormKind(e.spec)) {
+      out.push(p);
+      lines.push(`${p.name}: a form piece, built clear (not fixed)`);
+    } else if ("bind" in e.spec && e.spec.bind === "body") {
       const r = fixFit(body, p, { poses, under: [...mine, ...over] });
       out.push({ ...p, ...r.piece } as ArmourPiece);
       lines.push(r.reply.split("\n")[0]);

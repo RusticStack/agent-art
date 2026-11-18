@@ -14,6 +14,8 @@ import type { ArmourPiece } from "./plate.ts";
 import { ANGULAR } from "./angular.ts";
 import { GLOVE_PLATES, LIMBS } from "./limbs.ts";
 import type { ArmourPaint } from "./paint.ts";
+import { TROOPER } from "./trooper.ts";
+import { dressSuit } from "./suit.ts";
 
 const A = { ...ANGULAR, ...LIMBS };
 const e = (name: string, over?: string[] | "all"): StackEntry => {
@@ -79,7 +81,11 @@ export const LIGHT: StackEntry[] = [
 export const SETS: Record<string, StackEntry[]> = {
   heavy: HEAVY,
   light: LIGHT,
+  trooper: TROOPER,
 };
+
+/** Sets worn over the under-suit (built from forms) rather than over clothing. */
+export const SUIT_SETS = new Set(["trooper"]);
 
 /** The clothing each set is dressed over (from the clothing kit). */
 export const UNDER: Record<string, PieceSpec[]> = {
@@ -270,7 +276,10 @@ export function dressArmour(
   const named = typeof set === "string" ? set : opts.set;
   const clothing = opts.clothing ?? (named ? UNDER[named] : []) ?? [];
   const poses = opts.poses ?? allPoses(body);
-  const dressed = dress(body, clothing, { poses });
+  const dressed =
+    named && SUIT_SETS.has(named) && !opts.clothing
+      ? dressSuit(body, poses)
+      : dress(body, clothing, { poses });
   const under = dressed.pieces;
   let armour = buildStack(body, entries, under);
   if (opts.fix !== false)

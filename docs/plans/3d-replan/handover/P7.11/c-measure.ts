@@ -2,8 +2,10 @@
 // Per piece: triangles, faces by kind, stated and measured thickness, offset of the inner side
 // from the skin and from the nearest clothing, outer surface from the skin, panel count, smallest
 // detail (edge lengths on the outer faces), size. Per view (front, left side): the silhouette's
-// share that is skin, clothing, soft armour (carrier, pads) and hard armour (plates, glass), in
-// height bands; a label picture of each view.
+// share that is skin, clothing, soft armour (carrier, pads), hard armour (plates, glass), the
+// under-suit and kit, in height bands; a label picture of each view. Last, the pass numbers of
+// the armour method's section 4 table as far as they apply (step 1: suit, forms, plates on forms,
+// helmet), with the 80 % column beside them.
 // node c-measure.ts <sex> <set> <out-prefix> [--fix]
 import sharp from "sharp";
 import { wearBody } from "../../../../../src/core3d/human/wear/body.ts";
@@ -109,21 +111,32 @@ const clothTris = d.dressed.pieces.reduce((a, c) => a + c.triangles.length / 3, 
 console.log(`triangles: armour ${allTris} in ${d.armour.length} pieces, clothing ${clothTris} in ${d.dressed.pieces.length} pieces, body ${body.triangles.length / 3} (${d.dressed.mask.count} hidden)`);
 
 // silhouette shares per view
+const shares: Record<string, number[]> = {};
 const RES = 0.002;
-const LAB = { bg: 0, skin: 1, cloth: 2, soft: 3, hard: 4 };
-const COL: Record<number, V3> = { 0: [235, 235, 230], 1: [222, 170, 140], 2: [110, 120, 95], 3: [70, 90, 140], 4: [40, 40, 44] };
+const LAB = { bg: 0, skin: 1, cloth: 2, soft: 3, hard: 4, suit: 5, kit: 6 };
+const COL: Record<number, V3> = {
+  0: [235, 235, 230],
+  1: [222, 170, 140],
+  2: [110, 120, 95],
+  3: [70, 90, 140],
+  4: [40, 40, 44],
+  5: [150, 60, 150],
+  6: [230, 150, 30],
+};
+const isSuit = (c: { layer?: string; name: string }) => c.layer === "under" || c.name === "undersuit";
 const views: { name: string; d: V3; u: V3 }[] = [
   { name: "front", d: [0, 0, 1], u: [1, 0, 0] },
   { name: "left side", d: [1, 0, 0], u: [0, 0, -1] },
 ];
 const items: { P: ArrayLike<number>; T: ArrayLike<number>; lab: (f: number) => number; skip?: (f: number) => boolean }[] = [
   { P: body.positions, T: body.triangles, lab: () => LAB.skin, skip: (f) => d.dressed.mask.hidden[f] === 1 },
-  ...d.dressed.pieces.map((c) => ({ P: c.positions, T: c.triangles, lab: () => LAB.cloth })),
+  ...d.dressed.pieces.map((c) => ({ P: c.positions, T: c.triangles, lab: () => (isSuit(c) ? LAB.suit : LAB.cloth) })),
   ...d.armour.map((p) => ({
     P: p.positions,
     T: p.triangles,
     lab: (f: number) => {
       const fam = p.families[p.family[f]];
+      if (fam === "kit" || p.kind === "kit") return LAB.kit;
       return p.faceKind[f] === FACE.pad || fam === "carrier" || fam === "pad" || fam === "rubber" ? LAB.soft : LAB.hard;
     },
   })),
@@ -174,20 +187,116 @@ for (const vw of views) {
     ["feet (below 0.10 m)", -1, 0.1],
     ["whole", -1, 3],
   ];
-  console.log(`\n${vw.name} view, share of the silhouette (skin / clothing / soft armour / hard armour):`);
+  console.log(`\n${vw.name} view, share of the silhouette (skin / clothing / soft armour / hard armour / suit / kit):`);
   for (const [name, ylo, yhi] of bands) {
-    const n = [0, 0, 0, 0, 0];
+    const n = [0, 0, 0, 0, 0, 0, 0];
     for (let y = 0; y < H; y++) {
       const wy = 2.0 - (y + 0.5) * RES;
       if (wy < ylo || wy >= yhi) continue;
       for (let x = 0; x < W; x++) n[lb[y * W + x]]++;
     }
-    const s = n[1] + n[2] + n[3] + n[4];
-    console.log(`  ${name}: ${[1, 2, 3, 4].map((k) => `${((100 * n[k]) / (s || 1)).toFixed(0)} %`).join(" / ")} of ${(s * RES * RES).toFixed(3)} m2`);
+    const s = n[1] + n[2] + n[3] + n[4] + n[5] + n[6];
+    console.log(`  ${name}: ${[1, 2, 3, 4, 5, 6].map((k) => `${((100 * n[k]) / (s || 1)).toFixed(0)} %`).join(" / ")} of ${(s * RES * RES).toFixed(3)} m2`);
+    shares[`${vw.name}|${name}`] = n.map((x) => x / (s || 1));
   }
   const img = Buffer.alloc(W * H * 3);
   for (let i = 0; i < W * H; i++) for (let c = 0; c < 3; c++) img[3 * i + c] = COL[lb[i]][c];
   const file = `${out}-${vw.name.replace(" ", "-")}.png`;
   await sharp(img, { raw: { width: W, height: H, channels: 3 } }).png().toFile(file);
-  console.log(`  picture ${file} (skin tan, clothing olive, soft armour blue, hard armour near black)`);
+  console.log(`  picture ${file} (skin tan, clothing olive, soft armour blue, hard armour near black, suit purple, kit orange)`);
 }
+
+// ------------------------------------------------ the method's pass numbers (section 4, step 1)
+type Spec = Record<string, unknown> & { thickness?: number; base?: number; on?: string; edge?: { chamfer?: number }; levels?: unknown[]; bosses?: unknown[] };
+const specOf = (p: (typeof d.armour)[number]) => p.spec as unknown as Spec;
+const isForm = (p: (typeof d.armour)[number]) => "stations" in specOf(p) || "helmet" in specOf(p);
+const onForm = (p: (typeof d.armour)[number]) => typeof specOf(p).on === "string";
+const pct = (x: number) => `${Math.round(100 * x)} %`;
+const band = (v: string, b: string, k: number) => shares[`${v}|${b}`]?.[k] ?? NaN;
+const T = "trunk and arms (0.95 to 1.50 m)",
+  HD = "head (above 1.50 m)",
+  WH = "whole";
+// air and walls of plates on forms: distance of the wall's vertices from the host form
+const air: number[] = [],
+  walls: string[] = [],
+  chamfers: string[] = [],
+  lv: string[] = [];
+for (const p of d.armour.filter(onForm)) {
+  const sp = specOf(p);
+  const host = d.armour.find((h) => h.name === sp.on);
+  if (!host) continue;
+  const tree = new TriTree({ positions: host.positions, triangles: host.triangles });
+  const hs: number[] = [];
+  const nt = p.triangles.length / 3;
+  for (let f = 0; f < nt; f++) {
+    if (p.faceKind[f] !== FACE.panelRim) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = P(p.positions, p.triangles[3 * f + k]);
+      hs.push(dist(tree.closest(v, 0.3).point, v));
+    }
+  }
+  const foot = hs.filter((h) => h < (sp.base ?? 0) + 0.004);
+  // air: the foot's height over the form less a stated base (a plate stacked on another)
+  air.push(q(foot, 0.5) - (sp.base ?? 0));
+  walls.push(`${p.name} ${mm(q(hs, 1))}`);
+  chamfers.push(`${p.name} ${mm(sp.edge?.chamfer ?? 0)}`);
+  lv.push(`${p.name} ${1 + (sp.levels?.length ?? 0) + (sp.bosses?.length ? 1 : 0)}`);
+}
+// forms: the depth of the returned edges (the form's own wall down to the suit)
+const formWalls: string[] = [];
+for (const p of d.armour.filter(isForm)) {
+  const nt = p.triangles.length / 3;
+  const ls: number[] = [];
+  for (let f = 0; f < nt; f++) {
+    if (p.faceKind[f] !== FACE.rim) continue;
+    const vs = [0, 1, 2].map((k) => P(p.positions, p.triangles[3 * f + k]));
+    ls.push(Math.max(dist(vs[0], vs[1]), dist(vs[1], vs[2]), dist(vs[2], vs[0])));
+  }
+  formWalls.push(`${p.name} ${mm(q(ls, 0.5))}`);
+}
+// shortest edge on the outer faces outside kit and fittings
+let shortest = Infinity,
+  shortestAt = "";
+for (const p of d.armour) {
+  const nt = p.triangles.length / 3;
+  for (let f = 0; f < nt; f++) {
+    const fam = p.families[p.family[f]];
+    if (fam === "kit" || fam === "fittings" || p.faceKind[f] === FACE.inner || p.faceKind[f] === FACE.pad) continue;
+    const vs = [0, 1, 2].map((k) => P(p.positions, p.triangles[3 * f + k]));
+    for (let e = 0; e < 3; e++) {
+      const l = dist(vs[e], vs[(e + 1) % 3]);
+      if (l > 1e-5 && l < shortest) ((shortest = l), (shortestAt = p.name));
+    }
+  }
+}
+const helm = d.armour.find((p) => (p as { helmetFacts?: unknown }).helmetFacts) as
+  | ((typeof d.armour)[number] & { helmetFacts: { W: number; L: number; drop: number; dmin: number } })
+  | undefined;
+const helmTris = d.armour.filter((p) => helm !== undefined && (p === helm || specOf(p).on === helm.name)).reduce((a, p) => a + p.triangles.length / 3, 0);
+const kitParts = d.armour.filter((p) => p.kind === "kit").length;
+const visibleBody = body.triangles.length / 3 - d.dressed.mask.count;
+const rest = d.totals.find((t) => t.pose === "rest");
+const rows: [string, string, string][] = [
+  ["Loose cloth, front / side (whole)", `${pct(band("front", WH, 2))} / ${pct(band("left side", WH, 2))}`, "0"],
+  ["Loose cloth, trunk and head, front", `${pct(band("front", T, 2))} / ${pct(band("front", HD, 2))}`, "0"],
+  ["Hard share, front / side (whole)", `${pct(band("front", WH, 4))} / ${pct(band("left side", WH, 4))}`, "75 / 72 %"],
+  ["Hard share, trunk band, front / side", `${pct(band("front", T, 4))} / ${pct(band("left side", T, 4))}`, "(75 / 72 %)"],
+  ["Suit share, front / side (whole)", `${pct(band("front", WH, 5))} / ${pct(band("left side", WH, 5))}`, "15 to 25 %"],
+  ["Air under a plate, median mm", `${mm(q(air.filter(Number.isFinite), 0.5))} (worst ${mm(q(air.filter(Number.isFinite), 1))})`, "3"],
+  ["Wall height, plates on forms mm", walls.join(", "), "10 limb / 15 trunk"],
+  ["Return depth of forms, median mm", formWalls.join(", "), "-"],
+  ["Chamfer facet width mm", chamfers.join(", "), "5"],
+  ["Height levels per piece", lv.join(", "), "3"],
+  ["Shortest edge outside kit mm", `${mm(shortest)} (${shortestAt})`, "4"],
+  [
+    "Helmet L/W; chin drop mm",
+    helm ? `${(helm.helmetFacts.L / helm.helmetFacts.W).toFixed(2)}; ${mm(helm.helmetFacts.drop)} (nearest head point ${mm(helm.helmetFacts.dmin)})` : "-",
+    "1.25; 30",
+  ],
+  ["Helmet triangles (form and its plates)", `${helmTris}`, "at most 1,200 (step 1)"],
+  ["Kit parts", `${kitParts}`, "30 / 80"],
+  ["Crossings at rest (body + layers under)", rest ? `${rest.body} + ${rest.layers}` : "-", "2 per pose (step 1: 0)"],
+  ["Triangles, whole figure", `${allTris + clothTris + visibleBody} (armour ${allTris}, suit and clothing ${clothTris}, visible body ${visibleBody})`, "30,000"],
+];
+console.log("\npass numbers (method section 4) | this set | 80 % column");
+for (const r of rows) console.log(r.join(" | "));
