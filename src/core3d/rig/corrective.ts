@@ -35,6 +35,7 @@ import { INFLUENCES, shareOf } from "./weights.ts";
 import type { Pose, PoseSpec, Posed } from "./pose.ts";
 import { forward, skinPositions, solvePose } from "./pose.ts";
 import { crossings, relaxCrossings, resolveContacts } from "./measure.ts";
+import { kernels } from "../backends/kernels.ts";
 
 /** The key a corrective is tied to: one bone's own angles (degrees), as in a pose statement. */
 export interface CorrectiveDriver {
@@ -236,6 +237,89 @@ function dqTwo(
 const dot4 = (a: Quat, b: Quat) =>
   a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 
+const NONE: Corrective[] = [];
+const EMPTY = new Float64Array(0);
+/** Each corrective list's offsets packed one after another, for the kernel. */
+const packedOffsets = new WeakMap<
+  Corrective[],
+  { offs: Float64Array[]; packed: Float64Array }
+>();
+
+function packOffsets(list: Corrective[], n: number): Float64Array | null {
+  if (list.length === 0) return EMPTY;
+  const hit = packedOffsets.get(list);
+  if (
+    hit &&
+    hit.offs.length === list.length &&
+    hit.offs.every((o, k) => o === list[k].offsets) &&
+    hit.packed.length === n * list.length
+  )
+    return hit.packed;
+  if (list.some((c) => c.offsets.length !== n)) return null;
+  const packed = new Float64Array(n * list.length);
+  list.forEach((c, k) => packed.set(c.offsets, k * n));
+  packedOffsets.set(list, { offs: list.map((c) => c.offsets), packed });
+  return packed;
+}
+
+/**
+ * The skinning kernel (native or WASM) for skinCorrectedAt (`verts` listed) and skinLinear
+ * (`verts` null, no correctives): the same bits as the TypeScript below. False when no kernel
+ * runs or the inputs are not in the kernel's form; the caller then runs its TypeScript.
+ */
+function kernelSkin(
+  rest: ArrayLike<number>,
+  list: Corrective[],
+  weights: number[],
+  w: Weights,
+  posed: Posed,
+  verts: Iterable<number> | null,
+  out: Float64Array,
+): boolean {
+  const k = kernels();
+  if (!k) return false;
+  const nv = rest.length / 3;
+  if (
+    !Number.isInteger(nv) ||
+    !(w.joints instanceof Int16Array) ||
+    !(w.shares instanceof Float64Array) ||
+    w.joints.length < nv * INFLUENCES ||
+    w.shares.length < nv * INFLUENCES
+  )
+    return false;
+  const offsets = packOffsets(list, rest.length);
+  if (!offsets) return false;
+  let vs: Uint32Array | null = null;
+  if (verts) {
+    const a = Array.from(verts);
+    for (const v of a)
+      if (!Number.isInteger(v) || v < 0 || v >= nv) return false;
+    vs = Uint32Array.from(a);
+  }
+  const B = posed.skin.length;
+  const boneQ = new Float64Array(B * 4);
+  const boneT = new Float64Array(B * 3);
+  for (let b = 0; b < B; b++) {
+    const s = posed.skin[b];
+    for (let c = 0; c < 4; c++) boneQ[b * 4 + c] = s.q[c];
+    for (let c = 0; c < 3; c++) boneT[b * 3 + c] = s.t[c];
+  }
+  k.skin(
+    {
+      rest: rest instanceof Float64Array ? rest : Float64Array.from(rest),
+      offsets,
+      weights: Float64Array.from(list, (_, i) => weights[i]),
+      joints: w.joints,
+      shares: w.shares,
+      boneQ,
+      boneT,
+      verts: vs,
+    },
+    out,
+  );
+  return true;
+}
+
 /** The skinned positions (linear blend) of rest positions. */
 export function skinLinear(
   rest: ArrayLike<number>,
@@ -244,6 +328,7 @@ export function skinLinear(
 ): Float64Array {
   const nv = rest.length / 3;
   const out = new Float64Array(nv * 3);
+  if (kernelSkin(rest, NONE, [], w, posed, null, out)) return out;
   for (let v = 0; v < nv; v++) {
     const q = lbs([rest[3 * v], rest[3 * v + 1], rest[3 * v + 2]], w, v, posed);
     out[3 * v] = q[0];
@@ -267,8 +352,11 @@ export function skinCorrectedAt(
   verts: Iterable<number>,
 ): Float64Array {
   const out = new Float64Array(rest.length);
+  // read once: the kernel may decline after reading the list
+  const vs = kernels() ? Array.from(verts) : verts;
+  if (kernelSkin(rest, list, weights, w, posed, vs, out)) return out;
   const p: V3 = [0, 0, 0];
-  for (const v of verts) {
+  for (const v of vs) {
     for (let a = 0; a < 3; a++) {
       const i = 3 * v + a;
       let x = +rest[i];

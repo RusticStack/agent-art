@@ -36,3 +36,18 @@ Node.js 26.13 or later is the only runtime that ships. The corpus (`test/perf/co
 ## Compile cache
 
 The entry turns on Node's compile cache. It holds compiled code only and cannot change a result; the corpus runs with it on (cold, then warm).
+
+## Native kernels
+
+The kernel library `native/kernels` (Rust) runs three ways: a Node addon per platform, one WASM module, and the TypeScript beside each caller, kept as the reference. The loader is `src/core3d/backends/kernels.ts`: native, else WASM, else TypeScript. `AGENT_ART_KERNELS=native|wasm|js` forces one (a forced mode that cannot load throws). No Node version guard: the addon uses N-API 4, which every supported Node loads. No `node:ffi`.
+
+Rules every kernel keeps, so the three modes give the same bits:
+
+- The same f64 operations in the same order as the TypeScript. No `mul_add` (stable Rust never fuses `a * b + c` on its own; R9). No fast-math, no SIMD, no relaxed SIMD (WASM arithmetic is IEEE exact; R10).
+- No general power. `x * x` and `sqrt` only; any other power is computed in JS and passed in (see `Math.pow` above).
+- No transcendental (`sin`, `cos`, `atan2`, `acos`, `exp`, `log`). The Rust `libm` crate is not V8's code (R8). A kernel that needs one takes the values from JS, or calls a port proven bit-equal to V8 on a large sample.
+- JavaScript semantics where Rust's differ, in `native/kernels/src/jsmath.rs`: `Math.min` and `Math.max` (NaN wins, -0 below +0), `Math.hypot` (V8's scaled compensated sum), `Math.round` (ceil, then one down), ToInt32 for stores into an `Int32Array`, and `Map` keys compared as SameValueZero.
+- Iteration order is part of the result. The crossing kernel visits grid cells in first-insertion order and each cell in triangle order, and keeps `checkMesh`'s one-partner rule: a triangle reports only the first pair that crosses it. That rule is a known wart; changing it changes outputs and is a separate decision.
+- Threads (later kernels) split only independent items and write by index; reductions stay in sequence order.
+
+Proof: `test/3d/kernel/native-kernels.test.ts` runs TypeScript, WASM and native on seeded inputs and compares every number by its bits (weld map, crossing pairs with flags and points, `checkMesh` and `selfCrossings` reports, two-set crossings, subset and whole-mesh skinning). A mode whose file is not built is skipped with its reason; `AGENT_ART_KERNELS_REQUIRE=1` makes that a failure (the native workflow sets it). The corpus passes in the default mode (native when built).
