@@ -24,7 +24,59 @@ import {
   rInv,
 } from "../../rig/math.ts";
 import { scalpFrame } from "./frame.ts";
+import type { Hair } from "./build.ts";
+import type { HairRig } from "./bind.ts";
 import { type V3, add, sub, scl, dot, norm, len, dist, clamp } from "./vec.ts";
+
+/**
+ * The physics of bound hairs for the glb: one chain per hair bone chain (`hairRig`), its joint
+ * radii from the clump's thickness, CHAIN_DEFAULTS for the springs, links between neighbouring
+ * chained clumps of one row, and the colliders fitted to the body and cleared of the rest chains.
+ */
+export function hairPhysics(
+  hairs: Hair[],
+  hr: HairRig,
+  f: FixedMesh,
+  rig: { skeleton: Skeleton; weights: Weights },
+): HairPhysics {
+  const chains: HairChain[] = [];
+  const rest: { joints: V3[]; radius: number[] }[] = [];
+  const rowOf = new Map<string, string>();
+  hairs.forEach((h, hi) =>
+    h.parts.forEach((p, pi) => {
+      const sp = hr.bones.filter((b) =>
+        new RegExp(`^hair_${hi}_${pi}_\\d+$`).test(b.name),
+      );
+      if (!sp.length) return;
+      const n = sp.length;
+      const radius = p.radius ?? Array.from({ length: n }, () => 0.008);
+      const name = `${h.name}_${p.name}`;
+      rowOf.set(name, `${h.name}_${p.name.replace(/_\d+$/, "")}`);
+      chains.push({
+        name,
+        joints: sp.map((b) => b.name),
+        radius,
+        stiffness: CHAIN_DEFAULTS.stiffness.slice(0, n),
+        damping: CHAIN_DEFAULTS.damping,
+        gravity: CHAIN_DEFAULTS.gravity,
+        maxAngle: CHAIN_DEFAULTS.maxAngle,
+      });
+      rest.push({ joints: [sp[0].head, ...sp.map((b) => b.tail)], radius });
+    }),
+  );
+  // neighbours in one row hold together
+  chains.forEach((c, i) => {
+    const next = chains[i + 1];
+    if (next && rowOf.get(next.name) === rowOf.get(c.name))
+      c.links = [next.name];
+  });
+  return {
+    version: 1,
+    units: "metres",
+    chains,
+    colliders: fitColliders(f, rig, rest),
+  };
+}
 
 /** One chain of hair bones as an engine reads it. */
 export interface HairChain {

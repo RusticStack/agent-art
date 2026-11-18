@@ -165,6 +165,8 @@ export interface GlbOptions {
    * sets' mesh vertices in order and every set shares the one skin.
    */
   rig?: GlbRig;
+  /** Plain data written into `asset.extras` beside the units and axes (e.g. `hairPhysics`). */
+  extras?: Record<string, unknown>;
 }
 
 /** A rig as plain data, in the toolset's frame. */
@@ -1640,6 +1642,7 @@ export function writeGlb(
         ...(opts.origin !== undefined
           ? { origin: originText(opts.origin, origin) }
           : {}),
+        ...(opts.extras ?? {}),
       },
     },
     ...(extensionsUsed.size ? { extensionsUsed: [...extensionsUsed] } : {}),

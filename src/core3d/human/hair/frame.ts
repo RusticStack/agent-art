@@ -270,6 +270,7 @@ export function scalpFrame(
     return [u, polar / polarAt(u)];
   };
   const nearN = near.map(([a, b, c]) => faceNormal(a, b, c));
+  const ds = new Float64Array(near.length);
   const closest = (p: V3) => {
     let bd = Infinity;
     let bq: V3 = p;
@@ -278,12 +279,19 @@ export function scalpFrame(
       const [a, b, c] = near[i];
       const q = closestTri(p, a, b, c);
       const dd = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
+      ds[i] = dd;
       if (dd < bd) ((bd = dd), (bq = q), (bi = i));
     }
     let d = Math.sqrt(bd);
-    let out = d > 1e-9 ? scl(sub(p, bq), 1 / d) : nearN[bi];
-    // inside the body (behind the nearest facet): negative distance, outward direction
-    if (dot(sub(p, bq), nearN[bi]) < 0) {
+    // the side: the normals of every face sharing the closest point (an edge or a corner), so a
+    // point outside a ridge is never taken for inside it
+    let side: V3 = [0, 0, 0];
+    for (let i = 0; i < near.length; i++)
+      if (ds[i] <= bd + 1e-10) side = add(side, nearN[i]);
+    side = len(side) > 1e-12 ? norm(side) : nearN[bi];
+    let out = d > 1e-9 ? scl(sub(p, bq), 1 / d) : side;
+    // inside the body (behind the nearest facets): negative distance, outward direction
+    if (dot(sub(p, bq), side) < 0) {
       d = -d;
       out = scl(out, -1);
     }

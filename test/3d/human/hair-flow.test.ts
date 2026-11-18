@@ -93,7 +93,8 @@ test("the section has ridges across; strips run root to tip; tips part at differ
 test("clumps and drapes unite into one closed mass in the stated budget, on both bases, outside the body", async () => {
   const lib = await loadMesh();
   for (const f of [female, male])
-    for (const st of [HAIR_STYLES.shoulder_loose, HAIR_STYLES.swept_back]) {
+    // (shoulder_loose is clumps on chains now: separate pieces, hair-chains.test.ts)
+    for (const st of [HAIR_STYLES.long_straight, HAIR_STYLES.swept_back]) {
       const h = await buildHair(st, f, { lib });
       assert.ok(h.facts.closed && h.facts.inBudget, h.reply.split("\n")[0]);
       assert.equal(h.facts.pieces, 1, h.reply.split("\n")[0]);

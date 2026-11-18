@@ -10,3 +10,6 @@ export * from "./flow.ts";
 export * from "./motion.ts";
 export * from "./mass.ts";
 export * from "./edges.ts";
+export * from "./loft.ts";
+export * from "./sim.ts";
+export * from "./swing.ts";

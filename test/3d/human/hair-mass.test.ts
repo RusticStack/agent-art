@@ -116,7 +116,10 @@ test("the restyled masses: closed, in budget, clump tips within the stated count
       // the P7.9 versions measured 13 to 27 mm (head hair) and 7.6 mm (beard)
       assert.ok(h.facts.plane_mm >= (h.kind === "beard" ? 12 : 18), line);
       assert.ok(
-        h.parts.some((p) => p.kind === "drape" || p.kind === "beard_drape"),
+        h.parts.some(
+          (p) =>
+            p.kind === "drape" || p.kind === "beard_drape" || p.kind === "loft",
+        ),
       );
     }
 });

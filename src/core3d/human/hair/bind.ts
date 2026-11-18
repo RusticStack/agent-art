@@ -16,6 +16,8 @@ import { INFLUENCES } from "../../rig/weights.ts";
 import { glbRig } from "../../rig/glb.ts";
 import type { Clip } from "../../rig/pose.ts";
 import type { Hair } from "./build.ts";
+import { ringShares } from "./loft.ts";
+import { hairPhysics, type HairPhysics } from "./sim.ts";
 import { type V3, sub, dist, closestTri, pt, clamp } from "./vec.ts";
 
 /**
@@ -125,9 +127,12 @@ export function hairRig(
     );
   hairs.forEach((h, hi) =>
     h.parts.forEach((p, pi) => {
-      if (!p.bones || !p.path) return;
-      const n = Math.max(1, Math.min(4, p.bones));
-      const pts = p.path;
+      if (!p.bones || !(p.path || p.joints)) return;
+      // a loft states its joints; a clump or braid gets even bones along its path
+      const n = p.joints
+        ? p.joints.length - 1
+        : Math.max(1, Math.min(4, p.bones));
+      const pts = p.joints ?? p.path!;
       const lens = [0];
       for (let i = 1; i < pts.length; i++)
         lens.push(lens[i - 1] + dist(pts[i], pts[i - 1]));
@@ -147,8 +152,8 @@ export function hairRig(
         added.push({
           name,
           parent: b === 0 ? "head" : `hair_${hi}_${pi}_${b}`,
-          head: at(b / n),
-          tail: at((b + 1) / n),
+          head: p.joints ? p.joints[b] : at(b / n),
+          tail: p.joints ? p.joints[b + 1] : at((b + 1) / n),
           limits: { x: [-60, 60], y: [-30, 30], z: [-60, 60] },
         });
         ids.push(sk.bones.length + added.length - 1);
@@ -157,7 +162,7 @@ export function hairRig(
         hair: hi,
         part: pi,
         bones: ids,
-        pts: [at(0), ...ids.map((_, b) => at((b + 1) / n))],
+        pts: p.joints ?? [at(0), ...ids.map((_, b) => at((b + 1) / n))],
       });
     }),
   );
@@ -170,7 +175,7 @@ export function hairRig(
   const joints = new Int16Array(total * INFLUENCES).fill(-1);
   const shares = new Float64Array(total * INFLUENCES);
   let base = 0;
-  const counts = { head: 0, drop: 0, chain: 0, body: 0 };
+  const counts = { head: 0, drop: 0, chain: 0, body: 0, ring: 0 };
   hairs.forEach((h, hi) => {
     const nv = h.positions.length / 3;
     const parts = vertexParts(h);
@@ -185,7 +190,32 @@ export function hairRig(
       const part = parts[v];
       const kind = part >= 0 ? h.parts[part].kind : "cap";
       const ch = chains.find((c) => c.hair === hi && c.part === part);
-      if (ch) {
+      const lx = h.loftX?.[v];
+      if (lx !== undefined && !Number.isNaN(lx)) {
+        // a loft: ring-rigid (every corner of a ring shares the same bones); a loft without a
+        // chain takes the shares of the chains it follows at the same place
+        const acc = new Map<number, number>();
+        const own = (c: (typeof chains)[number], w: number) => {
+          for (const [k, s] of ringShares(lx, c.bones.length)) {
+            const b = k < 0 ? head : c.bones[k];
+            acc.set(b, (acc.get(b) ?? 0) + s * w);
+          }
+        };
+        if (ch) own(ch, 1);
+        else
+          for (const [fp, w] of h.parts[part]?.follow ?? []) {
+            const c = chains.find((x) => x.hair === hi && x.part === fp);
+            if (c) own(c, w);
+          }
+        if (!acc.size) acc.set(head, 1);
+        const all = [...acc].sort((x, y) => y[1] - x[1]).slice(0, INFLUENCES);
+        const sum = all.reduce((s, [, x]) => s + x, 0) || 1;
+        all.forEach(([j, s], i) => {
+          joints[o + i] = j;
+          shares[o + i] = s / sum;
+        });
+        counts.ring++;
+      } else if (ch) {
         // nearest chain segment, blended into its neighbour near the joints
         let best = 0,
           bs = 0,
@@ -299,7 +329,7 @@ export function hairRig(
     weights: { joints, shares },
     bones: added,
     lines: [
-      `hair weights: ${counts.body ? `${counts.body} vertices take the body's weights under them (within ${NEAR * 1000} mm), ` : ""}${counts.head} vertices on the head bone, ${counts.drop} sharing head, neck and upper chest below the nape (DROP), ${counts.chain} on ${added.length} hair bone(s)${added.length ? ` (${added.map((b) => b.name).join(", ")})` : ""}.`,
+      `hair weights: ${counts.body ? `${counts.body} vertices take the body's weights under them (within ${NEAR * 1000} mm), ` : ""}${counts.head} vertices on the head bone, ${counts.drop} sharing head, neck and upper chest below the nape (DROP), ${counts.chain} on ${added.length} hair bone(s)${counts.ring ? `, ${counts.ring} loft vertices ring-rigid on their chains` : ""}${added.length ? ` (${added.map((b) => b.name).join(", ")})` : ""}.`,
     ],
   };
 }
@@ -490,6 +520,8 @@ export interface PersonGlbOptions {
   clips?: Clip[];
   /** Body morph targets to write (default every morph of `f`). */
   morphs?: { name: string; offsets: ArrayLike<number> }[];
+  /** Write the hair chains, springs and colliders into asset.extras.hairPhysics (default true with a rig and hair bones). */
+  physics?: boolean;
 }
 
 /**
@@ -502,7 +534,11 @@ export function personGlb(
   skin: SkinMaps,
   hairs: Hair[],
   opts: PersonGlbOptions = {},
-): GlbResult & { atlas: PersonAtlas; hairRig?: HairRig } {
+): GlbResult & {
+  atlas: PersonAtlas;
+  hairRig?: HairRig;
+  physics?: HairPhysics;
+} {
   const atlas = personAtlas(f, skin, hairs);
   const body = toRegionMesh(f);
   const nvB = f.positions.length / 3;
@@ -601,9 +637,19 @@ export function personGlb(
     shares.set(hr.weights.shares, nvB * INFLUENCES);
     rig = glbRig(hr.skeleton, { joints, shares }, { clips: opts.clips ?? [] });
   }
+  // the hair chains, springs and colliders for an engine (asset.extras.hairPhysics)
+  const physics =
+    hr && opts.rig && hr.bones.length && opts.physics !== false
+      ? hairPhysics(hairs, hr, f, opts.rig)
+      : undefined;
   const r = writeGlb(
     { mesh: mesh as never, layout, maps: flat, morphs },
-    { name: opts.name ?? "person", texelFloor: 0, ...(rig ? { rig } : {}) },
+    {
+      name: opts.name ?? "person",
+      texelFloor: 0,
+      ...(rig ? { rig } : {}),
+      ...(physics ? { extras: { hairPhysics: physics } } : {}),
+    },
   );
   const flatNote = /^WARNING: no normal map[^\n]*$/m;
   const reply = r.reply
@@ -616,8 +662,9 @@ export function personGlb(
     );
   return {
     ...r,
-    reply: `${reply}\nhair: ${hairs.map((h) => `${h.name} ${h.triangles.length / 3} triangles`).join(", ")}; atlas ${atlas.size} px (hair cells in the right strip); ${morphs.length} morphs follow on the hair.${hr ? `\n${hr.lines.join("\n")}` : ""}`,
+    reply: `${reply}\nhair: ${hairs.map((h) => `${h.name} ${h.triangles.length / 3} triangles`).join(", ")}; atlas ${atlas.size} px (hair cells in the right strip); ${morphs.length} morphs follow on the hair.${hr ? `\n${hr.lines.join("\n")}` : ""}${physics ? `\nhair physics: ${physics.chains.length} chain(s), ${physics.colliders.length} colliders in asset.extras.hairPhysics.` : ""}`,
     atlas,
     ...(hr ? { hairRig: hr } : {}),
+    ...(physics ? { physics } : {}),
   };
 }

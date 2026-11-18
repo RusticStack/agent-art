@@ -35,9 +35,29 @@ function bareChain(sex: "female" | "male") {
   const fr = scalpFrame(f, st.hairline ?? {});
   const cap = st.parts.find((p) => p.part === "cap") as CapPart;
   const g = scalpGround(fr, (u, v) => capThickness(cap, u, v));
+  // the back mass of the loose styles before they went on chains: a curve over the skull
+  const back: DrapePart = {
+    part: "drape",
+    root: [
+      [95, 0.3],
+      [180, 0.26],
+      [265, 0.3],
+    ],
+    flow: "out",
+    length: 0.32 * 0.95,
+    thick: 0.016,
+    gravity: 0.45,
+    stiff: 0.2,
+    layer: 1,
+    ends: 3,
+    notch: 0.22,
+    split: 0.7,
+    feather: 0.15,
+    mirror: false,
+  };
   const r = drapePiece(
     g,
-    st.parts[2] as DrapePart,
+    back,
     (a) => [a[0], a[1] as number],
     (q) => {
       const [u, v] = fr.uvOf(q);

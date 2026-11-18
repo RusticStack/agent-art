@@ -91,6 +91,92 @@ const looseMass = (
   },
 ];
 
+/**
+ * Loose hair from a centre parting as clumps on chains (physics in a game engine): the feathered
+ * cap with the parting; three clumps a side from the parting over the temple and the ear to the
+ * shoulder (outer layer, a chain each); four across the back (a chain each); five under them
+ * that follow the two nearest chains (inner layer). Neighbours overlap about a third at the root.
+ */
+const looseLofts = (
+  length: number,
+  extra: { gravity?: number; wave?: number; bones?: number } = {},
+): HairPart[] => {
+  const g = extra.gravity ?? 0.4;
+  const w = extra.wave ? { wave: extra.wave } : {};
+  const bones = extra.bones ?? 4;
+  return [
+    looseMass(length)[0],
+    // the outer side: three clumps a side from the parting over the temple and the ear
+    {
+      part: "lofts",
+      from: [9, 0.93],
+      to: [13, 0.42],
+      count: 3,
+      flow: "side",
+      turn: -10,
+      length: [length * 0.85, length],
+      width: 0.07,
+      thick: 0.021,
+      gravity: g,
+      stiff: 0.25,
+      layer: 2,
+      bones,
+      ...w,
+    },
+    // under it, two a side that follow (fill the gaps between the outer clumps)
+    {
+      part: "lofts",
+      from: [32, 0.72],
+      to: [40, 0.42],
+      count: 2,
+      flow: "side",
+      turn: -5,
+      length: length * 0.92,
+      width: 0.07,
+      thick: 0.018,
+      gravity: g,
+      stiff: 0.25,
+      layer: 1,
+      chains: false,
+      bones: 2,
+    },
+    // four across the back, a chain each
+    {
+      part: "lofts",
+      from: [125, 0.45],
+      to: [235, 0.45],
+      count: 4,
+      flow: "down",
+      length: length * 0.95,
+      width: 0.095,
+      thick: 0.022,
+      gravity: g + 0.05,
+      stiff: 0.2,
+      layer: 1,
+      bones,
+      mirror: false,
+      ...(extra.wave ? { wave: extra.wave * 0.8 } : {}),
+    },
+    // under them, five that follow
+    {
+      part: "lofts",
+      from: [118, 0.36],
+      to: [242, 0.36],
+      count: 5,
+      flow: "down",
+      length: length * 0.9,
+      width: 0.1,
+      thick: 0.018,
+      gravity: g + 0.05,
+      stiff: 0.2,
+      layer: 0,
+      chains: false,
+      bones: 2,
+      mirror: false,
+    },
+  ];
+};
+
 /** Clumps from the front and sides that lie on the head and meet at a point at the back. */
 const gathered = (to: [number, number], layer = 1) => [
   {
@@ -473,8 +559,10 @@ export const HAIR_STYLES: Record<string, HairStatement> = {
       feather: [0.88, 1.08],
       parting: { u: 0, from: 0.1, to: 1, width: 5 },
     },
-    budget: B,
-    parts: looseMass(0.32, { notch: 0.22 }),
+    // long hair on chains: 10 chains of 4 bones, 1,400 to 2,200 triangles
+    budget: [1400, 2200],
+    tips: 20,
+    parts: looseLofts(0.3),
   },
   long_straight: {
     name: "long_straight",

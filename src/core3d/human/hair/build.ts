@@ -48,6 +48,8 @@ import {
 export type { ClumpPart, ClumpsPart, PlaitPart } from "./flow.ts";
 import { type DrapePart, type HairTip, drapePiece, TIP_MIN } from "./mass.ts";
 export type { DrapePart, HairTip } from "./mass.ts";
+import { type LoftsPart, loftsOf, loftPiece } from "./loft.ts";
+export type { LoftsPart } from "./loft.ts";
 import { hairEdges } from "./edges.ts";
 import {
   type V3,
@@ -253,7 +255,8 @@ export type HairPart =
   | ClumpPart
   | ClumpsPart
   | PlaitPart
-  | DrapePart;
+  | DrapePart
+  | LoftsPart;
 
 export interface HairStatement {
   name: string;
@@ -323,6 +326,8 @@ export interface HairFacts {
   spikes: number;
   /** Plane size, mm: the area-weighted median of sqrt(area) over the flat planes of the outside. */
   plane_mm: number;
+  /** Triangle pairs that cross inside one piece (the united cap and each loft): 0. */
+  crossings: number;
 }
 
 export interface Hair {
@@ -340,7 +345,14 @@ export interface Hair {
     path?: V3[];
     /** A clump's guide curve (points, outward directions, length shares). */
     guide?: Guide;
+    /** A loft's chain: its joints (start, then each bone's tail) and collision radii. */
+    joints?: V3[];
+    radius?: number[];
+    /** A loft without a chain: the chained lofts it follows (part indices) and their shares. */
+    follow?: [number, number][];
   }[];
+  /** Per vertex: its loft ring's place in bone units (-1 in the cap; NaN off the lofts). */
+  loftX?: Float32Array;
   /** The stated clump tips: where each ends and its free length, metres. */
   tips: HairTip[];
   /** sRGB per triangle. */
@@ -367,6 +379,7 @@ const PART_KINDS = [
   "clumps",
   "plait",
   "drape",
+  "lofts",
 ];
 
 function checkStatement(st: HairStatement) {
@@ -403,7 +416,7 @@ function expand(parts: HairPart[]): { part: HairPart; side: 1 | -1 }[] {
   for (const p of parts) {
     out.push({ part: p, side: 1 });
     if (p.part === "cap" || p.part === "curls" || p.part === "patch") continue;
-    if (p.part === "clumps") {
+    if (p.part === "clumps" || p.part === "lofts") {
       if (p.mirror === false) continue;
       const mid =
         Math.abs(p.from[0]) < 1e-6 &&
@@ -417,7 +430,8 @@ function expand(parts: HairPart[]): { part: HairPart; side: 1 | -1 }[] {
           to: [-p.to[0], p.to[1]] as ClumpPart["at"],
           flow: mirrorFlow(p.flow as Flow) as ClumpPart["flow"],
           turn: -(p.turn ?? 0),
-        },
+          ...(p.wave ? { wave: -p.wave } : {}),
+        } as HairPart,
         side: -1,
       });
       continue;
@@ -1253,6 +1267,14 @@ export async function buildHair(
   const pieces: { piece: Piece; part: number; kind: string }[] = [];
   const parts: Hair["parts"] = [];
   const tips: HairTip[] = [];
+  // lofts stay separate pieces (not united, the body not cut out): each with its ring places
+  const lofts: {
+    piece: Piece;
+    part: number;
+    vertX: number[];
+    root: V3;
+    chained: boolean;
+  }[] = [];
   expand(st.parts).forEach(({ part: p, side }, k) => {
     const pi = parts.length;
     const name = `${p.part}${side < 0 ? "_r" : ""}_${k}`;
@@ -1355,6 +1377,33 @@ export async function buildHair(
               li,
             );
           }
+        });
+      } else if (p.part === "lofts") {
+        const g = scalpGround(fr, (u, v) => capThickness(cap, u, v));
+        const capAt = (q: V3) => {
+          const [u, v] = fr.uvOf(q);
+          return capThickness(cap, u, v);
+        };
+        loftsOf(p).forEach((c, ci) => {
+          const li = parts.length;
+          const r = loftPiece(g, c, capAt, sd + ci * 13);
+          parts.push({
+            name: `${name}_${li}`,
+            kind: "loft",
+            bones: c.chained ? c.bones : 0,
+            ...(c.chained ? { joints: r.joints, radius: r.radius } : {}),
+          });
+          lofts.push({
+            piece: r.piece,
+            part: li,
+            vertX: r.vertX,
+            root: r.rings[1],
+            chained: c.chained,
+          });
+          tips.push({
+            at: r.rings[r.rings.length - 1],
+            length: c.length * 0.45,
+          });
         });
       } else if (p.part === "drape") {
         const jaw = p.on === "jaw";
@@ -1472,8 +1521,15 @@ export async function buildHair(
   const budget = st.budget ?? [150, 900];
   const cutTris = d.triangles.length / 3;
   let reduced = "";
-  if (cutTris > budget[1]) {
-    const r = reduceToBudget(lib, d, Math.round(budget[1] * 0.97), body, fr);
+  const loftTris = lofts.reduce((s, l) => s + l.piece.triangles.length / 3, 0);
+  if (cutTris + loftTris > budget[1]) {
+    const r = reduceToBudget(
+      lib,
+      d,
+      Math.max(100, Math.round(budget[1] * 0.97 - loftTris)),
+      body,
+      fr,
+    );
     if (r) {
       d = r.data;
       hair = r.solid;
@@ -1481,34 +1537,104 @@ export async function buildHair(
     } else
       reduced = `; ${cutTris} triangles could not be reduced to the budget without a fold or an opening (fewer locks, fewer sides or segments, or a larger facet)`;
   }
-  const nt = d.triangles.length / 3;
+  const ntCut = d.triangles.length / 3;
   // a face cut against the body (the scalp side) takes the root record
   const rootRec = records.length;
   records.push({ part: 0, along: 0, facet: rootRec, kind: "root" });
-  const record = new Uint32Array(nt);
-  for (let t = 0; t < nt; t++)
-    record[t] = d.faceID[t] < rootRec ? d.faceID[t] : rootRec;
+  const recordCut = new Uint32Array(ntCut);
+  for (let t = 0; t < ntCut; t++)
+    recordCut[t] = d.faceID[t] < rootRec ? d.faceID[t] : rootRec;
+  // the lofts: appended as their own closed pieces (one tone each, a ramp root to tip)
+  let crossCount = crossings(d.positions, d.triangles).count;
+  let positions = d.positions;
+  let triangles = d.triangles;
+  let record = recordCut;
+  let loftX: Float32Array | undefined;
+  let loftInside = 0;
+  let loftVol = 0;
+  let loftsClosed = true;
+  if (lofts.length) {
+    const nv0 = d.positions.length / 3;
+    const addV = lofts.reduce((s, l) => s + l.piece.positions.length / 3, 0);
+    positions = new Float64Array((nv0 + addV) * 3);
+    positions.set(d.positions);
+    triangles = new Uint32Array((ntCut + loftTris) * 3);
+    triangles.set(d.triangles);
+    record = new Uint32Array(ntCut + loftTris);
+    record.set(recordCut);
+    loftX = new Float32Array(nv0 + addV).fill(NaN);
+    let vo = nv0,
+      to = ntCut;
+    lofts.forEach((l, li) => {
+      const q = l.piece;
+      positions.set(q.positions, vo * 3);
+      for (let t = 0; t < q.triangles.length; t++)
+        triangles[to * 3 + t] = q.triangles[t] + vo;
+      l.vertX.forEach((x, i) => (loftX![vo + i] = x));
+      for (let t = 0; t < q.triangles.length / 3; t++) {
+        record[to + t] = records.length;
+        records.push({
+          part: l.part,
+          along: q.along[t],
+          facet: 2_000_000 + li,
+          kind: "loft",
+        });
+      }
+      crossCount += crossings(
+        Float64Array.from(q.positions),
+        Uint32Array.from(q.triangles),
+      ).count;
+      try {
+        const s = lib.solid(
+          q.positions,
+          q.triangles,
+          new Uint32Array(q.triangles.length / 3),
+        );
+        if (lib.status(s) !== "NoError") loftsClosed = false;
+        loftVol += lib.volume(s);
+        loftInside += lib.volume(lib.boolean(s, body, "intersection"));
+      } catch {
+        loftsClosed = false;
+      }
+      vo += q.positions.length / 3;
+      to += q.triangles.length / 3;
+    });
+    // a loft without a chain follows the two nearest chained lofts (by root), nearer more
+    const chained = lofts.filter((l) => l.chained);
+    for (const l of lofts) {
+      if (l.chained || !chained.length) continue;
+      const near = chained
+        .map((o) => ({ part: o.part, d: dist(o.root, l.root) }))
+        .sort((x, y) => x.d - y.d)
+        .slice(0, 2);
+      const w = near.map((x) => 1 / Math.max(0.005, x.d));
+      const sw = w.reduce((s, x) => s + x, 0);
+      parts[l.part].follow = near.map((x, i) => [x.part, w[i] / sw]);
+    }
+  }
+  const nt = triangles.length / 3;
   const spec = st.colour ?? {};
   const colour = paintFacets(spec, records, record);
   // facts
-  const vol = lib.volume(hair);
+  const vol = lib.volume(hair) + loftVol;
   const gap = lib.minGap(hair, body, 0.02);
-  const inside = lib.volume(lib.boolean(hair, body, "intersection"));
-  const ears = coversEars(fr, d.positions, d.triangles);
-  const eyes = coversEyes(fr, d.positions, d.triangles);
+  const inside =
+    lib.volume(lib.boolean(hair, body, "intersection")) + loftInside;
+  const ears = coversEars(fr, positions, triangles);
+  const eyes = coversEyes(fr, positions, triangles);
   const longTips = tips.filter((t) => t.length >= TIP_MIN);
   const edge = hairEdges(
-    d.positions,
-    d.triangles,
+    positions,
+    triangles,
     Uint8Array.from(record, (r) => (records[r].kind === "root" ? 1 : 0)),
     longTips.map((t) => t.at),
   );
   const facts: HairFacts = {
     triangles: nt,
-    vertices: d.positions.length / 3,
-    closed: lib.status(hair) === "NoError",
+    vertices: positions.length / 3,
+    closed: lib.status(hair) === "NoError" && loftsClosed,
     genus: lib.genus(hair),
-    pieces: kept.length || comps.length,
+    pieces: (kept.length || comps.length) + lofts.length,
     volume_cm3: Math.round(vol * 1e7) / 10,
     gap_mm: Math.round(gap * 10000) / 10,
     inside_cm3: Math.max(0, Math.round(inside * 1e8) / 100),
@@ -1519,6 +1645,7 @@ export async function buildHair(
     tips: longTips.length,
     spikes: edge.spikes.length,
     plane_mm: Math.round(edge.plane * 10000) / 10,
+    crossings: crossCount,
   };
   const ms = Math.round(performance.now() - t0);
   const kindCount = (k: string) => parts.filter((p) => p.kind === k).length;
@@ -1535,13 +1662,14 @@ export async function buildHair(
       "beard_clump",
       "drape",
       "beard_drape",
+      "loft",
     ]
       .filter(kindCount)
       .map((k) => `${kindCount(k)} ${k}`)
       .join(
         ", ",
       )}; body cut out (inside ${facts.inside_cm3} cm3), ears ${ears}, eyes ${eyes}${reduced}${crumbs ? `; ${crumbs} crumb(s) under 0.05 cm3 dropped` : ""}.`,
-    `edges: ${facts.tips} clump tip(s)${st.tips !== undefined ? ` (stated at most ${st.tips})` : ""}, ${facts.spikes} spike(s) (sharp tips under ${TIP_MIN * 1000} mm), planes ${facts.plane_mm} mm.`,
+    `edges: ${facts.crossings ? `${facts.crossings} SELF-CROSSING(S) in a piece; ` : ""}${facts.tips} clump tip(s)${st.tips !== undefined ? ` (stated at most ${st.tips})` : ""}, ${facts.spikes} spike(s) (sharp tips under ${TIP_MIN * 1000} mm), planes ${facts.plane_mm} mm.`,
     frameLine(fr),
     ...(facts.inBudget
       ? []
@@ -1552,9 +1680,10 @@ export async function buildHair(
   return {
     name: st.name,
     kind: st.kind ?? "hair",
-    positions: d.positions,
-    triangles: d.triangles,
+    positions,
+    triangles,
     record,
+    ...(loftX ? { loftX } : {}),
     records,
     parts,
     tips: longTips,
