@@ -1518,16 +1518,16 @@ export function resolveRest(
       }
     for (const v of move) {
       const a = away.get(N && v < 2 * N ? v % N : v);
-      const n =
-        a && len3(a) > 1e-9
-          ? unit3(a)
-          : anchorNormal(
-              body.normals,
-              body.triangles,
-              anchors.tri[v],
-              anchors.bary,
-              3 * v,
-            );
+      const own = anchorNormal(
+        body.normals,
+        body.triangles,
+        anchors.tri[v],
+        anchors.bary,
+        3 * v,
+      );
+      // away from the other part and out along its own skin together: a point squeezed between
+      // two parts (a cut tip between two fingers) leaves the gap instead of swinging in it
+      const n = a && len3(a) > 1e-9 ? unit3(add3(unit3(a), own)) : own;
       for (let k = 0; k < 3; k++) P[3 * v + k] += n[k] * step;
     }
   }

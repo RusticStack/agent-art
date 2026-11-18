@@ -512,18 +512,30 @@ function keyFor(
       for (let i = 0; i < offsets.length; i++) offsets[i] += c.offsets[i] * s;
   }
   const a = pose.angles[bone];
-  book.list.push(
-    keyFrom(
-      `${book.prefix}_${poseName.replace(/\s+/g, "_")}_${name}`,
-      {
-        bone: name,
-        angles: { x: a.x, y: a.y, z: a.z },
-        ...(swing ? { swing: true } : {}),
-      },
-      offsets,
-      book.rest,
-    ),
+  const key = keyFrom(
+    `${book.prefix}_${poseName.replace(/\s+/g, "_")}_${name}`,
+    {
+      bone: name,
+      angles: { x: a.x, y: a.y, z: a.z },
+      ...(swing ? { swing: true } : {}),
+    },
+    offsets,
+    book.rest,
   );
+  // a key of the bone already at these angles (a base corrective at the elbow's 120 degrees) would
+  // win the tie between two keys at one angle and leave the new key off: the new key takes its
+  // place, carrying it, so in every pose it weighs in as that key did plus the push found here
+  const tie = own.find(
+    (x) =>
+      !!x.c.driver.swing === swing &&
+      keyId(name, x.c.driver.angles, swing) === id,
+  );
+  if (tie) {
+    book.list[tie.k] = key;
+    book.at.set(id, tie.k);
+    return tie.k;
+  }
+  book.list.push(key);
   book.at.set(id, book.list.length - 1);
   return book.list.length - 1;
 }
@@ -745,7 +757,7 @@ export function fixFit(
               if (orient && dot3(nn, near[v].n) < 0) nn = scale3(n, -1);
               const h = dot3(sub3(corner(pp, v), a), nn);
               if (h < gap)
-                ask(v, nn, Math.min(0.01, Math.max(0.0015, gap - h)));
+                ask(v, nn, Math.min(0.025, Math.max(0.0015, gap - h)));
             }
           }
         };
@@ -825,10 +837,30 @@ export function fixFit(
             if (a > b)
               for (let k = 0; k < 3; k++) delta[3 * h + k] = delta[3 * v + k];
           }
-        // outer and inner of a pair move by the larger push of the two
+        // outer and inner of a pair move by the larger push of the two; but where only the inner
+        // side is pressed (a pinch: the forearm folding into the sleeve at the elbow), the cloth
+        // thins there: the inner side moves alone, never nearer the outer than 0.3 mm
         if (N)
           for (let v = 0; v < N; v++) {
             const u = v + N;
+            if (wantLen[u] > 0 && !(wantLen[v] > 0)) {
+              const t = Math.hypot(
+                pp[3 * v] - pp[3 * u],
+                pp[3 * v + 1] - pp[3 * u + 1],
+                pp[3 * v + 2] - pp[3 * u + 2],
+              );
+              const room = Math.max(0, t - 0.0003);
+              const l = Math.hypot(
+                delta[3 * u],
+                delta[3 * u + 1],
+                delta[3 * u + 2],
+              );
+              // what the thinning cannot take moves the pair out together
+              if (l > room)
+                for (let k = 0; k < 3; k++)
+                  delta[3 * v + k] += (delta[3 * u + k] * (l - room)) / l;
+              continue;
+            }
             const a = Math.hypot(
               delta[3 * v],
               delta[3 * v + 1],
