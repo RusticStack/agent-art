@@ -7,7 +7,10 @@ import {
   personPositions,
   withHumanMorphs,
 } from "../../../src/core3d/human/morphs.ts";
-import { landmarkAt } from "../../../src/core3d/soft/fixed/index.ts";
+import {
+  landmarkAt,
+  regionVertices,
+} from "../../../src/core3d/soft/fixed/index.ts";
 
 const NAMES = [
   "build_heavy",
@@ -49,15 +52,21 @@ for (const sex of ["female", "male"] as const) {
       r.lines.join("\n"),
       /legs_long: \d+ vertices, largest 9\d\.\d mm/,
     );
-    // pairs mirror: blink_right moves the right eye as blink_left moves the left
+    // pairs mirror: blink_right moves the right lid as blink_left moves the left. P7.10: the eye
+    // landmark is the ball's front (the ball does not blink), so the lids are read: the eye
+    // region's largest downward move
     const f = r.fixed;
-    const dl =
-      landmarkAt(f, "left_eye", personPositions(f, { blink_left: 1 }))[1] -
-      landmarkAt(f, "left_eye")[1];
-    const dr =
-      landmarkAt(f, "right_eye", personPositions(f, { blink_right: 1 }))[1] -
-      landmarkAt(f, "right_eye")[1];
-    assert.ok(Math.abs(dl - dr) < 1e-6 && dl < 0, `${dl} ${dr}`);
+    const down = (side: string, w: Record<string, number>) => {
+      const P = personPositions(f, w);
+      let d = 0;
+      for (const v of regionVertices(f, `${side}_eye`))
+        d = Math.max(d, f.positions[v * 3 + 1] - P[v * 3 + 1]);
+      return d;
+    };
+    const dl = down("left", { blink_left: 1 }),
+      dr = down("right", { blink_right: 1 });
+    assert.ok(Math.abs(dl - dr) < 1e-6 && dl > 0.004, `${dl} ${dr}`);
+    assert.equal(down("right", { blink_left: 1 }), 0);
     assert.equal(
       landmarkAt(f, "right_eye", personPositions(f, { blink_left: 1 }))[1],
       landmarkAt(f, "right_eye")[1],

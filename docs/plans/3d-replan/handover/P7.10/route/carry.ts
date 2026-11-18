@@ -37,7 +37,9 @@ if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
           )
           .join("; "),
     );
-    for (const mn of ["jaw_open", "smile", "brow_down"]) {
+    for (const mn of (
+      process.env.CARRY_SHOW ?? "jaw_open,smile,brow_down"
+    ).split(",")) {
       const P = mixed(m, c, { [mn]: 1 }).P;
       const nt = m.T.length / 3;
       const area = (Q: ArrayLike<number>, t: number) => {

@@ -1,12 +1,13 @@
 // The final base topology: its hash is fixed (UVs, morphs and paint build on it), and the sternum
-// is crossed by mirror-symmetric planes instead of a midline crease. The head (P7.10) is a dense
-// smooth remesh with a midline row; its forehead is held by head-facets.test.ts (turn, no dents).
+// is crossed by mirror-symmetric planes instead of a midline crease. The head (P7.10) is the stated
+// head template (head-template.ts) with two eyeballs and the sockets' backs, stitched to the body's
+// neck ring; the old topologies map onto it by the vertex maps (head-template.test.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadBase } from "../../../src/core3d/human/base.ts";
 import { landmarkAt } from "../../../src/core3d/soft/fixed/index.ts";
 
-export const FINAL_HASH = "46ebdfad05b2b475";
+export const FINAL_HASH = "6f5e7eea04b106b9";
 
 test("the base topology is the final one", () => {
   assert.equal(loadBase("female").hash, FINAL_HASH);

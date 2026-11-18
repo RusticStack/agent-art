@@ -14,6 +14,14 @@ import type { UVLayout } from "../surface/unwrap.ts";
 import { fbm3, noise3 } from "../surface/effects.ts";
 import { hash3 } from "../surface/masks.ts";
 import type { BodyUV } from "./uv.ts";
+import { EYE } from "./head-eye.ts";
+
+const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const norm3 = (a: V3): V3 => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
 import { morphTargets, toRegionMesh } from "../soft/fixed/index.ts";
 import { writeGlb, type GlbOptions, type GlbResult } from "../backends/gltf.ts";
 import type { Flattened } from "../surface/layers.ts";
@@ -398,6 +406,39 @@ export function paintSkin(
     return a === b || a === c ? a : b === c ? b : a;
   };
   const leafCache: string[] = Array.from({ length: nf }, (_, t) => faceLeaf(t));
+  // P7.10 paint zones of a base with eyeballs: the ball (white, iris, pupil by the angle off its
+  // front pole), the socket's hidden back (a deep shade), the lid's rim band (the lash line on the
+  // upper lid); the face's skin then paints no almond of its own
+  const setOf = (n: string) =>
+    new Set<number>(f.regions.find((r) => r.name === n)?.vertices ?? []);
+  const ballSets = [setOf("left_eyeball"), setOf("right_eyeball")];
+  const sockSets = [setOf("left_socket"), setOf("right_socket")];
+  const hasBalls = ballSets[0].size > 0 && ballSets[1].size > 0;
+  const zoneOf = new Int8Array(nf).fill(0); // 1 ball, 2 socket back, 3 lid rim
+  const ballOfFace = new Int8Array(nf).fill(-1);
+  if (hasBalls)
+    for (let t = 0; t < nf; t++)
+      for (let s = 0; s < 2; s++) {
+        const cs = [0, 1, 2].map((q) => T[t * 3 + q]);
+        const nb = cs.filter((v) => ballSets[s].has(v)).length,
+          ns = cs.filter((v) => sockSets[s].has(v)).length;
+        if (nb === 3) ((zoneOf[t] = 1), (ballOfFace[t] = s));
+        else if (ns === 3) zoneOf[t] = 2;
+        else if (ns === 2) zoneOf[t] = 3;
+        if (zoneOf[t]) ballOfFace[t] = s;
+      }
+  const balls = ballSets.map((set) => {
+    const vs = [...set];
+    const c: V3 = [0, 1, 2].map(
+      (q) => vs.reduce((a, v) => a + P[v * 3 + q], 0) / (vs.length || 1),
+    ) as V3;
+    // the front pole: the corner furthest forward on the unmoved base
+    const pole = vs.reduce(
+      (a, v) => (f.positions[v * 3 + 2] > f.positions[a * 3 + 2] ? v : a),
+      vs[0] ?? 0,
+    );
+    return { c, pole };
+  });
   // ---- the painted planes, one value per facet: + light plane, - shadow plane ----
   const g = eyeGap;
   const eyeY = (eyes[0].c[1] + eyes[1].c[1]) / 2;
@@ -564,6 +605,38 @@ export function paintSkin(
     ];
     const n: V3 = [FN[t * 3], FN[t * 3 + 1], FN[t * 3 + 2]];
     const leaf = leafCache[t];
+    if (zoneOf[t] === 1) {
+      let e: RGB;
+      {
+        const b = balls[ballOfFace[t]];
+        const fw = norm3(
+          sub3([P[b.pole * 3], P[b.pole * 3 + 1], P[b.pole * 3 + 2]], b.c),
+        );
+        const d = norm3(sub3(p, b.c));
+        const ang =
+          (Math.acos(Math.max(-1, Math.min(1, dot3(fw, d)))) * 180) / Math.PI;
+        const white: RGB = mix([0.9, 0.87, 0.83], base, 0.18);
+        const ia = EYE.irisAngle;
+        e = closed
+          ? // painted shut: the ball in the lid's skin with the closed lash line across its middle
+            mix(
+              mul(base, [0.95, 0.88, 0.88]),
+              [0.09, 0.06, 0.06],
+              (1 - smooth(0.04, 0.09, Math.abs(d[1]))) * (ang < 70 ? 0.9 : 0),
+            )
+          : ang < ia * 0.4
+            ? [0.05, 0.04, 0.04]
+            : ang < ia
+              ? mix(iris, scale(iris, 0.55), smooth(ia * 0.75, ia, ang))
+              : scale(white, 1 - 0.25 * smooth(ia, 90, ang));
+        if (closed ? ang < 70 && Math.abs(d[1]) < 0.09 : ang < ia) counts.eye++;
+      }
+      col[i * 3] = clamp01(e[0]);
+      col[i * 3 + 1] = clamp01(e[1]);
+      col[i * 3 + 2] = clamp01(e[2]);
+      rgh[i] = 0.12;
+      return;
+    }
     // a small smooth variation of value and hue over the surface (about 6 cm across), never per
     // facet: the facet-to-facet change comes from the light on the flat planes
     const h = 0.5 * fbm3(p[0] * 16, p[1] * 16, p[2] * 16, seed + 3);
@@ -943,6 +1016,7 @@ export function paintSkin(
           k = mix(k, browCol, clamp01(m * 0.88));
           r = Math.max(r, 0.7);
         }
+        if (hasBalls) continue;
         // the almond: corners at -half and +half, upper lid arc and lower lid arc
         const hw = eyeHalf;
         const u = x / hw;
@@ -1216,6 +1290,9 @@ export function paintSkin(
         r = 0.85;
       }
     }
+    // the lash line: the upper lid's rim band and the socket behind it (one tone across their seam)
+    if (zoneOf[t] >= 2 && p[1] > eyes[ballOfFace[t]].c[1] + 0.0005)
+      k = mix(k, [0.09, 0.06, 0.06], Math.min(1, 0.75 * preset.liner));
     col[i * 3] = clamp01(k[0]);
     col[i * 3 + 1] = clamp01(k[1]);
     col[i * 3 + 2] = clamp01(k[2]);

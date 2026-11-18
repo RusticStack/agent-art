@@ -44,7 +44,7 @@ export const EYE: EyeSpec = {
   scleraAngle: 68,
   sides: 6,
   backAngle: 125,
-  innerRadius: 8.5,
+  innerRadius: 12.7,
   clear: 0.8,
   inward: 0.35,
   creaseFollow: 0.35,
@@ -198,6 +198,8 @@ export interface EyePose {
   /** Gaze, radians: yaw to the body's left (+x), pitch up. */
   yaw?: number;
   pitch?: number;
+  /** One eye only (a wink): "L" the left (+x), "R" the right. */
+  only?: "L" | "R";
 }
 
 /**
@@ -222,6 +224,7 @@ export function poseLids(
     ["", centres.L],
     ["R.", centres.R],
   ] as const) {
+    if (pose.only && (pose.only === "L") !== (side === "")) continue;
     // the closing angle: the upper ring's middle down onto the lower ring's middle
     const mid = (ns: string[]) =>
       ns
@@ -253,6 +256,23 @@ export function poseLids(
     turn(UPPER_LID, upA);
     turn(CREASE, upA * spec.creaseFollow);
     turn(LOWER_LID, loA);
+  }
+  return out;
+}
+
+/** Ball corners (metres, 3 per corner) turned about their centre for a gaze, as `eyeball` turns them. */
+export function turnBall(
+  P: ArrayLike<number>,
+  c: V3,
+  yaw: number,
+  pitch: number,
+): Float64Array {
+  const out = new Float64Array(P.length);
+  for (let i = 0; i < P.length; i += 3) {
+    let p: V3 = [P[i], P[i + 1], P[i + 2]];
+    p = rotX(p, c, -pitch);
+    p = rotY(p, c, yaw);
+    out.set(p, i);
   }
   return out;
 }

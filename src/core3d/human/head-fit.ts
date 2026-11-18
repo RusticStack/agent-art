@@ -487,6 +487,9 @@ export function buildTemplate(
     const j = idx.get(n.slice(2))!;
     pos[i] = [-pos[j][0], pos[j][1], pos[j][2]];
   });
+  // a tied pair stands 0.25 mm apart (the lower twin below): a closed mouth with no face of zero area
+  for (const [i, j] of ties)
+    pos[i] = [pos[j][0], pos[j][1] - 0.00025 * (fr.scale || 1), pos[j][2]];
   // the eyes again, on the flat corners: each centre moved back until every face round the eye
   // (all but the lid's edge band) clears the ball's corner sphere by `EYE.clear`
   if (idx.has("e_in")) {

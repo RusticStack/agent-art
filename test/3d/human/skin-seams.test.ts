@@ -36,13 +36,15 @@ test("no per-facet speckle: the paint changes smoothly from facet to facet on th
     { size: 1024, uv: f.carried.uv! },
     { tone: 0.4, planes: 0 },
   );
-  // the forehead's faces: the mean colour of each, compared with its neighbours'
+  // the forehead's faces: the mean colour of each, compared with its neighbours'. P7.10: the head
+  // template's forehead is 6 faces; the cranium's calm planes (the scalp) are read with it
   const r = seamTone(f, m.baseColor, m.size, f.carried.uv!);
   assert.ok(r.mean < 2.5);
   const T = f.triangles;
   const fore = new Set<number>();
   for (const reg of f.regions)
-    if (reg.name === "forehead") for (const v of reg.vertices) fore.add(v);
+    if (reg.name === "forehead" || reg.name === "scalp")
+      for (const v of reg.vertices) fore.add(v);
   const S = m.size;
   const centre = (t: number) => {
     const uv = f.carried.uv!;

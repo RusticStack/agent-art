@@ -87,9 +87,10 @@ export function loadHeadSurface(sex: "female" | "male"): HeadSurface {
 }
 
 /**
- * The old-to-new vertex map (P7.10): for each vertex of the base before the head remesh (hash
- * `from`, 45862f2685f45beb), the closest point of the current base (face, barycentric). Hair,
- * clothing and other assets bound to old vertex ids carry their bindings with it.
+ * The old-to-new vertex maps (P7.10): for each vertex of an earlier base (hash `from`:
+ * 45862f2685f45beb before the head remesh, 46ebdfad05b2b475 the dense remeshed head), the closest
+ * point of the current base (face, barycentric; the head template, not its eyeballs or sockets).
+ * Hair, clothing and other assets bound to old vertex ids carry their bindings with it.
  */
 export function loadVertexMap(
   sex: "female" | "male",

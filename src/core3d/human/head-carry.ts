@@ -30,6 +30,8 @@ export const MOUTH_ROWS: Record<string, number> = {
 };
 /** Morphs that open the mouth: only these read the two rows apart; every other morph moves both rows alike. */
 export const MOUTH_OPENERS = ["jaw_open", "viseme_oo", "viseme_ee"];
+/** Openers that also shape the lips (spread, round): each lip by its own area-keeping map. */
+export const MOUTH_VISEMES = ["viseme_oo", "viseme_ee"];
 /** Corners that move as another corner does (the mouth pocket's back with its row of the mouth line). */
 export const MOUTH_COPY: Record<string, string> = {
   m_mb: "m_st",
@@ -137,44 +139,70 @@ export function carryMorphs(
         .flatMap((x) => (x.startsWith("m_") ? [x] : [x, "R." + x]))
         .map((x) => idx.get(x)!)
         .filter((i) => i !== undefined);
-    if (LIP_EXPRESSIONS.includes(name))
-      for (const lip of [UPPER_LIP, LOWER_LIP]) {
-        // one map for both lips (the mouth line's two rows stay together)
-        const mids = [...UPPER_LIP, ...LOWER_LIP]
-          .filter((x) => x.startsWith("m_"))
-          .map((x) => idx.get(x)!);
-        const dm: V3 = [0, 1, 2].map(
-          (q) => mids.reduce((s, i) => s + d[i * 3 + q], 0) / mids.length,
-        ) as V3;
-        const y0 = m.P[idx.get("m_st")! * 3 + 1],
-          z0 = m.P[idx.get("m_st")! * 3 + 2];
-        const dc0 = new Map<string, V3>();
-        for (const s of ["", "R."]) {
-          const ic = idx.get(s + "l_c")!;
-          dc0.set(s, [d[ic * 3], d[ic * 3 + 1], d[ic * 3 + 2]]);
-        }
-        const seen = new Set<number>();
-        for (const s of ["", "R."]) {
-          const ic = idx.get(s + "l_c")!;
-          const xc = m.P[ic * 3];
-          const dc = dc0.get(s)!;
-          const sx = 1 + (dc[0] - dm[0]) / xc;
-          for (const nm of lip) {
-            const i = idx.get(nm.startsWith("m_") ? nm : s + nm);
-            if (i === undefined || seen.has(i)) continue;
-            seen.add(i);
-            const x = m.P[i * 3],
-              y = m.P[i * 3 + 1];
-            const t = nm.startsWith("m_") ? 0 : x / xc;
-            d[i * 3] = dm[0] + t * (dc[0] - dm[0]);
-            d[i * 3 + 1] =
-              dm[1] + t * (dc[1] - dm[1]) + (y - y0) * (1 / sx - 1);
-            // no shear in depth; thinned in depth too, so a roll facing down keeps its area as well
-            d[i * 3 + 2] = dm[2] + (m.P[i * 3 + 2] - z0) * (1 / sx - 1);
-          }
+    // the lips as area-keeping maps: per lip half a stretch toward its corner, the midline's move
+    // and the corner's; an expression keeps both lips on one midline move (the mouth line stays
+    // shut), a viseme gives each lip its own (it parts them) and the corner rows their own reads
+    const meanOf = (mids: number[]): V3 =>
+      [0, 1, 2].map(
+        (q) => mids.reduce((s, i) => s + d[i * 3 + q], 0) / mids.length,
+      ) as V3;
+    const lipMap = (
+      lip: string[],
+      mids: number[],
+      corner: string,
+      dmSet?: V3,
+    ) => {
+      const dm: V3 = dmSet ?? meanOf(mids);
+      const y0 = m.P[idx.get("m_st")! * 3 + 1],
+        z0 = m.P[idx.get("m_st")! * 3 + 2];
+      const dc0 = new Map<string, V3>();
+      for (const s of ["", "R."]) {
+        const ic = idx.get(s + corner)!;
+        dc0.set(s, [d[ic * 3], d[ic * 3 + 1], d[ic * 3 + 2]]);
+      }
+      const seen = new Set<number>();
+      for (const s of ["", "R."]) {
+        const ic = idx.get(s + corner)!;
+        const xc = m.P[ic * 3];
+        const dc = dc0.get(s)!;
+        const sx = 1 + (dc[0] - dm[0]) / xc;
+        for (const nm of lip) {
+          const i = idx.get(nm.startsWith("m_") ? nm : s + nm);
+          if (i === undefined || seen.has(i)) continue;
+          seen.add(i);
+          const x = m.P[i * 3],
+            y = m.P[i * 3 + 1];
+          const t = nm.startsWith("m_") ? 0 : x / xc;
+          d[i * 3] = dm[0] + t * (dc[0] - dm[0]);
+          d[i * 3 + 1] = dm[1] + t * (dc[1] - dm[1]) + (y - y0) * (1 / sx - 1);
+          // no shear in depth; thinned in depth too, so a roll facing down keeps its area as well
+          d[i * 3 + 2] = dm[2] + (m.P[i * 3 + 2] - z0) * (1 / sx - 1);
         }
       }
-    if (MOUTH_OPENERS.includes(name)) {
+      return dm;
+    };
+    const midsOf = (ns: string[]) =>
+      ns.filter((x) => x.startsWith("m_")).map((x) => idx.get(x)!);
+    if (LIP_EXPRESSIONS.includes(name)) {
+      const mids = midsOf([...UPPER_LIP, ...LOWER_LIP]);
+      for (const lip of [UPPER_LIP, LOWER_LIP]) lipMap(lip, mids, "l_c");
+    } else if (MOUTH_VISEMES.includes(name)) {
+      // the mouth pocket's back rows ride on their lip's map (a copy of the front row would cross the corner)
+      // the lower lip never rises over the upper (the pocket's thin back band would turn over)
+      const du = meanOf(midsOf(UPPER_LIP)),
+        dl = meanOf(midsOf(LOWER_LIP));
+      if (dl[1] > du[1]) du[1] = dl[1] = (du[1] + dl[1]) / 2;
+      lipMap([...UPPER_LIP, "m_mb", "l_mb"], [], "l_c", du);
+      lipMap([...LOWER_LIP, "m_mbl", "l_mbl"], [], "l_cl", dl);
+      // the skin just outside the corner goes with the corner (between its two rows)
+      for (const s of ["", "R."]) {
+        const i = idx.get(s + "mc")!,
+          a = idx.get(s + "l_c")!,
+          b = idx.get(s + "l_cl")!;
+        for (let q = 0; q < 3; q++)
+          d[i * 3 + q] = (d[a * 3 + q] + d[b * 3 + q]) / 2;
+      }
+    } else if (MOUTH_OPENERS.includes(name)) {
       // each lip moves as one piece: its corners' mean move (a translation stays exact at every
       // weight, so a half-open mouth keeps its lips too); the skin just outside the corner (mc)
       // goes with the lower lip, so the chin below the corner never turns over
@@ -185,13 +213,14 @@ export function carryMorphs(
         for (let q = 0; q < 3; q++) d[i * 3 + q] = lo[q];
       }
     }
-    for (const [nm, a] of Object.entries(MOUTH_COPY))
-      for (const side of nm.startsWith("m_") ? [""] : ["", "R."]) {
-        const i = idx.get(side + nm),
-          ia = idx.get(a.startsWith("m_") ? a : side + a);
-        if (i === undefined || ia === undefined) continue;
-        for (let q = 0; q < 3; q++) d[i * 3 + q] = d[ia * 3 + q];
-      }
+    if (!MOUTH_VISEMES.includes(name))
+      for (const [nm, a] of Object.entries(MOUTH_COPY))
+        for (const side of nm.startsWith("m_") ? [""] : ["", "R."]) {
+          const i = idx.get(side + nm),
+            ia = idx.get(a.startsWith("m_") ? a : side + a);
+          if (i === undefined || ia === undefined) continue;
+          for (let q = 0; q < 3; q++) d[i * 3 + q] = d[ia * 3 + q];
+        }
     // midline corners stay on the midline for a symmetric morph
     const ring = (side: string): V3 => {
       const ids = ["e_in", "e_u1", "e_u2", "e_out", "e_l2", "e_l1"].map((x) =>

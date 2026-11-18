@@ -103,42 +103,50 @@ const EAR_OUTLINE: [number, number][] = [
   [-73, -42],
 ];
 const EAR_CENTRE: [number, number] = [-79, -19];
-/** Rows: name, share of the way from the outline to the centre, push out of S (mm, + away from the head). */
+/**
+ * Rows: name, share of the way from the outline to the centre, height over the ear's plane (mm, +
+ * away from the head): the rim's crest, the groove inside it, the antihelix ridge, the bowl's edge.
+ */
 const EAR_ROWS: [string, number, number][] = [
-  ["qk", 0.08, 0.8],
-  ["qs", 0.22, -0.8],
-  ["qa", 0.4, 1.2],
-  ["qr", 0.6, 0],
+  ["qk", 0.08, 2.8],
+  ["qs", 0.22, 0.8],
+  ["qa", 0.4, 2.6],
+  ["qr", 0.6, 1.2],
 ];
-/** The rim's thickness: the outer edge set back toward the head and out from the ear's centre (mm). */
-const EAR_EDGE = { back: 3, out: 0.4 };
+/** The rim's back edge under the ear's plane (mm); at the two front ends, where the ear meets the head, deeper. */
+const EAR_EDGE = { back: 1.6, end: 2.5 };
+/**
+ * The ear stands on its own stated plane, not on S (S's ear is smoothed flat at the back): x (mm out
+ * from the midline, female frame) of the plane at a depth z; it leans out toward the back. Every ear
+ * corner is stated from the bowl's floor (qm), so it scales with the head on either base.
+ */
+const EAR_PLANE = (z: number) => 74 + (-z - 72) * 0.25;
+const EAR_FLOOR: [number, number, number] = [70, -19, -79];
 const EAR = (() => {
   const points: Record<string, TemplatePoint> = {};
   const faces: TemplateFace[] = [];
   const n = EAR_OUTLINE.length;
-  EAR_OUTLINE.forEach(([z, y], i) => {
-    for (const [row, f, out] of EAR_ROWS)
-      points[row + i] = {
-        side: [z + (EAR_CENTRE[0] - z) * f, y + (EAR_CENTRE[1] - y) * f],
-        off: [out, 0, 0],
-      };
-    const dz = z - EAR_CENTRE[0],
-      dy = y - EAR_CENTRE[1],
-      l = Math.hypot(dz, dy);
-    // at the two front ends (where the ear meets the head) the edge only steps back
-    const end = i === 0 || i === n - 1 ? 0 : 1;
-    points["qe" + i] = {
-      from: "qk" + i,
-      off: [
-        -EAR_EDGE.back * (end ? 1 : 0.5),
-        (dy / l) * EAR_EDGE.out * end,
-        (dz / l) * EAR_EDGE.out * end,
-      ],
-    };
+  const at = (x: number, y: number, z: number): TemplatePoint => ({
+    from: "qm",
+    off: [x - EAR_FLOOR[0], y - EAR_FLOOR[1], z - EAR_FLOOR[2]],
   });
-  points.qm = { side: EAR_CENTRE, off: [-2, 0, 0] };
-  points.qt1 = { side: [-69.5, -21] };
-  points.qt2 = { side: [-70, -29] };
+  EAR_OUTLINE.forEach(([z, y], i) => {
+    for (const [row, f, out] of EAR_ROWS) {
+      const zz = z + (EAR_CENTRE[0] - z) * f,
+        yy = y + (EAR_CENTRE[1] - y) * f;
+      points[row + i] = at(EAR_PLANE(zz) + out, yy, zz);
+    }
+    const end = i === 0 || i === n - 1;
+    points["qe" + i] = at(
+      EAR_PLANE(z) - (end ? EAR_EDGE.end : EAR_EDGE.back),
+      y,
+      z,
+    );
+  });
+  // the bowl's floor on S (its x set to the stated floor), the tragus in front of the bowl
+  points.qm = { side: EAR_CENTRE, off: [3.1, 0, 0] };
+  points.qt1 = at(74.5, -21, -69.5);
+  points.qt2 = at(73.5, -29, -70);
   const rows = ["qe", ...EAR_ROWS.map((r) => r[0])];
   for (let r = 0; r + 1 < rows.length; r++)
     for (let i = 0; i + 1 < n; i++)
@@ -345,12 +353,12 @@ const P: Record<string, TemplatePoint> = {
   // ---- side of the head in front of the ear, down to the jaw angle
   sa0: { radial: [62, 8], lift: 0.8 },
   sa1: { radial: [64, -18] },
-  sa2: { radial: [62, -44] },
+  sa2: { radial: [62, -44], sexOff: { male: [-3, 0, 0] } },
   sc: { radial: [56, -32] },
   // ---- round the ear: a corner above it, the ring on the skull round the ear's root
   ea: { radial: [92, 12], lift: 1.2 },
   et: { radial: [89, -6.5], lift: 0.6 },
-  ef1: { radial: [75, -14] },
+  ef1: { radial: [75, -14], lift: 2.4 },
   ef2: { radial: [72, -34] },
   eb: { radial: [88, -48] },
   ek2: { radial: [102, -37], lift: 0.8 },
@@ -358,9 +366,9 @@ const P: Record<string, TemplatePoint> = {
   // ---- the ear (stated on S's own pinna, seen from the side: side [z, y]): the root ring on the
   //      skull under it, the rim's outer edge (helix root to lobe), the rim's inner edge, the
   //      antihelix ridge, the bowl, the tragus
-  pr0: { radial: [86, -16.4] },
-  pr1: { radial: [78, -20.6] },
-  pr2: { radial: [76, -32] },
+  pr0: { radial: [86, -16.4], off: [-6, 0, 0] },
+  pr1: { radial: [78, -20.6], off: [-3.5, 0, 0] },
+  pr2: { radial: [76, -32], off: [-4, 0, 0] },
   pr3: { radial: [84, -41] },
   pr4: { radial: [94, -35] },
   pr5: { radial: [95, -23.4] },
@@ -378,9 +386,9 @@ const P: Record<string, TemplatePoint> = {
   u1: { under: [25, -18] },
   u2: { under: [40, -38] },
   m_u2: { under: [0, -38] },
-  m_nf: { ring: [0, -140] },
-  n1: { ring: [45, -134] },
-  n2: { ring: [90, -122] },
+  m_nf: { ring: [0, -128] },
+  n1: { ring: [45, -127] },
+  n2: { ring: [90, -116] },
   n3: { ring: [135, -110] },
   m_nb: { ring: [180, -104] },
   nk1: { ring: [62, -100] },

@@ -357,8 +357,10 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
       {
         sculpt: "move",
         where: { landmark: "chin" },
+        // P7.10: as far as chin_long reaches the other way at its usual weights (the head
+        // template reads it on its chin corners)
         radius: 0.03,
-        by: [0, 0.0045, -0.001],
+        by: [0, 0.0065, -0.0015],
       },
     ]),
     ...morph("chin_back", [
@@ -380,8 +382,9 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
     ...morph("nose_narrow", [
       {
         sculpt: "move",
-        where: { point: [nose[0] + 0.012, nose[1] + 0.002, nose[2] - 0.012] },
-        radius: 0.012,
+        // P7.10: on the wing (the head template's wing corners sit there), wider
+        where: { point: [nose[0] + 0.013, nose[1] - 0.004, nose[2] - 0.013] },
+        radius: 0.015,
         by: [-0.0035, 0, 0],
       },
     ]),
@@ -389,7 +392,8 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
       {
         sculpt: "move",
         where: { point: root },
-        radius: 0.016,
+        // P7.10: wide enough to reach the head template's bridge corners
+        radius: 0.022,
         by: [0, 0, 0.006],
       },
     ]),
@@ -446,7 +450,7 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
         sculpt: "move",
         where: { region: "left_eye" },
         radius: 0.012,
-        by: [-0.0025, 0, 0],
+        by: [-0.0032, 0, 0],
       },
     ]),
     ...morph("face_long", [
@@ -667,7 +671,9 @@ export function generatePerson(
   const bell = () => (r() + r() + r()) / 1.5 - 1;
   const m = sex === "male" ? 1 : -1;
   const w: Record<string, number> = {};
-  const pair = (pos: string, neg: string, lean = 0, spread = 0.9) => {
+  // P7.10: the head template reads the face morphs on its corners only: a wider spread keeps two
+  // seeds apart by a few millimetres in their largest face measure
+  const pair = (pos: string, neg: string, lean = 0, spread = 1.15) => {
     const v = Math.max(-1, Math.min(1, bell() * spread + lean));
     if (v > 0.05) w[pos] = +v.toFixed(2);
     else if (v < -0.05) w[neg] = +(-v).toFixed(2);
@@ -762,12 +768,40 @@ export function generatePerson(
 /** The base with our morphs added (the base's own jaw_open, brow_up and smile are kept). */
 export function withHumanMorphs(f: FixedMesh): HumanMorphs {
   const t0 = performance.now();
-  const r = applyFixed(f, humanMorphStatements(f));
+  const r = applyFixed(f, notStored(humanMorphStatements(f), f));
   const lines = r.fixed.morphs.map(
     (m) =>
       `${m.name}: ${m.vertices.length} vertices, largest ${(m.largest * 1000).toFixed(1)} mm`,
   );
   return { fixed: r.fixed, lines, ms: Math.round(performance.now() - t0) };
+}
+
+/**
+ * The statements less the morphs the base already stores (P7.10: the face morphs carried onto the
+ * head template and the eye rig are stored on the base; their statements here would re-sculpt them).
+ */
+function notStored(st: FixedStatement[], f: FixedMesh): FixedStatement[] {
+  const have = new Set(f.morphs.map((m) => m.name));
+  if (!have.size) return st;
+  const side = (n: string) =>
+    n.includes("left")
+      ? n.replace("left", "right")
+      : n.replace("right", "left");
+  const out: FixedStatement[] = [];
+  let skip = false;
+  for (const s of st) {
+    const m = s as { morph?: string; name?: string; from?: string };
+    if (m.morph === "begin") skip = have.has(m.name ?? "");
+    else if (m.morph === "end") {
+      if (skip) {
+        skip = false;
+        continue;
+      }
+    } else if (m.morph === "mirror" && have.has(m.name ?? side(m.from ?? "")))
+      continue;
+    if (!skip) out.push(s);
+  }
+  return out;
 }
 
 /** Two stated people per base: morph weights. */
