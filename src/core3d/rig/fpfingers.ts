@@ -2,7 +2,7 @@
 // joints (base, middle, end); the thumb three bones. Angles are the bone's local angles in degrees:
 // x flexes toward the palm, y twists about the bone, z spreads sideways. A finger never bends
 // backward at any joint, spreads only a few degrees past its base joint, and its end joint follows
-// its middle joint (the shared tendon: at least a third of it). A finger that rests on nothing
+// its middle joint (the shared tendon: at least a third of it, at most 0.9 of it plus 15 degrees). A finger that rests on nothing
 // takes a relaxed curl instead of standing straight.
 
 import type { FpPose, FpRig, Side } from "./fparms.ts";
@@ -33,6 +33,9 @@ export const FINGER_RANGES: { finger: JointRange[]; thumb: JointRange[] } = {
 export const RELAXED: [number, number, number] = [15, 28, 14];
 /** The end joint flexes at least this share of the middle joint. */
 export const END_FOLLOWS = 1 / 3;
+/** And at most this share of the middle joint plus END_LEAD degrees (no hooked tip on a straight finger). */
+export const END_UPTO = 0.9;
+export const END_LEAD = 15;
 
 export interface FingerIssue {
   side: Side;
@@ -74,7 +77,10 @@ export function fingerIssues(
       ch.forEach((b, k) => check(b, FINGER_RANGES.finger[k]));
       const mid = pose.angles[ch[1]].x,
         end = pose.angles[ch[2]].x;
-      if (end < mid * END_FOLLOWS - tol)
+      if (
+        end < mid * END_FOLLOWS - tol ||
+        end > mid * END_UPTO + END_LEAD + tol
+      )
         out.push({
           side: S,
           bone: rig.sk.bones[ch[2]].name,
@@ -132,7 +138,10 @@ export function clampFingers(
         "x",
         Math.min(
           FINGER_RANGES.finger[2].x[1],
-          Math.max(pose.angles[ch[2]].x, mid * END_FOLLOWS),
+          Math.min(
+            mid * END_UPTO + END_LEAD,
+            Math.max(pose.angles[ch[2]].x, mid * END_FOLLOWS),
+          ),
         ),
       );
     });

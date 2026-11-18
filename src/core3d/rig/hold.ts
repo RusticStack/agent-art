@@ -270,18 +270,38 @@ export function boneRadius(h: HandBody, b: number, quantile: number): number {
   return r;
 }
 
-/** Half the object's thickness from a point along a direction (where its surface is), metres. */
+/**
+ * Where the object's outer surface is from a point along a direction, metres: searched from 10 cm
+ * out inward (1 mm steps, then halving), so a start point that reads outside (a bore line between
+ * joined parts) still finds the outer surface. 0 when nothing along the ray is inside; then a line
+ * goes into `note` when one is given.
+ */
 export function surfaceAlong(
   depth: (p: V3) => number,
   from: V3,
   dir: V3,
+  note?: string[],
 ): number {
-  let lo = 0,
-    hi = 0.1;
-  if (depth(from) <= 0) return 0;
-  for (let i = 0; i < 30; i++) {
+  const at = (m: number) => depth(add(from, scl(dir, m)));
+  let hi = 0.1;
+  if (at(hi) > 0) return hi;
+  let lo = -1;
+  for (let m = hi - 0.001; m >= 0; m -= 0.001) {
+    if (at(m) > 0) {
+      lo = m;
+      break;
+    }
+    hi = m;
+  }
+  if (lo < 0) {
+    note?.push(
+      "surface search: nothing inside along the ray from the start point; 0 used",
+    );
+    return 0;
+  }
+  for (let i = 0; i < 20; i++) {
     const m = (lo + hi) / 2;
-    if (depth(add(from, scl(dir, m))) > 0) lo = m;
+    if (at(m) > 0) lo = m;
     else hi = m;
   }
   return (lo + hi) / 2;

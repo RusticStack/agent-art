@@ -49,21 +49,22 @@ import {
   withCorrectives,
 } from "./corrective.ts";
 import type { GripObject, HandBody } from "./grip.ts";
-import {
-  alignRotation,
-  closeFingers,
-  closeThumb,
-  objectDepth,
-} from "./grip.ts";
+import { alignRotation, closeFingers, closeThumb } from "./grip.ts";
 import { handShape, padPoint } from "./thumb.ts";
 import type { HoldFrames } from "./hold.ts";
 import { indexPads, surfaceAlong, triggerOn } from "./hold.ts";
 import type { CutPart } from "./cut.ts";
 import { cutOffsets, cutPart, cutWeights } from "./cut.ts";
 import { crossings } from "./measure.ts";
-import { END_FOLLOWS, FINGER_RANGES, clampFingers } from "./fpfingers.ts";
+import {
+  END_FOLLOWS,
+  END_LEAD,
+  END_UPTO,
+  FINGER_RANGES,
+  clampFingers,
+} from "./fpfingers.ts";
 import type { GraspFingers, GraspPlace, GripPart } from "./grasp.ts";
-import { graspFingers, graspPlace, gunPart } from "./grasp.ts";
+import { graspFingers, graspPlace, gunPart, unionDepth } from "./grasp.ts";
 
 export type Side = "L" | "R";
 
@@ -660,7 +661,7 @@ export function gripGoals(
   const fr = rig.gun.frames;
   const toW = (p: V3) => rApply(place, p);
   const dirW = (p: V3) => qRot(place.q, p);
-  const depth = objectDepth(gunObject(rig, place));
+  const depth = unionDepth(gunObject(rig, place));
   const F = hand,
     Sd: Side = F === "R" ? "L" : "R";
   const sF = F === "R" ? -1 : 1;
@@ -1124,7 +1125,7 @@ export function closeHands(
   const posed = fpForward(rig, pose);
   const place = posed.world[rig.roots.weapon];
   const obj = opts.gun ?? gunObject(rig, place, pose);
-  const depth = objectDepth(obj);
+  const depth = unionDepth(obj);
   const fr = rig.gun.frames;
   const copyFingers = (src: Pose, S: Side) => {
     const hs = handShape(rig.sides[S], S);
@@ -1284,7 +1285,9 @@ function triggerInRange(
       }
     });
     // the end joint follows the middle joint
-    const tendon = Math.max(0, a[1] * END_FOLLOWS - a[2]);
+    const tendon =
+      Math.max(0, a[1] * END_FOLLOWS - a[2]) +
+      10 * Math.max(0, a[2] - (a[1] * END_UPTO + END_LEAD));
     return { cost: d + 0.3 * Math.max(0, over - 0.004) + 0.001 * tendon, d };
   };
   let a = [

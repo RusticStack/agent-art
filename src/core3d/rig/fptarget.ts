@@ -10,6 +10,8 @@ import { DEG, add, dot, lerp, norm, qRot, rApply, scl, sub } from "./math.ts";
 import { INFLUENCES } from "./weights.ts";
 import { handShape } from "./thumb.ts";
 import { crossings } from "./measure.ts";
+import type { GraspNumbers } from "./grasp.ts";
+import { graspMisses, graspReport, gunPart } from "./grasp.ts";
 import type {
   FpCam,
   FpComposition,
@@ -363,6 +365,8 @@ export interface FpMeasure {
   /** Weapon yaw (muzzle in), pitch (muzzle up), roll (top in), degrees. */
   turn: { yaw: number; pitch: number; roll: number };
   trigger?: number;
+  /** The support hand on a stated hand guard: the grip's section 4 numbers (grasp.ts). */
+  grasp?: GraspNumbers;
 }
 
 /** The vertex lists of each hand (hand and finger bones own most of the vertex). */
@@ -638,6 +642,8 @@ export function fpMeasure(
     cutPx = Math.min(cutPx, Math.max(-x, x - FW, -y, y - FH));
   }
   const tr = triggerMm(rig, pose, F);
+  // a long gun that states its hand guard: the support hand's grip numbers
+  const guard = fr.fore ? gunPart(rig, "handguard") : null;
   const cr =
     opts.crossings === false ? { all: 0, added: 0 } : poseCrossings(rig, P);
   return {
@@ -653,6 +659,7 @@ export function fpMeasure(
     crossingsAll: cr.all,
     turn: gunTurn(rig, place, F),
     ...(tr !== undefined ? { trigger: tr } : {}),
+    ...(guard ? { grasp: graspReport(rig, pose, guard, Sd) } : {}),
   };
 }
 
@@ -699,6 +706,7 @@ export function targetResiduals(
     );
   if (m.crossings > 2)
     misses.push(`${m.crossings} crossings added by the pose (most 2)`);
+  if (m.grasp) misses.push(...graspMisses(m.grasp));
   return { anchors, misses };
 }
 
