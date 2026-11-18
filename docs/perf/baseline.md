@@ -73,3 +73,33 @@ Before = this branch's base code, after = lazy workspace; each 3 runs, median (r
 | planet-ice | 4650 (4598-4895) | 6380 (4850-6541) | 208.7 (199.3-211.1) | 210.6 (204.6-218.6) | 4703 (4688-5062) | 6156 (5015-6281) |
 | rig-humanoid-animate | 187 (185-196) | 284 (271-585) | 93.2 (93-95.1) | 97.1 (96.7-97.4) | 187 (140-203) | 188 (125-406) |
 | wear-fit | 3104 (3052-3116) | 5123 (3603-6027) | 248.9 (247.8-256.5) | 259.5 (252.2-266.8) | 3656 (3609-3671) | 6109 (4125-6375) |
+
+## OPT7: grip, skin and crossing search shape
+
+Median of 3, one case at a time, same machine. Outputs identical (corpus check same).
+
+| case | before wall ms | after wall ms | speed-up | before / after node peak RSS MB |
+|---|---|---|---|---|
+| grip-compose | 11081 (10577-11510) | 4147 (4063-4231) | 2.67 x | 217.4 / 207.7 |
+| grip-compose-male | 11108 (10668-11446) | 4239 (4214-4327) | 2.62 x | 215.6 / 216.1 |
+| pistol-two-compose | 23479 (22689-24047) | 8819 (8643-9488) | 2.66 x | 225 / 208.5 |
+| wear-fit | 3051 (2985-3149) | 2750 (2744-2778) | 1.11 x | 257.6 / 248.8 |
+
+New cases: `grip-compose-male` (the male support-hand compose), `pistol-two-compose` (the proof pistol in two hands, female, pose and both hands' reports hashed).
+
+## OPT-N1 (Node 26 floor, compile cache), 2026-11-18, branch `wp/OPT-N1-node26`
+
+Same machine, 3 runs each, one case at a time. "Before" was measured the same day on `next/core3d` at `1040e093` right before the edits (the machine was slower than in the OPT1 table). "After" runs with a warm compile cache (`<PERF_DIR>/compile-cache`); the one cold run (empty cache) is shown on its own. Free memory at start was 9 to 23 GB (other work on the machine).
+
+| case | before wall ms | after wall ms (warm) | after node peak RSS MB | allocated MB |
+|---|---|---|---|---|
+| empty-model-list | 231 (230-238) | 100 (98-103) | 84 | 100.5 |
+| kit-export-skin-glb | 271 (267-277) | 161 (160-162) | 92 | 135.3 |
+| hard-build-store | 398 (376-439) | 247 (230-440) | 166.4 | 159.1 |
+| cold first run (audio-sfx, empty cache) | | 206 | 98.3 | |
+
+Every other case: not slower than the OPT1 table (full after-table in `C:\dev-overflow\claude-tmp\OPT-N1\measure-after.log`; for example grip-compose 4549, wear-fit 2551, look-textured 2002 ms). Allocated MB for the grip compose: 18,677.
+
+Pack proof (installed package, spawn to `tools/list`): first start 117 ms with an empty cache, warm starts 68, 73, 70 ms (40% less). Unbuilt sources: 225, 163, 131 ms.
+
+Corpus: `--check` passed twice (cold, then warm cache) and `--check --pow-legacy` passed twice: 25 of 25 same each time.

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip', 'grip-male', 'pistol-two'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -103,17 +103,40 @@ async function wearFit() {
   return f.reply;
 }
 
-async function grip() {
+async function bareRig(sex) {
   const { loadBase } = await import('../../src/core3d/human/base.ts');
   const { baseRig } = await import('../../src/core3d/human/rig.ts');
   const { landmarkAt } = await import('../../src/core3d/soft/fixed/mesh.ts');
+  const f = loadBase(sex);
+  const r = baseRig(f);
+  const person = { mesh: { positions: f.positions, triangles: f.triangles }, sk: r.skeleton, w: r.weights, correctives: r.correctives };
+  return { person, eye: landmarkAt(f, 'right_eye') };
+}
+
+/** The pistol in two hands (H9 proof pistol, female, bare): compose, then both hands' reports and the pose. */
+async function pistolTwo() {
+  const { pistol } = await import('../../docs/plans/3d-replan/handover/H9/weapons.ts');
+  const { FP_COMPOSITIONS, fpCompose, fpRig } = await import('../../src/core3d/rig/fparms.ts');
+  const { graspReport, handCapsules, partShape, partWithHand } = await import('../../src/core3d/rig/grasp.ts');
+  const { person, eye } = await bareRig('female');
+  const g = pistol();
+  const rig = fpRig(person, { gun: g, eye, scale: 1.1, cut: 0.7 });
+  const t0 = performance.now();
+  const c = fpCompose(rig, FP_COMPOSITIONS.pistol.pistol_two);
+  const grip = g.frames.parts.find((x) => x.name === 'pistol_frame');
+  const ps2 = partWithHand(partShape({ ...grip, grip: grip.second }, g.body), handCapsules(rig, c.pose, 'R'));
+  const n = graspReport(rig, c.pose, ps2, 'L');
+  const nf = graspReport(rig, c.pose, partShape(grip, g.body), 'R');
+  process.stderr.write(`[run3d] compose + report ${Math.round(performance.now() - t0)} ms\n`);
+  writeJson('result.json', { pose: c.pose, support: n, firing: nf });
+  return `${n.reply} | ${nf.reply}`;
+}
+
+async function grip(sex = 'female') {
   const { testCarbine } = await import('../../test/3d/rig/fp-gun.ts');
   const { FP_COMPOSITIONS, fpCompose, fpRig } = await import('../../src/core3d/rig/fparms.ts');
   const { graspReport, partShape } = await import('../../src/core3d/rig/grasp.ts');
-  const f = loadBase('female');
-  const r = baseRig(f);
-  const person = { mesh: { positions: f.positions, triangles: f.triangles }, sk: r.skeleton, w: r.weights, correctives: r.correctives };
-  const eye = landmarkAt(f, 'right_eye');
+  const { person, eye } = await bareRig(sex);
   const guard = { name: 'handguard', frame: { at: [0, -0.002, 0.2], axis: [0, 0, 1], up: [0, 1, 0] }, span: [0.01, 0.21], top: 0.027, grip: { contact: [15, 45], spin: [15, 50], thumb: 'side' } };
   const g = testCarbine();
   g.frames.parts = [guard];
@@ -133,6 +156,8 @@ export async function run3d(op) {
   if (op === 'bake') return bakeOp();
   if (op === 'wear-fit') return wearFit();
   if (op === 'grip') return grip();
+  if (op === 'grip-male') return grip('male');
+  if (op === 'pistol-two') return pistolTwo();
   throw new Error(`unknown 3D op "${op}"; known: ${OPS3D.join(', ')}`);
 }
 

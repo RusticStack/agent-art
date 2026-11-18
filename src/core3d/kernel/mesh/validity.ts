@@ -229,6 +229,24 @@ export function checkMesh(
   };
 }
 
+/**
+ * The self-intersection part of checkMesh alone, for crossing counters that read nothing else:
+ * the same count, and the same pairs in the same order with `at` rounded as checkMesh lists it
+ * (at most `limit`, as checkMesh's listLimit).
+ */
+export function selfCrossings(
+  m: RegionMesh,
+  limit = 8,
+): { count: number; pairs: { triangles: [number, number]; at: Vec3 }[] } {
+  let count = 0;
+  const pairs: { triangles: [number, number]; at: Vec3 }[] = [];
+  selfIntersections(m, weldMap(m), (t, at, u) => {
+    count++;
+    if (count <= limit) pairs.push({ triangles: [t, u], at: round3(at) });
+  });
+  return { count, pairs };
+}
+
 /** Per vertex: the index of the first vertex at the same position (within 1 nanometre). */
 export function weldMap(m: RegionMesh): Uint32Array {
   const n = m.positions.length / 3;

@@ -61,7 +61,7 @@ function partOf(doc) {
 /** A 2D arm skin by name (canvases with meta.fp2d {kind:"arm", skin}), or null. */
 export function skin2dOf(engine, name) {
   if (!engine?.docs || !name) return null;
-  const docs = [...engine.docs.values()].filter((d) => d.meta?.fp2d?.kind === 'arm' && d.meta.fp2d.skin === name).sort((a, b) => a.name.localeCompare(b.name));
+  const docs = [...engine.docs.values()].filter((d) => d.meta?.fp2d?.kind === 'arm' && d.meta.fp2d.skin === name).sort((a, b) => a.name.localeCompare(b.name, 'en'));
   if (!docs.length) return null;
   const parts = { upper: [], fore: [], hand: [] };
   for (const d of docs) { const p = partOf(d); if (parts[p.part]) parts[p.part].push(p); }

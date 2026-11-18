@@ -201,8 +201,8 @@ export class Engine extends EventEmitter {
     return [...this.docs.keys()].filter((n) => this.docSummary(n).project === name).length;
   }
   projectDocs(name) {
-    if (!this.lazy) return [...this.docs.values()].filter((d) => d.project === name).sort((a, b) => a.name.localeCompare(b.name));
-    return [...this.docs.keys()].filter((n) => this.docSummary(n).project === name).map((n) => this.docs.get(n)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+    if (!this.lazy) return [...this.docs.values()].filter((d) => d.project === name).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    return [...this.docs.keys()].filter((n) => this.docSummary(n).project === name).map((n) => this.docs.get(n)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'en'));
   }
 
   /** Load (downloading once from Mojang's official servers if needed) a vanilla client jar. */

@@ -108,7 +108,7 @@ function editDistance(a: string, b: string): number {
 export function nearestNames(name: string, names: string[], n = 3): string[] {
   return [...new Set(names)]
     .map((x) => ({ x, d: editDistance(name, x) }))
-    .sort((a, b) => a.d - b.d || a.x.localeCompare(b.x))
+    .sort((a, b) => a.d - b.d || a.x.localeCompare(b.x, "en"))
     .slice(0, n)
     .map((e) => e.x);
 }

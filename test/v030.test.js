@@ -24,8 +24,8 @@ test('workspace defaults to ~/.agent-art unless --home or AGENT_ART_HOME', () =>
   assert.equal(resolveHome(true, {}, hd), path.join(hd, '.agent-art'));
   assert.equal(resolveHome(undefined, { AGENT_ART_HOME: '/x/env' }, hd), path.resolve('/x/env'));
   assert.equal(resolveHome('/x/flag', { AGENT_ART_HOME: '/x/env' }, hd), path.resolve('/x/flag'));
-  // the bin no longer probes ROOT/workspace to pick a home
-  const src = fs.readFileSync(path.join(ROOT, 'bin', 'agent-art.js'), 'utf8');
+  // the bin no longer probes ROOT/workspace to pick a home (its body is src/main.js)
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
   assert.doesNotMatch(src, /existsSync\(legacy\) \? legacy/);
   assert.match(src, /resolveHome\(flag\('home'\)/);
 });

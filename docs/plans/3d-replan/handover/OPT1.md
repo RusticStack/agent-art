@@ -22,7 +22,10 @@ node scripts/perf/measure.mjs kit-render-clip look-clay --runs 3 --json out.json
 node scripts/perf/corpus.mjs --check           # re-runs every case once, compares; exit 1 on a difference
 node scripts/perf/corpus.mjs --check grip-compose
 node --test test/perf/harness.check.mjs        # the harness test (empty case only)
+node scripts/perf/corpus.mjs --check --pow-legacy   # same check with V8's legacy Math.pow in every process (OPT-N1)
 ```
+
+Added by OPT-N1: every measured child gets `NODE_COMPILE_CACHE=<PERF_DIR>/compile-cache`. The first run after that folder is made is reported on its own line as "cold" and not counted in the median (one extra run is made). The table has an "allocated MB" column (V8 `total_allocated_bytes` at exit). `--write` stores a `runtime` block (node, v8, zlib, icu, brotli, platform, arch) in the corpus, and `--check` prints one line when the running build differs from it.
 
 Work folders go under `PERF_DIR` (default `C:/dev-overflow/claude-tmp/OPT1/perf`): `fixtures/<fixture>-<seed>` is built once per invocation, and each run copies it to `runs/<case>-<i>/home`. Every run is a fresh child process with `AGENT_ART_HOME` set to that copy and `--port 1`, so it never reaches a running server. One case runs at a time; free memory is recorded at the start of each run.
 

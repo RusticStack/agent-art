@@ -113,6 +113,13 @@
    },
    "removed": []
   },
+  "grip-compose-male": {
+   "reply": "2773ce2331d0ca937e9b3933cc12b83b99535fcc7a67ac14fc07edd27ddbb162",
+   "files": {
+    "out/result.json": "75f0466bc9e4d54177772d696f00e5b4a540092a40cf585924f7e4ff5c155efb"
+   },
+   "removed": []
+  },
   "hard-build-cold": {
    "reply": "d80ec4c8d2886b9837b84be4baf8a151d8216037c88fc582ead96183137add6d",
    "files": {
@@ -225,6 +232,13 @@
    "reply": "e395796289fe79bed89ff441a0bd43b2f8dab3da7304e3fbd48ff205a9d244c9",
    "files": {
     "out/sheet-textured.png": "bced937b9978d9de84191e3f50c28e586dd9f7df3b6142617aade218791bac91"
+   },
+   "removed": []
+  },
+  "pistol-two-compose": {
+   "reply": "af796eb3986ac5c9beca5dfff3c9e93c5f4ac4e4685bc2936cca8ed9a51be713",
+   "files": {
+    "out/result.json": "a578737785a53d96f54b330c1414c5b1c00bea3ab7b78823ede7fee72169a5f2"
    },
    "removed": []
   },
@@ -422,5 +436,14 @@
    "removed": []
   }
  },
- "note": "sha256 of perf case outputs; written by scripts/perf/corpus.mjs --write, checked by --check"
+ "note": "sha256 of perf case outputs; written by scripts/perf/corpus.mjs --write, checked by --check",
+ "runtime": {
+  "node": "26.13.0",
+  "v8": "14.6.202.34-node.40",
+  "zlib": "1.3.2.1-motley-456ae73",
+  "icu": "78.3",
+  "brotli": "1.2.0",
+  "platform": "win32",
+  "arch": "x64"
+ }
 }

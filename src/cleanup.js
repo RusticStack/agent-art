@@ -442,7 +442,7 @@ export class Cleanup {
       const users = (soft.get(id) || []).filter((d) => !set.has(d.from));
       if (users.length) warnings.push(`${id} <- ${users.slice(0, 3).map((d) => `${d.rel} ${d.from}`).join(', ')}${users.length > 3 ? ` +${users.length - 3}` : ''} (kept)`);
     }
-    const items = [...set.entries()].map(([id, reason]) => ({ id, bytes: this.bytes(id), ...(reason !== 'selected' ? { reason } : {}) })).sort((x, y) => y.bytes - x.bytes || x.id.localeCompare(y.id));
+    const items = [...set.entries()].map(([id, reason]) => ({ id, bytes: this.bytes(id), ...(reason !== 'selected' ? { reason } : {}) })).sort((x, y) => y.bytes - x.bytes || x.id.localeCompare(y.id, 'en'));
     let manifest;
     if (a.prune_manifest) manifest = this.manifestPlan(a.prune_manifest, items);
     return { items, blocked, warnings, refused, unknown, manifest };

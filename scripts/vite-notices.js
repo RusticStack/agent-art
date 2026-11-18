@@ -49,7 +49,7 @@ export function noticesFor(moduleIds, readFile, listDir = () => []) {
     const key = `${name}@${pkg.version}`;
     if (!out.has(key)) out.set(key, { name, version: pkg.version, licence: ids.join(' OR '), text: text.trim() });
   }
-  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name) || String(a.version).localeCompare(String(b.version)));
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name, 'en') || String(a.version).localeCompare(String(b.version), 'en'));
 }
 
 export function formatNotices(list) {

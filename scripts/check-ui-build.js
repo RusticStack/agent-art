@@ -168,7 +168,7 @@ function main() {
   const icons = fs.existsSync(path.join(ROOT, 'web/src/lib/util/icons.ts')) ? (fs.readFileSync(path.join(ROOT, 'web/src/lib/util/icons.ts'), 'utf8').match(/lucide-static\/icons\//g) || []).length : 0;
   if (icons > BUDGETS.icons) fail(`${icons} Lucide icons imported > ${BUDGETS.icons}`);
 
-  rows.sort((a, b) => a[1].localeCompare(b[1]) || b[3] - a[3]);
+  rows.sort((a, b) => a[1].localeCompare(b[1], 'en') || b[3] - a[3]);
   console.log('file'.padEnd(52), 'kind'.padEnd(13), 'raw kB'.padStart(8), 'gzip kB'.padStart(8));
   for (const [f, k, raw, g] of rows) console.log(f.padEnd(52), k.padEnd(13), kb(raw).padStart(8), kb(g).padStart(8));
   console.log(`initial JS ${kb(initialGz)} / ${BUDGETS.initialJs} kB · lazy viewers ${kb(lazyTotal)} / ${BUDGETS.lazyViewersTotal} kB · graph-cards ${kb(graphCardsGz)} / ${BUDGETS.graphCards} kB · CSS initial ${kb(cssInit)} / ${BUDGETS.cssInitial} kB · CSS total ${kb(cssTotal)} / ${BUDGETS.cssTotal} kB · dist ${kb(distRaw)} / ${BUDGETS.distTotalRaw} kB raw · icons ${icons} / ${BUDGETS.icons}`);
