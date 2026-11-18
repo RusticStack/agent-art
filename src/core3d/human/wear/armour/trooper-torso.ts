@@ -114,6 +114,14 @@ export const cuirass: StatedSpec = {
   stated: {
     frame: TRUNK_FRAME,
     fit: "ratio",
+    // the gorget stands round the neck on its foot (the G row): its upper rows take their share
+    // from the neck's section at the foot, so a neck whose front swells above the foot (the
+    // female's) does not tip the gorget's top forward over its middle band
+    seat: Object.fromEntries(
+      ["m_?0", "?1", "?2", "?3", "m_?4"].flatMap((c) =>
+        ["H", "J"].map((r) => [c.replace("?", r), c.replace("?", "G")]),
+      ),
+    ),
     points: CUIRASS,
     faces: [
       pl(["m_E0", "E1", "P1", "m_P0"], "under", "form"),
@@ -247,7 +255,7 @@ export const back_unit: StatedSpec = {
   folds: [
     {
       zones: ["main"],
-      max: 48,
+      max: 53,
       why: "the back unit's block turns its top and sides back to the cuirass, steeper where the back is flatter",
     },
   ],

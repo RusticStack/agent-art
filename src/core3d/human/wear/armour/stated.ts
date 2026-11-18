@@ -108,6 +108,12 @@ export interface StatedSpec {
      */
     fit?: "ratio";
     /**
+     * Ratio corners that take their share from the body's section at another corner's height
+     * (`{ corner: seatCorner }`), not their own: a collar standing round the neck seats on its
+     * foot, so a neck that swells or narrows above the foot does not tip the collar's top.
+     */
+    seat?: Record<string, string>;
+    /**
      * One side only, not mirrored (a shoulder piece): "left" as stated, "right" the statement
      * mirrored (x negated, side rays from the right).
      */
@@ -400,8 +406,8 @@ export function buildStated(
     ]);
     const leaves = spec.regions?.length ? leafSet(mb, spec.regions) : null;
     const cache = new Map<number, [number, number, number]>();
-    return (v: V3): [number, number, number] => {
-      const yW = mO[1] + (v[1] * my) / 1000;
+    return (v: V3, ys = v[1]): [number, number, number] => {
+      const yW = mO[1] + (ys * my) / 1000;
       const k = Math.round(yW * 1000);
       let b = cache.get(k);
       if (!b) {
@@ -523,6 +529,21 @@ export function buildStated(
     };
   }
   const half = Object.entries(st.points);
+  /** The frame height whose section a seated ratio corner takes its share from. */
+  const seatY = (n: string): number | undefined => {
+    const c = st.seat?.[n];
+    if (c === undefined) return undefined;
+    const sp = st.points[c];
+    if (!sp)
+      throw new Error(
+        `armour stated ${name}: corner ${n} is seated on "${c}", which is not stated`,
+      );
+    if (Array.isArray(sp)) return sp[1];
+    if ("rel" in sp) return sp.rel[1];
+    throw new Error(
+      `armour stated ${name}: corner ${n} is seated on "${c}", a ray; seat it on a stated corner`,
+    );
+  };
   const extra = new Map<string, number>(); // pushed out, mm
   const cap = (st.cap ?? 2) / 1000;
   const foldMax = spec.foldMax ?? 8;
@@ -549,10 +570,11 @@ export function buildStated(
             throw new Error(
               `armour stated ${name}: corner ${n} is a ratio corner; a frame along a bone takes [along, front, up] mm`,
             );
+          const ys = seatY(n);
           const [fx, y, fz] = Array.isArray(sp)
-            ? ratioOf!([sp[0], sp[1], sp[2]])
+            ? ratioOf!([sp[0], sp[1], sp[2]], ys ?? sp[1])
             : sp.rel;
-          const [hw, zf, zb] = bandAt(O[1] + (y * sy * g) / 1000);
+          const [hw, zf, zb] = bandAt(O[1] + ((ys ?? y) * sy * g) / 1000);
           fm = [
             (fx * hw * 1000) / (sx * g),
             y,

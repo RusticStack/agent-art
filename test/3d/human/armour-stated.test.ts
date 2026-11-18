@@ -170,6 +170,22 @@ test("ratio corners: the same corners on the male base, carried to the female ba
     Math.hypot(a[0] - b[0], a[2] - b[2]) > 0.003,
     "the female's flank corner follows her own width",
   );
+  // a seated corner takes its share at its seat's height: the gorget's top stays behind its
+  // middle band on the female, whose neck front swells above the gorget's foot
+  const [h1, j1, g1] = [at(f, "H1"), at(f, "J1"), at(f, "G1")];
+  assert.ok(
+    j1[2] <= h1[2] + 0.002 && h1[2] <= g1[2] + 0.002,
+    `${g1} ${h1} ${j1}`,
+  );
+  assert.throws(
+    () =>
+      buildStated(
+        female,
+        { ...cuirass, stated: { ...cuirass.stated, seat: { J1: "nope" } } },
+        [],
+      ),
+    /corner J1 is seated on "nope", which is not stated/,
+  );
 });
 
 test("a tucked piece nests inside the piece over it: the first lame under the cuirass", () => {
