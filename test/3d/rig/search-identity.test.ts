@@ -345,3 +345,9 @@ test("the hand capsules as data give the same bits as the distance to each segme
     }
   }
 });
+
+test("the whole compose (arm solve, trigger finger, grip search): short path and reference path agree bit for bit", () => {
+  const rig = rigOf(1.1);
+  const run = () => bits(fpCompose(rig, FP_COMPOSITIONS.long.ready!).pose);
+  assert.equal(withReference(false, run), withReference(true, run));
+});

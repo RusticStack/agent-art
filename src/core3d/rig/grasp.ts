@@ -12,7 +12,6 @@ import type { Rigid, V3 } from "./math.ts";
 import {
   DEG,
   add,
-  len,
   cross,
   dist,
   dot,

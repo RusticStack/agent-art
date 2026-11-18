@@ -42,6 +42,8 @@ import {
   forwardWorld,
   forwardWorldMoved,
   packFrames,
+  packedOut,
+  rotAddS,
   skinOf,
 } from "./pose.ts";
 import type { Skeleton } from "./skeleton.ts";
@@ -1441,13 +1443,81 @@ function triggerInRange(
       10 * Math.max(0, a[2] - (a[1] * END_UPTO + END_LEAD));
     return { cost: d + 0.3 * Math.max(0, over - 0.004) + 0.001 * tendon, d };
   };
+  // the packed form of evalA: the index chain posed in place on packed frames, same bits
+  let evalP = evalA;
+  if (!FP_REFERENCE.full) {
+    for (const b of idx) pose.angles[b] = { ...pose.angles[b] };
+    const pk = fpPack(rig, pose, fpBase(rig, pose));
+    const W = pk.world;
+    const PK = packedOut();
+    const wo = 7 * rig.roots.weapon;
+    const tr = rig.gun.frames.trigger!;
+    rotAddS(
+      W[wo],
+      W[wo + 1],
+      W[wo + 2],
+      W[wo + 3],
+      tr[0],
+      tr[1],
+      tr[2],
+      W[wo + 4],
+      W[wo + 5],
+      W[wo + 6],
+    );
+    const tx = PK[4],
+      ty = PK[5],
+      tz = PK[6];
+    const LEN = idx.map((b) => sk.bones[b].length);
+    evalP = (a: number[]) => {
+      for (let k = 0; k < 3; k++) pose.angles[idx[k]].x = a[k];
+      pose.angles[idx[0]].z = a[3];
+      fpForwardPacked(rig, pose, pk, idx);
+      const o2 = 7 * idx[2];
+      rotAddS(
+        W[o2],
+        W[o2 + 1],
+        W[o2 + 2],
+        W[o2 + 3],
+        0,
+        LEN[2] - 1.2 * rad[2],
+        0.6 * rad[2],
+        W[o2 + 4],
+        W[o2 + 5],
+        W[o2 + 6],
+      );
+      const d = Math.hypot(PK[4] - tx, PK[5] - ty, PK[6] - tz);
+      let over = 0;
+      for (let k = 0; k < 3; k++) {
+        const o = 7 * idx[k];
+        for (const f of [0.4, 0.8]) {
+          rotAddS(
+            W[o],
+            W[o + 1],
+            W[o + 2],
+            W[o + 3],
+            0,
+            f * LEN[k],
+            0,
+            W[o + 4],
+            W[o + 5],
+            W[o + 6],
+          );
+          over = Math.max(over, depth([PK[4], PK[5], PK[6]]) + rad[k]);
+        }
+      }
+      const tendon =
+        Math.max(0, a[1] * END_FOLLOWS - a[2]) +
+        10 * Math.max(0, a[2] - (a[1] * END_UPTO + END_LEAD));
+      return { cost: d + 0.3 * Math.max(0, over - 0.004) + 0.001 * tendon, d };
+    };
+  }
   let a = [
     pose.angles[idx[0]].x,
     pose.angles[idx[1]].x,
     pose.angles[idx[2]].x,
     pose.angles[idx[0]].z,
   ];
-  let best = evalA(a);
+  let best = evalP(a);
   // a grid over the three flexions (end at a third, two thirds or the tie's top of the middle) and
   // five spreads: a finger reaching round into the guard needs the curl chosen as a whole
   for (let a0 = 0; a0 <= 90; a0 += 6)
@@ -1459,7 +1529,7 @@ function triggerInRange(
             ? Math.max(a1 * share, 5)
             : Math.min(R[2].x[1], a1 * END_UPTO + END_LEAD);
           const c = [a0, a1, end, z];
-          const e = evalA(c);
+          const e = evalP(c);
           if (e.cost < best.cost) ((best = e), (a = c));
         }
   const step = [5, 5, 5, 4];
@@ -1469,7 +1539,7 @@ function triggerInRange(
       for (const s of [-1, 1]) {
         const c = [...a];
         c[k] = Math.max(lo[k], Math.min(hi[k], c[k] + s * step[k]));
-        const e = evalA(c);
+        const e = evalP(c);
         if (e.cost < best.cost) ((best = e), (a = c), (moved = true));
       }
     if (!moved) {
