@@ -1,11 +1,12 @@
-// The final base topology: its hash is fixed (UVs, morphs and paint build on it), and the forehead
-// and the sternum are crossed by mirror-symmetric planes instead of a midline crease.
+// The final base topology: its hash is fixed (UVs, morphs and paint build on it), and the sternum
+// is crossed by mirror-symmetric planes instead of a midline crease. The head (P7.10) is a dense
+// smooth remesh with a midline row; its forehead is held by head-facets.test.ts (turn, no dents).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadBase } from "../../../src/core3d/human/base.ts";
 import { landmarkAt } from "../../../src/core3d/soft/fixed/index.ts";
 
-export const FINAL_HASH = "45862f2685f45beb";
+export const FINAL_HASH = "46ebdfad05b2b475";
 
 test("the base topology is the final one", () => {
   assert.equal(loadBase("female").hash, FINAL_HASH);
@@ -48,16 +49,10 @@ function symmetricAcross(
   return n;
 }
 
-test("forehead and sternum are crossed by mirror-symmetric planes", () => {
+test("the sternum is crossed by mirror-symmetric planes", () => {
   for (const sex of ["female", "male"] as const) {
     const f = loadBase(sex);
-    const nose = landmarkAt(f, "nose_tip");
     const navel = landmarkAt(f, "navel");
-    // forehead: from the brows up to the hairline
-    assert.ok(
-      symmetricAcross(sex, nose[1] + 0.04, nose[1] + 0.13, nose[2] - 0.06) >= 4,
-      `${sex} forehead`,
-    );
     // sternum and abdomen: from the navel up to the pit of the neck
     assert.ok(
       symmetricAcross(sex, navel[1] + 0.05, navel[1] + 0.33, navel[2] - 0.08) >=

@@ -85,3 +85,30 @@ export function loadHeadSurface(sex: "female" | "male"): HeadSurface {
   cache.set(sex, s);
   return s;
 }
+
+/**
+ * The old-to-new vertex map (P7.10): for each vertex of the base before the head remesh (hash
+ * `from`, 45862f2685f45beb), the closest point of the current base (face, barycentric). Hair,
+ * clothing and other assets bound to old vertex ids carry their bindings with it.
+ */
+export function loadVertexMap(
+  sex: "female" | "male",
+  from = "45862f2685f45beb",
+): { from: string; to: string; face: Uint32Array; bary: Float32Array } {
+  const j = JSON.parse(
+    fs.readFileSync(path.join(dataDir(), `vertex-map-${from}.json`), "utf8"),
+  ) as Record<string, unknown>;
+  const s = j[sex] as { face: string; bary: string };
+  const fb = Buffer.from(s.face, "base64"),
+    bb = Buffer.from(s.bary, "base64");
+  return {
+    from: j.from as string,
+    to: j.to as string,
+    face: Uint32Array.from(
+      new Uint32Array(fb.buffer, fb.byteOffset, fb.byteLength / 4),
+    ),
+    bary: Float32Array.from(
+      new Float32Array(bb.buffer, bb.byteOffset, bb.byteLength / 4),
+    ),
+  };
+}

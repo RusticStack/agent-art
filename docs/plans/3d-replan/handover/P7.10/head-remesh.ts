@@ -79,7 +79,7 @@ export function sizingField(hs: HeadSource, Ss: Float64Array[]): Float64Array {
   // at most 20 % change per facet: L(v) <= L(u) + 0.2 |uv|, but not under 0.8 of the zone's least
   // (a small zone does not shrink its neighbours' zones); the ear (a template) sets no size
   const S0 = Ss[0];
-  const ear = (v: number) => zoneOf(hs.subLabel[v]) === "ear";
+  const ear = (v: number) => hs.subPinna[v] === 1;
   const floor = new Float64Array(n);
   for (let v = 0; v < n; v++) floor[v] = 0.8 * (HEAD_SIZING[zoneOf(hs.subLabel[v])] ?? [0.01])[0];
   for (let pass = 0; pass < 300; pass++) {
@@ -184,7 +184,7 @@ export function remeshHead(
   const halfT: number[][] = [];
   for (let t = 0; t < HT.length; t += 3) {
     const v = [HT[t], HT[t + 1], HT[t + 2]];
-    if (v.every((u) => zoneOf(hs.label[u]) === "ear" && xs(u) > 0)) {
+    if (v.every((u) => hs.pinna[u] === 1 && xs(u) > 0)) {
       pinnaT.push(v);
       continue;
     }
@@ -262,7 +262,7 @@ export function remeshHead(
   const grid = new SurfaceGrid(
     Sframe,
     ST,
-    (t) => [0, 1, 2].every((k) => Sframe[ST[t * 3 + k] * 3] >= -1e-7 && zoneOf(hs.subLabel[ST[t * 3 + k]]) !== "ear"),
+    (t) => [0, 1, 2].every((k) => Sframe[ST[t * 3 + k] * 3] >= -1e-7 && hs.subPinna[ST[t * 3 + k]] !== 1),
     0.006,
   );
   const sizeAt = (p: V3) => {

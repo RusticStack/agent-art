@@ -517,13 +517,23 @@ export function sexShapeStatements(
   const eyeL = L("left_eye");
   const jawCorner: V3 = [chin[0] + 0.05, chin[1] + 0.035, chin[2] - 0.07];
   const cheekbone: V3 = [eyeL[0] + 0.012, eyeL[1] - 0.018, eyeL[2] - 0.008];
+  // both: the eye opening domed forward like the eyeball under the lids (the remeshed head keeps the
+  // source's flat fill in the lid ring, which reads as an empty socket)
+  const eyeball: FixedStatement = {
+    sculpt: "move",
+    where: { landmark: "left_eye" },
+    radius: 0.013,
+    by: [0, 0, 0.006],
+  };
   if (sex === "male")
     return [
+      eyeball,
       {
         sculpt: "move",
+        // a wide falloff: a narrow one steps at the brow's border on the dense head
         where: { region: "left_brow" },
-        radius: 0.012,
-        by: [0, -0.001, 0.005],
+        radius: 0.025,
+        by: [0, -0.001, 0.002],
       },
       {
         sculpt: "move",
@@ -547,6 +557,7 @@ export function sexShapeStatements(
       },
     ];
   return [
+    eyeball,
     {
       sculpt: "move",
       where: { point: jawCorner },
@@ -556,7 +567,7 @@ export function sexShapeStatements(
     {
       sculpt: "move",
       where: { region: "left_brow" },
-      radius: 0.012,
+      radius: 0.02,
       by: [0, 0.0005, -0.0015],
     },
     {

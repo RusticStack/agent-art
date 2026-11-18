@@ -45,6 +45,9 @@ export interface HeadSource {
   /** The source ear label before the pinna split (1), and the membrane spanned over it (frame). */
   earLabel: Uint8Array;
   membrane: Float64Array;
+  /** The pinna (1) per dense head vertex and per subdivided vertex. */
+  pinna: Uint8Array;
+  subPinna: Uint8Array;
   /** S evaluated for an array per dense head vertex (stride values each). */
   smooth(X: ArrayLike<number>, stride?: number): Float64Array;
   /** Local dense head positions of a source shape. */
@@ -116,10 +119,33 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
             }
     }
   }
+  // a few source faces are not mirrored (a quad split the other way on one side): the right half
+  // is rebuilt as the mirror of the left, so S and every point on it mirror exactly
+  {
+    const cx = (t: number) => (P[T[t] * 3] + P[T[t + 1] * 3] + P[T[t + 2] * 3]) / 3;
+    const key = (a: number, b: number, c: number) => [a, b, c].sort((x, y) => x - y).join(",");
+    const out: number[] = [];
+    const have = new Set<string>();
+    const push = (a: number, b: number, c: number) => {
+      const k = key(a, b, c);
+      if (have.has(k)) return;
+      have.add(k);
+      out.push(a, b, c);
+    };
+    let ok = true;
+    for (let t = 0; t < T.length; t += 3) {
+      if (cx(t) < -1e-5) continue;
+      push(T[t], T[t + 1], T[t + 2]);
+      const m = [mirror[T[t]], mirror[T[t + 1]], mirror[T[t + 2]]];
+      if (m.some((x) => x < 0)) ok = false;
+      else push(m[0], m[2], m[1]);
+    }
+    if (ok && out.length === T.length) T.splice(0, T.length, ...out);
+  }
   const label = ids.map((v) => snap.label[v]);
   // the pinna: the source "ear" label also covers a patch of skin round the ear; that skin is
-  // flooded in from the label's border (coarse, or near a membrane spanned over the label) and
-  // becomes scalp, so it is smoothed and remeshed with the head
+  // flooded in from the label's border (coarse, or near a membrane spanned over the label); it
+  // keeps the ear label (its region) but is smoothed a little and remeshed with the head
   const earLabel = new Uint8Array(n);
   const earSkin = new Uint8Array(n);
   const membrane = P.slice();
@@ -155,7 +181,7 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
     // both sides alike
     for (let v = 0; v < n; v++) if (skin[v] && mirror[v] >= 0) skin[mirror[v]] = 1;
     let moved = 0;
-    for (let v = 0; v < n; v++) if (skin[v]) ((label[v] = "scalp"), (earSkin[v] = 1), moved++);
+    for (let v = 0; v < n; v++) if (skin[v]) ((earSkin[v] = 1), moved++);
     void moved;
   }
   const neck = snap.neck.map((v) => local.get(v)!);
@@ -209,7 +235,9 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
   for (let v = 0; v < sub.count; v++)
     raw[v] = bnd[v] ? 0 : subSkin[v] ? (HEAD_SMOOTH_ZONES.ear_skin ?? 0.15) : (HEAD_SMOOTH_ZONES[zone(subLabel[v])] ?? 1);
   // ears stay exact; the rest blends over a few rings
-  const isEar = (v: number) => zone(subLabel[v]) === "ear" || bnd[v] === 1;
+  const pinna = Uint8Array.from(earLabel, (e, v) => (e && !earSkin[v] ? 1 : 0));
+  const subPinna = Uint8Array.from(applySubdivision(sub, pinna, 1), (x) => (x > 0.999 ? 1 : 0));
+  const isEar = (v: number) => subPinna[v] === 1 || bnd[v] === 1;
   const mask = blendMask(raw, rings, 12, isEar);
   const smooth = (X: ArrayLike<number>, stride = 3) =>
     taubinSmooth(applySubdivision(sub, X, stride), stride, rings, {
@@ -220,5 +248,5 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
     const all = Src.evalCombos(ids.map((v) => snap.combos[v]), shape);
     return all;
   };
-  return { ids, T: Uint32Array.from(T), label, mirror, neck, sub, subLabel, subMirror, rings, mask, smooth, densePositions, earLabel, membrane };
+  return { ids, T: Uint32Array.from(T), label, mirror, neck, sub, subLabel, subMirror, rings, mask, smooth, densePositions, earLabel, membrane, pinna, subPinna };
 }
