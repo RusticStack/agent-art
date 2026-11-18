@@ -18,7 +18,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 /** The interface version both binaries must report (`ABI` in native/kernels/src/lib.rs). */
-export const KERNEL_ABI = 1;
+export const KERNEL_ABI = 2;
 
 export type KernelMode = "native" | "wasm" | "js";
 
@@ -62,6 +62,11 @@ export interface Kernels {
   weldMap(P: Float64Array): Uint32Array;
   /** Skins into `out` (whole-mesh length); vertices not listed keep their values. */
   skin(a: SkinArgs, out: Float64Array): void;
+  /**
+   * The grip search's cost on one finger or thumb chain (layout: native/kernels/src/grip.rs);
+   * writes the finger's over term to `s[0]`.
+   */
+  gripCost(s: Float64Array): number;
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -144,6 +149,7 @@ interface NativeAddon {
     all: boolean,
     out: Float64Array,
   ): void;
+  gripCost(s: Float64Array): number;
 }
 
 const EMPTY_U32 = new Uint32Array(0);
@@ -198,6 +204,7 @@ function loadNative(): Kernels {
         out,
       );
     },
+    gripCost: (s) => addon.gripCost(s),
   };
 }
 
@@ -232,6 +239,7 @@ interface WasmExports {
     at: number,
   ): number;
   skin(...args: number[]): void;
+  grip_cost(s: number, ns: number): number;
 }
 
 type Typed = Float64Array | Uint32Array | Uint8Array | Int16Array;
@@ -251,6 +259,8 @@ function loadWasm(): Kernels {
       `WASM kernel file ${file} has interface ${abi}, expected ${KERNEL_ABI}`,
     );
 
+  let gripPtr = 0,
+    gripCap = 0;
   /** Runs `fn` with blocks allocated for each array: inputs copied in, outputs copied out. */
   const call = <R>(
     inputs: Typed[],
@@ -359,6 +369,19 @@ function loadWasm(): Kernels {
           );
         },
       );
+    },
+    gripCost(s) {
+      // one block kept for the process (a search calls this thousands of times)
+      if (gripCap < s.length) {
+        if (gripPtr) x.free(gripPtr, 8 * gripCap);
+        gripCap = Math.max(256, 2 * s.length);
+        gripPtr = x.alloc(8 * gripCap);
+        if (!gripPtr) throw new Error("WASM kernel memory is full");
+      }
+      new Float64Array(x.memory.buffer, gripPtr, s.length).set(s);
+      const c = x.grip_cost(gripPtr, s.length);
+      s[0] = new Float64Array(x.memory.buffer, gripPtr, 1)[0];
+      return c;
     },
   };
 }

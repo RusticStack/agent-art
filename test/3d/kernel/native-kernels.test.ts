@@ -83,7 +83,7 @@ test("kernel files load and report the interface version", (t) => {
     }
     assert.equal(m.k.mode, m.name);
   }
-  assert.equal(KERNEL_ABI, 1);
+  assert.equal(KERNEL_ABI, 2);
 });
 
 test("a missing folder gives a reason, not a crash", () => {

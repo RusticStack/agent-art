@@ -65,6 +65,69 @@ export type GripObject =
 
 /** Depth inside an object, metres (positive inside), per point. */
 export function objectDepth(o: GripObject): (p: V3) => number {
+  const d3 = objectDepth3(depthData(o));
+  return (p) => d3(p[0], p[1], p[2]);
+}
+
+/** An object's depth as data: a cylinder's numbers, or a mesh's tree and face normals. */
+export type DepthData =
+  | {
+      kind: "cylinder";
+      centre: V3;
+      /** The unit axis. */
+      axis: V3;
+      radius: number;
+      length: number;
+    }
+  | { kind: "mesh"; tree: TriTree; normals: Float64Array };
+
+/** The data objectDepth3 reads. */
+export function depthData(o: GripObject): DepthData {
+  if (o.kind === "cylinder")
+    return {
+      kind: "cylinder",
+      centre: o.centre,
+      axis: norm(o.axis),
+      radius: o.radius,
+      length: o.length,
+    };
+  const m: TriMesh = { positions: o.positions, triangles: o.triangles };
+  return { kind: "mesh", tree: new TriTree(m), normals: faceNormals(m) };
+}
+
+/** objectDepth on scalars over its data (the same bits, no tuple per call). */
+export function objectDepth3(
+  D: DepthData,
+): (x: number, y: number, z: number) => number {
+  if (D.kind === "cylinder") {
+    const [c0, c1, c2] = D.centre,
+      [a0, a1, a2] = D.axis;
+    const R = D.radius,
+      L = D.length;
+    return (x, y, z) => {
+      const d0 = x - c0,
+        d1 = y - c1,
+        d2 = z - c2;
+      const t = d0 * a0 + d1 * a1 + d2 * a2;
+      const r = Math.hypot(d0 - a0 * t, d1 - a1 * t, d2 - a2 * t);
+      return Math.min(R - r, L / 2 - Math.abs(t));
+    };
+  }
+  const { tree, normals: fn } = D;
+  const hit = TriTree.hit;
+  return (x, y, z) => {
+    const tri = tree.closest3(x, y, z, 0.2);
+    if (tri < 0) return -0.2;
+    const s =
+      (x - hit[0]) * fn[3 * tri] +
+      (y - hit[1]) * fn[3 * tri + 1] +
+      (z - hit[2]) * fn[3 * tri + 2];
+    return s < 0 ? hit[3] : -hit[3];
+  };
+}
+
+/** objectDepth as it was (tuples): the reference the differential test compares against. */
+export function objectDepthTuple(o: GripObject): (p: V3) => number {
   if (o.kind === "cylinder") {
     const a = norm(o.axis);
     return (p) => {

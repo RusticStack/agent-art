@@ -31,8 +31,26 @@ import {
   graspPlace,
   partShape,
   partWithHand,
+  unionData,
+  unionDepth,
+  unionDepth3,
+  unionDepthTuple,
 } from "../../../src/core3d/rig/grasp.ts";
 import type { GripPart } from "../../../src/core3d/rig/grasp.ts";
+import {
+  boxMesh,
+  cylinderMesh,
+  depthData,
+  objectDepth,
+  objectDepth3,
+  objectDepthTuple,
+} from "../../../src/core3d/rig/grip.ts";
+import type { GripObject } from "../../../src/core3d/rig/grip.ts";
+import {
+  loadKernels,
+  useKernels,
+} from "../../../src/core3d/backends/kernels.ts";
+import type { Kernels } from "../../../src/core3d/backends/kernels.ts";
 import { handShape } from "../../../src/core3d/rig/thumb.ts";
 import type { V3 } from "../../../src/core3d/rig/math.ts";
 
@@ -350,4 +368,147 @@ test("the whole compose (arm solve, trigger finger, grip search): short path and
   const rig = rigOf(1.1);
   const run = () => bits(fpCompose(rig, FP_COMPOSITIONS.long.ready!).pose);
   assert.equal(withReference(false, run), withReference(true, run));
+});
+
+test("the object depth as data (cylinder, mesh tree on scalars) gives the same bits as the tuple form", () => {
+  const body = testCarbine().body;
+  const r = rnd(97);
+  const objects: GripObject[] = [
+    {
+      kind: "cylinder",
+      centre: [0.01, -0.02, 0.2],
+      axis: [0.1, 0.2, 1],
+      radius: 0.018,
+      length: 0.12,
+    },
+    { kind: "mesh", ...body },
+    { kind: "mesh", ...boxMesh([0, 0, 0.1], [0.03, 0.05, 0.08]) },
+    {
+      kind: "mesh",
+      ...cylinderMesh([0, 0.01, 0.15], [0, 0.3, 1], 0.02, 0.1, 7),
+    },
+  ];
+  for (const o of objects) {
+    const want = objectDepthTuple(o),
+      got = objectDepth(o),
+      got3 = objectDepth3(depthData(o));
+    for (let k = 0; k < 6000; k++) {
+      const q: V3 = [
+        between(r, -0.08, 0.08),
+        between(r, -0.08, 0.08),
+        between(r, -0.1, 0.6),
+      ];
+      // points near the surface (ties between faces) and far (outside the 0.2 m reach)
+      if (k % 3 === 0) for (let a = 0; a < 3; a++) q[a] *= 0.25;
+      if (k % 97 === 0) q[0] += 0.5;
+      const w = want(q);
+      assert.ok(Object.is(got(q), w), `${o.kind} point ${q}`);
+      assert.ok(Object.is(got3(q[0], q[1], q[2]), w));
+    }
+  }
+  // the union over the body's connected parts
+  const uw = unionDepthTuple(body),
+    ug = unionDepth(body),
+    u3 = unionDepth3(unionData(body));
+  for (let k = 0; k < 6000; k++) {
+    const q: V3 = [
+      between(r, -0.08, 0.08),
+      between(r, -0.1, 0.08),
+      between(r, -0.2, 0.7),
+    ];
+    const w = uw(q);
+    assert.ok(Object.is(ug(q), w), `union point ${q}`);
+    assert.ok(Object.is(u3(q[0], q[1], q[2]), w));
+  }
+});
+
+test("the grip cost kernel: TypeScript, WASM and native give the same finger and thumb search, bit for bit", (t) => {
+  const modes: [string, Kernels | null][] = [["js", null]];
+  for (const m of ["wasm", "native"] as const) {
+    const k = loadKernels(m);
+    if (typeof k === "string") {
+      if (process.env.AGENT_ART_KERNELS_REQUIRE === "1") assert.fail(k);
+      t.diagnostic(`${m} skipped: ${k}`);
+    } else modes.push([m, k]);
+  }
+  const rig = rigOf(1);
+  const place = placeGun(rig.gun, FP_COMPOSITIONS.long.ready!.place, "R");
+  for (let seed = 1; seed <= 4; seed++) {
+    const r = rnd(seed * 307);
+    const guard: GripPart = {
+      ...randomGuard(r),
+      ...(seed % 2
+        ? {
+            keepOut: [
+              {
+                min: [-0.03, -0.05, 0.22] as V3,
+                max: [-0.01, -0.02, 0.26] as V3,
+              },
+            ],
+          }
+        : {}),
+    };
+    let ps = partShape(guard, testCarbine().body);
+    // the other hand's capsules too (a part joined with a hand)
+    if (seed > 2) {
+      const caps = Array.from({ length: 6 }, () => {
+        const a: V3 = [
+          between(r, -0.05, 0.05),
+          between(r, -0.06, 0.0),
+          between(r, 0.15, 0.4),
+        ];
+        return {
+          a,
+          b: [a[0] + 0.02, a[1] - 0.01, a[2] + 0.03] as V3,
+          r: 0.008,
+        };
+      });
+      ps = partWithHand(ps, caps);
+    }
+    const out = modes.map(([m, k]) => {
+      const was = useKernels(k);
+      try {
+        const pose = clonePose(startOf(rig));
+        return [m, bits({ f: graspFingers(rig, pose, place, ps, "L"), pose })];
+      } finally {
+        useKernels(was);
+      }
+    });
+    for (const [m, b] of out.slice(1))
+      assert.equal(b, out[0][1], `seed ${seed}: ${m} against js`);
+  }
+});
+
+test("the finger search with keep-out boxes as data: short path and reference path agree bit for bit", () => {
+  for (let seed = 1; seed <= 3; seed++) {
+    const r = rnd(seed * 211);
+    const rig = rigOf(1);
+    const guard: GripPart = {
+      ...randomGuard(r),
+      keepOut: Array.from({ length: 1 + (seed % 3) }, () => {
+        const c: V3 = [
+          between(r, -0.04, 0.04),
+          between(r, -0.04, 0.0),
+          between(r, 0.2, 0.35),
+        ];
+        const h = between(r, 0.005, 0.02);
+        return {
+          min: [c[0] - h, c[1] - h, c[2] - h] as V3,
+          max: [c[0] + h, c[1] + h, c[2] + h] as V3,
+        };
+      }),
+    };
+    const ps = partShape(guard, testCarbine().body);
+    const place = placeGun(rig.gun, FP_COMPOSITIONS.long.ready!.place, "R");
+    const run = () => {
+      const pose = clonePose(startOf(rig));
+      const out = graspFingers(rig, pose, place, ps, "L");
+      return bits({ out, pose });
+    };
+    assert.equal(
+      withReference(false, run),
+      withReference(true, run),
+      `seed ${seed}`,
+    );
+  }
 });
