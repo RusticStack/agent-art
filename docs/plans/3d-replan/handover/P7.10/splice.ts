@@ -535,21 +535,25 @@ for (const sex of ["female", "male"] as const) {
       f.landmarks.push({ ...l, face: triOld[l.face] });
       continue;
     }
-    // the chin and the nose tip on their stated corners (the morphs move these corners)
-    const corner = ({ chin: "m_pg", nose_tip: "nt" } as Record<string, string>)[
-      l.name
-    ];
+    // the chin on its stated corner, the nose tip halfway along the tip's midline edge (the morphs move these corners)
+    const corner = (
+      { chin: ["m_pg"], nose_tip: ["nt", "R.nt"] } as Record<string, string[]>
+    )[l.name];
     if (corner) {
-      const v = to + m.names.indexOf(corner);
+      const vs = corner.map((n) => to + m.names.indexOf(n));
       const t = [...Array(F).keys()].find(
-        (u) => u >= nbT && [0, 1, 2].some((q) => Tf[u * 3 + q] === v),
+        (u) =>
+          u >= nbT &&
+          vs.every((v) => [0, 1, 2].some((q) => Tf[u * 3 + q] === v)),
       )!;
-      const bary = [0, 1, 2].map((q) => (Tf[t * 3 + q] === v ? 1 : 0)) as V3;
+      const bary = [0, 1, 2].map((q) =>
+        vs.includes(Tf[t * 3 + q]) ? 1 / vs.length : 0,
+      ) as V3;
       f.landmarks.push({
         name: l.name,
         face: t,
         bary,
-        how: { from: "P7.10 head template", corner },
+        how: { from: "P7.10 head template", corner: corner.join(" ") },
       });
       continue;
     }

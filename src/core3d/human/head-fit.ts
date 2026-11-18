@@ -8,7 +8,6 @@ import {
   HEAD_CENTRE,
   NECK_AXIS_Z,
   HEAD_TEMPLATE,
-  HEAD_SHAPE,
   type HeadShape,
   type TemplatePoint,
   type TemplateFace,
