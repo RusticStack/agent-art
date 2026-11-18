@@ -50,7 +50,12 @@ export async function buildFixture(name, home, seed = 1) {
   try {
     if (name === 'canvases-200') await canvases(tool, r, 200);
     // canvases-2000 also holds the kit models, so the kit cases run on a big home
-    if (name === 'canvases-2000') { await kit(tool, rng(seed)); engine.flush(); }
+    if (name === 'canvases-2000') {
+      // model "updated" stamps are in the list reply: a fixed clock keeps the reply the same per build
+      const now = Date.now;
+      Date.now = () => 1_700_000_000_000;
+      try { await kit(tool, rng(seed)); engine.flush(); } finally { Date.now = now; }
+    }
     if (name === 'canvases-2000') {
       // 2,000 canvases, made 100 at a time in a side home each (one home slows every call down
       // with its size), then moved into the fixture's canvases folder. Same seed sequence.
