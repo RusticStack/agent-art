@@ -13,6 +13,7 @@
 
 import type { RegionMesh, Vec3 } from "./types.ts";
 import { centroid, point, round3, triNormal } from "./types.ts";
+import { kernels } from "../../backends/kernels.ts";
 
 export type FaultKind =
   "open" | "self-intersection" | "floating" | "zero-area" | "winding";
@@ -240,15 +241,40 @@ export function selfCrossings(
 ): { count: number; pairs: { triangles: [number, number]; at: Vec3 }[] } {
   let count = 0;
   const pairs: { triangles: [number, number]; at: Vec3 }[] = [];
-  selfIntersections(m, weldMap(m), (t, at, u) => {
+  // a kernel welds itself; the TypeScript path welds here
+  selfIntersections(m, kernels() ? null : weldMap(m), (t, at, u) => {
     count++;
     if (count <= limit) pairs.push({ triangles: [t, u], at: round3(at) });
   });
   return { count, pairs };
 }
 
+/**
+ * Every pair the self-intersection pass reports, unrounded, in report order: triangle pairs
+ * [t, other], coplanar flags, points. For the kernel's differential tests.
+ */
+export function crossingHits(m: RegionMesh): {
+  pairs: number[];
+  coplanar: boolean[];
+  at: number[];
+} {
+  const r = {
+    pairs: [] as number[],
+    coplanar: [] as boolean[],
+    at: [] as number[],
+  };
+  selfIntersections(m, kernels() ? null : weldMap(m), (t, at, u, co) => {
+    r.pairs.push(t, u);
+    r.coplanar.push(co);
+    r.at.push(...at);
+  });
+  return r;
+}
+
 /** Per vertex: the index of the first vertex at the same position (within 1 nanometre). */
 export function weldMap(m: RegionMesh): Uint32Array {
+  const k = kernels();
+  if (k) return k.weldMap(f64(m.positions));
   const n = m.positions.length / 3;
   const out = new Uint32Array(n);
   const seen = new Map<string, number>();
@@ -285,7 +311,42 @@ export function components(m: RegionMesh, weld = weldMap(m)): Int32Array {
   return comp;
 }
 
+const f64 = (a: ArrayLike<number>): Float64Array =>
+  a instanceof Float64Array ? a : Float64Array.from(a);
+const u32 = (a: ArrayLike<number>): Uint32Array =>
+  a instanceof Uint32Array ? a : Uint32Array.from(a);
+
+/**
+ * Every crossing pair, in grid order with one partner per triangle. Runs the kernel (native or
+ * WASM) when one is loaded, else the TypeScript below; both give the same bits. `weld` null:
+ * weld first (the kernel does it itself).
+ */
 function selfIntersections(
+  m: RegionMesh,
+  weld: Uint32Array | null,
+  report: (t: number, at: Vec3, other: number, coplanar: boolean) => void,
+): void {
+  const k = kernels();
+  if (k) {
+    const h = k.crossings(
+      f64(m.positions),
+      u32(m.triangles),
+      weld ?? undefined,
+    );
+    for (let i = 0; i < h.count; i++)
+      report(
+        h.pairs[i * 2],
+        [h.at[i * 3], h.at[i * 3 + 1], h.at[i * 3 + 2]],
+        h.pairs[i * 2 + 1],
+        h.coplanar[i] === 1,
+      );
+    return;
+  }
+  selfIntersectionsTs(m, weld ?? weldMap(m), report);
+}
+
+/** The TypeScript reference of the crossing kernel (native/kernels/src/cross.rs). */
+function selfIntersectionsTs(
   m: RegionMesh,
   weld: Uint32Array,
   report: (t: number, at: Vec3, other: number, coplanar: boolean) => void,
