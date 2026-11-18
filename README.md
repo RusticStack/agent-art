@@ -2,7 +2,7 @@
 
 # <img src="docs/brand/icon-64.png" width="32" height="32" alt=""> Agent Art
 
-[![npm](https://img.shields.io/npm/v/@rusticstack/agent-art)](https://www.npmjs.com/package/@rusticstack/agent-art) [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![node >= 20](https://img.shields.io/badge/node-%3E%3D20-339933) ![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
+[![npm](https://img.shields.io/npm/v/@rusticstack/agent-art)](https://www.npmjs.com/package/@rusticstack/agent-art) [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![node >= 26.13](https://img.shields.io/badge/node-%3E%3D26.13-339933) ![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
 
 **Game art and audio for AI agents.** Agent Art is an MCP server with a live web UI that lets any agent (Claude, GPT, DeepSeek, local models) make real game art: sprites, rigged characters with animations in 8 directions, tilesets, seamless textures, icons, isometric and HD-2D scenes, low-poly 3D models (`.glb`), planets, combat effects, sound effects and music. The agent builds every asset from tools it can reason about (shapes, form shading, Voronoi cells, outlines, lighting, rigs), looks at its own work as an image, gets a critique, fixes what's wrong, and exports PNGs, GIFs, spritesheets, glTF and audio for any engine. You watch, steer and review in the browser while it works.
 
@@ -14,7 +14,7 @@ The banner and every asset in this showcase were made by an agent through Agent 
 
 - **Works with weak models too.** Tool descriptions are compact, and details load on demand through `art_help`. Images are sized to their token cost. Errors print the correct usage. Rig templates turn "draw a walking character" into "draw six parts, call one preset".
 - **The same asset in every view and frame.** Rigs draw each part once per view and generate frames by tweening poses, so a character never drifts between frames or directions.
-- **Zero dependencies.** Plain Node.js 20+, no native modules. The web UI's 3D viewer uses a vendored copy of three.js r170 (MIT).
+- **Zero dependencies.** Plain Node.js 26.13 or later, no native modules. The web UI's 3D viewer uses a vendored copy of three.js r170 (MIT).
 
 > Example: [Sanctum Burn](https://sanctum-burn.vercel.app), a co-op 2.5D survivor game. All of its art was made by an agent with Agent Art.
 

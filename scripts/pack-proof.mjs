@@ -4,6 +4,9 @@
 // the installed server on Node and lists the tools on the default profile (must hash to the
 // released list in test/toollist-snapshot.test.js) and on the 3d profile. Then three starts each,
 // unbuilt (bin/agent-art.js here) and built (the installed package), from spawn to the tools/list reply.
+// The package is two files (entry dist/agent-art.js, program dist/main.js): the proof checks that the
+// entry turns Node's compile cache on (entries in the user cache folder, here a folder under --out)
+// and that a warm start is faster than the first start of the installed package.
 // Nothing is published; the tarball stays in the folder.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -52,10 +55,19 @@ const ts = installed.filter((f) => /\.(ts|mts|cts)$/.test(f));
 if (ts.length) fail(`TypeScript files in the package: ${ts.join(', ')}`);
 if (installed.some((f) => f.startsWith('src/'))) fail('the package holds src/');
 const built = path.join(pkgDir, 'dist', 'agent-art.js');
+for (const f of ['dist/agent-art.js', 'dist/main.js']) if (!installed.includes(f)) fail(`the package lacks ${f}`);
+if (!/await import\('\.\/main\.js'\)/.test(fs.readFileSync(built, 'utf8'))) fail('dist/agent-art.js does not import ./main.js');
 const home = path.join(OUT, 'home');
 fs.mkdirSync(home);
+// The user cache folder of the started servers, kept inside --out (Windows, macOS and Linux forms).
+const cacheBase = path.join(OUT, 'user-cache');
+fs.mkdirSync(cacheBase);
+delete process.env.NODE_COMPILE_CACHE;
+delete process.env.NODE_DISABLE_COMPILE_CACHE;
+Object.assign(process.env, { LOCALAPPDATA: cacheBase, XDG_CACHE_HOME: cacheBase, HOME: cacheBase });
+const cacheDir = path.join(process.platform === 'darwin' ? path.join(cacheBase, 'Library', 'Caches') : cacheBase, 'agent-art', 'compile-cache', info.version);
 
-// 3. Start the installed server.
+// 3. Start the installed server (the first start fills the compile cache).
 const def = await listTools({ entry: built, cwd: proj, home });
 if (def.code !== 0 || def.sha !== released) fail(`default profile: exit ${def.code}, ${def.tools?.length} tools, sha ${def.sha} (released ${released}). ${def.err.slice(-500)}`);
 const p3 = await listTools({ entry: built, cwd: proj, home, profile: '3d' });
@@ -69,10 +81,16 @@ const times = async (entry, cwd) => {
 };
 const before = await times(path.join(ROOT, 'bin', 'agent-art.js'), ROOT);
 const after = await times(built, proj);
+const entries = fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir, { recursive: true }).length : 0;
+if (!entries) fail(`no compile cache entries in ${cacheDir}`);
+const first = Math.round(def.ms);
+const warm = [...after].sort((a, b) => a - b)[1];
+if (!(warm < first)) fail(`a warm start (${warm} ms, median) is not faster than the first start (${first} ms)`);
 
 const kb = (n) => `${(n / 1024).toFixed(0)} KB`;
 console.log(`pack proof passed: ${info.filename} ${kb(info.size)} packed, ${kb(info.unpackedSize)} unpacked, ${files.length} files; no .ts, no src/`);
 console.log(`default profile: ${def.tools.length} tools, sha256 matches the released list`);
 console.log(`3d profile: ${p3.tools.length} tools [${p3.tools.map((t) => t.name).join(', ')}]`);
 console.log(`start to tools/list, unbuilt: ${before.join(', ')} ms; built: ${after.join(', ')} ms`);
+console.log(`built, first start ${first} ms (empty compile cache), warm median ${warm} ms: ${Math.round((1 - warm / first) * 100)}% less; ${entries} cache entries`);
 console.log(`folder: ${OUT}`);

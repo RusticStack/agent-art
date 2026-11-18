@@ -299,7 +299,7 @@ export function autoWeights(
       vertices: g.n,
       centre: r3(scl(g.c, 1 / g.n)),
     }))
-    .sort((a, b) => b.vertices - a.vertices || a.bones.localeCompare(b.bones));
+    .sort((a, b) => b.vertices - a.vertices || a.bones.localeCompare(b.bones, "en"));
   const blind = near.blind.reduce((a, x) => a + x, 0);
   const nUnclear = unclear.reduce((a, u) => a + u.vertices, 0);
   const ms = Math.round(performance.now() - t0);

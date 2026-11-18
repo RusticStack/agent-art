@@ -40,7 +40,7 @@ function canvasKind(d) {
 }
 
 export function assetIndex(engine) {
-  const canvases = [...engine.docs.values()].sort((a, b) => a.name.localeCompare(b.name)).map((d) => ({
+  const canvases = [...engine.docs.values()].sort((a, b) => a.name.localeCompare(b.name, 'en')).map((d) => ({
     name: d.name, project: d.project, width: d.width, height: d.frameHeight || d.height, frames: d.frames,
     layers: d.layers.map((l) => ({ name: l.name, visible: l.visible })), animations: Object.keys(d.animations || {}),
     version: `${d.version}-${d.updated}`, updated: d.updated, kind: canvasKind(d),
@@ -56,10 +56,10 @@ export function assetIndex(engine) {
       outputs: [...engine.docs.values()].filter((o) => o.meta?.rig === name).map((o) => o.name),
       version: `${d.version}-${d.updated}`,
     };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  }).sort((a, b) => a.name.localeCompare(b.name, 'en'));
   let models = [];
   try {
-    models = [...modelDefs(engine).values()].sort((a, b) => a.name.localeCompare(b.name)).map((m) => ({
+    models = [...modelDefs(engine).values()].sort((a, b) => a.name.localeCompare(b.name, 'en')).map((m) => ({
       name: m.name, project: m.project, parts: (m.parts || []).length, named: (m.parts || []).filter((p) => p?.name).map((p) => p.name),
       types: [...new Set((m.parts || []).map((p) => p?.type).filter(Boolean))], poses: Object.keys(m.poses || {}), clips: Object.keys(m.clips || {}),
       sockets: Object.keys(m.sockets || {}), template: m.template, updated: m.updated || m.created || 0,
@@ -67,7 +67,7 @@ export function assetIndex(engine) {
   } catch { /* no models */ }
   let audio = [];
   try {
-    audio = [...audioStore(engine).defs.values()].sort((a, b) => a.name.localeCompare(b.name)).map((a) => ({
+    audio = [...audioStore(engine).defs.values()].sort((a, b) => a.name.localeCompare(b.name, 'en')).map((a) => ({
       name: a.name, kind: a.kind, recipe: a.recipe, duration: a.stats?.duration, lufs: a.stats?.lufs, score: a.stats?.score, updated: a.updated || 0,
     }));
   } catch { /* no audio */ }
