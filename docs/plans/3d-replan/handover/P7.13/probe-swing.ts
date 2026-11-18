@@ -30,6 +30,6 @@ for (const sex of sexes.split(",") as ("female" | "male")[]) {
   );
   for (const row of r.rows)
     console.log(
-      `  ${row.motion}: inside ${row.inside_cm3} cm3, deepest ${row.deepest_mm} mm, crossings ${row.crossings}, cover miss ${row.cover_miss}, ring ${row.ring_change} | ${simLine(row.sim)}`,
+      `  ${row.motion}: inside ${row.inside_cm3} cm3, deepest ${row.deepest_mm} mm (${row.where}), crossings ${row.crossings}, cover miss ${row.cover_miss}, ring ${row.ring_change} | ${simLine(row.sim)}`,
     );
 }

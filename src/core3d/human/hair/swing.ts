@@ -35,7 +35,7 @@ import {
 export interface SwingRow {
   hair: string;
   motion: string;
-  /** Largest hair volume inside the body over the sampled frames, cm3. */
+  /** Largest hair volume inside the body in a sampled frame (all pieces), cm3. */
   inside_cm3: number;
   /** Deepest hair vertex inside the body, mm. */
   deepest_mm: number;
@@ -45,6 +45,8 @@ export interface SwingRow {
   cover_miss: number;
   /** Largest change of a ring's section area, share. */
   ring_change: number;
+  /** Where the deepest vertex was: piece, loft ring, the body bone it entered, the time. */
+  where: string;
   sim: SimFacts;
 }
 
@@ -140,6 +142,7 @@ export async function hairSwingCheck(
       crossings: 0,
       cover_miss: 0,
       ring_change: 0,
+      where: "",
       sim: sim.facts,
     }));
     for (let k = 0; k < sim.poses.length; k += every) {
@@ -176,8 +179,24 @@ export async function hairSwingCheck(
         for (let i = 0; i < tris.length; i++)
           if (ds[i] <= bd + 1e-10)
             n = [n[0] + nrm[i][0], n[1] + nrm[i][1], n[2] + nrm[i][2]];
-        return dot(sub(p, bq), n) < 0 ? Math.sqrt(bd) : 0;
+        if (dot(sub(p, bq), n) >= 0) return 0;
+        let bi = 0;
+        for (let i = 0; i < tris.length; i++) if (ds[i] <= bd) bi = i;
+        lastTri = near[bi];
+        return Math.sqrt(bd);
       };
+      let lastTri = 0;
+      const boneAt = (t: number) => {
+        const v = f.triangles[t * 3];
+        let best = 0,
+          j = 0;
+        for (let q = 0; q < 4; q++)
+          if (rig.weights.shares[v * 4 + q] > best)
+            ((best = rig.weights.shares[v * 4 + q]),
+              (j = rig.weights.joints[v * 4 + q]));
+        return sk.bones[j].name;
+      };
+      const frameInside = hairs.map(() => 0);
       hairs.forEach((h, i) => {
         const a = acc[i];
         const H = skinPositions(
@@ -186,7 +205,7 @@ export async function hairSwingCheck(
           per[i].w,
           posed,
         ).positions;
-        for (const list of per[i].parts) {
+        per[i].parts.forEach((list, pi) => {
           const vs = new Set<number>();
           for (const t of list)
             for (let c = 0; c < 3; c++) vs.add(h.triangles[t * 3 + c]);
@@ -203,24 +222,35 @@ export async function hairSwingCheck(
           });
           const PP = Float64Array.from(P);
           a.crossings = Math.max(a.crossings, crossings(PP, T).count);
-          let deep = 0;
-          for (let v = 0; v < PP.length / 3; v++)
-            deep = Math.max(deep, depth(pt(PP, v)));
-          a.deepest_mm = Math.max(a.deepest_mm, Math.round(deep * 10000) / 10);
+          let deep = 0,
+            dv = -1,
+            dt = 0;
+          for (let v = 0; v < PP.length / 3; v++) {
+            const d = depth(pt(PP, v));
+            if (d > deep) ((deep = d), (dv = v), (dt = lastTri));
+          }
+          const mm = Math.round(deep * 10000) / 10;
+          if (mm > a.deepest_mm) {
+            a.deepest_mm = mm;
+            const ov = [...vs][dv];
+            const x = h.loftX?.[ov];
+            a.where = `piece ${pi}${x === undefined || Number.isNaN(x) ? " (cap)" : ` ring ${x}`} in ${boneAt(dt)} at ${Math.round((k / 60) * 100) / 100} s`;
+          }
           if (deep > 0) {
             try {
               const s = lib.solid(PP, T, new Uint32Array(T.length / 3));
-              a.inside_cm3 = Math.max(
-                a.inside_cm3,
-                Math.round(
-                  lib.volume(lib.boolean(s, body, "intersection")) * 1e8,
-                ) / 100,
-              );
+              frameInside[i] +=
+                lib.volume(lib.boolean(s, body, "intersection")) * 1e6;
             } catch {
-              a.inside_cm3 = Math.max(a.inside_cm3, 99);
+              frameInside[i] += 99;
             }
           }
-        }
+        });
+        // all the pieces of the hair inside the body in this frame
+        a.inside_cm3 = Math.max(
+          a.inside_cm3,
+          Math.round(frameInside[i] * 100) / 100,
+        );
         // cover: rays from behind the head toward it, over the back of the head and the nape
         const hw = posed.world[head];
         let miss = 0;
@@ -270,7 +300,7 @@ export async function hairSwingCheck(
     wr = worst("ring_change"),
     wx = worst("crossings");
   const reply = [
-    `hair swing: ${hairs.map((h) => h.name).join(", ")} on ${ph.chains.length} chain(s) through ${(opts.motions ?? SIM_MOTIONS).length} simulated motions (every ${every}th frame measured): worst inside ${wi.inside_cm3} cm3 (${wi.motion}), deepest ${worst("deepest_mm").deepest_mm} mm; self-crossings in a piece ${wx.crossings} (${wx.motion}); skin through the back ${wc.cover_miss} of 99 rays (${wc.motion}); ring section change ${Math.round(wr.ring_change * 100)} % (${wr.motion}).`,
+    `hair swing: ${hairs.map((h) => h.name).join(", ")} on ${ph.chains.length} chain(s) through ${(opts.motions ?? SIM_MOTIONS).length} simulated motions (every ${every}th frame measured): worst inside ${wi.inside_cm3} cm3 (${wi.motion}), deepest ${worst("deepest_mm").deepest_mm} mm (${worst("deepest_mm").where}); self-crossings in a piece ${wx.crossings} (${wx.motion}); skin through the back ${wc.cover_miss} of 99 rays (${wc.motion}); ring section change ${Math.round(wr.ring_change * 100)} % (${wr.motion}).`,
   ].join("\n");
   return { rows, physics: ph, reply };
 }
