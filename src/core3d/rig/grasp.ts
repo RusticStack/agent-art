@@ -233,7 +233,11 @@ export function partShape(part: GripPart, mesh: TriMesh): PartShape {
       dIn = -Infinity;
     for (let o = 0; o < E.length; o += 7) {
       const k = (s - E[o]) * E[o + 5] + (u - E[o + 1]) * E[o + 6];
-      if (k > 0) inside = false;
+      // outside one edge: outside the prism, and the inside depth is not used
+      if (k > 0) {
+        inside = false;
+        break;
+      }
       dIn = Math.max(dIn, k);
     }
     let d2 = dIn;
