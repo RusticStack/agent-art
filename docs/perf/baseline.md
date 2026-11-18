@@ -104,6 +104,15 @@ Pack proof (installed package, spawn to `tools/list`): first start 117 ms with a
 
 Corpus: `--check` passed twice (cold, then warm cache) and `--check --pow-legacy` passed twice: 25 of 25 same each time.
 
+## OPT8: kernel crate (branch `wp/OPT8-kernels`, 2026-11-18)
+
+Median of 3, one case at a time. "js" = same code with `AGENT_ART_KERNELS=js`, run right after native. Outputs identical in native, WASM and js (corpus same).
+
+| case | wall ms before | after native | after js | node peak RSS MB before | native | js | allocated MB before | native | js |
+|---|---|---|---|---|---|---|---|---|---|
+| wear-fit | 2408 (2407-2673) | 1786 (1779-1813) | 2634 (2552-2773) | 227.5 | 180 | 204.7 | 7801 | 1903 | 7763 |
+| grip-compose | 4770 (4524-5065) | 4294 (4263-4396) | 4398 (4338-4599) | 199.9 | 127.8 | 190.1 | 18703 | 15249 | 18674 |
+
 ## OPT-N2 (dispose scopes in the backends), 2026-11-18, branch `wp/OPT-N2-dispose`
 
 Same machine, 3 runs each, one case at a time. "Before" on `next/core3d` at `3b0c5fbd` before the edits (24 GB free). "After" had 11 GB free (other agents on the machine). WASM memory is the size of the manifold-3d memory, read inside the run (stderr of `run3d.mjs mesh-boolean-loop`).

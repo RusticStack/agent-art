@@ -1,0 +1,31 @@
+[package]
+name = "agent-art-kernels"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Numeric kernels of the Agent Art 3D core: the same f64 operations in the same order as the TypeScript reference."
+
+[lib]
+name = "kernels"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["node"]
+# The Node addon (napi-rs). The WASM build turns it off with --no-default-features.
+node = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
+napi-derive = { version = "3", optional = true }
+
+[build-dependencies]
+napi-build = { version = "2", optional = true }
+
+[profile.release]
+# Stable Rust has no fast-math; these settings only shrink the file. Panics unwind, so napi-rs
+# turns one into a JavaScript error instead of ending the process.
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

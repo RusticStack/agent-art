@@ -23,3 +23,14 @@ Model files, fetched only by `agent-art setup 3d picture` (sizes and sha256 in `
 ## OpenCascade (LGPL-2.1-only)
 
 The OpenCascade WebAssembly build (`replicad-opencascadejs`) is licensed under LGPL-2.1-only. Agent Art uses it as an unmodified, separate npm package that is installed into its own folder and loaded at run time. Agent Art does not copy, bundle or change it. You can replace it with your own build of the same package: install it in `<AGENT_ART_HOME>/setup3d/node_modules/replicad-opencascadejs`. Its source is at https://github.com/sgenoud/replicad and the OpenCascade source at https://github.com/Open-Cascade-SAS/OCCT. Agent Art's own code stays MIT.
+
+## Kernel library (`native/kernels`)
+
+Our own Rust code (MIT), shipped as prebuilt files with no install step and no runtime dependency: `dist/native/kernels.<platform>.node` (Node addon) and `dist/native/kernels.wasm` (WebAssembly fallback). Built on Windows x64 with rustc 1.100.0: `kernels.win32-x64-msvc.node` 317.5 KiB, `kernels.wasm` 36.2 KiB. The WASM file holds only our code and the Rust standard library. The addon compiles these crates into itself (exact versions in `native/kernels/Cargo.lock`):
+
+| Crate | Version | Licence | Source | What it is for |
+|---|---|---|---|---|
+| napi, napi-sys | 3.16.2, 3.4.1 | MIT | https://github.com/napi-rs/napi-rs | Node-API bindings of the addon |
+| napi-derive, napi-derive-backend, napi-build | 3.7.1, 7.0.1, 2.6.0 | MIT | https://github.com/napi-rs/napi-rs | Build time only: the export macro and link settings |
+| libloading | 0.9.1 | ISC | https://github.com/nagisa/rust_libloading | Finds the Node-API symbols in the running Node (used by napi-sys) |
+| ctor, futures, bitflags, nohash-hasher, rustc-hash, memchr, slab, pin-project-lite, semver, windows-link | see `Cargo.lock` | MIT or Apache-2.0 (memchr: MIT or Unlicense) | crates.io | Pulled in by napi |
