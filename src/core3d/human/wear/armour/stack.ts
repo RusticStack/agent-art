@@ -8,10 +8,20 @@ import { buildArmour } from "./plate.ts";
 import type { FitPose } from "../fit.ts";
 import { fixFit } from "../fit.ts";
 import { fixArmour } from "./fix.ts";
+import type { FormPlateSpec, FormSpec } from "./form.ts";
+import { buildForm, buildFormPlate } from "./form.ts";
+import type { HelmetSpec } from "./helmet-form.ts";
+import { buildHelmetForm } from "./helmet-form.ts";
+import type { StatedSpec } from "./stated.ts";
+import { buildStated } from "./stated.ts";
+
+/** Any armour statement: a plate on the body, a form, a plate on a form, a helmet form, a stated model. */
+export type AnySpec =
+  ArmourSpec | FormSpec | FormPlateSpec | HelmetSpec | StatedSpec;
 
 /** One piece of a stack: its statement and the names of earlier pieces it lies over. */
 export interface StackEntry {
-  spec: ArmourSpec;
+  spec: AnySpec;
   /** Earlier pieces of the stack it stands over ("all" for every one). */
   over?: string[] | "all";
 }
@@ -38,9 +48,46 @@ export function buildStack(
         );
       return p;
     });
-    out.push(buildArmour(body, e.spec, [...under, ...over], extra));
+    out.push(buildPiece(body, e.spec, [...under, ...over], extra));
   }
   return out;
+}
+
+/** Builds one statement of any kind (a form, a plate on a form, a helmet form, a plate). */
+export function buildPiece(
+  body: WearBody,
+  spec: AnySpec,
+  under: WearPiece[] = [],
+  extra: { positions: ArrayLike<number>; triangles: ArrayLike<number> }[] = [],
+): ArmourPiece {
+  if ("stated" in spec) return buildStated(body, spec, under);
+  if ("stations" in spec) return buildForm(body, spec);
+  if ("on" in spec) return buildFormPlate(body, spec, under);
+  if ("helmet" in spec) return buildHelmetForm(body, spec);
+  return buildArmour(body, spec, under, extra);
+}
+
+/** A rigid piece of the form kind (a form, a plate on a form, a helmet, a stated model): built clear, never fixed. */
+export const isFormKind = (spec: AnySpec) =>
+  "stations" in spec || "on" in spec || "helmet" in spec || "stated" in spec;
+
+/**
+ * The clothing pieces a statement lies on: those anchored on its regions (a gloved hand near the
+ * helmet is a contact, not a layer under it). All of them when the statement names no regions.
+ */
+export function clothingUnder(
+  body: WearBody,
+  spec: AnySpec,
+  under: WearPiece[],
+): WearPiece[] {
+  const regions = "regions" in spec ? spec.regions : undefined;
+  const leaves = regions?.length ? leafSet(body, regions) : null;
+  if (!leaves) return under;
+  return under.filter((u) => {
+    for (let v = 0; v < u.anchors.tri.length; v++)
+      if (leaves.has(body.leafOfFace[u.anchors.tri[v]])) return true;
+    return false;
+  });
 }
 
 /**
@@ -60,18 +107,11 @@ export function fixStack(
     const e = entries[i];
     const names = e.over === "all" ? out.map((q) => q.name) : (e.over ?? []);
     const over = out.filter((q) => names.includes(q.name));
-    // clothing counts only where the piece lies (a gloved hand near the helmet is a contact)
-    const leaves = e.spec.regions?.length
-      ? leafSet(body, e.spec.regions)
-      : null;
-    const mine = leaves
-      ? under.filter((u) => {
-          for (let v = 0; v < u.anchors.tri.length; v++)
-            if (leaves.has(body.leafOfFace[u.anchors.tri[v]])) return true;
-          return false;
-        })
-      : under;
-    if (e.spec.bind === "body") {
+    const mine = clothingUnder(body, e.spec, under);
+    if (isFormKind(e.spec)) {
+      out.push(p);
+      lines.push(`${p.name}: a form piece, built clear (not fixed)`);
+    } else if ("bind" in e.spec && e.spec.bind === "body") {
       const r = fixFit(body, p, { poses, under: [...mine, ...over] });
       out.push({ ...p, ...r.piece } as ArmourPiece);
       lines.push(r.reply.split("\n")[0]);

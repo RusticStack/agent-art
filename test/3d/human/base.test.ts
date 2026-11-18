@@ -37,7 +37,9 @@ test("female and male share one topology and differ only by positions", () => {
   );
   // P7.1c: stated face and torso patches and toe rings replaced crumpled ear, toe and torso
   // facets (the old count was 3,906); the floor guards against a collapsed body
-  assert.ok(female.triangles.length / 3 > 2400);
+  // P7.10: the stated head template (662 faces) replaced the dense head remesh; the floor guards
+  // against a collapsed body
+  assert.ok(female.triangles.length / 3 > 2900);
   assert.match(
     baseFacts(female, "female"),
     /^base female [0-9a-f]{16}: 1\.6[56]\d m tall/,
@@ -123,9 +125,40 @@ test("carried source weights: four bones per vertex, weights sum to one", () => 
 
 test("face morphs: jaw_open lowers the chin, brow_up raises the brows, smile moves the mouth corners", () => {
   for (const f of [female, male]) {
+    // P7.10: the source's three, then every morph that moves the head carried onto the head
+    // template (stored, so the statements do not sculpt them again), then the eye rig
     assert.deepEqual(
       f.morphs.map((m) => m.name),
-      ["jaw_open", "brow_up", "smile"],
+      [
+        ...["jaw_open", "brow_up", "smile", "build_heavy", "build_lean"],
+        ...[
+          "shoulders_wide",
+          "chest_full",
+          "nose_long",
+          "nose_wide",
+          "jaw_wide",
+        ],
+        ...["chin_forward", "cheeks_full", "brow_down", "frown", "lips_press"],
+        ...[
+          "viseme_oo",
+          "viseme_ee",
+          "cheeks_raise",
+          "brow_heavy",
+          "brow_light",
+        ],
+        ...["jaw_square", "jaw_narrow", "chin_long", "chin_short", "chin_back"],
+        ...["nose_short", "nose_narrow", "nose_bridge_high", "cheekbones_high"],
+        ...["lips_full", "lips_thin", "mouth_wide", "eyes_tilt", "eyes_apart"],
+        ...[
+          "eyes_close_set",
+          "face_long",
+          "face_short",
+          "ears_big",
+          "neck_thick",
+        ],
+        ...["age", "blink_left", "blink_right", "squint_left", "squint_right"],
+        ...["look_left", "look_right", "look_up", "look_down"],
+      ],
     );
     const chin0 = landmarkAt(f, "chin");
     const chin1 = landmarkAt(f, "chin", posed(f, { jaw_open: 1 }));

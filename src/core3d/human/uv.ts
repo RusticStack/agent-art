@@ -26,6 +26,10 @@ export interface ChartSpec {
   hide: V3 | "palm" | "sole";
   /** Also slit open from the border to this landmark (a finger or toe tip), along `hide`. */
   slitTo?: string;
+  /** Flattening toward a similarity map (0 rigid, 1 conformal); see `flatten`. */
+  similar?: number;
+  /** Also every face with all its corners in this (not leaf) region, over the leaves' charts. */
+  region?: string;
 }
 
 const F = ["thumb", "index", "middle", "ring", "little"];
@@ -42,6 +46,8 @@ export const CHARTS: ChartSpec[] = [
     factor: 2.6,
     kind: "centre",
     hide: [0, -1, 0],
+    // the dense face (lids, nostrils, lips) flattens with less shear when its faces may scale
+    similar: 0.5,
   },
   {
     name: "head",
@@ -72,6 +78,23 @@ export const CHARTS: ChartSpec[] = [
     factor: 1,
     kind: "pair",
     hide: [0, 0, -1],
+  },
+  {
+    // P7.10: the eyeball (its iris and white painted on it) and the socket's hidden back behind it
+    name: "left_eyeball",
+    leaves: [],
+    factor: 2.6,
+    kind: "pair",
+    hide: [0, 0, -1],
+    region: "left_eyeball",
+  },
+  {
+    name: "left_socket",
+    leaves: [],
+    factor: 0.4,
+    kind: "pair",
+    hide: [0, 0, -1],
+    region: "left_socket",
   },
   {
     name: "left_ear",
@@ -191,7 +214,7 @@ function leafOfVertex(f: FixedMesh): string[] {
  */
 function facesToCharts(
   f: FixedMesh,
-  specs: { leaves: string[]; name?: string }[],
+  specs: { leaves: string[]; name?: string; region?: string }[],
 ): Int32Array {
   const leaf = leafOfVertex(f);
   const side = (i: number) =>
@@ -237,6 +260,14 @@ function facesToCharts(
       throw new Error(`uv: face ${t} has no chart (leaves ${c.join(",")})`);
     out[t] = best;
   }
+  // charts of a stated region: its faces (every corner in it) taken over
+  specs.forEach((s, i) => {
+    const r = s.region && f.regions.find((x) => x.name === s.region);
+    if (!r) return;
+    const inR = new Set(r.vertices);
+    for (let t = 0; t < T.length / 3; t++)
+      if ([0, 1, 2].every((k) => inR.has(T[t * 3 + k]))) out[t] = i;
+  });
   // islands of under 12 faces (a face whose corners vote across a border) join the neighbouring
   // chart they share most edges with (ties: the earlier chart, so mirrored islands go the mirrored way)
   const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
@@ -500,6 +531,9 @@ function flatten(
   L: Local,
   loop: number[],
   arapIters = 40,
+  /** 0: as rigid as possible; up to 1: each face may also scale (as similar as possible), which
+   * trades scale spread for less anisotropic stretch (the face chart, P7.10). */
+  similar = 0,
 ): Float64Array {
   const P = f.positions;
   const n = L.vert.length;
@@ -677,9 +711,26 @@ function flatten(
         s10 += w * du[1] * dq[0];
         s11 += w * du[1] * dq[1];
       }
-      // the closest rotation
+      // the closest rotation (and with `similar`, the closest scale toward a similarity)
       const th = Math.atan2(s10 - s01, s00 + s11);
-      R.push([Math.cos(th), -Math.sin(th), Math.sin(th), Math.cos(th)]);
+      let sc = 1;
+      if (similar > 0) {
+        let qq = 0;
+        for (let i = 0; i < 3; i++) {
+          const a = (i + 1) % 3,
+            b = (i + 2) % 3;
+          const dq = [q[a][0] - q[b][0], q[a][1] - q[b][1]];
+          qq += cot[t][i] * (dq[0] * dq[0] + dq[1] * dq[1]);
+        }
+        const s = qq > 1e-20 ? Math.hypot(s00 + s11, s10 - s01) / qq : 1;
+        sc = Math.pow(Math.min(4, Math.max(0.25, s)), similar);
+      }
+      R.push([
+        sc * Math.cos(th),
+        -sc * Math.sin(th),
+        sc * Math.sin(th),
+        sc * Math.cos(th),
+      ]);
     }
     for (const c of [0, 1]) {
       const b = new Float64Array(n);
@@ -787,6 +838,7 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
       leaves: c.leaves.map((l) =>
         l.replace(/^left_/, "right_").replace(/\+$/, "-"),
       ),
+      ...(c.region ? { region: c.region.replace(/^left_/, "right_") } : {}),
       twin: specs.indexOf(c),
     });
   const chartOf = facesToCharts(f, specs);
@@ -871,6 +923,30 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
       const cut = new Set<string>();
       let L = localMesh(f, cf, cut);
       let loops = boundaryLoops(L);
+      if (!loops.length) {
+        // a closed piece (an eyeball): slit open from its rearmost corner, three edges down its back
+        const near = new Map<number, Set<number>>();
+        for (const t of cf)
+          for (let k = 0; k < 3; k++) {
+            const a = T[t * 3 + k],
+              b = T[t * 3 + ((k + 1) % 3)];
+            (near.get(a) ?? near.set(a, new Set()).get(a)!).add(b);
+            (near.get(b) ?? near.set(b, new Set()).get(b)!).add(a);
+          }
+        let v = [...near.keys()].reduce((a, b) =>
+          P[b * 3 + 2] < P[a * 3 + 2] ? b : a,
+        );
+        const path = [v];
+        for (let s = 0; s < 3; s++) {
+          const next = [...near.get(v)!]
+            .filter((w) => !path.includes(w))
+            .reduce((a, b) => (P[b * 3 + 1] < P[a * 3 + 1] ? b : a));
+          cut.add(ek(v, next));
+          path.push((v = next));
+        }
+        L = localMesh(f, cf, cut);
+        loops = boundaryLoops(L);
+      }
       let guard = 0;
       while (loops.length > 1 && guard++ < 20) {
         const from = new Set(loops[0].map((v) => L.vert[v]));
@@ -916,7 +992,13 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
         throw new Error(
           `uv: chart ${spec.name} is not a disk after cutting (${loops.length} borders)`,
         );
-      const U = flatten(f, L, loops[0], opts.iterations ?? 40);
+      const U = flatten(
+        f,
+        L,
+        loops[0],
+        opts.iterations ?? 40,
+        spec.similar ?? 0,
+      );
       pieces.push({
         spec: ci,
         name: nc > 1 ? `${spec.name}#${c}` : spec.name,
