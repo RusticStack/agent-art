@@ -1,0 +1,85 @@
+// Armour built in order, each piece over what it names: a cheek piece over the helmet shell, side
+// plates over the centre plate, the plates over the carrier and the clothing.
+import type { WearBody } from "../body.ts";
+import { leafSet } from "../body.ts";
+import type { WearPiece } from "../soft.ts";
+import type { ArmourPiece, ArmourSpec } from "./plate.ts";
+import { buildArmour } from "./plate.ts";
+import type { FitPose } from "../fit.ts";
+import { fixFit } from "../fit.ts";
+import { fixArmour } from "./fix.ts";
+
+/** One piece of a stack: its statement and the names of earlier pieces it lies over. */
+export interface StackEntry {
+  spec: ArmourSpec;
+  /** Earlier pieces of the stack it stands over ("all" for every one). */
+  over?: string[] | "all";
+}
+
+/**
+ * Builds the entries in order over `under` (clothing) and `extra` meshes (pressed hair): each
+ * entry also stands over the earlier entries it names.
+ * `buildStack(body, [{ spec: helmet_heavy }, { spec: cheek_heavy, over: ["helmet_heavy"] }], [suit])`.
+ */
+export function buildStack(
+  body: WearBody,
+  entries: StackEntry[],
+  under: WearPiece[] = [],
+  extra: { positions: ArrayLike<number>; triangles: ArrayLike<number> }[] = [],
+): ArmourPiece[] {
+  const out: ArmourPiece[] = [];
+  for (const e of entries) {
+    const names = e.over === "all" ? out.map((p) => p.name) : (e.over ?? []);
+    const over = names.map((n) => {
+      const p = out.find((q) => q.name === n);
+      if (!p)
+        throw new Error(
+          `armour stack: ${e.spec.name} lies over "${n}", which is not built before it; list it earlier`,
+        );
+      return p;
+    });
+    out.push(buildArmour(body, e.spec, [...under, ...over], extra));
+  }
+  return out;
+}
+
+/**
+ * The fit fix of a built stack in the poses: a plate rides out as one (`fixArmour`), a body-bound
+ * piece (a carrier) takes the cloth fix (`fixFit`); each over the clothing and the pieces it lies over.
+ */
+export function fixStack(
+  body: WearBody,
+  pieces: ArmourPiece[],
+  entries: StackEntry[],
+  poses: FitPose[],
+  under: WearPiece[] = [],
+): { pieces: ArmourPiece[]; reply: string } {
+  const out: ArmourPiece[] = [];
+  const lines: string[] = [];
+  pieces.forEach((p, i) => {
+    const e = entries[i];
+    const names = e.over === "all" ? out.map((q) => q.name) : (e.over ?? []);
+    const over = out.filter((q) => names.includes(q.name));
+    // clothing counts only where the piece lies (a gloved hand near the helmet is a contact)
+    const leaves = e.spec.regions?.length
+      ? leafSet(body, e.spec.regions)
+      : null;
+    const mine = leaves
+      ? under.filter((u) => {
+          for (let v = 0; v < u.anchors.tri.length; v++)
+            if (leaves.has(body.leafOfFace[u.anchors.tri[v]])) return true;
+          return false;
+        })
+      : under;
+    if (e.spec.bind === "body") {
+      const r = fixFit(body, p, { poses, under: [...mine, ...over] });
+      out.push({ ...p, ...r.piece } as ArmourPiece);
+      lines.push(r.reply.split("\n")[0]);
+    } else {
+      const r = fixArmour(body, p, { poses, under: [...mine, ...over] });
+      out.push(r.piece);
+      lines.push(r.reply.split("\n")[0]);
+    }
+  });
+  return { pieces: out, reply: lines.join("\n") };
+}

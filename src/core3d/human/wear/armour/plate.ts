@@ -26,11 +26,26 @@ import { makeAnchors } from "../anchor.ts";
 import type { Layer, WearPiece } from "../soft.ts";
 import { ROLE, finishPiece } from "../soft.ts";
 import { mirrored } from "../pieces.ts";
+import { TriTree } from "../../../rig/geom.ts";
+import type { FacetSpec, Lattice } from "./facets.ts";
+import {
+  envelope,
+  latticeAt,
+  latticeFacts,
+  latticeMesh,
+  makeLattice,
+  nearestNode,
+} from "./facets.ts";
 
 // ------------------------------------------------------------------ statements
 
-/** A direction, or toward a body region's middle (squared off the axis): `{ region: "left_hand_back" }`. */
-export type FrameDir = WearDir | { region: string };
+/**
+ * A direction, toward a body region's middle (squared off the axis): `{ region: "left_hand_back" }`,
+ * or square to two directions: `{ cross: [a, b] }` (a x b: the back of a finger from its bone and
+ * the line across the knuckles).
+ */
+export type FrameDir =
+  WearDir | { region: string } | { cross: [WearDir, WearDir] };
 
 /**
  * Where a plate's coordinates live.
@@ -156,6 +171,20 @@ export interface ArmourSpec {
   family?: string;
   /** Reach of the rays, metres (default 0.4). */
   reach?: number;
+  /**
+   * Angular shell: the surface is built from flat panels on a lattice of stated lines (frame
+   * coordinates), lifted just over what is under it at `clearance`; creases between panels stay
+   * sharp. `bulge` and `ridge` then raise the lattice nodes, `lift` single nodes.
+   */
+  facets?: FacetSpec;
+  /**
+   * How it moves: `"bone"` (default) rigid on `bone` (or its lames' bones); `"body"` follows the
+   * body under it (its anchors read the body's weights, as cloth does): a carrier, a glove, a
+   * pauldron strapped over the deltoid (its lames then follow the body too).
+   */
+  bind?: "bone" | "body";
+  /** A raised rim along the outline: `width` m inward, standing `height` m over the plate. */
+  rim?: { width: number; height: number; family?: string };
 }
 
 /** Face kinds of an armour piece (paint and materials). */
@@ -204,6 +233,8 @@ export interface ArmourPiece extends WearPiece {
   };
   /** Per lame but the last: its edge vertices that lie over the next lame (the overlap check). */
   overlapEdge: { lame: number; vertices: number[] }[];
+  /** An angular shell's facts: panels, crease angles between panels (degrees), largest panel side (m). */
+  angular?: ReturnType<typeof latticeFacts>;
   spec: ArmourSpec;
 }
 
@@ -218,6 +249,8 @@ interface Frame {
 }
 
 function frameDir(body: WearBody, d: FrameDir, at: V3): V3 {
+  if (typeof d === "object" && !Array.isArray(d) && "cross" in d)
+    return unit3(cross3(dirOf(body, d.cross[0]), dirOf(body, d.cross[1])));
   if (typeof d === "object" && !Array.isArray(d) && "region" in d) {
     const leaves = leafSet(body, [d.region]);
     const c: V3 = [0, 0, 0];
@@ -231,6 +264,15 @@ function frameDir(body: WearBody, d: FrameDir, at: V3): V3 {
     return unit3(sub3(scale3(c, 1 / n), at));
   }
   return dirOf(body, d as WearDir);
+}
+
+/** A mirrored cross keeps its side of the body: the mirror turns a x b over, so the pair is swapped. */
+function swapCross<T>(d: T): T {
+  if (d && typeof d === "object" && !Array.isArray(d) && "cross" in d) {
+    const c = (d as { cross: [WearDir, WearDir] }).cross;
+    return { cross: [c[1], c[0]] } as T;
+  }
+  return d;
 }
 
 function makeFrame(
@@ -632,6 +674,8 @@ interface Ctx {
   /** Rise in the middle of the main outline, 0 at its edge (metres at a chart point). */
   bulge: (x: number, y: number) => number;
   ridge?: { height: number; width: number; at: number };
+  /** Angular shell (the `facets` statement): flat panels, the surface read from it. */
+  lat?: Lattice;
 }
 
 const norm2 = (v: [number, number]): [number, number] => {
@@ -666,6 +710,7 @@ function starFraction(
 
 /** A point of the faired surface, `off` metres out along its ray. */
 function at3(c: Ctx, x: number, y: number, off: number): V3 {
+  if (c.lat) return latticeAt(c.lat, x, y, off);
   const r = c.fr.ray(x, y);
   let h = sampleGrid(c.surf, c.surf.r, x, y) + off + c.bulge(x, y);
   if (c.ridge) {
@@ -803,6 +848,7 @@ function component(
   const [cx, cy] = centroid(poly);
   const at = (x: number, y: number, off: number) =>
     at3(c, x, y, base(x, y) + off);
+  const latMesh = c.lat ? latticeMesh(c.lat, poly) : null;
   // the outline sampled by its 3D length (corners kept)
   const edgeLen = poly.map((p, i) => {
     const q = poly[(i + 1) % poly.length];
@@ -816,15 +862,18 @@ function component(
     }
     return L;
   });
-  const ringPts: [number, number][] = [];
-  poly.forEach((p, i) => {
-    const q = poly[(i + 1) % poly.length];
-    const n = Math.max(1, Math.round(edgeLen[i] / c.facet));
-    for (let k = 0; k < n; k++) {
-      const s = k / n;
-      ringPts.push([p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s]);
-    }
-  });
+  const ringPts: [number, number][] = latMesh
+    ? latMesh.pts.slice(0, latMesh.M)
+    : [];
+  if (!latMesh)
+    poly.forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      const n = Math.max(1, Math.round(edgeLen[i] / c.facet));
+      for (let k = 0; k < n; k++) {
+        const s = k / n;
+        ringPts.push([p[0] + (q[0] - p[0]) * s, p[1] + (q[1] - p[1]) * s]);
+      }
+    });
   const M = ringPts.length;
   // narrow or round: the least width across (metres) against the facet
   const cen3 = at(cx, cy, 0);
@@ -836,8 +885,8 @@ function component(
     reachMin = Math.min(reachMin, d);
   }
   // chart points and triangles of one side of the plate; the outline comes first (0..M-1)
-  const pts: [number, number][] = [...ringPts];
-  let tris: number[];
+  const pts: [number, number][] = latMesh ? [...latMesh.pts] : [...ringPts];
+  let tris: number[] = latMesh ? latMesh.tris : [];
   void reachMin;
   // the chart scaled to metres near the middle; the outline's long and short axes there
   const m = (() => {
@@ -870,7 +919,9 @@ function component(
   const minorWidth = 2.8 * Math.sqrt(l2);
   const band =
     minorWidth < 2.5 * c.facet && Math.sqrt(l1) > 1.5 * Math.sqrt(l2);
-  if (band) {
+  if (latMesh) {
+    // the lattice mesh: every lattice line an edge, every panel flat
+  } else if (band) {
     // a strip: the outline split at its two ends along the long axis, the two sides zipped
     const t = mp.map(([x, y]) => x * major[0] + y * major[1]);
     let iMin = 0,
@@ -1101,6 +1152,52 @@ function boltHead(
   }
 }
 
+/**
+ * A raised rim along an outline as two half bands (each a simple polygon): the outline and its
+ * copy `width` metres inside, split at two opposite corners.
+ */
+function rimBands(
+  c: Ctx,
+  outline: [number, number][],
+  width: number,
+  off: number,
+): [number, number][][] {
+  let poly = outline;
+  if (polyArea(poly) < 0) poly = [...poly].reverse();
+  const n = poly.length;
+  const inner = poly.map((p, i) => {
+    const a = poly[(i + n - 1) % n],
+      q = poly[(i + 1) % n];
+    const m = metric(c, p[0], p[1], off);
+    // edge directions in metres, their inward normals (left of a CCW outline), the bisector
+    const d1 = norm2([(p[0] - a[0]) * m.perX, (p[1] - a[1]) * m.perY]);
+    const d2 = norm2([(q[0] - p[0]) * m.perX, (q[1] - p[1]) * m.perY]);
+    const n1: [number, number] = [-d1[1], d1[0]],
+      n2: [number, number] = [-d2[1], d2[0]];
+    const bis = norm2([n1[0] + n2[0], n1[1] + n2[1]]);
+    const cos = Math.max(0.5, bis[0] * n1[0] + bis[1] * n1[1]);
+    const w = width / cos;
+    return [p[0] + (bis[0] * w) / m.perX, p[1] + (bis[1] * w) / m.perY] as [
+      number,
+      number,
+    ];
+  });
+  const h = Math.floor(n / 2);
+  const band = (i0: number, i1: number) => {
+    const out: [number, number][] = [];
+    for (let i = i0; ; i = (i + 1) % n) {
+      out.push(poly[i]);
+      if (i === i1) break;
+    }
+    for (let i = i1; ; i = (i + n - 1) % n) {
+      out.push(inner[i]);
+      if (i === i0) break;
+    }
+    return out;
+  };
+  return [band(0, h), band(h, 0)];
+}
+
 // ------------------------------------------------------------------ the call
 
 function familyIndex(fams: string[], name: string) {
@@ -1216,6 +1313,24 @@ export function buildArmour(
         }
       : {}),
   };
+  // angular shell: the lattice lifted over the floor, then the design's rises on its nodes
+  let latGap = 0;
+  if (spec.facets) {
+    const L = makeLattice(spec.facets, fr.chart, fr.ray, name);
+    latGap = envelope(L, (x, y) => sampleGrid(surf, surf.floor, x, y), fr.ray);
+    for (let k = 0; k < L.N.length; k++) {
+      const [x, y] = L.N[k];
+      let h = ctx.bulge(x, y);
+      if (ctx.ridge) {
+        const d = Math.abs(x - ctx.ridge.at) / ctx.ridge.width;
+        if (d < 1) h += ctx.ridge.height * (1 - d);
+      }
+      L.H[k] += h;
+    }
+    for (const [a, bb, by] of spec.facets.lift ?? [])
+      L.H[nearestNode(L, fr.chart([a, bb]))] += by;
+    ctx.lat = L;
+  }
   const b: Build = { P: [], T: [], kind: [], fam: [], lame: [], group: [] };
   const families: string[] = [];
   const famMain = familyIndex(families, spec.family ?? "plate");
@@ -1299,6 +1414,24 @@ export function buildArmour(
           (_, k) => r.idsChart[k][1] >= lo.y1 - lam.overlap * 0.25,
         ),
       });
+    if (spec.rim)
+      for (const half of rimBands(
+        ctx,
+        lo.poly,
+        spec.rim.width,
+        plateBase + thickness,
+      ))
+        component(
+          ctx,
+          b,
+          half,
+          (x, y) => base(x, y) + thickness - 0.0006,
+          spec.rim.height + 0.0006,
+          { bevel: Math.min(spec.rim.height * 0.7, 0.003) },
+          { top: FACE.panel, inner: FACE.panelRim, rim: FACE.panelRim },
+          familyIndex(families, spec.rim.family ?? spec.family ?? "plate"),
+          lam ? i : -1,
+        );
     if (!lam || i === 0) {
       rimTop = r.rim3;
       rimIn = r.inward;
@@ -1439,9 +1572,34 @@ export function buildArmour(
   const nv = P.length / 3;
   // anchors: the closest body face of each vertex
   const anchors = makeAnchors(nv);
+  // a body-bound piece anchors on its own regions only (a carrier never takes the arm's weights)
+  const own = (() => {
+    if (spec.bind !== "body" || !spec.regions?.length) return null;
+    const leaves = leafSet(body, spec.regions);
+    const ids: number[] = [];
+    const T2: number[] = [];
+    for (let f = 0; f < body.triangles.length / 3; f++)
+      if (leaves.has(body.leafOfFace[f])) {
+        ids.push(f);
+        T2.push(
+          body.triangles[3 * f],
+          body.triangles[3 * f + 1],
+          body.triangles[3 * f + 2],
+        );
+      }
+    return {
+      ids,
+      tree: new TriTree({
+        positions: body.positions,
+        triangles: Uint32Array.from(T2),
+      }),
+    };
+  })();
   for (let v = 0; v < nv; v++) {
-    const c = body.tree.closest([P[3 * v], P[3 * v + 1], P[3 * v + 2]], 2);
-    anchors.tri[v] = Math.max(0, c.tri);
+    const q: V3 = [P[3 * v], P[3 * v + 1], P[3 * v + 2]];
+    const c = own ? own.tree.closest(q, 2) : body.tree.closest(q, 2);
+    const tri = own && c.tri >= 0 ? own.ids[c.tri] : c.tri;
+    anchors.tri[v] = Math.max(0, tri);
     anchors.bary.set(c.tri >= 0 ? c.bary : [1, 0, 0], 3 * v);
   }
   const role = new Uint8Array(T.length / 3);
@@ -1460,7 +1618,7 @@ export function buildArmour(
   const mainBone = lam ? lam.bones[0] : spec.bone;
   const piece = finishPiece(body, {
     name,
-    kind: "rigid",
+    kind: spec.bind === "body" ? "soft" : "rigid",
     layer: spec.layer ?? "gear",
     positions: P,
     triangles: T,
@@ -1472,7 +1630,7 @@ export function buildArmour(
     t0,
   });
   // lames: each lame's vertices share one blend of the stated bones (it moves as one plate)
-  if (lam) {
+  if (lam && spec.bind !== "body") {
     const ids = lam.bones.map((n) => {
       const i = body.skeleton.byName.get(n);
       if (i === undefined)
@@ -1533,6 +1691,7 @@ export function buildArmour(
       lines.width.push(s.w);
     }
   }
+  const lf = ctx.lat ? latticeFacts(ctx.lat) : null;
   const out: ArmourPiece = {
     ...piece,
     faceKind,
@@ -1556,10 +1715,16 @@ export function buildArmour(
       lames: lam ? lameOutlines.length : 0,
     },
     overlapEdge,
+    ...(lf ? { angular: lf } : {}),
     spec,
   };
   const mm = (x: number) => `${Math.round(x * 1000)} mm`;
-  out.reply = `${piece.reply}\narmour ${name}: ${spec.frame && "wrap" in spec.frame ? "wrap" : "cap"} frame, ${T.length / 3} faces, facet ${mm(facet)}, thickness ${mm(thickness)}, clearance ${mm(clearance)}${lam ? `, ${lameOutlines.length} lames on ${lam.bones.join(" > ")}` : `, bound to ${spec.bone}`}${padT ? `, pad ${mm(padT)}` : ""}${spec.insets?.length ? `, ${spec.insets.length} panels` : ""}${lines.face.length ? `, ${lines.face.length} line segments` : ""}`;
+  out.reply = `${piece.reply}\narmour ${name}: ${spec.frame && "wrap" in spec.frame ? "wrap" : "cap"} frame, ${T.length / 3} faces, facet ${mm(facet)}, thickness ${mm(thickness)}, clearance ${mm(clearance)}${lam ? `, ${lameOutlines.length} lames on ${lam.bones.join(" > ")}` : spec.bind === "body" ? ", follows the body" : `, bound to ${spec.bone}`}${padT ? `, pad ${mm(padT)}` : ""}${spec.insets?.length ? `, ${spec.insets.length} panels` : ""}${lines.face.length ? `, ${lines.face.length} line segments` : ""}${
+    lf
+      ? `
+angular shell: ${lf.panels} panels, largest side ${mm(lf.panelMax)}, creases ${Math.round(lf.creaseMin)} to ${Math.round(lf.creaseMax)} deg (median ${Math.round(lf.creaseMedian)}), folds under ${Math.ceil(lf.foldMax)} deg${latGap > 0.0005 ? `, ${mm(latGap)} under the floor left` : ""}`
+      : ""
+  }`;
   return out;
 }
 
@@ -1571,7 +1736,16 @@ export function mirrorArmour(s: ArmourSpec): ArmourSpec {
       ? { ...s, frame: { wrap: { ...f.wrap, side: f.wrap.side ?? "left" } } }
       : { ...s, frame: { cap: { ...f.cap, side: f.cap.side ?? "left" } } };
   const m = mirrored(withSide);
+  if ("wrap" in m.frame) m.frame.wrap.front = swapCross(m.frame.wrap.front);
+  else m.frame.cap.front = swapCross(m.frame.cap.front);
   // plain number lists keep their numbers (a three-number blend is not a point)
   if (s.lames?.blend && m.lames) m.lames.blend = [...s.lames.blend];
+  // frame coordinates keep their numbers (the side is swapped), lifts included
+  if (s.facets && m.facets) {
+    m.facets.around = [...s.facets.around];
+    m.facets.along = [...s.facets.along];
+    if (s.facets.lift)
+      m.facets.lift = s.facets.lift.map((l) => [l[0], l[1], l[2]]);
+  }
   return m;
 }
