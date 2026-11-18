@@ -1,0 +1,26 @@
+{
+  "name": "kit-render-angles",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_rig",
+    "canvas": "r_ang",
+    "sweep": {
+      "yaw": [
+        -40,
+        40,
+        10
+      ],
+      "pitch": [
+        -10,
+        10,
+        10
+      ]
+    },
+    "size": [
+      96,
+      96
+    ]
+  }
+}

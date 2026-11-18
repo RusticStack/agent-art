@@ -32,6 +32,7 @@
     "check:e2e": "tsc -p e2e/tsconfig.json --noEmit",
     "check": "node scripts/check3d.mjs",
     "fmt": "node scripts/fmt3d.mjs",
+    "perf": "node scripts/perf/measure.mjs",
     "build": "node scripts/build.mjs",
     "pack:proof": "node scripts/pack-proof.mjs",
     "prepack": "npm run build:ui",

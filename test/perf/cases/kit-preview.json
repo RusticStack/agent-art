@@ -1,0 +1,9 @@
+{
+  "name": "kit-preview",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "preview",
+    "name": "kit_rig"
+  }
+}

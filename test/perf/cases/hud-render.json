@@ -1,0 +1,81 @@
+{
+  "name": "hud-render",
+  "fixture": "empty",
+  "profile": "2d",
+  "tool": "art_hud",
+  "pre": [
+    {
+      "tool": "art_hud",
+      "args": {
+        "action": "set",
+        "name": "main",
+        "data": {
+          "ammo": {
+            "current": 24,
+            "max": 120
+          },
+          "hp": 0.8,
+          "heading": 45
+        },
+        "elements": [
+          {
+            "id": "mag",
+            "type": "panel",
+            "anchor": "br",
+            "at": [
+              0,
+              0
+            ],
+            "size": [
+              300,
+              120
+            ],
+            "children": [
+              {
+                "type": "counter",
+                "bind": "ammo.current",
+                "digits": 3,
+                "size": 56
+              }
+            ]
+          },
+          {
+            "id": "hp",
+            "type": "bar",
+            "anchor": "bl",
+            "size": [
+              320,
+              16
+            ],
+            "bind": "hp",
+            "max": 1
+          },
+          {
+            "id": "compass",
+            "type": "compass",
+            "anchor": "t",
+            "at": [
+              0,
+              8
+            ],
+            "size": [
+              640,
+              44
+            ],
+            "bind": "heading"
+          },
+          {
+            "id": "aim",
+            "type": "crosshair",
+            "anchor": "c",
+            "style": "cross_dot"
+          }
+        ]
+      }
+    }
+  ],
+  "args": {
+    "action": "render",
+    "name": "main"
+  }
+}

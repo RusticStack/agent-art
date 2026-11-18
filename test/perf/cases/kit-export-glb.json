@@ -1,0 +1,9 @@
+{
+  "name": "kit-export-glb",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "export",
+    "name": "kit_rig"
+  }
+}

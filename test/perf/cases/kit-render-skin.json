@@ -1,0 +1,15 @@
+{
+  "name": "kit-render-skin",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_skin",
+    "canvas": "r_skin",
+    "camera": "side",
+    "size": [
+      96,
+      96
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "hard-build-cold",
+  "fixture": "empty",
+  "op3d": "hard-cold"
+}

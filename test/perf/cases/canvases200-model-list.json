@@ -1,0 +1,8 @@
+{
+  "name": "canvases200-model-list",
+  "fixture": "canvases-200",
+  "tool": "art_model",
+  "args": {
+    "action": "list"
+  }
+}
