@@ -33,7 +33,7 @@ for (const gd of r.guides)
       )
       .join("  "),
   );
-const P = r.piece.positions;
+const P = r.pieces.flatMap((q) => q.positions);
 let zmax = -9;
 for (let i = 2; i < P.length; i += 3) zmax = Math.max(zmax, P[i]);
 console.log(
