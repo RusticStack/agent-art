@@ -261,6 +261,111 @@ export function closestOnTri(
 }
 
 /** A tree over triangles for closest points (with a triangle filter) and ray hits. */
+/** Scratch of closestOnTriS: the point (x y z). */
+const CT = new Float64Array(3);
+
+/**
+ * closestOnTri on scalars, the same expressions in the same order: the point into CT (no tuple).
+ * a at (a0 a1 a2), b, c; p the query.
+ */
+function closestOnTriS(
+  p0: number,
+  p1: number,
+  p2: number,
+  a0: number,
+  a1: number,
+  a2: number,
+  b0: number,
+  b1: number,
+  b2: number,
+  c0: number,
+  c1: number,
+  c2: number,
+): void {
+  const ab0 = b0 - a0,
+    ab1 = b1 - a1,
+    ab2 = b2 - a2,
+    ac0 = c0 - a0,
+    ac1 = c1 - a1,
+    ac2 = c2 - a2,
+    ap0 = p0 - a0,
+    ap1 = p1 - a1,
+    ap2 = p2 - a2;
+  const d1 = ab0 * ap0 + ab1 * ap1 + ab2 * ap2,
+    d2 = ac0 * ap0 + ac1 * ap1 + ac2 * ap2;
+  if (d1 <= 0 && d2 <= 0) {
+    CT[0] = a0;
+    CT[1] = a1;
+    CT[2] = a2;
+    return;
+  }
+  const bp0 = p0 - b0,
+    bp1 = p1 - b1,
+    bp2 = p2 - b2;
+  const d3 = ab0 * bp0 + ab1 * bp1 + ab2 * bp2,
+    d4 = ac0 * bp0 + ac1 * bp1 + ac2 * bp2;
+  if (d3 >= 0 && d4 <= d3) {
+    CT[0] = b0;
+    CT[1] = b1;
+    CT[2] = b2;
+    return;
+  }
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    CT[0] = a0 + ab0 * v;
+    CT[1] = a1 + ab1 * v;
+    CT[2] = a2 + ab2 * v;
+    return;
+  }
+  const cp0 = p0 - c0,
+    cp1 = p1 - c1,
+    cp2 = p2 - c2;
+  const d5 = ab0 * cp0 + ab1 * cp1 + ab2 * cp2,
+    d6 = ac0 * cp0 + ac1 * cp1 + ac2 * cp2;
+  if (d6 >= 0 && d5 <= d6) {
+    CT[0] = c0;
+    CT[1] = c1;
+    CT[2] = c2;
+    return;
+  }
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    CT[0] = a0 + ac0 * w;
+    CT[1] = a1 + ac1 * w;
+    CT[2] = a2 + ac2 * w;
+    return;
+  }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    CT[0] = b0 + (c0 - b0) * w;
+    CT[1] = b1 + (c1 - b1) * w;
+    CT[2] = b2 + (c2 - b2) * w;
+    return;
+  }
+  const den = 1 / (va + vb + vc);
+  const v = vb * den,
+    w = vc * den;
+  CT[0] = a0 + ab0 * v + ac0 * w;
+  CT[1] = a1 + ab1 * v + ac1 * w;
+  CT[2] = a2 + ab2 * v + ac2 * w;
+}
+
+/** A TriTree's arrays as data (what the native kernel reads). */
+export interface TriTreeData {
+  positions: Float64Array;
+  triangles: Uint32Array;
+  items: Int32Array;
+  /** Per node: min x y z, max x y z. */
+  box: Float64Array;
+  first: Int32Array;
+  count: Int32Array;
+  second: Int32Array;
+  nodes: number;
+}
+
 export class TriTree {
   readonly m: TriMesh;
   private items: Int32Array;
@@ -404,6 +509,115 @@ export class TriTree {
       dist: bt < 0 ? Infinity : Math.sqrt(best),
     };
   }
+
+  /** The tree as data (positions and triangles copied to typed arrays once). */
+  data(): TriTreeData {
+    if (!this.packed)
+      this.packed = {
+        positions: Float64Array.from(this.m.positions),
+        triangles: Uint32Array.from(this.m.triangles),
+        items: this.items,
+        box: this.box,
+        first: this.first,
+        count: this.count,
+        second: this.second,
+        nodes: this.nodes,
+      };
+    return this.packed;
+  }
+  private packed: TriTreeData | null = null;
+  private stack3 = new Int32Array(64);
+
+  /**
+   * closest(p, reach) on scalars, the same bits and the same triangle: the triangle (-1 when none);
+   * the point and the distance into `TriTree.hit` (x y z dist). No accept filter.
+   */
+  closest3(x: number, y: number, z: number, reach = Infinity): number {
+    const H = TriTree.hit;
+    let best = reach * reach,
+      bt = -1;
+    H[0] = 0;
+    H[1] = 0;
+    H[2] = 0;
+    if (!this.nodes) {
+      H[3] = Infinity;
+      return -1;
+    }
+    const D = this.data();
+    const P = D.positions,
+      Tr = D.triangles,
+      b = this.box;
+    const bd2 = (n: number) => {
+      const o = n * 6;
+      const v0 = x < b[o] ? b[o] - x : x > b[o + 3] ? x - b[o + 3] : 0;
+      const v1 = y < b[o + 1] ? b[o + 1] - y : y > b[o + 4] ? y - b[o + 4] : 0;
+      const v2 = z < b[o + 2] ? b[o + 2] - z : z > b[o + 5] ? z - b[o + 5] : 0;
+      let s = 0;
+      s += v0 * v0;
+      s += v1 * v1;
+      s += v2 * v2;
+      return s;
+    };
+    let st = this.stack3,
+      sp = 0;
+    st[sp++] = 0;
+    while (sp) {
+      const n = st[--sp];
+      if (bd2(n) >= best) continue;
+      if (this.count[n]) {
+        for (let i = this.first[n]; i < this.first[n] + this.count[n]; i++) {
+          const t = this.items[i];
+          const ia = 3 * Tr[3 * t],
+            ib = 3 * Tr[3 * t + 1],
+            ic = 3 * Tr[3 * t + 2];
+          closestOnTriS(
+            x,
+            y,
+            z,
+            P[ia],
+            P[ia + 1],
+            P[ia + 2],
+            P[ib],
+            P[ib + 1],
+            P[ib + 2],
+            P[ic],
+            P[ic + 1],
+            P[ic + 2],
+          );
+          const e0 = CT[0] - x,
+            e1 = CT[1] - y,
+            e2 = CT[2] - z;
+          const d2 = e0 * e0 + e1 * e1 + e2 * e2;
+          if (d2 < best) {
+            best = d2;
+            bt = t;
+            H[0] = CT[0];
+            H[1] = CT[1];
+            H[2] = CT[2];
+          }
+        }
+      } else {
+        if (sp + 2 > st.length) {
+          const g = new Int32Array(st.length * 2);
+          g.set(st);
+          st = this.stack3 = g;
+        }
+        const l = this.first[n],
+          r = this.second[n];
+        if (bd2(l) < bd2(r)) {
+          st[sp++] = r;
+          st[sp++] = l;
+        } else {
+          st[sp++] = l;
+          st[sp++] = r;
+        }
+      }
+    }
+    H[3] = bt < 0 ? Infinity : Math.sqrt(best);
+    return bt;
+  }
+  /** closest3's point and distance: x y z dist. */
+  static readonly hit = new Float64Array(4);
 
   /** True when the segment from o along unit d meets a triangle before `tmax`. */
   anyHit(o: V3, d: V3, tmax: number, skip = -1): boolean {

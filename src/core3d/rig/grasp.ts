@@ -26,8 +26,13 @@ import {
   scl,
   sub,
 } from "./math.ts";
-import { alignRotation, objectDepth } from "./grip.ts";
-import type { GripObject } from "./grip.ts";
+import {
+  alignRotation,
+  depthData,
+  objectDepth3,
+  objectDepthTuple,
+} from "./grip.ts";
+import type { DepthData, GripObject } from "./grip.ts";
 import type { TriMesh } from "./geom.ts";
 import { INFLUENCES } from "./weights.ts";
 import { handShape } from "./thumb.ts";
@@ -796,6 +801,9 @@ export function graspFingers(
   const { hs, rad } = hd;
   const inv = rInv(place);
   const keep = ps.part.keepOut ?? [];
+  // the keep-out boxes as data: min x y z, max x y z per box
+  const KB = new Float64Array(6 * keep.length);
+  keep.forEach((bx, i) => KB.set([...bx.min, ...bx.max], 6 * i));
   const capGap = (P: { world: Rigid[] }, b: number, extra = 0) => {
     let m = Infinity;
     const L = sk.bones[b].length;
@@ -849,7 +857,14 @@ export function graspFingers(
         qy = PK[5],
         qz = PK[6];
       m = Math.min(m, sdf3(qx, qy, qz) - r);
-      for (const bx of keep) m = Math.min(m, -boxDepth([qx, qy, qz], bx) - r);
+      for (let o = 0; o < KB.length; o += 6) {
+        // boxDepth on the packed box (min x y z, max x y z)
+        let bd = Infinity;
+        bd = Math.min(bd, qx - KB[o], KB[o + 3] - qx);
+        bd = Math.min(bd, qy - KB[o + 1], KB[o + 4] - qy);
+        bd = Math.min(bd, qz - KB[o + 2], KB[o + 5] - qz);
+        m = Math.min(m, -bd - r);
+      }
     }
     return m;
   };
@@ -1687,7 +1702,82 @@ export function graspMisses(
  * part's box the value is minus the distance to the nearest box (a bound, not the exact distance).
  */
 export function unionDepth(o: GripObject | TriMesh): (p: V3) => number {
-  if ("kind" in o && o.kind === "cylinder") return objectDepth(o);
+  const d3 = unionDepth3(unionData(o));
+  return (p) => d3(p[0], p[1], p[2]);
+}
+
+/** unionDepth's data: one cylinder, or per connected part its box (lo, hi) and its depth data. */
+export type UnionData =
+  | { kind: "cylinder"; depth: DepthData }
+  | {
+      kind: "parts";
+      /** Per part: lo x y z, hi x y z. */
+      box: Float64Array;
+      parts: DepthData[];
+    };
+
+/** unionDepth on scalars over its data (the same bits, no tuple per call). */
+export function unionDepth3(
+  U: UnionData,
+): (x: number, y: number, z: number) => number {
+  if (U.kind === "cylinder") return objectDepth3(U.depth);
+  const B = U.box;
+  const fns = U.parts.map(objectDepth3);
+  return (x, y, z) => {
+    let best = -Infinity,
+      boxGap = Infinity;
+    for (let i = 0, o = 0; i < fns.length; i++, o += 6) {
+      let g = 0;
+      g = Math.max(g, B[o] - x, x - B[o + 3]);
+      g = Math.max(g, B[o + 1] - y, y - B[o + 4]);
+      g = Math.max(g, B[o + 2] - z, z - B[o + 5]);
+      if (g > 0.001) {
+        boxGap = Math.min(boxGap, g);
+        continue;
+      }
+      best = Math.max(best, fns[i](x, y, z));
+    }
+    return best > -Infinity ? best : -boxGap;
+  };
+}
+
+/** The data unionDepth reads: the connected parts of a mesh (or one cylinder). */
+export function unionData(o: GripObject | TriMesh): UnionData {
+  if ("kind" in o && o.kind === "cylinder")
+    return { kind: "cylinder", depth: depthData(o) };
+  const ref = unionDepthParts(o as TriMesh);
+  const box = new Float64Array(6 * ref.length);
+  ref.forEach((q, i) => box.set([...q.lo, ...q.hi], 6 * i));
+  return { kind: "parts", box, parts: ref.map((q) => q.data) };
+}
+
+/** unionDepth as it was (tuples): the reference the differential test compares against. */
+export function unionDepthTuple(o: GripObject | TriMesh): (p: V3) => number {
+  if ("kind" in o && o.kind === "cylinder") return objectDepthTuple(o);
+  const parts = unionDepthParts(o as TriMesh).map((q) => ({
+    lo: q.lo,
+    hi: q.hi,
+    depth: objectDepthTuple(q.mesh),
+  }));
+  return (p) => {
+    let best = -Infinity,
+      boxGap = Infinity;
+    for (const q of parts) {
+      let g = 0;
+      for (let k = 0; k < 3; k++)
+        g = Math.max(g, q.lo[k] - p[k], p[k] - q.hi[k]);
+      if (g > 0.001) {
+        boxGap = Math.min(boxGap, g);
+        continue;
+      }
+      best = Math.max(best, q.depth(p));
+    }
+    return best > -Infinity ? best : -boxGap;
+  };
+}
+
+/** A mesh's connected parts (union-find over its triangles), each with its box. */
+function unionDepthParts(o: TriMesh) {
   const T = o.triangles,
     P = o.positions;
   const nv = P.length / 3;
@@ -1709,7 +1799,7 @@ export function unionDepth(o: GripObject | TriMesh): (p: V3) => number {
     if (!groups.has(r)) groups.set(r, []);
     groups.get(r)!.push(t);
   }
-  const parts = [...groups.values()].map((tris) => {
+  return [...groups.values()].map((tris) => {
     const map = new Map<number, number>();
     const pos: number[] = [],
       tri: number[] = [];
@@ -1729,29 +1819,11 @@ export function unionDepth(o: GripObject | TriMesh): (p: V3) => number {
         }
         tri.push(map.get(v)!);
       }
-    return {
-      lo,
-      hi,
-      depth: objectDepth({
-        kind: "mesh",
-        positions: Float64Array.from(pos),
-        triangles: Uint32Array.from(tri),
-      }),
+    const mesh: GripObject = {
+      kind: "mesh",
+      positions: Float64Array.from(pos),
+      triangles: Uint32Array.from(tri),
     };
+    return { lo, hi, mesh, data: depthData(mesh) };
   });
-  return (p) => {
-    let best = -Infinity,
-      boxGap = Infinity;
-    for (const q of parts) {
-      let g = 0;
-      for (let k = 0; k < 3; k++)
-        g = Math.max(g, q.lo[k] - p[k], p[k] - q.hi[k]);
-      if (g > 0.001) {
-        boxGap = Math.min(boxGap, g);
-        continue;
-      }
-      best = Math.max(best, q.depth(p));
-    }
-    return best > -Infinity ? best : -boxGap;
-  };
 }

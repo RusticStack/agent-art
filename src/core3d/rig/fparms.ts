@@ -82,7 +82,9 @@ import {
   handCapsules,
   partShape,
   partWithHand,
+  unionData,
   unionDepth,
+  unionDepth3,
 } from "./grasp.ts";
 
 export type Side = "L" | "R";
@@ -1274,7 +1276,9 @@ export function closeHands(
   const posed = fpForward(rig, pose);
   const place = posed.world[rig.roots.weapon];
   const obj = opts.gun ?? gunObject(rig, place, pose);
-  const depth = unionDepth(obj);
+  // the depth as data on scalars (the packed trigger search), and on a tuple: the same bits
+  const depth3 = unionDepth3(unionData(obj));
+  const depth = (q: V3) => depth3(q[0], q[1], q[2]);
   const fr = rig.gun.frames;
   const copyFingers = (src: Pose, S: Side) => {
     const hs = handShape(rig.sides[S], S);
@@ -1397,7 +1401,7 @@ export function closeHands(
   if (trig !== undefined && fr.trigger) {
     trig = triggerMm(rig, pose, F) ?? trig;
     // the clamp may have pulled the pad off the trigger: search again inside the ranges
-    if (trig > 3) trig = triggerInRange(rig, pose, F, depth);
+    if (trig > 3) trig = triggerInRange(rig, pose, F, depth, depth3);
   }
   return { ...(trig !== undefined ? { trigger: trig } : {}), contacts };
 }
@@ -1412,6 +1416,9 @@ function triggerInRange(
   pose: FpPose,
   F: Side,
   depth: (p: V3) => number,
+  /** depth on scalars, the same bits (the packed search's form). */
+  depth3: (x: number, y: number, z: number) => number = (x, y, z) =>
+    depth([x, y, z]),
 ): number {
   const sk = rig.sk;
   const hs = handShape(rig.sides[F], F);
@@ -1502,7 +1509,7 @@ function triggerInRange(
             W[o + 5],
             W[o + 6],
           );
-          over = Math.max(over, depth([PK[4], PK[5], PK[6]]) + rad[k]);
+          over = Math.max(over, depth3(PK[4], PK[5], PK[6]) + rad[k]);
         }
       }
       const tendon =
