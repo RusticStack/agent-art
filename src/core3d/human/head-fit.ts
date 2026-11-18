@@ -499,7 +499,7 @@ export function buildTemplate(
       );
       const near = stated.filter(
         (f) =>
-          !/^(lid|lid_l)$/.test(f.zone) &&
+          !/^(lid|lid_l|caruncle)$/.test(f.zone) &&
           f.ids.some((i) => len(sub(pos[i], mean)) < 0.03 * fr.scale),
       );
       const clearance = (c: V3) => {

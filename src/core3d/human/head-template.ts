@@ -202,21 +202,25 @@ const P: Record<string, TemplatePoint> = {
   m_sn: { front: [0, -45] },
   m_ul: {
     front: [0, -52.5],
-    off: [0, 0, -0.5],
-    sexOff: { female: [0, 0, -1] },
+    off: [0, 0, -2.9],
+    sexOff: { female: [0, 0, -1.3] },
   },
   m_ut: {
     front: [0, -58.5],
-    off: [0, 0, -0.4],
-    sexOff: { female: [0, 0, -1.2] },
+    off: [0, 0, -3.3],
+    sexOff: { female: [0, 0, -1.8] },
   },
   m_st: { front: [0, -62], off: [0, 0, -2.2], sexOff: { female: [0, 0, -1] } },
   m_lf: {
     front: [0, -66],
-    off: [0, 0, -0.4],
+    off: [0, 0, -1.3],
+    sexOff: { female: [0, 0, -1.1] },
+  },
+  m_ll: {
+    front: [0, -71],
+    off: [0, 0, -1.9],
     sexOff: { female: [0, 0, -1.2] },
   },
-  m_ll: { front: [0, -71], off: [0, 0, -1], sexOff: { female: [0, 0, -0.8] } },
   m_su: { front: [0, -77], off: [0, 0, -1.5] },
   m_pg: { front: [0, -89], sexOff: { female: [0, 0, 1.5] } },
   m_mn: { front: [0, -98.5], sexOff: { female: [0, 0.8, 0] } },
@@ -294,13 +298,13 @@ const P: Record<string, TemplatePoint> = {
   // ---- lips: upper front and roll, the mouth line, lower top and front; corners tucked in
   l_pk: {
     front: [6.5, -51.5],
-    off: [0, 0, -0.5],
-    sexOff: { female: [0, 0, -1] },
+    off: [0, 0, -2.8],
+    sexOff: { female: [0, 0, -0.9] },
   },
   l_um: {
     front: [15, -55.5],
-    off: [0, 0, -0.8],
-    sexOff: { female: [0, 0, -0.8] },
+    off: [0, 0, -2.4],
+    sexOff: { female: [0, 0, -0.6] },
   },
   l_c: { front: [23, -62], off: [0, 0, -3.5] },
   l_sm: {
@@ -308,7 +312,11 @@ const P: Record<string, TemplatePoint> = {
     off: [0, 0, -2.2],
     sexOff: { female: [0, 0, -1] },
   },
-  l_lm: { front: [13, -69], off: [0, 0, -1], sexOff: { female: [0, 0, -0.8] } },
+  l_lm: {
+    front: [13, -69],
+    off: [0, 0, -1.8],
+    sexOff: { female: [0, 0, -0.6] },
+  },
   // ---- the mouth line's lower row (in the place of the upper) and the pocket 6 mm deep
   l_cl: { from: "l_c" },
   m_stl: { from: "m_st" },
@@ -443,9 +451,10 @@ const FACES: TemplateFace[] = [
   ),
   // the lid's edge band, from the ring on the skin to the inner ring that cuts through the eyeball
   // (head-eye.ts); the opening inside it is closed by the ball
+  // the inner corner's band is the caruncle (pink, not the dark lid line)
+  ...F("caruncle", ["e_in", "e_u1", "i_u1", "i_in"]),
   ...F(
     "lid",
-    ["e_in", "e_u1", "i_u1", "i_in"],
     ["e_u1", "e_u2", "i_u2", "i_u1"],
     ["e_u2", "e_out", "i_out", "i_u2"],
   ),

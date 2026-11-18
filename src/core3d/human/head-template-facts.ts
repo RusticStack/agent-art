@@ -25,6 +25,7 @@ export const FACE_ZONES = [
   "lid_u",
   "lid",
   "lid_l",
+  "caruncle",
   "cheek",
   "lip_skin",
   "lip_u",
@@ -141,7 +142,7 @@ export function headTemplateFacts(
     ).size;
   const planes = {
     nose: count(["nose", "nostril"], false),
-    eye: count(["socket", "lid_u", "lid", "lid_l"], true),
+    eye: count(["socket", "lid_u", "lid", "lid_l", "caruncle"], true),
     lips: count(["lip_u", "lip_l"], false),
     face: count(FACE_ZONES, false),
   };
@@ -151,7 +152,7 @@ export function headTemplateFacts(
   const sz = (ts: number[]) =>
     ts.map((t) => (Math.sqrt(2 * A[t]) / HH) * 100).sort((a, b) => a - b);
   const small = [...Array(nt).keys()]
-    .filter((t) => !/^(lid|lid_l)$/.test(m.zone[t]) && C[t][0] > -1e-6)
+    .filter((t) => !/^(lid|lid_l|caruncle)$/.test(m.zone[t]) && C[t][0] > -1e-6)
     .map((t) => ({ t, s: (Math.sqrt(2 * A[t]) / HH) * 100 }))
     .sort((a, b) => a.s - b.s)
     .slice(0, 8)
@@ -160,7 +161,7 @@ export function headTemplateFacts(
         `${[0, 1, 2].map((k) => m.names[m.T[t * 3 + k]]).join("/")} ${s.toFixed(1)}`,
     );
   const fs = sz(faceT),
-    fsOff = sz(faceT.filter((t) => !/^(lid|lid_l)$/.test(m.zone[t])));
+    fsOff = sz(faceT.filter((t) => !/^(lid|lid_l|caruncle)$/.test(m.zone[t])));
   // tone under the key light, area-weighted (left side), as the proof renderer shades
   const has = (t: number, names: string[]) =>
     names.every((n) => [0, 1, 2].some((k) => m.names[m.T[t * 3 + k]] === n));
@@ -410,7 +411,7 @@ export function eyeState(
       if (t >= 0 && isBall(t) && front[k]) {
         // poke-through: the ball in front of skin (any head face but the lid's edge band)
         const h = hId[k];
-        if (h >= 0 && !/^(lid|lid_l)$/.test(m.zone[h])) poke++;
+        if (h >= 0 && !/^(lid|lid_l|caruncle)$/.test(m.zone[h])) poke++;
         if (inn) {
           ballPx++;
           if (ball.zone[t - m.T.length / 3] === "iris") irisPx++;

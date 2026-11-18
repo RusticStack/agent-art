@@ -43,6 +43,7 @@ export const EYE_COLOURS = (sex: string): Record<string, V3> => ({
   sclera_back: [0.86, 0.82, 0.78],
   lid: [0.22, 0.14, 0.12],
   lid_l: [0.62, 0.42, 0.36],
+  caruncle: [0.72, 0.45, 0.42],
 });
 
 if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
