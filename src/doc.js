@@ -20,6 +20,55 @@ const HISTORY_BYTES = 256 * 1024 * 1024;
 
 export { Layer, compositeLayers };
 
+// Lazy pixels: a layer read from a canvas file keeps its stored PNG (base64) and decodes it on
+// the first read of `layer.data`. AGENT_ART_EAGER=1 decodes at load, as before.
+/** layer -> { png: base64 string, canonical: whether re-encoding gives these same bytes } */
+const PENDING = new WeakMap();
+export const eagerPixels = () => process.env.AGENT_ART_EAGER === '1';
+
+function lazyLayer(name, png, canonical) {
+  const l = new Layer(name, 0, 0);
+  PENDING.set(l, { png, canonical });
+  const settle = (data) => {
+    PENDING.delete(l);
+    Object.defineProperty(l, 'data', { value: data, writable: true, configurable: true, enumerable: true });
+    return data;
+  };
+  Object.defineProperty(l, 'data', {
+    configurable: true,
+    enumerable: true,
+    get() { return settle(new Uint8ClampedArray(decodePNG(Buffer.from(PENDING.get(l).png, 'base64')).data)); },
+    set(v) { settle(v); },
+  });
+  return l;
+}
+
+/** Whether a layer still holds only its stored PNG (its pixels were never read). */
+export const layerPending = (l) => PENDING.has(l);
+
+/** Bytes a document holds in memory: decoded pixels, stored PNGs not yet decoded, undo snapshots. */
+export function heldBytes(d) {
+  const of = (ls) => ls.reduce((n, l) => n + (PENDING.has(l) ? PENDING.get(l).png.length : l.data.length), 0);
+  let n = of(d.layers);
+  for (const s of d.undoStack) n += of(s.layers);
+  for (const s of d.redoStack) n += of(s.layers);
+  return n;
+}
+
+/**
+ * Whether every layer of a parsed canvas file decodes, and whether re-encoding each gives back
+ * the stored bytes (then a layer that is never read can be saved with its stored bytes).
+ * Throws what loading would throw.
+ */
+export function checkCanvasJSON(j) {
+  let canonical = true;
+  for (const lj of j.layers) {
+    const img = decodePNG(Buffer.from(lj.png, 'base64'));
+    if (canonical && encodePNG(j.width, j.height, new Uint8ClampedArray(img.data)).toString('base64') !== lj.png) canonical = false;
+  }
+  return canonical;
+}
+
 export class Doc {
   constructor({ name, width, height, frameHeight = null }) {
     this.name = name;
@@ -640,12 +689,29 @@ export class Doc {
         visible: l.visible,
         opacity: l.opacity,
         blend: l.blend,
-        png: encodePNG(this.width, this.height, l.data).toString('base64'),
+        png: PENDING.has(l) && PENDING.get(l).canonical ? PENDING.get(l).png : encodePNG(this.width, this.height, l.data).toString('base64'),
       })),
     };
   }
-  static fromJSON(j) {
+  /** opts.lazy: keep each layer's PNG until its pixels are read; opts.canonical: re-encoding gives the stored bytes. */
+  static fromJSON(j, { lazy = false, canonical = false } = {}) {
     const d = new Doc({ name: j.name, width: j.width, height: j.height, frameHeight: j.frameHeight });
+    if (lazy && !eagerPixels()) {
+      d.palette = j.palette || {};
+      d.project = j.project || null;
+      d.meta = j.meta || {};
+      d.animations = j.animations || {};
+      d.layers = j.layers.map((lj) => {
+        if (typeof lj.png !== 'string') throw new Error('layer without png');
+        const l = lazyLayer(lj.name, lj.png, canonical);
+        l.visible = lj.visible !== false;
+        l.opacity = lj.opacity ?? 1;
+        l.blend = lj.blend || 'normal';
+        return l;
+      });
+      d.active = Math.min(j.active || 0, d.layers.length - 1);
+      return d;
+    }
     d.palette = j.palette || {};
     d.project = j.project || null;
     d.meta = j.meta || {};
