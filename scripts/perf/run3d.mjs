@@ -1,0 +1,143 @@
+// 3D perf cases: the 3D core has no tool entry yet (TOOLS3D is empty), so these call the
+// modules the way their tests do, on inputs the repository generates itself.
+// Use: AGENT_ART_HOME=<home> node scripts/perf/run3d.mjs <op>
+// Writes its outputs to <home>/out/ (PNG, result.json without timing fields) and prints a
+// short reply. Timing goes to stderr only, so the reply and files are the identity corpus.
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip'];
+
+const home = () => {
+  const h = process.env.AGENT_ART_HOME;
+  if (!h) throw new Error('AGENT_ART_HOME must be set');
+  return h;
+};
+const outDir = () => { const d = path.join(home(), 'out'); fs.mkdirSync(d, { recursive: true }); return d; };
+/** JSON without timing fields ("ms", "*_ms", "*Ms"), numbers kept as they are. */
+const clean = (v) => JSON.parse(JSON.stringify(v, (k, x) => (k === 'ms' || /_ms$|Ms$/.test(k) ? undefined : x)));
+const writeJson = (name, v) => fs.writeFileSync(path.join(outDir(), name), JSON.stringify(clean(v), null, 1));
+const r6 = (a) => Array.from(a, (x) => Math.round(x * 1e6) / 1e6);
+
+// ---- hard build (a small receiver-like part: profile, pocket, profile, union, chamfer finish)
+const STAGE = { profile: 'form', finish: 'finish' };
+const rect = (u0, v0, u1, v1) => ({ start: [u0, v0], segments: [{ to: [u1, v0] }, { to: [u1, v1] }, { to: [u0, v1] }], close: true });
+const HARD_STEPS = [
+  { id: 'base', kind: 'profile', params: { outline: rect(0, 0, 0.3, 0.04), plane: 'left', width: 0.04 } },
+  { id: 'pk', kind: 'pocket', inputs: ['base'], params: { face: 'base:side_left', outline: { rect: [0.04, 0.015] }, depth: 0.004, at: [{ rel: 'offset_from', point: [0.02, 0.02, -0.15], by: [0, 0] }] } },
+  { id: 'top', kind: 'profile', params: { outline: rect(0.05, 0.035, 0.1, 0.06), plane: 'left', width: 0.02 } },
+  { id: 'all', kind: 'union', inputs: ['pk', 'top'], params: {} },
+  { id: 'fin', kind: 'finish', inputs: ['all'], params: { clamp: true, rules: [{ chamfer: 0.001, edges: 'outer' }] } },
+];
+
+/** Runs the hard build with the store in <home>/cache/hard-build. Returns the reply line. */
+export async function hardBuild() {
+  const { loadCad } = await import('../../src/core3d/backends/cad.ts');
+  const { addOps, createDoc } = await import('../../src/core3d/doc/index.ts');
+  const { HardBuilder } = await import('../../src/core3d/hard/build.ts');
+  const { buildStoreDir } = await import('../../src/core3d/hard/build-store.ts');
+  const { partMesh } = await import('../../src/core3d/place/geometry.ts');
+  const cad = await loadCad();
+  const doc = addOps(createDoc({ name: 'perf', solids: [{ name: 'w', kind: 'exact' }] }).doc, HARD_STEPS.map((s) => ({ id: s.id, kind: s.kind, solid: 'w', stage: STAGE[s.kind] ?? 'features', params: s.params, inputs: s.inputs ?? [], names: [] }))).doc;
+  const b = new HardBuilder(cad, { disk: buildStoreDir(home()) });
+  const r = await b.build(doc);
+  if (!r.ok) throw new Error(`hard build failed: ${r.error?.message ?? 'unknown'}`);
+  const m = partMesh(cad, r.results.get('fin'), 0.0002);
+  writeJson('result.json', { ok: r.ok, positions: r6(m.positions), indices: Array.from(m.indices ?? m.triangles ?? []) });
+  const line = `hard build ok: ran ${r.ran.length}, reused ${r.reused.length}, store written ${r.disk?.written ?? 0}, loaded ${r.disk?.loaded ?? 0}`;
+  b.dispose();
+  return line;
+}
+
+async function look(mode) {
+  const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
+  let mesh, opts = { tile: 700 };
+  if (mode === 'textured') {
+    const { block } = await import('../../test/3d/surface/solids.ts');
+    const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
+    const { bake } = await import('../../src/core3d/surface/bake.ts');
+    const { compose } = await import('../../src/core3d/surface/layers.ts');
+    const { texturedMesh } = await import('../../src/core3d/surface/look.ts');
+    const { mesh: m } = await block();
+    const l = unwrap(m, { size: 512 });
+    const f = compose(m, l, bake(m, l, { occlusion: false }), [{ id: 'all', kind: 'fill', colour: '#8a8c90' }]);
+    mesh = texturedMesh(m, l, f);
+    opts = { ...opts, mode: 'textured', look: { preset: 'flat_studio', ground: false } };
+  } else {
+    const { box } = await import('../../test/3d/look/solids.ts');
+    mesh = box(1, 0.5, 0.25);
+    if (mode === 'colors') {
+      const n = mesh.indices.length / 3;
+      mesh.faceColors = Array.from({ length: n * 3 }, (_, i) => 0.2 + ((i * 37) % 60) / 100);
+      opts = { ...opts, mode: 'colors' };
+    }
+  }
+  const s = await lookSheet(mesh, opts);
+  fs.writeFileSync(path.join(outDir(), `sheet-${mode}.png`), s.png);
+  return `look sheet ${mode}: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
+}
+
+async function bakeOp() {
+  const { block } = await import('../../test/3d/surface/solids.ts');
+  const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
+  const { bake } = await import('../../src/core3d/surface/bake.ts');
+  const { mesh } = await block();
+  const l = unwrap(mesh, { density: 2000 });
+  const t0 = performance.now();
+  const b = bake(mesh, l, { occlusion: { rays: 24 } });
+  process.stderr.write(`[run3d] bake ${Math.round(performance.now() - t0)} ms\n`);
+  writeJson('result.json', { size: b.size, covered: b.covered, occlusion: r6(b.occlusion ?? []), curvature: r6(b.curvature ?? []) });
+  return `bake: ${b.size} px a side, occlusion 24 rays`;
+}
+
+async function wearFit() {
+  const { wearBody } = await import('../../src/core3d/human/wear/body.ts');
+  const { buildSoft } = await import('../../src/core3d/human/wear/soft.ts');
+  const { PIECES } = await import('../../src/core3d/human/wear/pieces.ts');
+  const { fitCheck } = await import('../../src/core3d/human/wear/fit.ts');
+  const body = wearBody('female');
+  const p = buildSoft(body, PIECES.trousers);
+  const f = fitCheck(body, p);
+  writeJson('result.json', { poses: f.poses, reply: f.reply });
+  return f.reply;
+}
+
+async function grip() {
+  const { loadBase } = await import('../../src/core3d/human/base.ts');
+  const { baseRig } = await import('../../src/core3d/human/rig.ts');
+  const { landmarkAt } = await import('../../src/core3d/soft/fixed/mesh.ts');
+  const { testCarbine } = await import('../../test/3d/rig/fp-gun.ts');
+  const { FP_COMPOSITIONS, fpCompose, fpRig } = await import('../../src/core3d/rig/fparms.ts');
+  const { graspReport, partShape } = await import('../../src/core3d/rig/grasp.ts');
+  const f = loadBase('female');
+  const r = baseRig(f);
+  const person = { mesh: { positions: f.positions, triangles: f.triangles }, sk: r.skeleton, w: r.weights, correctives: r.correctives };
+  const eye = landmarkAt(f, 'right_eye');
+  const guard = { name: 'handguard', frame: { at: [0, -0.002, 0.2], axis: [0, 0, 1], up: [0, 1, 0] }, span: [0.01, 0.21], top: 0.027, grip: { contact: [15, 45], spin: [15, 50], thumb: 'side' } };
+  const g = testCarbine();
+  g.frames.parts = [guard];
+  const rig = fpRig(person, { gun: g, eye });
+  const ps = partShape(guard, g.body);
+  const t0 = performance.now();
+  const c = fpCompose(rig, FP_COMPOSITIONS.long.ready);
+  const n = graspReport(rig, c.pose, ps, 'L');
+  process.stderr.write(`[run3d] compose + report ${Math.round(performance.now() - t0)} ms\n`);
+  writeJson('result.json', n);
+  return n.reply;
+}
+
+export async function run3d(op) {
+  if (op.startsWith('look-')) return look(op.slice(5));
+  if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
+  if (op === 'bake') return bakeOp();
+  if (op === 'wear-fit') return wearFit();
+  if (op === 'grip') return grip();
+  throw new Error(`unknown 3D op "${op}"; known: ${OPS3D.join(', ')}`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const t0 = performance.now();
+  console.log(await run3d(process.argv[2]));
+  process.stderr.write(`[run3d] ${process.argv[2]} ${Math.round(performance.now() - t0)} ms\n`);
+}

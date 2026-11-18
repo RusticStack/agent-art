@@ -1,0 +1,8 @@
+{
+  "name": "empty-model-list",
+  "fixture": "empty",
+  "tool": "art_model",
+  "args": {
+    "action": "list"
+  }
+}

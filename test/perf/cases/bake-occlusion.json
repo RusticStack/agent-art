@@ -1,0 +1,5 @@
+{
+  "name": "bake-occlusion",
+  "fixture": "empty",
+  "op3d": "bake"
+}

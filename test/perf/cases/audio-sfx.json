@@ -1,0 +1,11 @@
+{
+  "name": "audio-sfx",
+  "fixture": "empty",
+  "tool": "art_audio",
+  "args": {
+    "action": "sfx",
+    "name": "shot",
+    "recipe": "sfxr_laser",
+    "seed": 5
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "planet-ice",
+  "fixture": "empty",
+  "tool": "art_planet",
+  "args": {
+    "action": "planet",
+    "name": "p1",
+    "preset": "ice",
+    "seed": 7
+  }
+}

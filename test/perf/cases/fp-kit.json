@@ -1,0 +1,8 @@
+{
+  "name": "fp-kit",
+  "fixture": "empty",
+  "tool": "art_fp",
+  "args": {
+    "action": "kit"
+  }
+}

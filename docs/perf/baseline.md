@@ -1,0 +1,42 @@
+# Perf baseline
+
+Measured 2026-11-18 on branch `wp/OPT1-harness` (from `next/core3d` at `e48a7556`), on a 24-thread machine with 48 GB. Each case ran 3 times, one at a time, each run in a fresh copy of its fixture home. Cells give the median and, in brackets, the range (min to max) when the runs differ. Made with `npm run perf`; how it works is in `docs/plans/3d-replan/handover/OPT1.md`.
+
+Columns: wall = from the start signal to the exit of the child; node peak RSS = the measured Node process; tree peak WS = sampled working set of the whole process tree (Chromium included); tree sum of peaks = each process's own peak working set, added; heap and external = peak V8 heap used and external memory; CPU = user and system time of the Node process; GPU = peak utilisation and dedicated memory of the tree from the Windows counters (readable; 0 in every case because the look renderer uses SwiftShader). Every case gave the same outputs in all runs, and `node scripts/perf/corpus.mjs --check` passed twice in a row.
+
+Later packages add one row per case they change, with their branch and date, below this table.
+
+| case | ok | wall ms | node peak RSS MB | tree peak WS MB | tree sum of peaks MB | heap MB | external MB | CPU user ms | CPU sys ms | GPU peak % | GPU ded. MB | free MB at start | same outputs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| audio-sfx | yes | 193 (187-198) | 96.4 (96.2-96.5) | 79.1 (78.8-96.2) | 79.9 (78.9-96.2) | 21.1 (21-22.8) | 8.7 | 156 (125-203) | 94 (46-125) | 0 | 0 | 27311 / 27298 / 27296 | yes |
+| bake-occlusion | yes | 1298 (1286-1360) | 340.1 (319.9-346.3) | 333.2 (311.9-339.6) | 340.3 (313.7-347.2) | 109.1 (107.6-112.9) | 45 (23.1-45) | 1969 (1891-2000) | 375 (296-406) | 0 | 0 | 27280 / 27246 / 27193 | yes |
+| canvases200-model-list | yes | 674 (648-696) | 225.1 (224.7-225.1) | 226.4 (207.8-231.7) | 232.2 (231.7-232.2) | 15.6 (15.3-17.1) | 112.2 (112.1-147) | 609 (484-672) | 235 (156-297) | 0 | 0 | 27262 / 27287 / 27581 | yes |
+| empty-model-list | yes | 187 (176-188) | 86.8 (86.8-86.9) | 77.2 (77.1-77.4) | 77.9 (77.7-77.9) | 23 | 8.2 | 125 (109-187) | 63 (63-78) | 0 | 0 | 27591 / 27610 / 27523 | yes |
+| fp-kit | yes | 1570 (1442-1636) | 216.9 (216.5-217.4) | 221.6 (218.2-221.9) | 224.1 (223.7-224.5) | 71.6 (65.7-82.5) | 33.2 (33.1-33.4) | 1953 (1875-1969) | 313 (235-359) | 0 | 0 | 27558 / 27793 / 27846 | yes |
+| fx-muzzle | yes | 198 (184-200) | 90.3 (90-90.4) | 78.5 (78-79.4) | 79 (78-79.7) | 21.3 (21.3-21.4) | 8.5 | 125 (94-171) | 79 (78-109) | 0 | 0 | 27838 / 27829 / 27838 | yes |
+| grip-compose | yes | 10763 (10492-10956) | 224.4 (224.3-224.5) | 229.5 (226.7-230.3) | 231.5 (231.5-231.6) | 18.6 (13-32.9) | 10.2 (9.8-14.6) | 10765 (10703-11750) | 766 (359-843) | 0 | 0 | 27838 / 28038 / 28102 | yes |
+| hard-build-cold | yes | 581 (568-608) | 221.2 (194.9-221.6) | 217.4 (196-226.6) | 228.3 (200.4-228.7) | 31.1 (31.1-44.3) | 28.9 (7-28.9) | 1047 (969-1125) | 250 (218-296) | 0 | 0 | 28091 / 28101 / 28071 | yes |
+| hard-build-store | yes | 353 (341-368) | 197.2 (186.5-197.5) | 193.8 (180.4-193.9) | 204.3 (193.6-204.6) | 29.1 (29.1-36.9) | 29.2 (6.4-29.2) | 437 (359-500) | 219 (172-375) | 0 | 0 | 28066 / 28048 / 27952 | yes |
+| hud-render | yes | 313 (288-318) | 158.3 (150.4-158.3) | 150.9 (143.2-165.4) | 151.8 (151.6-165.4) | 20.7 (20.6-20.7) | 69.9 (62-69.9) | 266 (234-296) | 141 (62-141) | 0 | 0 | 27909 / 27782 / 27668 | yes |
+| kit-export-glb | yes | 263 (259-268) | 110.8 (110.5-111.1) | 110.7 (107.9-111.1) | 111.1 (110.8-118.2) | 25.8 (25.7-25.8) | 10.6 | 250 (250-344) | 94 (46-94) | 0 | 0 | 27388 / 27142 / 27077 | yes |
+| kit-export-skin-glb | yes | 223 (220-225) | 98.6 (98.3-99) | 100.2 (78.8-104.3) | 102.4 (79.2-104.3) | 22.2 | 9.7 | 172 (109-188) | 78 (78-156) | 0 | 0 | 27899 / 27910 / 27909 | yes |
+| kit-preview-clip | yes | 291 (287-296) | 134.6 (134-134.7) | 134.4 (129.5-136.3) | 141.7 (136.3-141.8) | 33.7 (32.3-35.8) | 12.7 | 297 (250-344) | 109 (78-234) | 0 | 0 | 27882 / 27940 / 27958 | yes |
+| kit-preview | yes | 321 (281-362) | 120.8 (111.5-127.3) | 126.6 (115.1-127.4) | 127.7 (116.4-134.4) | 25.8 (25.5-33.7) | 12.8 (12.8-12.9) | 343 (250-375) | 93 (0-141) | 0 | 0 | 27974 / 27901 / 27560 | yes |
+| kit-render-angles | yes | 312 (303-319) | 138 (131-139.6) | 137.1 (134.2-143.8) | 143.8 (137.6-145.1) | 35.7 (34.7-37.2) | 16.8 | 296 (296-406) | 125 (94-172) | 0 | 0 | 27324 / 27161 / 27025 | yes |
+| kit-render-clip | yes | 333 (333-334) | 135.9 (134.1-137) | 139 (137.1-139.6) | 143 (141.2-144.1) | 30.6 (30.4-33.8) | 17.7 (17.7-19.4) | 297 (297-312) | 156 (125-250) | 0 | 0 | 26550 / 26553 / 26368 | yes |
+| kit-render-skin | yes | 220 (214-224) | 99.9 (99.6-100.6) | 99.2 (78.9-99.3) | 100.4 (79.2-102.7) | 27.6 (27.6-27.7) | 10 | 265 (250-266) | 109 (63-110) | 0 | 0 | 26421 / 26281 / 26403 | yes |
+| look-clay | yes | 714 (672-738) | 136.9 (133.2-137.4) | 502 (471.6-520) | 584.1 (480-602.7) | 42.9 (39.7-43) | 18.8 | 312 (281-453) | 125 (62-156) | 0 | 0 | 26422 / 26384 / 26238 | yes |
+| look-colors | yes | 656 (636-668) | 135 (133.3-137.4) | 505.4 (502.2-596.6) | 580.9 (529.2-603.8) | 40 (37.9-43.1) | 19 | 344 (235-359) | 172 (125-265) | 0 | 0 | 26142 / 26139 / 26139 | yes |
+| look-textured | yes | 2060 (2030-2406) | 310.7 (303.6-333.9) | 784.8 (774.9-808.1) | 805.6 (796.4-834.4) | 90.7 (90-91.7) | 39.7 (38.8-64.7) | 2062 (1828-2078) | 469 (375-516) | 0 | 0 | 26071 / 26029 / 25901 | yes |
+| planet-ice | yes | 4830 (4745-6368) | 209 (204.2-209.7) | 209 (207-211) | 216.1 (211.4-216.8) | 21.7 (21.7-27.3) | 45.4 (37.1-45.7) | 4703 (3203-5765) | 500 (359-2046) | 0 | 0 | 27532 / 27385 / 26352 | yes |
+| rig-humanoid-animate | yes | 212 (207-217) | 95.1 (92.9-95.6) | 78.7 (77.4-92.6) | 79.1 (78-93.8) | 26.1 (24.5-26.3) | 8.7 | 140 (78-203) | 125 (78-156) | 0 | 0 | 26341 / 26356 / 26401 | yes |
+| wear-fit | yes | 3254 (3107-3381) | 273.6 (252.6-273.9) | 277.8 (259.6-281) | 277.8 (259.6-281) | 14.3 (14.2-37.2) | 33.7 (27.7-34.9) | 3640 (3094-3875) | 672 (406-1500) | 0 | 0 | 26404 / 26341 / 26386 | yes |
+
+## Cases
+
+- `empty-model-list`, `canvases200-model-list`: `art_model list` on an empty home and on 200 seeded canvases (startup and workspace load).
+- `kit-*`: `art_model` render (clip, angle sweep, skinned), export glb (rigged 50-part model, skinned model), preview (views, clip) on the `kit` fixture.
+- `rig-humanoid-animate`, `fp-kit`, `planet-ice`, `fx-muzzle`, `audio-sfx`, `hud-render`: one call of each other tool family.
+- `look-clay`, `look-colors`, `look-textured`: one look sheet per mode, browser launch included.
+- `hard-build-cold`, `hard-build-store`: a small hard part built cold and from the build store.
+- `bake-occlusion`, `wear-fit`, `grip-compose`: occlusion bake (24 rays, 512 px), trousers fit check on the female base, support-hand grip compose on the test carbine.

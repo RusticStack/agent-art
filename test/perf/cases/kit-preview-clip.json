@@ -1,0 +1,12 @@
+{
+  "name": "kit-preview-clip",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "preview",
+    "name": "kit_rig",
+    "clip": "sway",
+    "frames": 6,
+    "view": "side"
+  }
+}

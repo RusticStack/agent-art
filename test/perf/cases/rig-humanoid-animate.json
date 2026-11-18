@@ -1,0 +1,25 @@
+{
+  "name": "rig-humanoid-animate",
+  "fixture": "empty",
+  "tool": "art_rig",
+  "pre": [
+    {
+      "tool": "art_rig",
+      "args": {
+        "action": "create",
+        "name": "hero",
+        "frame": [
+          32,
+          48
+        ],
+        "template": "humanoid"
+      }
+    }
+  ],
+  "args": {
+    "action": "animate",
+    "name": "hero",
+    "preset": "walk",
+    "view": "side"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "fx-muzzle",
+  "fixture": "empty",
+  "tool": "art_fx",
+  "args": {
+    "action": "make",
+    "type": "muzzle",
+    "seed": 3
+  }
+}
