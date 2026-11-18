@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip', 'grip-male', 'pistol-two'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -150,6 +150,35 @@ async function grip(sex = 'female') {
   return n.reply;
 }
 
+/** 200 unions and differences of the same two solids through the mesh kernel; WASM memory at iteration 1 and 200 to stderr. */
+async function meshBooleanLoop() {
+  const mems = [];
+  const inst = WebAssembly.instantiate;
+  WebAssembly.instantiate = async (...a) => {
+    const r = await inst(...a);
+    for (const v of Object.values((r.instance ?? r).exports)) if (v instanceof WebAssembly.Memory) mems.push(v);
+    return r;
+  };
+  const { MeshKernel } = await import('../../src/core3d/kernel/mesh/index.ts');
+  const k = await MeshKernel.load();
+  WebAssembly.instantiate = inst;
+  const wasmMB = () => Math.round(mems.reduce((s, m) => s + m.buffer.byteLength, 0) / 1048576 * 10) / 10;
+  const a = k.box('a', [-0.2, -0.2, -0.2], [0.2, 0.2, 0.2]);
+  const b = k.field({ primitives: [{ kind: 'sphere', name: 'ball', center: [0.15, 0.1, 0.05], radius: 0.18 }], smoothness: 0, resolution: 0.012 });
+  const rows = [];
+  let at1 = 0;
+  for (let i = 1; i <= 200; i++) {
+    const u = k.union(a, b, 'u');
+    const d = k.difference(a, b, 'd');
+    if (i === 1) at1 = wasmMB();
+    if (i === 1 || i === 200) rows.push({ i, union: u.triangles.length / 3, difference: d.triangles.length / 3, uPos: r6(u.positions.slice(0, 30)), dPos: r6(d.positions.slice(0, 30)) });
+  }
+  process.stderr.write(`[run3d] wasm memory ${at1} MB at iteration 1, ${wasmMB()} MB at 200
+`);
+  writeJson('result.json', rows);
+  return `mesh boolean loop: 200 x (union + difference), ${rows[0].union} and ${rows[0].difference} triangles`;
+}
+
 export async function run3d(op) {
   if (op.startsWith('look-')) return look(op.slice(5));
   if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
@@ -158,6 +187,7 @@ export async function run3d(op) {
   if (op === 'grip') return grip();
   if (op === 'grip-male') return grip('male');
   if (op === 'pistol-two') return pistolTwo();
+  if (op === 'mesh-boolean-loop') return meshBooleanLoop();
   throw new Error(`unknown 3D op "${op}"; known: ${OPS3D.join(', ')}`);
 }
 
