@@ -8,3 +8,5 @@ export * from "./styles.ts";
 export * from "./paint.ts";
 export * from "./flow.ts";
 export * from "./motion.ts";
+export * from "./mass.ts";
+export * from "./edges.ts";

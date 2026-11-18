@@ -5,7 +5,7 @@
 // Head hair is a feathered cap (thin to nothing at the hairline, wedge tips past it, blended
 // with scalp paint) under clumps along guide curves (flow.ts): the outer layer from the parting
 // or the front, layers below it, ends that part into tips. Budgets are stated per style.
-import type { CapPart, HairStatement } from "./build.ts";
+import type { CapPart, HairPart, HairStatement } from "./build.ts";
 
 /** A feathered cap: thicknesses by zone, the edge thinning over `feather`, light lumps. */
 const cap = (o: Partial<CapPart> & { top: number }): CapPart => ({
@@ -27,69 +27,67 @@ const UNDER = { cover: 0.88, feather: [0.86, 1.12] as [number, number] };
 
 const B = [600, 2500] as [number, number];
 
-/** Loose hair from a centre parting: the outer layer, the back layer and the under layer. */
-const loose = (
+/**
+ * Loose hair from a centre parting as one mass: a drape from each side of the parting that falls
+ * over the temple, the ear and the shoulder, over a drape across the back of the head; each
+ * parts into a few broad clumps toward the end.
+ */
+const looseMass = (
   length: number,
-  extra: { wave?: number; gravity?: number } = {},
-) => [
+  extra: {
+    wave?: number;
+    gravity?: number;
+    ends?: number;
+    notch?: number;
+  } = {},
+): HairPart[] => [
   cap({
     top: 0.012,
     front: 0.011,
     side: 0.011,
     back: 0.013,
     nape: 0.008,
+    feather: 0.16,
     parting: { u: 0, from: 0.1, to: 1, width: 7 },
-    tips: [{ u: [8, 40] as [number, number], count: 3, length: 0.006 }],
   }),
   {
-    part: "clumps" as const,
-    from: [7, 0.95] as [number, number],
-    to: [7, 0.3] as [number, number],
-    count: 4,
-    flow: "side" as const,
+    part: "drape",
+    root: [
+      [6, 0.97],
+      [6, 0.22],
+    ],
+    flow: "side",
     turn: -10,
-    length: length * 1.04,
-    width: 0.06,
-    thick: 0.015,
-    gravity: extra.gravity ?? 0.35,
+    length: [length * 0.92, length],
+    thick: 0.016,
+    gravity: extra.gravity ?? 0.4,
     stiff: 0.25,
     layer: 2,
-    tips: 2 as const,
-    ridges: 2 as const,
-    segments: Math.min(8, Math.round(length / 0.034)),
-    ...(extra.wave ? { wave: extra.wave, period: 0.1 } : {}),
+    ends: extra.ends ?? 3,
+    notch: extra.notch ?? 0.4,
+    split: 0.7,
+    feather: 0.2,
+    ...(extra.wave ? { wave: extra.wave } : {}),
   },
   {
-    part: "clumps" as const,
-    from: [45, 0.2] as [number, number],
-    to: [160, 0.35] as [number, number],
-    count: 3,
-    flow: "out" as const,
-    length,
-    width: 0.075,
+    part: "drape",
+    root: [
+      [95, 0.3],
+      [180, 0.26],
+      [265, 0.3],
+    ],
+    flow: "out",
+    length: length * 0.95,
     thick: 0.016,
-    gravity: (extra.gravity ?? 0.35) + 0.05,
+    gravity: (extra.gravity ?? 0.4) + 0.05,
     stiff: 0.2,
     layer: 1,
-    tips: 2 as const,
-    taper: 0.8,
-    ridges: 2 as const,
-    segments: Math.min(8, Math.round(length / 0.034)),
-    ...(extra.wave ? { wave: extra.wave * 0.8, period: 0.11 } : {}),
-  },
-  {
-    part: "clumps" as const,
-    from: [95, 0.8] as [number, number],
-    to: [175, 0.75] as [number, number],
-    count: 3,
-    flow: "down" as const,
-    length: length * 0.78,
-    width: 0.075,
-    thick: 0.014,
-    gravity: 0.6,
-    layer: 0,
-    tips: 2 as const,
-    segments: Math.min(6, Math.round(length / 0.045)),
+    ends: extra.ends ?? 3,
+    notch: extra.notch ?? 0.4,
+    split: 0.7,
+    feather: 0.15,
+    mirror: false,
+    ...(extra.wave ? { wave: extra.wave * 0.8 } : {}),
   },
 ];
 
@@ -178,76 +176,77 @@ export const HAIR_STYLES: Record<string, HairStatement> = {
       },
     ],
   },
-  // short hair swept back from a feathered front line: clumps from the hairline flow back over
-  // the top (the outer layer), the sides sweep back over the ears' tops, the crown falls down the
-  // back; the cap thins to nothing at the edge with wedge tips on the forehead and temples
+  // short hair swept back as one mass: a drape from the front line flows back over the top and
+  // thins into the cap at the crown; the sides sweep back over the ears' tops; the back falls to
+  // the nape; the cap thins to nothing at the edge (no teeth), blended with scalp paint
   swept_back: {
     name: "swept_back",
     hairline: { temples: 0.016 },
     paint: { cover: 0.85, feather: [0.84, 1.16] },
     budget: B,
+    tips: 0,
     parts: [
       cap({
         top: 0.011,
-        front: 0.011,
+        front: 0.008,
         side: 0.005,
         back: 0.008,
         nape: 0.003,
         blend: [0.25, 0.9],
-        feather: 0.16,
-        lumps: 0.06,
-        tips: [...FRONT_TIPS, NAPE_TIPS],
+        feather: 0.3,
+        lumps: 0.04,
       }),
       {
-        part: "clumps",
-        from: [5, 0.88],
-        to: [40, 0.82],
-        count: 3,
+        part: "drape",
+        root: [
+          [-42, 0.84],
+          [0, 0.9],
+          [42, 0.84],
+        ],
         flow: "back",
-        length: 0.17,
-        width: 0.052,
+        length: [0.17, 0.2, 0.17],
         thick: 0.013,
         gravity: 0.03,
         stiff: 0.6,
-        lift: 0.007,
-        layer: 2,
-        tips: 2,
-        ridges: 2,
-        segments: 6,
+        lift: 0.005,
+        grow: 0.3,
         cling: true,
+        layer: 2,
+        feather: 0.25,
+        mirror: false,
       },
       {
-        part: "clumps",
-        from: [55, 0.9],
-        to: [95, 0.92],
-        count: 2,
+        part: "drape",
+        root: [
+          [58, 0.95],
+          [58, 0.55],
+        ],
         flow: "back",
         turn: 8,
         length: 0.12,
-        width: 0.045,
-        thick: 0.009,
-        gravity: 0.12,
+        thick: 0.008,
+        gravity: 0.1,
         stiff: 0.5,
-        layer: 1,
-        tips: 2,
-        segments: 5,
         cling: true,
+        layer: 1,
+        feather: 0.3,
       },
       {
-        part: "clumps",
-        from: [130, 0.3],
-        to: [175, 0.35],
-        count: 2,
+        part: "drape",
+        root: [
+          [120, 0.18],
+          [180, 0.15],
+          [240, 0.18],
+        ],
         flow: "out",
-        length: 0.11,
-        width: 0.05,
+        length: 0.13,
         thick: 0.009,
         gravity: 0.2,
         stiff: 0.4,
-        layer: 0,
-        tips: 2,
-        segments: 5,
         cling: true,
+        layer: 0,
+        feather: 0.2,
+        mirror: false,
       },
     ],
   },
@@ -475,7 +474,7 @@ export const HAIR_STYLES: Record<string, HairStatement> = {
       parting: { u: 0, from: 0.1, to: 1, width: 5 },
     },
     budget: B,
-    parts: loose(0.26),
+    parts: looseMass(0.32, { notch: 0.22 }),
   },
   long_straight: {
     name: "long_straight",
@@ -486,7 +485,7 @@ export const HAIR_STYLES: Record<string, HairStatement> = {
     },
     // long hair: the reduction cannot reach 2,500 without self-crossings; stated higher
     budget: [600, 9000],
-    parts: loose(0.4, { gravity: 0.45 }),
+    parts: looseMass(0.4, { gravity: 0.45 }),
   },
   long_wavy: {
     name: "long_wavy",
@@ -497,7 +496,7 @@ export const HAIR_STYLES: Record<string, HairStatement> = {
     },
     // long hair: the reduction cannot reach 2,500 without self-crossings; stated higher
     budget: [600, 9000],
-    parts: loose(0.38, { gravity: 0.45, wave: 0.012 }),
+    parts: looseMass(0.38, { gravity: 0.45, wave: 0.009 }),
   },
   // short tight curls: faceted lumps over a thick cap
   curls_short: {
@@ -815,6 +814,34 @@ const wings = (
 });
 
 /**
+ * A moustache grown as a mass: a drape from under the nose over the upper lip, short in the
+ * middle (the lip stays clear) and longer at the corners, thin to nothing at its ends.
+ */
+const MOUSTACHE = (thick: number, corner = 0.02): HairPart => ({
+  part: "drape",
+  on: "jaw",
+  root: [
+    [-14, "nose"],
+    [0, "nose"],
+    [14, "nose"],
+  ],
+  toward: [
+    [-19, "chin"],
+    [0, "mouth"],
+    [19, "chin"],
+  ],
+  length: [corner, 0.006, corner],
+  grow: 0.5,
+  thick,
+  gravity: 0.2,
+  stiff: 0.6,
+  cling: true,
+  layer: 0,
+  feather: 0.3,
+  mirror: false,
+});
+
+/**
  * Beards on the jaw coordinate, from stubble (paint and a skin-thin shell) to a full beard
  * (growing thickness, feathered cheek and neck lines, clumps pointing down and forward).
  * Paint each with paintBeard(f, skin, beard, beard.statement.paint).
@@ -856,59 +883,47 @@ export const BEARDS: Record<string, HairStatement> = {
       wings(0.004),
     ],
   },
-  // a full beard that grows out of the skin: a patch that thins to nothing at the cheek line, the
-  // neck and the ends, painted stubble past it, clumps on the jaw and chin pointing down and
-  // forward, a moustache of two swept wings with the lip left visible
+  // a full beard grown as one mass: a patch that thins to nothing at the cheek line, the neck and
+  // the ends (painted stubble past it), a drape along the jaw that hangs under the chin and parts
+  // into three broad clumps, a moustache drape over the upper lip with the mouth left clear
   full_beard: {
     name: "full_beard",
     kind: "beard",
     paint: { cover: 0.75 },
     budget: [400, 2500],
+    tips: 1,
     parts: [
       {
         part: "patch",
         a: [-82, 82],
         top: ["lip", "cheek"],
         bottom: "under",
-        thick: 0.008,
-        front: 0.01,
+        thick: 0.007,
+        front: 0.009,
         mouth: 22,
-        feather: 0.4,
+        feather: 0.3,
       },
       {
-        part: "clumps",
+        part: "drape",
         on: "jaw",
-        from: [6, "chin"],
-        to: [30, "chin"],
-        count: 3,
-        flow: [0, -1, 0.5],
-        length: 0.03,
-        width: 0.036,
-        thick: 0.01,
-        gravity: 0.3,
-        stiff: 0.5,
-        tips: 1,
-        taper: 0.5,
-        layer: 1,
-        segments: 4,
-      },
-      {
-        part: "clumps",
-        on: "jaw",
-        from: [40, "chin"],
-        to: [72, "lip"],
-        count: 3,
+        root: [
+          [-55, "lip"],
+          [0, "lip"],
+          [55, "lip"],
+        ],
         flow: "down",
-        length: 0.04,
-        width: 0.026,
-        thick: 0.008,
-        gravity: 0.3,
-        stiff: 0.5,
-        tips: 2,
-        segments: 4,
-        cling: true,
+        length: [0.03, 0.055, 0.03],
+        thick: 0.012,
+        gravity: 0.4,
+        stiff: 0.3,
+        grow: 0.5,
+        layer: 1,
+        ends: 1,
+        notch: 0.35,
+        feather: 0.3,
+        mirror: false,
       },
-      wings(0.007),
+      MOUSTACHE(0.009, 0.034),
     ],
   },
   // a moustache on its own: two wings, the lip visible

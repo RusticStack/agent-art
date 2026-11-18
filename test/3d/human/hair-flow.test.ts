@@ -90,7 +90,7 @@ test("the section has ridges across; strips run root to tip; tips part at differ
   assert.ok(Math.max(...ends) - Math.min(...ends) > 0.005, `tip ends ${ends}`);
 });
 
-test("clumps unite into one closed mass in the stated budget, on both bases, outside the body", async () => {
+test("clumps and drapes unite into one closed mass in the stated budget, on both bases, outside the body", async () => {
   const lib = await loadMesh();
   for (const f of [female, male])
     for (const st of [HAIR_STYLES.shoulder_loose, HAIR_STYLES.swept_back]) {
@@ -98,7 +98,11 @@ test("clumps unite into one closed mass in the stated budget, on both bases, out
       assert.ok(h.facts.closed && h.facts.inBudget, h.reply.split("\n")[0]);
       assert.equal(h.facts.pieces, 1, h.reply.split("\n")[0]);
       assert.ok(h.facts.inside_cm3 < 0.01);
-      assert.ok(h.parts.some((p) => p.kind === "clump" && p.guide));
+      assert.ok(
+        h.parts.some(
+          (p) => (p.kind === "clump" || p.kind === "drape") && p.guide,
+        ),
+      );
     }
 });
 

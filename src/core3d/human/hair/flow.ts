@@ -118,7 +118,13 @@ export interface Ground {
   onScalp(q: V3): boolean;
   /** Closest body point (signed distance, outward). */
   closest(p: V3): { at: V3; d: number; out: V3 };
+  /** Extra room a mass keeps at a point, metres (over the ears, so hair covers them cleanly). */
+  clear?(q: V3): number;
 }
+
+/** Room a hanging mass keeps over each ear, metres, fading out over EAR_REACH from its middle. */
+export const EAR_ROOM = 0.018;
+export const EAR_REACH = 0.05;
 
 /** A clump's centre line with the outward direction and the tangent at each point. */
 export interface Guide {
@@ -626,6 +632,18 @@ export function scalpGround(
       return fr.uvOf(q)[1] <= 0.98;
     },
     closest: fr.closest,
+    clear(q) {
+      const e = fr.marks.earTop;
+      let r = 0;
+      for (const sx of [1, -1]) {
+        const c: V3 = [e[0] * sx, e[1] - 0.022, e[2]];
+        r = Math.max(
+          r,
+          EAR_ROOM * (1 - smooth(0.015, EAR_REACH, len(sub(q, c)))),
+        );
+      }
+      return r;
+    },
   };
 }
 

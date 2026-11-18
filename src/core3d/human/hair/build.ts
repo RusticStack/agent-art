@@ -46,6 +46,9 @@ import {
   jawGround,
 } from "./flow.ts";
 export type { ClumpPart, ClumpsPart, PlaitPart } from "./flow.ts";
+import { type DrapePart, type HairTip, drapePiece, TIP_MIN } from "./mass.ts";
+export type { DrapePart, HairTip } from "./mass.ts";
+import { hairEdges } from "./edges.ts";
 import {
   type V3,
   add,
@@ -117,6 +120,11 @@ export interface CapPart {
    * long (thin wedges lying on the skin: forehead, temples, sideburns, nape).
    */
   tips?: { u: [number, number]; count: number; length: number }[];
+  /**
+   * Rounding passes of a feathered edge (default 10 without wedge tips, else 0): the hairline's
+   * corners are drawn in so the edge is one calm line; the scalp paint keeps the stated shape.
+   */
+  round?: number;
   /** Radial lumps, share of the thickness (default 0.12; curls and coils use more). */
   lumps?: number;
   /** How deep the inner surface sinks under the scalp before the body is cut out, metres (default 0.006). */
@@ -244,7 +252,8 @@ export type HairPart =
   | PatchPart
   | ClumpPart
   | ClumpsPart
-  | PlaitPart;
+  | PlaitPart
+  | DrapePart;
 
 export interface HairStatement {
   name: string;
@@ -260,6 +269,8 @@ export interface HairStatement {
   seed?: number;
   /** Paint on the scalp under or instead of the hair (a buzz, a fade): paintScalp (paint.ts). */
   paint?: ScalpPaint;
+  /** The most clump tips the style shows (strong tips, each at least TIP_MIN long). */
+  tips?: number;
 }
 
 export interface HairRecord {
@@ -306,6 +317,12 @@ export interface HairFacts {
   eyes: "clear" | "covered";
   budget: [number, number];
   inBudget: boolean;
+  /** Clump tips stated by the parts (each at least TIP_MIN long). */
+  tips: number;
+  /** Sharp tips that are not a stated clump tip (saw teeth): 0 for a clean edge. */
+  spikes: number;
+  /** Plane size, mm: the area-weighted median of sqrt(area) over the flat planes of the outside. */
+  plane_mm: number;
 }
 
 export interface Hair {
@@ -324,6 +341,8 @@ export interface Hair {
     /** A clump's guide curve (points, outward directions, length shares). */
     guide?: Guide;
   }[];
+  /** The stated clump tips: where each ends and its free length, metres. */
+  tips: HairTip[];
   /** sRGB per triangle. */
   colour: Float32Array;
   roughness: number;
@@ -347,6 +366,7 @@ const PART_KINDS = [
   "clump",
   "clumps",
   "plait",
+  "drape",
 ];
 
 function checkStatement(st: HairStatement) {
@@ -397,6 +417,25 @@ function expand(parts: HairPart[]): { part: HairPart; side: 1 | -1 }[] {
           to: [-p.to[0], p.to[1]] as ClumpPart["at"],
           flow: mirrorFlow(p.flow as Flow) as ClumpPart["flow"],
           turn: -(p.turn ?? 0),
+        },
+        side: -1,
+      });
+      continue;
+    }
+    if (p.part === "drape") {
+      // a mass whose root line lies on the midline (or spans it, stated with mirror: false) is
+      // one piece; any other is mirrored
+      const mid = p.root.every(
+        (a) => Math.abs(a[0]) < 1e-6 || Math.abs(Math.abs(a[0]) - 180) < 1e-6,
+      );
+      if (p.mirror === false || (mid && p.mirror !== true)) continue;
+      out.push({
+        part: {
+          ...p,
+          root: p.root.map((a) => [-a[0], a[1]]) as DrapePart["root"],
+          flow: mirrorFlow(p.flow as Flow) as DrapePart["flow"],
+          turn: -(p.turn ?? 0),
+          ...(p.wave ? { wave: -p.wave } : {}),
         },
         side: -1,
       });
@@ -466,7 +505,9 @@ export function capThickness(cap: CapPart | undefined, u: number, v: number) {
   const [b0, b1] = cap.blend ?? [0.3, 0.95];
   let t = top + (zone - top) * smooth(b0, b1, v);
   const reach = cap.reach ?? 1;
-  if (cap.feather) t *= 1 - 0.97 * smooth(reach - cap.feather, reach + 0.01, v);
+  // feathered: a ramp that stays thin near the edge (the last millimetres read as paint)
+  if (cap.feather)
+    t *= (1 - 0.97 * smooth(reach - cap.feather, reach + 0.01, v)) ** 1.8;
   else t *= 1 - (1 - (cap.edge ?? 0.55)) * smooth(reach - 0.12, reach, v);
   if (cap.parting) {
     const p = cap.parting;
@@ -597,13 +638,20 @@ function buildCap(
   const inner: V3[] = [];
   const want: number[] = [];
   const nrm: V3[] = [];
-  const vtx = (u: number, v: number, k: number, j = 0, edgeRow = false) => {
+  const vtx = (
+    u: number,
+    v: number,
+    k: number,
+    j = 0,
+    edgeRow = false,
+    vt = v,
+  ) => {
     const h = fr.point(u, v);
     // a feathered cap's lumps run along the meridians (ridges from the crown out)
     const r = feathered
       ? 0.7 * (hash01(seed, j, 3) * 2 - 1) + 0.3 * (hash01(seed, k, j) * 2 - 1)
       : hash01(seed, k, Math.round(u * 10)) * 2 - 1;
-    const t = edgeRow ? 0 : capThickness(cap, u, v) * (1 + lumps * r);
+    const t = edgeRow ? 0 : capThickness(cap, u, vt) * (1 + lumps * r);
     outer.push(add(h.at, scl(h.normal, Math.max(minT, t))));
     // the inner surface sinks under the scalp: the body cut makes it the scalp itself
     inner.push(add(h.at, scl(h.normal, -gap)));
@@ -613,17 +661,33 @@ function buildCap(
   };
   const pole = vtx(0, 0, 0);
   const rows: number[][] = [];
+  // a feathered edge is rounded: the hairline's corners (sideburns, temples) are drawn in along
+  // the surface so the edge reads as one calm line; the scalp paint keeps the stated shape
+  const ve = us.map(() => reach);
+  const passes = cap.round ?? (cap.feather && !cap.tips?.length ? 10 : 0);
+  if (passes) {
+    let E = us.map((u) => fr.point(u, reach).at);
+    for (let it = 0; it < passes; it++)
+      E = E.map((p, j) =>
+        add(scl(p, 0.5), scl(add(E[(j + N - 1) % N], E[(j + 1) % N]), 0.25)),
+      );
+    E.forEach((p, j) => (ve[j] = Math.min(reach, fr.uvOf(p)[1])));
+  }
   for (let k = 1; k <= K; k++)
-    rows.push(us.map((u, j) => vtx(u, (reach * k) / K, k * 1000 + j, j)));
+    rows.push(
+      us.map((u, j) =>
+        vtx(u, (ve[j] * k) / K, k * 1000 + j, j, false, (reach * k) / K),
+      ),
+    );
   // the wedge tips (and a thin lip all round a feathered edge): one row past the edge
   if (feathered) {
     rows.push(
       us.map((u, j) => {
-        const a = fr.point(u, reach).at,
-          b = fr.point(u, reach + 0.05).at;
+        const a = fr.point(u, ve[j]).at,
+          b = fr.point(u, ve[j] + 0.05).at;
         const perV = dist(a, b) / 0.05 || 0.1;
         const dv = (tipReach(cap, u) + 0.002) / perV;
-        return vtx(u, reach + dv, (K + 1) * 1000 + j, j, true);
+        return vtx(u, ve[j] + dv, (K + 1) * 1000 + j, j, true);
       }),
     );
   }
@@ -1071,6 +1135,16 @@ function patchPiece(
   const outer: V3[] = [];
   const inner: V3[] = [];
   const idx: number[][] = [];
+  const mouthE = [jf.level("lip") - 2, jf.level("nose") + 1];
+  // a feathered patch leaves the mouth as a smooth opening: inside an ellipse round the mouth
+  // the outer side dips under the skin, so the body cut draws its edge (no stepped cells)
+  const ellipse = (a: number, e: number) =>
+    p.mouth
+      ? Math.hypot(
+          a / p.mouth,
+          (e - (mouthE[0] + mouthE[1]) / 2) / ((mouthE[1] - mouthE[0]) / 2),
+        )
+      : Infinity;
   for (let j = 0; j <= C; j++) {
     const a = a0 + ((a1 - a0) * j) / C;
     const col: number[] = [];
@@ -1084,11 +1158,20 @@ function patchPiece(
       if (fe) {
         // grows out of the skin: nothing at the top line, the bottom line and the ends
         const sa = j / C;
-        t *=
+        const fade =
           smooth(0, fe, s) *
           smooth(0, fe, 1 - s) *
           smooth(0, fe, Math.min(sa, 1 - sa) * 2);
+        const m = ellipse(a, e);
+        t *= fade * smooth(1, 1.5, m);
         t *= 1 + 0.12 * (hash01(seed, j, 5) * 2 - 1);
+        // the border rows and the mouth dip under the skin: the cut follows a smooth line
+        t -=
+          0.0015 * Math.max(1 - smooth(0, 0.3, fade), 1 - smooth(0.85, 1.1, m));
+        outer.push(add(h.at, scl(h.normal, Math.max(-0.0025, t))));
+        inner.push(add(h.at, scl(h.normal, -gap)));
+        col.push(outer.length - 1);
+        continue;
       } else {
         // thinner at the top line and the ends
         if (i === R) t *= 0.45;
@@ -1104,13 +1187,18 @@ function patchPiece(
   const tris: [number, number, number][] = [];
   const al: number[] = [];
   const stripOf: number[] = [];
-  const mouthE = [jf.level("lip") - 2, jf.level("nose") + 1];
   for (let j = 0; j < C; j++)
     for (let i = 0; i < R; i++) {
       const a = a0 + ((a1 - a0) * (j + 0.5)) / C;
       const s = (i + 0.5) / R;
       const e = line(bot, a) + (line(top, a) - line(bot, a)) * s;
-      if (p.mouth && Math.abs(a) < p.mouth && e > mouthE[0] && e < mouthE[1])
+      if (
+        !fe &&
+        p.mouth &&
+        Math.abs(a) < p.mouth &&
+        e > mouthE[0] &&
+        e < mouthE[1]
+      )
         continue;
       const A = idx[j][i],
         B = idx[j + 1][i],
@@ -1164,6 +1252,7 @@ export async function buildHair(
   let jf: JawFrame | null = null;
   const pieces: { piece: Piece; part: number; kind: string }[] = [];
   const parts: Hair["parts"] = [];
+  const tips: HairTip[] = [];
   expand(st.parts).forEach(({ part: p, side }, k) => {
     const pi = parts.length;
     const name = `${p.part}${side < 0 ? "_r" : ""}_${k}`;
@@ -1248,6 +1337,16 @@ export async function buildHair(
             guide,
           });
           ps.forEach((q) => add1(q, jaw ? "patch" : "clump", li));
+          // the stated tips: each tube that ends in a point
+          const nt = Math.max(1, Math.min(3, Math.round(c.tips ?? 1)));
+          const free =
+            nt === 1 ? c.length * 0.45 : c.length * (1 - (c.split ?? 0.62));
+          (nt === 1 ? ps.slice(0, 1) : ps.slice(1)).forEach((q) =>
+            tips.push({
+              at: pt(q.positions, q.positions.length / 3 - 1),
+              length: free,
+            }),
+          );
           if (c.tie !== undefined) {
             const w = clumpProfile(c, c.tie).w;
             add1(
@@ -1257,6 +1356,44 @@ export async function buildHair(
             );
           }
         });
+      } else if (p.part === "drape") {
+        const jaw = p.on === "jaw";
+        if (jaw) jf ??= jawFrame(f, P);
+        const patchUnder = (q: V3) => {
+          let t = 0;
+          for (const pp of st.parts)
+            if (pp.part === "patch")
+              t = Math.max(t, patchThickness(jf!, pp, q));
+          return t;
+        };
+        const capUnder = (q: V3) => {
+          const [u, v] = fr.uvOf(q);
+          return capThickness(cap, u, v);
+        };
+        const ground = jaw
+          ? jawGround(jf!, fr, patchUnder)
+          : scalpGround(fr, (u, v) => capThickness(cap, u, v));
+        const resolve = (a: ClumpPart["at"]): [number, number] =>
+          jaw ? [a[0], jf!.level(a[1])] : [a[0], a[1] as number];
+        const r = drapePiece(
+          ground,
+          p,
+          resolve,
+          jaw ? patchUnder : capUnder,
+          jaw ? Math.min(facet, 0.024) : facet,
+          sd,
+        );
+        const mid = r.guides[Math.floor(r.guides.length / 2)];
+        const bones = p.bones ?? 0;
+        parts.push({
+          name,
+          kind: jaw ? "beard_drape" : "drape",
+          bones,
+          ...(bones > 0 ? { path: mid.pts } : {}),
+          guide: mid,
+        });
+        for (const q of r.pieces) add1(q, jaw ? "patch" : "drape");
+        tips.push(...r.tips);
       } else if (p.part === "plait") {
         const { pieces: ps, guide } = plaitPieces(
           scalpGround(fr, (u, v) => capThickness(cap, u, v)),
@@ -1272,6 +1409,13 @@ export async function buildHair(
           guide,
         });
         ps.forEach((q) => add1(q, "braid"));
+        if ((p.tuft ?? 0.04) > 0) {
+          const q = ps[ps.length - 1];
+          tips.push({
+            at: pt(q.positions, q.positions.length / 3 - 1),
+            length: p.tuft ?? 0.04,
+          });
+        }
         add1(
           tieBand(guide.pts, guide.outs, 0.97, p.width * 0.3, p.width * 0.55),
           "tie",
@@ -1352,6 +1496,13 @@ export async function buildHair(
   const inside = lib.volume(lib.boolean(hair, body, "intersection"));
   const ears = coversEars(fr, d.positions, d.triangles);
   const eyes = coversEyes(fr, d.positions, d.triangles);
+  const longTips = tips.filter((t) => t.length >= TIP_MIN);
+  const edge = hairEdges(
+    d.positions,
+    d.triangles,
+    Uint8Array.from(record, (r) => (records[r].kind === "root" ? 1 : 0)),
+    longTips.map((t) => t.at),
+  );
   const facts: HairFacts = {
     triangles: nt,
     vertices: d.positions.length / 3,
@@ -1365,6 +1516,9 @@ export async function buildHair(
     eyes,
     budget,
     inBudget: nt >= budget[0] && nt <= budget[1],
+    tips: longTips.length,
+    spikes: edge.spikes.length,
+    plane_mm: Math.round(edge.plane * 10000) / 10,
   };
   const ms = Math.round(performance.now() - t0);
   const kindCount = (k: string) => parts.filter((p) => p.kind === k).length;
@@ -1379,12 +1533,15 @@ export async function buildHair(
       "braid",
       "patch",
       "beard_clump",
+      "drape",
+      "beard_drape",
     ]
       .filter(kindCount)
       .map((k) => `${kindCount(k)} ${k}`)
       .join(
         ", ",
       )}; body cut out (inside ${facts.inside_cm3} cm3), ears ${ears}, eyes ${eyes}${reduced}${crumbs ? `; ${crumbs} crumb(s) under 0.05 cm3 dropped` : ""}.`,
+    `edges: ${facts.tips} clump tip(s)${st.tips !== undefined ? ` (stated at most ${st.tips})` : ""}, ${facts.spikes} spike(s) (sharp tips under ${TIP_MIN * 1000} mm), planes ${facts.plane_mm} mm.`,
     frameLine(fr),
     ...(facts.inBudget
       ? []
@@ -1400,6 +1557,7 @@ export async function buildHair(
     record,
     records,
     parts,
+    tips: longTips,
     colour,
     roughness: spec.roughness ?? 0.55,
     statement: st,
