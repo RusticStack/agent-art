@@ -55,7 +55,7 @@ const RANGES: Record<string, [number, number]> = {
   eyeToChin: [0.07, 0.12],
   noseOut: [0.01, 0.045],
   noseToChin: [0.045, 0.09],
-  jawWidth: [0.085, 0.165],
+  jawWidth: [0.085, 0.15],
   browOut: [-0.01, 0.02],
   neckWidth: [0.08, 0.15],
 };

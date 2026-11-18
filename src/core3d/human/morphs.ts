@@ -339,7 +339,9 @@ export function humanMorphStatements(f: FixedMesh): FixedStatement[] {
       {
         sculpt: "move",
         where: { point: jawCorner },
-        radius: 0.035,
+        // 5 cm: the whole jaw side up to the ear narrows, not only the angle (on the dense head the
+        // widest point sits 13 to 17 mm above the angle)
+        radius: 0.05,
         by: [-0.007, 0.002, 0.001],
       },
     ]),

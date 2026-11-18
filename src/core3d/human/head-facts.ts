@@ -43,6 +43,8 @@ export interface HeadFacts {
   valence: { share57: number; min: number; max: number };
   /** Cranium (scalp, forehead) concave edges over 2 degrees above the brow line (y over eye + 25 mm). */
   craniumDents: number;
+  /** Where they are: edge midpoint (m) and turn (degrees). */
+  dentsAt: [number, number, number, number][];
   /** Profile outline on the midline from the brow over the crown to the nape. */
   profile: { segments: number; worstCorner: number };
   /** Per ear (left): triangles, folds over 100 degrees, thickness p10 mm. */
@@ -188,6 +190,7 @@ export function headFacts(
         eyeY += lm.bary[j] * P[T[lm.face * 3 + j] * 3 + 1];
     }
   let craniumDents = 0;
+  const dentsAt: [number, number, number, number][] = [];
   for (const [key, fs2] of em) {
     if (fs2.length !== 2) continue;
     const [t1, o1] = fs2[0],
@@ -217,8 +220,15 @@ export function headFacts(
       zs.every((z) => z === "scalp" || z === "forehead") &&
       zs.length === 2 &&
       (P[a * 3 + 1] + P[b * 3 + 1]) / 2 > eyeY + 0.025
-    )
+    ) {
       craniumDents++;
+      dentsAt.push([
+        ...([0, 1, 2].map(
+          (k) => +((P[a * 3 + k] + P[b * 3 + k]) / 2).toFixed(3),
+        ) as [number, number, number]),
+        +d.toFixed(1),
+      ]);
+    }
   }
   const zones: Record<string, ZoneFacts> = {};
   let headTris = 0;
@@ -370,6 +380,7 @@ export function headFacts(
       max: Math.max(...hv),
     },
     craniumDents,
+    dentsAt,
     profile,
     ear: {
       triangles: earF.length,

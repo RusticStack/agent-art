@@ -26,6 +26,8 @@ export interface ChartSpec {
   hide: V3 | "palm" | "sole";
   /** Also slit open from the border to this landmark (a finger or toe tip), along `hide`. */
   slitTo?: string;
+  /** Flattening toward a similarity map (0 rigid, 1 conformal); see `flatten`. */
+  similar?: number;
 }
 
 const F = ["thumb", "index", "middle", "ring", "little"];
@@ -42,6 +44,8 @@ export const CHARTS: ChartSpec[] = [
     factor: 2.6,
     kind: "centre",
     hide: [0, -1, 0],
+    // the dense face (lids, nostrils, lips) flattens with less shear when its faces may scale
+    similar: 0.5,
   },
   {
     name: "head",
@@ -500,6 +504,9 @@ function flatten(
   L: Local,
   loop: number[],
   arapIters = 40,
+  /** 0: as rigid as possible; up to 1: each face may also scale (as similar as possible), which
+   * trades scale spread for less anisotropic stretch (the face chart, P7.10). */
+  similar = 0,
 ): Float64Array {
   const P = f.positions;
   const n = L.vert.length;
@@ -677,9 +684,26 @@ function flatten(
         s10 += w * du[1] * dq[0];
         s11 += w * du[1] * dq[1];
       }
-      // the closest rotation
+      // the closest rotation (and with `similar`, the closest scale toward a similarity)
       const th = Math.atan2(s10 - s01, s00 + s11);
-      R.push([Math.cos(th), -Math.sin(th), Math.sin(th), Math.cos(th)]);
+      let sc = 1;
+      if (similar > 0) {
+        let qq = 0;
+        for (let i = 0; i < 3; i++) {
+          const a = (i + 1) % 3,
+            b = (i + 2) % 3;
+          const dq = [q[a][0] - q[b][0], q[a][1] - q[b][1]];
+          qq += cot[t][i] * (dq[0] * dq[0] + dq[1] * dq[1]);
+        }
+        const s = qq > 1e-20 ? Math.hypot(s00 + s11, s10 - s01) / qq : 1;
+        sc = Math.pow(Math.min(4, Math.max(0.25, s)), similar);
+      }
+      R.push([
+        sc * Math.cos(th),
+        -sc * Math.sin(th),
+        sc * Math.sin(th),
+        sc * Math.cos(th),
+      ]);
     }
     for (const c of [0, 1]) {
       const b = new Float64Array(n);
@@ -916,7 +940,13 @@ export function bodyUVs(f: FixedMesh, opts: BodyUVOptions = {}): BodyUV {
         throw new Error(
           `uv: chart ${spec.name} is not a disk after cutting (${loops.length} borders)`,
         );
-      const U = flatten(f, L, loops[0], opts.iterations ?? 40);
+      const U = flatten(
+        f,
+        L,
+        loops[0],
+        opts.iterations ?? 40,
+        spec.similar ?? 0,
+      );
       pieces.push({
         spec: ci,
         name: nc > 1 ? `${spec.name}#${c}` : spec.name,
