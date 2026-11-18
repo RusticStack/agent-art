@@ -11,6 +11,7 @@ import {
   type Subdivision,
 } from "../../../../../src/core3d/soft/remesh/subdivide.ts";
 import { blendMask, taubinSmooth, vertexRings } from "../../../../../src/core3d/soft/remesh/smooth.ts";
+import { HEAD_SMOOTH } from "../../../../../src/core3d/human/statement.ts";
 
 export interface Snap {
   F: number[];
@@ -19,22 +20,9 @@ export interface Snap {
   neck: number[];
 }
 
-/** Smoothing strength per zone (leaf without side): see the handover. */
-export const HEAD_SMOOTH: Record<string, number> = {
-  scalp: 1,
-  forehead: 1,
-  cheek: 0.8,
-  jaw: 0.8,
-  neck: 0.8,
-  brow: 0.35,
-  chin: 0.35,
-  nose: 0.2,
-  lips: 0.06,
-  eye: 0.06,
-  ear: 0,
-};
-export const HEAD_SMOOTH_ITERATIONS = Number(process.env.P710_SMOOTH_IT ?? 60);
-export const HEAD_SUBDIVISIONS = 2;
+const HEAD_SMOOTH_ZONES = HEAD_SMOOTH.zones;
+export const HEAD_SMOOTH_ITERATIONS = Number(process.env.P710_SMOOTH_IT ?? HEAD_SMOOTH.iterations);
+export const HEAD_SUBDIVISIONS = HEAD_SMOOTH.subdivisions;
 
 export interface HeadSource {
   /** Snapshot (dense) ids of the head vertices; local index = position in this list. */
@@ -132,7 +120,7 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
     // a midpoint between two zones takes the stronger-kept one (smaller strength)
     const la = subLabel[a],
       lb = subLabel[b];
-    subLabel.push((HEAD_SMOOTH[zone(la)] ?? 1) <= (HEAD_SMOOTH[zone(lb)] ?? 1) ? la : lb);
+    subLabel.push((HEAD_SMOOTH_ZONES[zone(la)] ?? 1) <= (HEAD_SMOOTH_ZONES[zone(lb)] ?? 1) ? la : lb);
   }
   const subMirror = subdivideMirror(sub, mirror);
   const rings = vertexRings(sub.triangles, sub.count);
@@ -153,7 +141,7 @@ export function headSource(snap: Snap, frame: V3[]): HeadSource {
       }
   }
   const raw = new Float64Array(sub.count);
-  for (let v = 0; v < sub.count; v++) raw[v] = bnd[v] ? 0 : (HEAD_SMOOTH[zone(subLabel[v])] ?? 1);
+  for (let v = 0; v < sub.count; v++) raw[v] = bnd[v] ? 0 : (HEAD_SMOOTH_ZONES[zone(subLabel[v])] ?? 1);
   // ears stay exact; the rest blends over a few rings
   const isEar = (v: number) => zone(subLabel[v]) === "ear" || bnd[v] === 1;
   const mask = blendMask(raw, rings, 12, isEar);

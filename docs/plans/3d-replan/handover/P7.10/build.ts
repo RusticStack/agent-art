@@ -18,11 +18,13 @@ import { closestOnSurface } from "../../../../../src/core3d/soft/fixed/mesh.ts";
 import { makeMesh } from "../../../../../src/core3d/kernel/mesh/types.ts";
 import { createDoc } from "../../../../../src/core3d/doc/edit.ts";
 import { LEAF_REGIONS, groupRegions, leafOfBone, FINGERS } from "../../../../../src/core3d/human/regions.ts";
-import { HEIGHTS, FACE, TORSO_FRONT, TORSO_BACK, FACE_BOXES, FACE_LINES, RINGS, RING_CHAINS, RING_ONLY, FACETING, sizeOf } from "../../../../../src/core3d/human/statement.ts";
+import { HEIGHTS, FACE, TORSO_FRONT, TORSO_BACK, FACE_BOXES, FACE_LINES, RINGS, RING_CHAINS, RING_ONLY, FACETING, sizeOf, HEAD_FEATURES } from "../../../../../src/core3d/human/statement.ts";
 import type { Pt, Patch, PatchPt } from "../../../../../src/core3d/human/statement.ts";
 import { triangulatePolygon } from "../../../../../src/core3d/soft/cdt.ts";
 import type { P2 } from "../../../../../src/core3d/soft/cdt.ts";
 import { headSource } from "./head.ts";
+import { remeshHead, sizingField } from "./head-remesh.ts";
+import { applySubdivision } from "../../../../../src/core3d/soft/remesh/subdivide.ts";
 
 const [dataDir, outDir, workDir = outDir] = process.argv.slice(2);
 if (!dataDir || !outDir) throw new Error("usage: node build.ts <data> <out> [work]");
@@ -1380,15 +1382,131 @@ const HS = headSource(SNAP, frame);
     dump[`dense_${sex}`] = [...D].map((x) => +x.toFixed(5));
     dump[`S_${sex}`] = [...HS.smooth(D)].map((x) => +x.toFixed(5));
   }
-  fs.writeFileSync(path.join(workDir, "head-smooth.json"), JSON.stringify(dump));
+  if (process.env.P710_STAGE === "S") fs.writeFileSync(path.join(workDir, "head-smooth.json"), JSON.stringify(dump));
   out(`head: wrote head-smooth.json`);
   if (process.env.P710_STAGE === "S") process.exit(0);
 }
 
+// ---------- P7.10: the head remeshed from S ----------
+const fCorners = [...fr.corners];
+const fIdx = new Map(fCorners.map((c, i) => [c, i]));
+const fX = new Float64Array(fCorners.length * 3);
+fCorners.forEach((c, i) => fX.set([P[c * 3], P[c * 3 + 1], P[c * 3 + 2]], i * 3));
+const featureOf = (names: string[]) =>
+  names
+    .map((n) => {
+      for (const k of [`face:${n}`, `face:L:${n}`]) {
+        const c = patchIds.get(k);
+        if (c !== undefined && fIdx.has(c)) return fIdx.get(c)!;
+      }
+      return -1;
+    })
+    .filter((f) => f >= 0);
+const headShapeCache = new Map<V3[], Float64Array>();
+/** S minus the subdivided source head, per subdivided vertex, for a source shape. */
+const headOffset = (sh: V3[]) => {
+  let o = headShapeCache.get(sh);
+  if (!o) {
+    const D = HS.densePositions(sh);
+    const Sm = HS.smooth(D);
+    const Sb = applySubdivision(HS.sub, D);
+    o = Sm.map((x, i) => x - Sb[i]);
+    headShapeCache.set(sh, o);
+  }
+  return o;
+};
+const SframeH = HS.smooth(HS.densePositions(frame));
+const headSize = sizingField(HS, sexes.map((s) => HS.smooth(HS.densePositions(shape[s]))));
+{
+  const per = new Map<string, number[]>();
+  HS.subLabel.forEach((l, v) => { const z = l.replace(/^(left|right)_/, "").replace(/_\d$/, ""); (per.get(z) ?? per.set(z, []).get(z)!).push(headSize[v] * 1000); });
+  out(`head sizing mm (p10/median/p90): ${[...per].map(([z, a]) => { a.sort((x, y) => x - y); return `${z} ${a[Math.floor(a.length * 0.1)].toFixed(0)}/${a[Math.floor(a.length / 2)].toFixed(0)}/${a[Math.floor(a.length * 0.9)].toFixed(0)}`; }).join(", ")}`);
+}
+const HM = remeshHead(
+  HS,
+  SframeH,
+  headSize,
+  {
+    tris: fTris,
+    X: fX,
+    label: fCorners.map((c) => label[c]),
+    neck: ringInfo.get("neck")!.map((c) => fIdx.get(c)!),
+    features: HEAD_FEATURES.map(featureOf),
+    mirror: (f) => fIdx.get(mirror[fCorners[f]]) ?? -1,
+  },
+  Number(process.env.P710_ROUNDS ?? 10),
+);
+for (const l of HM.lines) out(l);
+// combos of the subdivided source head (exact linear mixes), for weights and the base position
+const mixCombos = (parts: [Combo, number][]): Combo => {
+  const m = new Map<number, number>();
+  for (const [cb, w] of parts) for (const [v, x] of cb) m.set(v, (m.get(v) ?? 0) + w * x);
+  return [...m].filter(([, x]) => Math.abs(x) > 1e-12);
+};
+const subCombo: Combo[] = [];
+const subComboOf = (u: number): Combo => {
+  if (subCombo[u]) return subCombo[u];
+  const n = HS.sub.base;
+  const r =
+    u < n
+      ? SNAP.combos[HS.ids[u]]
+      : mixCombos([
+          [subComboOf(HS.sub.parents[(u - n) * 2]), 0.5],
+          [subComboOf(HS.sub.parents[(u - n) * 2 + 1]), 0.5],
+        ]);
+  subCombo[u] = r;
+  return r;
+};
+// the final corners: faceted vertices still used, then the new head vertices
+const usedF = new Set<number>();
+for (const t of [...HM.bodyTris, ...HM.tris]) for (const v of t) if (v >= 0) usedF.add(v);
+const corners: number[] = [];
+const cornerCombos: Combo[] = [];
+const cornerLabel: string[] = [];
+const cornerSub: ([number, number][] | null)[] = [];
+const finalOfF = new Map<number, number>();
+for (const f of [...usedF].sort((a, b) => a - b)) {
+  finalOfF.set(f, corners.length);
+  corners.push(fCorners[f]);
+  cornerCombos.push(combos[fCorners[f]]);
+  cornerLabel.push(label[fCorners[f]]);
+  cornerSub.push(null);
+}
+const finalOfSpec = new Map<number, number>();
+HM.specs.forEach((s, k) => {
+  if ("f" in s) return;
+  finalOfSpec.set(k, corners.length);
+  corners.push(-1);
+  cornerLabel.push(HM.labels[k]);
+  if ("mix" in s) {
+    cornerCombos.push(mixCombos(s.mix.map(([f, w]) => [combos[fCorners[f]], w] as [Combo, number])));
+    cornerSub.push(null);
+  } else {
+    cornerCombos.push(mixCombos(s.s.map(([u, w]) => [subComboOf(u), w] as [Combo, number])));
+    cornerSub.push(s.s);
+  }
+});
+const toFinal = (v: number) => (v >= 0 ? finalOfF.get(v)! : finalOfSpec.get(-1 - v)!);
+const fTrisHead = Uint32Array.from([...HM.bodyTris, ...HM.tris].flatMap((t) => t.map(toFinal)));
+/** Corner positions for a source shape: the combos, plus S's smoothing on the head. */
+const evalCorners = (sh: V3[]) => {
+  const X = S.evalCombos(cornerCombos, sh);
+  const o = headOffset(sh);
+  cornerSub.forEach((s, i) => {
+    if (!s) return;
+    for (const [u, w] of s) for (let k = 0; k < 3; k++) X[i * 3 + k] += w * o[u * 3 + k];
+  });
+  return X;
+};
+out(`head: ${corners.length} corners (${corners.filter((c) => c < 0).length} new), ${fTrisHead.length / 3} triangles`);
+if (process.env.P710_STAGE === "R") {
+  for (const sex of sexes)
+    fs.writeFileSync(path.join(workDir, `remesh-${sex}.json`), JSON.stringify({ positions: [...evalCorners(shape[sex])], triangles: [...fTrisHead], label: cornerLabel }));
+  out("wrote remesh-<sex>.json");
+  process.exit(0);
+}
+
 // ---------- freeze both ----------
-const corners = [...fr.corners];
-const cornerCombos = corners.map((c) => combos[c]);
-const cornerLabel = corners.map((c) => label[c]);
 const boneNames = Object.keys(src.weights).sort();
 const boneIndex = new Map(boneNames.map((b, i) => [b, i]));
 const wIdx: number[] = [];
@@ -1403,8 +1521,8 @@ const bodies: Record<string, FixedMesh> = {};
 const groups = groupRegions();
 const docs: Record<string, unknown> = {};
 for (const sex of sexes) {
-  const pos = round(S.evalCombos(cornerCombos, shape[sex]));
-  const { fixed, report } = freezeMesh(makeMesh({ positions: pos, triangles: fTris }), {
+  const pos = round(evalCorners(shape[sex]));
+  const { fixed, report } = freezeMesh(makeMesh({ positions: pos, triangles: fTrisHead }), {
     perVertex: { source_bone: { stride: 4, data: wIdx }, source_weight: { stride: 4, data: wVal } },
   });
   out(`${sex}: ${report[0]} ${report[1]}`);
@@ -1518,7 +1636,7 @@ for (const sex of sexes) {
   const lift = S.soleLift(src, S.shapeOf(src, S.adult(sex, heightW[sex])));
   for (const [name, list] of MORPHS) {
     const ex = S.shapeOf(src, [...S.adult(sex, heightW[sex]), ...list]).map((p) => [p[0], p[1] + lift, p[2]] as V3);
-    const other: FixedMesh = { ...f, positions: round(S.evalCombos(cornerCombos, ex)) };
+    const other: FixedMesh = { ...f, positions: round(evalCorners(ex)) };
     const r = applyFixed(f, [{ morph: "difference", name }], other);
     f = r.fixed;
     out(`${sex} morph ${r.report.at(-1)}`);

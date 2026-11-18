@@ -741,3 +741,57 @@ export const FACETING = {
   creaseDegrees: 0,
   minAngle: 15,
 } as const;
+
+/**
+ * P7.10 head: smoothing strength per zone for the smooth reference surface S (0 kept, 1 full;
+ * ears kept exact), with the number of Taubin lambda-mu pairs, after two linear subdivisions.
+ */
+export const HEAD_SMOOTH = {
+  zones: {
+    scalp: 1,
+    forehead: 1,
+    cheek: 0.8,
+    jaw: 0.8,
+    neck: 0.8,
+    chest: 0.8,
+    upper_back: 0.8,
+    brow: 0.35,
+    chin: 0.35,
+    nose: 0.2,
+    lips: 0.06,
+    eye: 0.06,
+    ear: 0,
+  } as Record<string, number>,
+  iterations: 60,
+  subdivisions: 2,
+} as const;
+
+/**
+ * P7.10 head: target facet edge per zone (metres, min and max). Inside the range the size is
+ * 0.33 / curvature (an 11 degree turn between neighbouring facets), the smaller of the two bases,
+ * changing at most 20 % per facet.
+ */
+export const HEAD_SIZING: Record<string, [number, number]> = {
+  scalp: [0.024, 0.028],
+  forehead: [0.024, 0.03],
+  brow: [0.013, 0.016],
+  eye: [0.009, 0.012],
+  nose: [0.009, 0.012],
+  lips: [0.008, 0.01],
+  cheek: [0.018, 0.024],
+  chin: [0.013, 0.016],
+  jaw: [0.02, 0.026],
+  neck: [0.02, 0.028],
+  chest: [0.02, 0.028],
+  upper_back: [0.02, 0.028],
+};
+
+/**
+ * P7.10 head: feature chains kept through the remesh (face patch points, left side; midline points
+ * without a side): their corners stay and their edges are never split, flipped or collapsed.
+ */
+export const HEAD_FEATURES: string[][] = [
+  ["e_in", "ld1", "ld2", "e_out"], // lid line
+  ["mouth_m", "ml", "corner"], // mouth line
+  ["colu_m", "nostril", "wing_b"], // nostril base
+];
