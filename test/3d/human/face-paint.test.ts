@@ -118,7 +118,8 @@ test("presets and values: plain, strong and made-up differ; the detailed eye is 
     if (Math.abs(a.baseColor[i] - b.baseColor[i]) > 6) diff++;
   assert.ok(diff > 2000, `${diff}`);
   const det = paintSkin(female, layout, { tone: 0.5, eyeStyle: "detailed" });
-  assert.match(det.lines[1], /eyes open detailed x1\.15/);
+  // the default eye size is 1.05 since P7.10 (was 1.15)
+  assert.match(det.lines[1], /eyes open detailed x1\.05/);
   assert.throws(
     () => paintSkin(female, layout, { preset: "glam" as "plain" }),
     /preset "glam" is not one of plain, strong, made-up/,

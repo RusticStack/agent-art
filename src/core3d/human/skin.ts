@@ -41,7 +41,7 @@ export interface SkinSpec {
   preset?: "plain" | "strong" | "made-up";
   /** 0 very light to 1 very dark (default 0.35). The undertone follows: pink when light, red-brown when dark. */
   tone?: number;
-  /** Tone change from facet to facet, share of the value (default 0.14). */
+  /** Smooth tone variation over the surface (about 6 cm across, never per facet), share of the value (default 0.05). */
   variation?: number;
   /**
    * Strength of the painted planes, 0 to 1.5 (preset: plain 0.45, strong 0.9, made-up 0.85). Light
@@ -62,13 +62,16 @@ export interface SkinSpec {
   iris?: string;
   /** "open" (default) or "closed" (the blink: lid line and lashes only). */
   eyes?: "open" | "closed";
-  /** "painted" (default: dark almond, heavy upper lid, a small light) or "detailed" (white, iris, pupil, lashes). */
-  eyeStyle?: "painted" | "detailed";
-  /** Eye size factor, 0.7 to 1.5 (default 1.15). */
+  /**
+   * "natural" (default: the white visible, iris with a light lower side, pupil, a thin dark lash line
+   * on the upper lid only, a soft crease), "painted" (dark almond, heavy upper lid) or "detailed".
+   */
+  eyeStyle?: "natural" | "painted" | "detailed";
+  /** Eye size factor, 0.7 to 1.5 (default 1.05). */
   eyeSize?: number;
   /**
-   * Eyebrows: colour hex (default "#2a1c14"), shape, thickness factor (default 2.6), angle of the
-   * tail in degrees (default 8, up), length factor (default 1).
+   * Eyebrows: colour hex (default "#2a1c14"), shape, thickness factor (default 1.7), angle of the
+   * tail in degrees (default 3, relaxed), length factor (default 1).
    */
   brows?: {
     colour?: string;
@@ -240,7 +243,7 @@ export function paintSkin(
     throw new Error(
       `skin: preset "${presetName}" is not one of plain, strong, made-up`,
     );
-  const variation = spec.variation ?? 0.14;
+  const variation = spec.variation ?? 0.05;
   const planeK = spec.planes ?? preset.planes;
   if (!(planeK >= 0 && planeK <= 1.5))
     throw new Error(`skin: planes ${planeK} is outside 0 to 1.5`);
@@ -260,15 +263,19 @@ export function paintSkin(
     throw new Error(
       `skin: brow shape "${spec.brows?.shape}" is not one of straight, soft, arched`,
     );
-  const browW = spec.brows?.thickness ?? 2.6;
-  const browAngle = ((spec.brows?.angle ?? 8) * Math.PI) / 180;
+  const browW = spec.brows?.thickness ?? 1.7;
+  const browAngle = ((spec.brows?.angle ?? 3) * Math.PI) / 180;
   const browLen = spec.brows?.length ?? 1;
-  const eyeStyle = spec.eyeStyle ?? "painted";
-  if (eyeStyle !== "painted" && eyeStyle !== "detailed")
+  const eyeStyle = spec.eyeStyle ?? "natural";
+  if (
+    eyeStyle !== "painted" &&
+    eyeStyle !== "detailed" &&
+    eyeStyle !== "natural"
+  )
     throw new Error(
-      `skin: eyeStyle "${eyeStyle}" is not one of painted, detailed`,
+      `skin: eyeStyle "${eyeStyle}" is not one of natural, painted, detailed`,
     );
-  const eyeSize = spec.eyeSize ?? 1.15;
+  const eyeSize = spec.eyeSize ?? 1.05;
   if (!(eyeSize >= 0.7 && eyeSize <= 1.5))
     throw new Error(`skin: eyeSize ${eyeSize} is outside 0.7 to 1.5`);
   const closed = (spec.eyes ?? "open") === "closed";
@@ -495,7 +502,7 @@ export function paintSkin(
       c[2] > mouth[2] - 0.03
     )
       s -= 0.6;
-    if (n[1] < -0.3 && c[1] < chin[1] + 0.15 * g) s -= 0.7;
+    if (n[1] < -0.3 && c[1] < chin[1] + 0.15 * g) s -= 0.3;
     // ears: the bowl and the planes that turn away darker, the rim's outer face as it is
     if (/_ear$/.test(leaf) && nOut < 0.4) s -= 0.45;
     plane[t] = Math.max(-1.25, Math.min(1, s));
@@ -517,13 +524,36 @@ export function paintSkin(
     stubble: 0,
     dirt: 0,
   };
-  for (let i = 0; i < S * S; i++) {
-    const t = cov.tri[i];
-    if (t < 0) continue;
-    filled[i] = 1;
-    const b1 = cov.b1[i],
-      b2 = cov.b2[i],
-      b0 = 1 - b1 - b2;
+  // the painted planes as a smooth field: per corner the area-weighted mean of its faces, read
+  // across each face from its corners, so no tone step sits on a facet edge (a step drawn on the
+  // texel grid shows as a stair line) and the paint runs on unbroken across UV seams
+  const nvx = P.length / 3;
+  const planeV = new Float32Array(nvx);
+  {
+    const wsum = new Float32Array(nvx);
+    for (let t = 0; t < nf; t++) {
+      const a = T[t * 3],
+        b = T[t * 3 + 1],
+        c = T[t * 3 + 2];
+      const ar = Math.hypot(
+        (P[b * 3 + 1] - P[a * 3 + 1]) * (P[c * 3 + 2] - P[a * 3 + 2]) -
+          (P[b * 3 + 2] - P[a * 3 + 2]) * (P[c * 3 + 1] - P[a * 3 + 1]),
+        (P[b * 3 + 2] - P[a * 3 + 2]) * (P[c * 3] - P[a * 3]) -
+          (P[b * 3] - P[a * 3]) * (P[c * 3 + 2] - P[a * 3 + 2]),
+        (P[b * 3] - P[a * 3]) * (P[c * 3 + 1] - P[a * 3 + 1]) -
+          (P[b * 3 + 1] - P[a * 3 + 1]) * (P[c * 3] - P[a * 3]),
+      );
+      for (const v of [a, b, c])
+        ((planeV[v] += plane[t] * ar), (wsum[v] += ar));
+    }
+    for (let v = 0; v < nvx; v++)
+      planeV[v] = wsum[v] > 0 ? planeV[v] / wsum[v] : 0;
+  }
+  const male = !female;
+  const earTops = (["left", "right"] as const).map((s) => L(`${s}_ear_top`));
+  const jawC = L("chin");
+  const shade = (i: number, t: number, b1: number, b2: number) => {
+    const b0 = 1 - b1 - b2;
     const a = T[t * 3],
       bb = T[t * 3 + 1],
       c = T[t * 3 + 2];
@@ -534,17 +564,28 @@ export function paintSkin(
     ];
     const n: V3 = [FN[t * 3], FN[t * 3 + 1], FN[t * 3 + 2]];
     const leaf = leafCache[t];
-    // the facet's own tone: value and a little hue, the same over the whole facet
-    const h = hash3(t, 7, 3, seed) - 0.5;
-    const h2 = hash3(t, 11, 5, seed) - 0.5;
-    const vk = HEAD.test(leaf) ? 0.55 : 1;
-    let k: RGB = scale(base, 1 + h * 2 * variation * vk);
+    // a small smooth variation of value and hue over the surface (about 6 cm across), never per
+    // facet: the facet-to-facet change comes from the light on the flat planes
+    const h = 0.5 * fbm3(p[0] * 16, p[1] * 16, p[2] * 16, seed + 3);
+    const h2 = 0.5 * fbm3(p[0] * 11 + 7, p[1] * 11, p[2] * 11, seed + 5);
+    let k: RGB = scale(base, 1 + h * 2 * variation);
     k = mul(k, [1 + h2 * variation * 0.6, 1, 1 - h2 * variation * 0.6]);
-    // a very soft large-scale mottling so neighbouring facets are not all alike
-    k = scale(k, 1 + 0.025 * fbm3(p[0] * 9, p[1] * 9, p[2] * 9, seed + 3));
+    // colour temperature by zone: a man's jaw, chin and upper lip a little cooler (beard shadow)
+    if (male) {
+      const dj = Math.hypot(
+        p[0] * 0.8,
+        p[1] - (jawC[1] + 0.012),
+        (p[2] - jawC[2] + 0.03) * 0.8,
+      );
+      const cool =
+        (1 - smooth(0.03, 0.06, dj)) *
+        smooth(-0.2, 0.2, n[2] + 0.3) *
+        (p[1] < nose[1] - 0.008 ? 1 : 0);
+      k = mix(k, mul(k, [0.93, 0.95, 1.0]), cool * 0.6);
+    }
     // the painted planes: warm light planes, red-brown mid tones, dark plum shadow planes
     {
-      const s = plane[t] * planeK;
+      const s = (b0 * planeV[a] + b1 * planeV[bb] + b2 * planeV[c]) * planeK;
       if (s > 0) k = mix(k, mul(k, [1.16, 1.08, 0.98]), Math.min(1, s));
       else if (s < 0) {
         k = mix(k, mul(k, [0.93, 0.8, 0.78]), Math.min(1, -s * 1.6));
@@ -558,7 +599,18 @@ export function paintSkin(
     let r = rough0;
     // warm zones
     let fl = 0;
-    if (/_ear$/.test(leaf)) fl = Math.max(fl, 0.45);
+    // ears: by distance from the ear, so the warmth fades across the root instead of stepping
+    for (const q of earTops)
+      fl = Math.max(
+        fl,
+        0.42 *
+          (1 -
+            smooth(
+              0.012,
+              0.03,
+              Math.hypot(p[0] - q[0], (p[1] - q[1] + 0.022) * 0.7, p[2] - q[2]),
+            )),
+      );
     fl = Math.max(
       fl,
       0.3 *
@@ -698,10 +750,10 @@ export function paintSkin(
                 (1 -
                   smooth(
                     0.0003,
-                    0.0011,
+                    0.0016,
                     Math.abs(y - yy - 0.002 * Math.cos(x * 90)),
                   )) *
-                  0.8,
+                  0.45,
               );
           }
           // crow's feet at the outer corner
@@ -731,23 +783,26 @@ export function paintSkin(
           m = Math.max(m, (1 - smooth(0.0006, 0.002, fold.d)) * 0.8);
         }
         if (m > 0.02) counts.wrinkles++;
-        k = mix(k, scale(k, 0.72), m * l.amount);
+        k = mix(k, scale(k, 0.8), m * l.amount);
       }
       if (l.kind === "stubble" && onHead) {
         // jaw, chin, upper lip and the lower cheeks, under a line from the ear lobe to the nose wing
         const lineY = nose[1] - 0.012 + Math.abs(p[0]) * 0.12;
         const inside =
           p[1] < lineY &&
-          p[1] > chin[1] - 0.045 &&
+          p[1] > chin[1] - 0.03 &&
           !/lips/.test(leaf) &&
           Math.abs(p[0]) < 0.075;
         const lipGap =
           Math.hypot((p[0] - mouth[0]) / 0.026, (p[1] - mouth[1]) / 0.009) < 1;
         if (inside && !lipGap) {
-          const edge = smooth(0, 0.008, lineY - p[1]);
+          // soft at the cheek line and under the jaw, and an even shadow (no grain: at game sizes
+          // a fine grain reads as speckle)
+          const edge =
+            smooth(0, 0.008, lineY - p[1]) *
+            smooth(chin[1] - 0.03, chin[1] - 0.005, p[1]);
           const grain =
-            0.65 +
-            0.35 * noise3(p[0] * 2500, p[1] * 2500, p[2] * 2500, seed + 9);
+            0.9 + 0.1 * fbm3(p[0] * 300, p[1] * 300, p[2] * 300, seed + 9);
           const m = edge * grain * l.amount;
           if (m > 0.05) counts.stubble++;
           k = mix(k, mul(k, [0.62, 0.62, 0.66]), m * 0.75);
@@ -806,7 +861,7 @@ export function paintSkin(
       let lc = scale(tint, upper ? 0.8 : 1.04);
       lc = mix(lc, [0.62, 0.42, 0.45], upper ? 0.08 : 0);
       if (corner) lc = scale(lc, 0.72);
-      k = mix(k, lc, clamp01(0.85 * lipK));
+      k = mix(k, lc, clamp01(0.62 * lipK));
       // the mouth line: dark, along the lips' meeting edge, thicker at the corners
       const ax = Math.abs(p[0] - mouth[0]) / lipW;
       const ly = p[1] - mouth[1] - 0.12 * lipT * ax * ax;
@@ -885,7 +940,7 @@ export function paintSkin(
             smooth(-0.0003, 0.0001, along0) *
             (1 - smooth(0, 0.0012, alongN));
           if (m > 0.05) counts.brow++;
-          k = mix(k, browCol, clamp01(m * 0.96));
+          k = mix(k, browCol, clamp01(m * 0.88));
           r = Math.max(r, 0.7);
         }
         // the almond: corners at -half and +half, upper lid arc and lower lid arc
@@ -914,6 +969,78 @@ export function paintSkin(
             // the lid over the eye: a calm plane a little darker than the skin
             if (y > lidY && y < up) k = mix(k, mul(k, [0.86, 0.78, 0.82]), 0.5);
             if (m > 0.1) counts.eye++;
+          }
+          continue;
+        }
+        if (eyeStyle === "natural") {
+          // the natural eye: a fuller almond, the white visible either side, the iris with a
+          // lighter lower side and a dark rim, the pupil, one small light; a thin dark lash line on
+          // the upper lid only (thicker toward the outer corner), a soft crease above it
+          const up2 = (1 - u * u) * hw * 0.34 + 0.0007 * u;
+          const lo2 = -(1 - u * u) * hw * 0.2 + 0.0005 * u;
+          if (Math.abs(u) < 1 && y < up2 && y > lo2) {
+            counts.eye++;
+            const white: RGB = mix([0.9, 0.87, 0.83], base, 0.22);
+            // the upper lid's shadow on the eyeball and the corners a little darker
+            let ec: RGB = scale(
+              white,
+              (0.72 + 0.28 * smooth(0, 0.0024, up2 - y)) *
+                (1 - 0.18 * smooth(0.55, 1, Math.abs(u))),
+            );
+            const ir = hw * 0.44;
+            const ic: [number, number] = [0.0002 * e.s, 0.0003];
+            const di = Math.hypot(x - ic[0], y - ic[1]);
+            if (di < ir) {
+              const below = clamp01((ic[1] - y) / ir + 0.3);
+              let icol: RGB = mix(
+                scale(iris, 0.8),
+                scale(iris, 1.45),
+                below * 0.8,
+              );
+              icol = mix(icol, scale(iris, 0.35), smooth(ir * 0.78, ir, di));
+              if (di < ir * 0.4) icol = [0.03, 0.025, 0.025];
+              ec = scale(icol, 0.7 + 0.3 * smooth(0, 0.0022, up2 - y));
+              if (
+                Math.hypot(x - ic[0] - ir * 0.32 * e.s, y - ic[1] - ir * 0.35) <
+                ir * 0.15
+              )
+                ec = [0.92, 0.92, 0.9];
+            }
+            k = ec;
+            r = 0.15;
+          }
+          if (Math.abs(u) < 1.15) {
+            // lash line along the upper lid
+            const lw =
+              (0.00035 + 0.00045 * smooth(-0.5, 1, u)) * Math.min(1.2, liner);
+            const m =
+              (1 - smooth(lw * 0.6, lw * 1.25, Math.abs(y - up2))) *
+              (Math.abs(u) > 1 ? 1 - smooth(1, 1.15, Math.abs(u)) : 1);
+            k = mix(k, [0.08, 0.055, 0.05], m * 0.92);
+            // the lower lid: only a faint shade under the white
+            if (Math.abs(u) < 1)
+              k = mix(
+                k,
+                scale(k, 0.85),
+                (1 - smooth(0.0002, 0.0008, Math.abs(y - lo2))) * 0.4,
+              );
+            // the crease: a soft darker line above the lid, and the lid between a shade darker
+            const cy = up2 + 0.0032 * (1 - 0.3 * u * u);
+            if (Math.abs(u) < 1) {
+              k = mix(
+                k,
+                mul(k, [0.84, 0.78, 0.8]),
+                (1 - smooth(0.0004, 0.0012, Math.abs(y - cy))) * 0.35,
+              );
+              if (y > up2 && y < cy)
+                k = mix(k, mul(k, [0.92, 0.88, 0.9]), 0.35);
+            }
+            if (preset.lidShadow > 0 && y > up2 && Math.abs(u) < 1.1)
+              k = mix(
+                k,
+                mul(k, [0.7, 0.55, 0.68]),
+                (1 - smooth(0.001, 0.0065, y - up2)) * preset.lidShadow,
+              );
           }
           continue;
         }
@@ -1061,13 +1188,12 @@ export function paintSkin(
         !/arm|hand|palm|thumb|index|middle|ring|little/.test(leaf);
       // the top: a cup round each nipple (front) and a band under them all round the chest
       const ny = nipples[0][1];
-      const cup =
-        n[2] > -0.2 &&
-        nipples.some(
-          (q) =>
-            Math.hypot(p[0] - q[0], (p[1] - q[1]) * 1.15) < 0.058 &&
-            p[2] > q[2] - 0.08,
-        );
+      // by position only (a per-face normal test put a step on the seams at the cup's side)
+      const cup = nipples.some(
+        (q) =>
+          Math.hypot(p[0] - q[0], (p[1] - q[1]) * 1.15) < 0.058 &&
+          p[2] > q[2] - 0.08,
+      );
       const band =
         p[1] < ny - 0.035 &&
         p[1] > ny - 0.06 &&
@@ -1094,6 +1220,61 @@ export function paintSkin(
     col[i * 3 + 1] = clamp01(k[1]);
     col[i * 3 + 2] = clamp01(k[2]);
     rgh[i] = clamp01(r);
+  };
+  for (let i = 0; i < S * S; i++) {
+    const t = cov.tri[i];
+    if (t < 0) continue;
+    filled[i] = 1;
+    shade(i, t, cov.b1[i], cov.b2[i]);
+  }
+  // seams: the texels just outside each chart are painted by the nearest face of that chart with
+  // its own surface point (the paint continued past the edge), not copied from a neighbour texel,
+  // so a filtered read at a chart border gets the colour the surface has there
+  {
+    const kept = { ...counts };
+    const near = new Float32Array(S * S).fill(Infinity);
+    const nt = new Int32Array(S * S).fill(-1);
+    const nb1 = new Float32Array(S * S);
+    const nb2 = new Float32Array(S * S);
+    const uv = layout.uv;
+    const R = 3;
+    for (let t = 0; t < nf; t++) {
+      const x0 = uv[t * 6] * S,
+        y0 = uv[t * 6 + 1] * S,
+        x1 = uv[t * 6 + 2] * S,
+        y1 = uv[t * 6 + 3] * S,
+        x2 = uv[t * 6 + 4] * S,
+        y2 = uv[t * 6 + 5] * S;
+      const det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+      if (Math.abs(det) < 1e-12) continue;
+      const ix0 = Math.max(0, Math.floor(Math.min(x0, x1, x2) - R)),
+        ix1 = Math.min(S - 1, Math.ceil(Math.max(x0, x1, x2) + R)),
+        iy0 = Math.max(0, Math.floor(Math.min(y0, y1, y2) - R)),
+        iy1 = Math.min(S - 1, Math.ceil(Math.max(y0, y1, y2) + R));
+      for (let iy = iy0; iy <= iy1; iy++)
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const i = iy * S + ix;
+          if (filled[i]) continue;
+          const px = ix + 0.5,
+            py = iy + 0.5;
+          // closest point of the triangle in texels
+          const q = closestInTri(px, py, x0, y0, x1, y1, x2, y2);
+          const d = Math.hypot(q[0] - px, q[1] - py);
+          if (d > R || d >= near[i]) continue;
+          const l1 = ((q[0] - x0) * (y2 - y0) - (x2 - x0) * (q[1] - y0)) / det;
+          const l2 = ((x1 - x0) * (q[1] - y0) - (q[0] - x0) * (y1 - y0)) / det;
+          near[i] = d;
+          nt[i] = t;
+          nb1[i] = Math.max(0, Math.min(1, l1));
+          nb2[i] = Math.max(0, Math.min(1 - Math.max(0, Math.min(1, l1)), l2));
+        }
+    }
+    for (let i = 0; i < S * S; i++)
+      if (nt[i] >= 0) {
+        shade(i, nt[i], nb1[i], nb2[i]);
+        filled[i] = 1;
+      }
+    Object.assign(counts, kept);
   }
   // pad past the chart borders so filtering never reads the empty atlas
   const src = padSources(filled, S, 8);
@@ -1121,7 +1302,7 @@ export function paintSkin(
       )
       .join("");
   const lines = [
-    `skin tone ${tone.toFixed(2)} (${hex(base)}), facet variation ${(variation * 100).toFixed(0)} %, face ${presetName} (planes ${planeK}), flush ${flushK}, roughness ${rough0}; ${S} x ${S}, ${cov.covered} texels painted.`,
+    `skin tone ${tone.toFixed(2)} (${hex(base)}), smooth variation ${(variation * 100).toFixed(0)} %, face ${presetName} (planes ${planeK}), flush ${flushK}, roughness ${rough0}; ${S} x ${S}, ${cov.covered} texels painted.`,
     `eyes ${closed ? "closed" : "open"} ${eyeStyle} x${eyeSize} (iris ${hex(iris)}, ${counts.eye} texels), brows ${spec.brows?.shape ?? "straight"} ${hex(browCol)} (${counts.brow} texels), lips ${counts.lips} texels (${lipOf.reduce((a, x) => a + (x ? 1 : 0), 0)} planes), nostrils ${counts.nostrils} texels, nails ${counts.nails} texels${(spec.underwear ?? true) ? `, underwear ${counts.underwear} texels` : ", underwear off"}.`,
   ];
   for (const l of layers)
@@ -1135,6 +1316,47 @@ export function paintSkin(
     lines,
     ms: Math.round(performance.now() - t0),
   };
+}
+
+/** Closest point of a 2D triangle to (px, py). */
+function closestInTri(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): [number, number] {
+  const seg = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): [number, number] => {
+    const dx = x1 - x0,
+      dy = y1 - y0;
+    const l = dx * dx + dy * dy || 1e-18;
+    const t = clamp01(((px - x0) * dx + (py - y0) * dy) / l);
+    return [x0 + dx * t, y0 + dy * t];
+  };
+  const s1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  const s2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+  const s3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+  if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0))
+    return [px, py];
+  let best: [number, number] = [ax, ay];
+  let bd = Infinity;
+  for (const q of [
+    seg(ax, ay, bx, by),
+    seg(bx, by, cx, cy),
+    seg(cx, cy, ax, ay),
+  ]) {
+    const d = (q[0] - px) ** 2 + (q[1] - py) ** 2;
+    if (d < bd) ((bd = d), (best = q));
+  }
+  return best;
 }
 
 /** The female base has breasts: the chest sticks out further at the nipples than at the sternum. */
