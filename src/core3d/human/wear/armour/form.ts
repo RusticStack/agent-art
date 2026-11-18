@@ -323,8 +323,8 @@ const triNormal = (a: V3, b: V3, c: V3): V3 => {
 const angleBetween = (a: V3, b: V3) =>
   (Math.acos(Math.max(-1, Math.min(1, dot3(a, b)))) * 180) / Math.PI;
 
-/** Mesh under construction: positions, triangles, face kind and family per face. */
-class MeshB {
+/** Mesh under construction: positions, triangles, face kind and family per face (also used by stated models). */
+export class MeshB {
   P: number[] = [];
   T: number[] = [];
   kind: number[] = [];
@@ -370,7 +370,7 @@ class MeshB {
 }
 
 /** The finished piece: anchors at the nearest body face, bound wholly to `bone`. */
-function finish(
+export function finish(
   body: WearBody,
   m: MeshB,
   a: {

@@ -12,9 +12,12 @@ import type { FormPlateSpec, FormSpec } from "./form.ts";
 import { buildForm, buildFormPlate } from "./form.ts";
 import type { HelmetSpec } from "./helmet-form.ts";
 import { buildHelmetForm } from "./helmet-form.ts";
+import type { StatedSpec } from "./stated.ts";
+import { buildStated } from "./stated.ts";
 
-/** Any armour statement: a plate on the body, a form, a plate on a form, a helmet form. */
-export type AnySpec = ArmourSpec | FormSpec | FormPlateSpec | HelmetSpec;
+/** Any armour statement: a plate on the body, a form, a plate on a form, a helmet form, a stated model. */
+export type AnySpec =
+  ArmourSpec | FormSpec | FormPlateSpec | HelmetSpec | StatedSpec;
 
 /** One piece of a stack: its statement and the names of earlier pieces it lies over. */
 export interface StackEntry {
@@ -57,15 +60,16 @@ export function buildPiece(
   under: WearPiece[] = [],
   extra: { positions: ArrayLike<number>; triangles: ArrayLike<number> }[] = [],
 ): ArmourPiece {
+  if ("stated" in spec) return buildStated(body, spec, under);
   if ("stations" in spec) return buildForm(body, spec);
   if ("on" in spec) return buildFormPlate(body, spec, under);
   if ("helmet" in spec) return buildHelmetForm(body, spec);
   return buildArmour(body, spec, under, extra);
 }
 
-/** A rigid piece of the form kind (a form, a plate on a form, a helmet): built clear, never fixed. */
+/** A rigid piece of the form kind (a form, a plate on a form, a helmet, a stated model): built clear, never fixed. */
 export const isFormKind = (spec: AnySpec) =>
-  "stations" in spec || "on" in spec || "helmet" in spec;
+  "stations" in spec || "on" in spec || "helmet" in spec || "stated" in spec;
 
 /**
  * The clothing pieces a statement lies on: those anchored on its regions (a gloved hand near the

@@ -7,7 +7,15 @@ import { wearBody } from "../../../src/core3d/human/wear/body.ts";
 import { buildSuit } from "../../../src/core3d/human/wear/armour/suit.ts";
 import { buildForm } from "../../../src/core3d/human/wear/armour/form.ts";
 import { dressArmour } from "../../../src/core3d/human/wear/armour/sets.ts";
-import { cuirass } from "../../../src/core3d/human/wear/armour/trooper.ts";
+import { buildStack } from "../../../src/core3d/human/wear/armour/stack.ts";
+import {
+  back_blade,
+  chest_plates,
+  cuirass,
+  cuirass_back,
+  side_plates,
+  spine_plates,
+} from "../../../src/core3d/human/wear/armour/trooper.ts";
 import { TriTree } from "../../../src/core3d/rig/geom.ts";
 
 const male = wearBody("male");
@@ -90,14 +98,27 @@ test("a form is bound wholly to its bone and refuses node angles that do not inc
 });
 
 test("plates on a form stand on it: the wall's foot 1.5 mm off the form, walls 10 mm up on the trunk", () => {
+  const forms = buildStack(male, [
+    { spec: cuirass },
+    { spec: cuirass_back },
+    { spec: chest_plates, over: ["cuirass"] },
+    { spec: side_plates, over: ["cuirass"] },
+    { spec: back_blade, over: ["cuirass_back"] },
+    { spec: spine_plates, over: ["cuirass_back"] },
+  ]);
+  const built = (name: string) => {
+    const p = forms.find((x) => x.name === name);
+    assert.ok(p, `piece ${name}`);
+    return p;
+  };
   for (const [name, on, wall] of [
     ["chest_plates", "cuirass", 0.015],
     ["back_blade", "cuirass_back", 0.015],
-    ["back_spine", "cuirass_back", 0.015],
+    ["spine_plates", "cuirass_back", 0.015],
     ["side_plates", "cuirass", 0.01],
   ] as const) {
-    const p = piece(name),
-      host = piece(on);
+    const p = built(name),
+      host = built(on);
     const tree = new TriTree({
       positions: host.positions,
       triangles: host.triangles,
@@ -138,7 +159,9 @@ test("the trooper helmet: long over wide, a chin point, clear of the head, withi
     .filter(
       (p) =>
         p === h ||
-        (p.spec as unknown as { on?: string }).on === "helmet_trooper",
+        (p.spec as unknown as { on?: string }).on === "helmet_trooper" ||
+        (p.spec as unknown as { stated?: { host?: string } }).stated?.host ===
+          "helmet_trooper",
     )
     .reduce((a, p) => a + p.triangles.length / 3, 0);
   assert.ok(tris <= 1200, `${tris} helmet triangles`);
