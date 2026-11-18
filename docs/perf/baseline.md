@@ -124,3 +124,27 @@ Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10/perf
 | pistol-two-compose | 8084 (8067-8087) | 3970 (3958-4031) | 202.8 | 203.7 | 47500 | 11450 | 8547 | 4563 |
 
 Corpus: `--check` and `--check --pow-legacy` passed on every case except the two 2000-canvas ones (not touched): all same.
+
+## OPT10b grip search step 2: packed base per call, data depth, native cost (branch `wp/OPT10c-grip-native`, 2026-11-18)
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10b/perf`. The machine was shared and loaded: free memory moved between 8 and 16 GB, and the same build's compose moved by up to 20 % between runs an hour apart.
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after | CPU user ms before | after |
+|---|---|---|---|---|---|---|---|---|
+| grip-compose | 2482 (2431-2522) | 2047 (2023-2093) | 132.4 | 133.0 | 3885 | 2092 | 2765 | 2343 |
+| grip-compose-male | 3180 (2510-3505) | 2155 (2142-2217) | 127.3 | 128.3 | 3821 | 2072 | 3453 | 2531 |
+| pistol-two-compose | 4159 (3930-4767) | 4631 (4503-4697) | 130.0 | 130.5 | 8066 | 4530 | 4531 | 4906 |
+
+The compose alone (run3d's `compose + report` line, median of 3 or 5), pairs run back to back:
+
+| step | grip ms | grip-male ms | pistol two-hand ms |
+|---|---|---|---|
+| before (next/core3d) | 1336 | 1203 | 2818 |
+| step 1 (one packed base) | 1184 | 1310 | 2682 |
+| step 2 (data depth), and step 1 again right after it | 1137 / 1135 | 1138 / 1143 | 3077 / 3081 |
+| step 4 native | 856 to 917 | 873 to 925 | 2627 to 2910 |
+| last pair: `AGENT_ART_KERNELS=js` / native | 1197 / 1099 | 1180 / 1132 | 3720 / 3857 |
+
+The pistol's wall-time row is worse: that run was under the heavier load. In the back-to-back pair the pistol's native and js runs are within noise, and the grip gains 8 to 25 %. Allocation (independent of load) halved on every case. The native step gives the pistol under 20 % over step 3. That is the brief's stop rule: stopped there.
+
+Corpus: `--check` and `--check --pow-legacy` all same (2000-canvas cases not run).
