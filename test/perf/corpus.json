@@ -21,6 +21,11 @@
    "files": {},
    "removed": []
   },
+  "canvases2000-model-list": {
+   "reply": "e9f1be37b9f22a89115010f61e01643d24b3d6b50862d0e51ae3fda830d97c30",
+   "files": {},
+   "removed": []
+  },
   "empty-model-list": {
    "reply": "8f7c281cad1342fe3f4e27a636dac31b325d88e533c1cc453d5d9c71d6691cff",
    "files": {},
@@ -162,6 +167,14 @@
    },
    "removed": []
   },
+  "kit-render-after-40": {
+   "reply": "f7eac7213f9a9d10a2e3f4c8fc3e8822f4314ac41475f32067383f72a2711b05",
+   "files": {
+    "canvases/r_clip.json": "a68517555eace0ed13ebe2b5e2fba55f68b62e67b35c2d62d87ecfbed0745bbb",
+    "views/view.png": "4fe01c20842c2564e6d4fde1ed66409f15409c4f507bc5b024dd8091fef9eda9"
+   },
+   "removed": []
+  },
   "kit-render-angles": {
    "reply": "29650d96da5fd3368129cc3a878274f24ab10e3891272ffdaa556244f2b1fd85",
    "files": {
@@ -183,6 +196,14 @@
    "files": {
     "canvases/r_skin.json": "c401e6839eaac4082de8b768a5d1d15a2d89b93285500dcd52f539eefa1abe8a",
     "views/view.png": "6797d5f8d8b491f9801b8ba10f306ac16f675ef8f268dd215c38bf448f321fa5"
+   },
+   "removed": []
+  },
+  "kit2000-render-clip": {
+   "reply": "f7eac7213f9a9d10a2e3f4c8fc3e8822f4314ac41475f32067383f72a2711b05",
+   "files": {
+    "canvases/r_clip.json": "a68517555eace0ed13ebe2b5e2fba55f68b62e67b35c2d62d87ecfbed0745bbb",
+    "views/view.png": "4fe01c20842c2564e6d4fde1ed66409f15409c4f507bc5b024dd8091fef9eda9"
    },
    "removed": []
   },

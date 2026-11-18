@@ -1,0 +1,619 @@
+{
+  "name": "kit-render-after-40",
+  "fixture": "kit",
+  "pre": [
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre00",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre01",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre02",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre03",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre04",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre05",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre06",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre07",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre08",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre09",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre10",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre11",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre12",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre13",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre14",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre15",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre16",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre17",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre18",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre19",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre20",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre21",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre22",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre23",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre24",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre25",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre26",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre27",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre28",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre29",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre30",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre31",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre32",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre33",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre34",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre35",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre36",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre37",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre38",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    },
+    {
+      "tool": "art_model",
+      "args": {
+        "action": "render",
+        "name": "kit_rig",
+        "canvas": "r_pre39",
+        "clip": "sway",
+        "frames": 16,
+        "camera": "side",
+        "size": [
+          160,
+          120
+        ]
+      }
+    }
+  ],
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_rig",
+    "canvas": "r_clip",
+    "clip": "sway",
+    "frames": 16,
+    "camera": "side",
+    "size": [
+      160,
+      120
+    ]
+  }
+}
