@@ -107,28 +107,48 @@ const guard: GripPart = {
   grip: { contact: [15, 45], spin: [15, 50], thumb: "side" },
 };
 
-test("support hand on the hand guard: the old closing misses the wrap numbers, the grasp meets them", () => {
-  const old = fpRig(person, { gun: testCarbine(), eye });
-  const g: FpGun = testCarbine();
-  g.frames.parts = [guard];
-  const rig = fpRig(person, { gun: g, eye });
-  const ps = partShape(guard, g.body);
-  const c0 = fpCompose(old, FP_COMPOSITIONS.long.ready!);
-  const n0 = graspReport(old, c0.pose, ps, "L");
-  const c1 = fpCompose(rig, FP_COMPOSITIONS.long.ready!);
-  const n1 = graspReport(rig, c1.pose, ps, "L");
-  // the old closing: anchored inside the part, few phalanges on its surface
-  assert.ok(
-    n0.skinMm > 2 || n0.touching < 8 || n0.share < 0.6 || n0.tipOverTop > 0,
-    n0.reply,
-  );
-  // the grasp: the step 1 rows
-  assert.ok(n1.palmMm >= 0 && n1.palmMm <= 3, n1.reply);
-  assert.ok(n1.skinMm <= 2, n1.reply);
-  assert.ok(n1.touching >= 8 && n1.share >= 0.6, n1.reply);
-  assert.ok(n1.tipOverTop <= 0, n1.reply);
-  assert.deepEqual(n1.tieOff, [], n1.reply);
-  // graspMisses names what is left (spread and curl rows belong to later steps)
-  for (const m of graspMisses(n1))
-    assert.ok(/normal|spread|curl|fewer|finger in finger/.test(m), m);
-});
+const persons = {
+  female: person,
+  male: (() => {
+    const m = loadBase("male");
+    const mr = baseRig(m);
+    return {
+      p: {
+        mesh: { positions: m.positions, triangles: m.triangles },
+        sk: mr.skeleton,
+        w: mr.weights,
+        correctives: mr.correctives,
+      },
+      eye: landmarkAt(m, "right_eye") as V3,
+    };
+  })(),
+};
+
+for (const sex of ["female", "male"] as const)
+  test(`support hand on the hand guard (${sex}): the old closing misses the wrap numbers, the grasp meets them`, () => {
+    const who = sex === "female" ? person : persons.male.p;
+    const at = sex === "female" ? eye : persons.male.eye;
+    const old = fpRig(who, { gun: testCarbine(), eye: at });
+    const g: FpGun = testCarbine();
+    g.frames.parts = [guard];
+    const rig = fpRig(who, { gun: g, eye: at });
+    const ps = partShape(guard, g.body);
+    const c0 = fpCompose(old, FP_COMPOSITIONS.long.ready!);
+    const n0 = graspReport(old, c0.pose, ps, "L");
+    const c1 = fpCompose(rig, FP_COMPOSITIONS.long.ready!);
+    const n1 = graspReport(rig, c1.pose, ps, "L");
+    // the old closing: anchored inside the part, few phalanges on its surface
+    assert.ok(
+      n0.skinMm > 2 || n0.touching < 8 || n0.share < 0.6 || n0.tipOverTop > 0,
+      n0.reply,
+    );
+    // the grasp: the step 1 rows
+    assert.ok(n1.palmMm >= 0 && n1.palmMm <= 3, n1.reply);
+    assert.ok(n1.skinMm <= 2, n1.reply);
+    assert.ok(n1.touching >= 8 && n1.share >= 0.6, n1.reply);
+    assert.ok(n1.tipOverTop <= 0, n1.reply);
+    assert.deepEqual(n1.tieOff, [], n1.reply);
+    // graspMisses names what is left (normal, spread and curl rows wait on the arched palm)
+    for (const m of graspMisses(n1))
+      assert.ok(/normal|spread|curl|fewer|finger in finger/.test(m), m);
+  });

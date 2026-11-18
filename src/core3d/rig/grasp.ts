@@ -12,6 +12,7 @@ import type { Rigid, V3 } from "./math.ts";
 import {
   DEG,
   add,
+  len,
   cross,
   dist,
   dot,
@@ -42,7 +43,7 @@ import type {
   Side,
 } from "./fparms.ts";
 import { fpForward, fpSkin, handGoal, solveArm } from "./fparms.ts";
-import { FINGER_RANGES } from "./fpfingers.ts";
+import { FINGER_RANGES, spreadNeutral } from "./fpfingers.ts";
 
 type P2 = [number, number];
 
@@ -70,7 +71,27 @@ export interface GripPart {
     thumb: "side" | "over" | "opposed";
     /** The index wraps with the others (default) or lies forward along the side. */
     index?: "wrap" | "forward";
+    /**
+     * Which way the fingers go round the section from the palm: toward its down (a hand guard: under
+     * it, then up the far side; default) or toward its up (a pistol grip whose section up is the front
+     * strap: round the front).
+     */
+    wrap?: "down" | "up";
+    /** The fingers that wrap (0 index .. 3 little); default all four. A firing hand leaves the index to the trigger. */
+    fingers?: number[];
+    /**
+     * "web": the index knuckle sits at the span's upper end (a pistol grip: the web of the thumb at
+     * the top of the back strap) instead of the palm sliding over the span.
+     */
+    seat?: "web";
   };
+  /**
+   * The second hand's grip over this part and the first hand (a pistol held in two hands): the part
+   * joined with the first hand's capsules (partWithHand).
+   */
+  second?: GripPart["grip"];
+  /** The trigger guard (weapon space box): the firing hand's middle base phalanx lies under it, 0 to 3 mm off. */
+  triggerGuard?: { min: V3; max: V3 };
 }
 
 /** A part with its section resolved and its signed distance (weapon space, negative inside). */
@@ -231,6 +252,8 @@ export interface HandData {
   /** Vertices led by a hand, thumb or finger bone; palm vertices (hand and thumb base at least half). */
   verts: number[];
   palm: number[];
+  /** The vertices the hand bone leads (no thumb base): the seat check of an opposed-thumb grip. */
+  palmHand: number[];
   /** The palm point in the hand bone's frame (bone axis) and the palm skin's height over it, metres. */
   palmLocal: V3;
   palmSkin: number;
@@ -243,6 +266,8 @@ export interface HandData {
    */
   contactLocal: V3;
   contactSkin: number;
+  /** The index knuckle (base head) in the hand bone's frame. */
+  indexKnuckle: V3;
   /** Capsule radius per bone (0.8 of the vertex radius: a 3 to 5 sided loop over-states its flats). */
   rad: (b: number) => number;
   /** Per finger: the base joint's spread that lays it parallel to the middle finger, degrees. */
@@ -280,6 +305,9 @@ export function handData(rig: FpRig, S: Side): HandData {
   }
   const palmSet = new Set([hs.hand, hs.thumb[0]]);
   const palm = verts.filter((v) => share(rig, v, palmSet) >= 0.5);
+  const palmHand = verts.filter(
+    (v) => share(rig, v, new Set([hs.hand])) >= 0.5,
+  );
   const palmLocal = handGoal(rig, S, [0, 0, 0], [0, 0, 1], [1, 0, 0]).local;
   // ray from the bone-axis palm point along the palm normal to the rest skin
   const Hr = sk.bones[hs.hand].rest;
@@ -301,35 +329,13 @@ export function handData(rig: FpRig, S: Side): HandData {
   }
   if (!palmSkin) palmSkin = hs.palmZ - palmLocal[2];
   const rad = (b: number) => (hs.radius.get(b) ?? 0.008) * CAPSULE;
-  // neutral spread: each base bone as parallel to the middle finger's as the range lets it (rest)
-  const R = FINGER_RANGES.finger[0].z;
+  const neutral = spreadNeutral(rig, S);
   const restPose: FpPose = {
     name: "rest",
     angles: sk.bones.map(() => ({ x: 0, y: 0, z: 0 })),
     at: sk.bones.map((b) => [...b.head] as V3),
   };
   const mid = hs.fingers[1];
-  const neutral = hs.fingers.map((ch, f) => {
-    if (f === 1) return 0;
-    let bz = 0,
-      ba = Infinity;
-    for (let z = R[0]; z <= R[1]; z += 0.5) {
-      restPose.angles[ch[0]] = { x: 0, y: 0, z };
-      const P = fpForward(rig, restPose);
-      const a = Math.acos(
-        Math.min(
-          1,
-          dot(
-            norm(sub(P.world[ch[1]].t, P.world[ch[0]].t)),
-            norm(sub(P.world[mid[1]].t, P.world[mid[0]].t)),
-          ),
-        ),
-      );
-      if (a < ba) ((ba = a), (bz = z));
-    }
-    restPose.angles[ch[0]] = { x: 0, y: 0, z: 0 };
-    return bz;
-  });
   // the middle finger's line at rest (base head to end tip) in the hand bone's frame
   const P0 = fpForward(rig, restPose);
   const tipW = rApply(P0.world[mid[2]], [0, sk.bones[mid[2]].length, 0]);
@@ -344,6 +350,11 @@ export function handData(rig: FpRig, S: Side): HandData {
     sub(P0.world[mid[0]].t, P0.world[hs.hand].t),
   );
   const toK = perp(sub(knuckle, palmLocal), [0, 0, 1]);
+  // the index knuckle (base head) in the hand bone's frame
+  const indexKnuckle = qRot(
+    [-Hq[0], -Hq[1], -Hq[2], Hq[3]],
+    sub(P0.world[hs.fingers[0][0]].t, P0.world[hs.hand].t),
+  );
   const contactLocal = add(palmLocal, scl(toK, 0.3));
   // its skin: the first hand surface along the palm normal
   const co = rApply(Hr, contactLocal);
@@ -370,11 +381,13 @@ export function handData(rig: FpRig, S: Side): HandData {
     hs,
     verts,
     palm,
+    palmHand,
     palmLocal,
     palmSkin,
     fingerLocal,
     contactLocal,
     contactSkin,
+    indexKnuckle,
     rad,
     neutral,
   };
@@ -467,7 +480,9 @@ export function graspGoal(
   // the far side), then spun about the palm normal toward the muzzle
   const hand = rApply(place, [S === "L" ? 1 : -1, 0, 0]);
   let t = norm(cross(axW, dW));
-  if (dot(t, sub(rApply(place, [0, 0, 0]), hand)) < 0) t = scl(t, -1);
+  if (ps.part.grip.wrap === "up") {
+    if (dot(t, qRot(place.q, ps.up)) < 0) t = scl(t, -1);
+  } else if (dot(t, sub(rApply(place, [0, 0, 0]), hand)) < 0) t = scl(t, -1);
   const q0 = alignRotation([0, 0, 1], hd.fingerLocal, scl(dW, -1), t);
   const fingerOf = (q: HandGoal["q"]) => qRot(q, hd.fingerLocal);
   const qa = qNorm(qMul(qAxis(dW, spin * DEG), q0)),
@@ -544,7 +559,14 @@ export function graspPlace(
   const inv = rInv(place);
   const pal = rApply(inv, first.goal.palm);
   const rel = sub(pal, ps.part.frame.at);
-  const along = Math.max(slide[0], Math.min(slide[1], dot(rel, ps.axis)));
+  let along = Math.max(slide[0], Math.min(slide[1], dot(rel, ps.axis)));
+  if (g.seat === "web") {
+    // the index knuckle at the span's top: the contact point below it by the knuckle's offset across
+    // the palm (the fingers square to the axis lay the palm's across line along it)
+    const across = norm(cross([0, 0, 1], hd.fingerLocal));
+    const off = Math.abs(dot(sub(hd.indexKnuckle, hd.contactLocal), across));
+    along = Math.max(ps.part.span[0], ps.part.span[1] - off);
+  }
   const toHand = dot([S === "L" ? 1 : -1, 0, 0], ps.side) >= 0 ? 1 : -1;
   const phi = Math.atan2(toHand * dot(rel, ps.side), -dot(rel, ps.up)) / DEG;
   // spin read back as the fingers' angle toward the muzzle
@@ -571,7 +593,7 @@ export function graspPlace(
       arm = solveArm(rig, pose, goal, aim);
       const P = fpSkin(rig, pose);
       let pen = 0;
-      for (const v of hd.palm)
+      for (const v of g.thumb === "opposed" ? hd.palmHand : hd.palm)
         pen = Math.max(
           pen,
           -ps.sdf(rApply(inv, [P[3 * v], P[3 * v + 1], P[3 * v + 2]])),
@@ -691,10 +713,19 @@ export function graspFingers(
   const sumOf = (f: number) =>
     hs.fingers[f].reduce((t, b) => t + pose.angles[b].x, 0);
   const forward = ps.part.grip.index === "forward";
+  const wrapF = ps.part.grip.fingers ?? [0, 1, 2, 3];
+  // each finger's base spread: the adducted neutral, opened where neighbours' capsules overlap
+  const zs = hd.neutral.slice();
+  const others = (f: number) =>
+    wrapF.filter((h) => h !== f).flatMap((h) => hs.fingers[h]);
+  const nbs = (f: number) =>
+    [f - 1, f + 1]
+      .filter((h) => wrapF.includes(h) && !(forward && h === 0))
+      .map(sumOf);
   // nb: neighbours' total curl to stay within 40 degrees of (a wrap reads as one fist)
   const closeFinger = (f: number, done: number[], nb: number[] = []) => {
     const ch = hs.fingers[f];
-    pose.angles[ch[0]] = { x: 0, y: 0, z: hd.neutral[f] };
+    pose.angles[ch[0]] = { x: 0, y: 0, z: zs[f] };
     const set = (a: number[]) =>
       ch.forEach((b, k) => (pose.angles[b] = { ...pose.angles[b], x: a[k] }));
     const evalA = (a: number[]) => {
@@ -726,7 +757,8 @@ export function graspFingers(
         c += mm > 0 ? mm * mm * (k === 2 ? 1.5 : 1) : 60 * mm * mm;
       });
       const ov = Math.max(0, e.over * 1000);
-      c += 60 * ov * ov;
+      // over the top plane: a linear term as well, so a tenth of a millimetre still counts
+      c += 60 * ov * ov + 100 * ov;
       const tie = Math.max(0, t[1] / 3 - t[2], t[2] - (t[1] * 0.9 + 15));
       // a curl, not a flat finger standing on its base joint: the middle joint follows the base
       const flat = Math.max(0, 0.7 * t[0] - t[1]);
@@ -760,29 +792,54 @@ export function graspFingers(
           for (const s of [-1, 1]) {
             const t = [...a];
             t[k] = Math.max(0, Math.min(LIM[k], t[k] + s * step));
+            // the end joint stays inside its tie with the middle joint (a hard bound, not a cost)
+            t[2] = Math.min(LIM[2], t[1] * 0.9 + 15, Math.max(t[1] / 3, t[2]));
             const c = cost(t);
-            if (c < best - 1e-9) ((best = c), (a[k] = t[k]), (moved = true));
+            if (c < best - 1e-9) ((best = c), (a = t), (moved = true));
           }
       }
     }
     set(a);
   };
-  hs.fingers.forEach((_, f) => closeFinger(f, hs.fingers.slice(0, f).flat()));
+  wrapF.forEach((f, i) =>
+    closeFinger(
+      f,
+      wrapF.slice(0, i).flatMap((h) => hs.fingers[h]),
+    ),
+  );
   // balance: each finger closed again against its neighbours' curl (twice)
   for (let pass = 0; pass < 2; pass++)
-    for (let f = 0; f < 4; f++) {
-      const nb = [f - 1, f + 1].filter(
-        (h) => h >= 0 && h < 4 && !(forward && h === 0),
-      );
+    for (const f of wrapF) {
       if (forward && f === 0) continue;
-      closeFinger(
-        f,
-        hs.fingers.filter((_, h) => h !== f).flat(),
-        nb.map(sumOf),
-      );
+      closeFinger(f, others(f), nbs(f));
     }
+  // finger-to-finger capsules: a finger overlapping its neighbour toward the index opens away from
+  // it, 1 degree at a time, at most 4 (method step 4), and closes again
+  const away = Math.sign(hd.neutral[3] - hd.neutral[0]) || 1;
+  const overlapOf = (f: number, h: number) => {
+    const P = fpForward(rig, pose);
+    let o = 0;
+    for (const b of hs.fingers[f])
+      for (const q of hs.fingers[h]) {
+        const [a0, a1] = seg(P, b),
+          [b0, b1] = seg(P, q);
+        o = Math.max(o, rad(b) + rad(q) - segDist(a0, a1, b0, b1));
+      }
+    return o;
+  };
+  const opened = [0, 0, 0, 0];
+  for (let i = 1; i < wrapF.length; i++) {
+    const f = wrapF[i];
+    while (overlapOf(wrapF[i - 1], f) > 0.0005 && opened[f] < 4) {
+      opened[f] += 1;
+      zs[f] += away;
+      closeFinger(f, others(f), nbs(f));
+    }
+  }
   // thumb along the near face: pad on the surface, pointing toward the muzzle, clear of the index
   const th = hs.thumb;
+  // "side": along the part toward the muzzle; "opposed": round the far side toward the section's up
+  const thumbDir = ps.part.grip.thumb === "opposed" ? ps.up : ps.axis;
   const TR = FINGER_RANGES.thumb;
   const lo5 = [TR[0].x[0], TR[0].y[0], TR[0].z[0], TR[1].x[0], TR[2].x[0]],
     hi5 = [TR[0].x[1], TR[0].y[1], TR[0].z[1], TR[1].x[1], TR[2].x[1]];
@@ -797,7 +854,7 @@ export function graspFingers(
       c += q > 0 ? q * q * [0.2, 0.6, 1][k] : 60 * q * q;
     });
     const dir = qRot(inv.q, qRot(P.world[th[2]].q, [0, 1, 0]));
-    c += 600 * (1 - dot(dir, ps.axis)) ** 2;
+    c += 600 * (1 - dot(dir, thumbDir)) ** 2;
     const [t0, t1] = seg(P, th[2]);
     for (const b of hs.fingers[0]) {
       const [i0, i1] = seg(P, b);
@@ -827,7 +884,7 @@ export function graspFingers(
   evalT(ta);
   // step 7: the skinned mesh. A finger whose skin enters more than 1.5 mm closes again with a
   // thicker capsule (keeps its curl); what is left (the thumb) backs its worst joint off
-  const fingerBones = new Set([...hs.fingers.flat(), ...th]);
+  const fingerBones = new Set([...wrapF.flatMap((f) => hs.fingers[f]), ...th]);
   const lead = (v: number) => {
     let b = -1,
       s = 0;
@@ -844,7 +901,7 @@ export function graspFingers(
     if (vset.has(T[3 * t]) && vset.has(T[3 * t + 1]) && vset.has(T[3 * t + 2]))
       tris.push(t);
   const fingerOf = new Map<number, number>();
-  hs.fingers.forEach((ch, f) => ch.forEach((b) => fingerOf.set(b, f)));
+  for (const f of wrapF) hs.fingers[f].forEach((b) => fingerOf.set(b, f));
   for (let round = 0; round < 4; round++) {
     const P = fpSkin(rig, pose);
     // the deepest skin per finger bone (the bone that leads the vertex)
@@ -885,14 +942,7 @@ export function graspFingers(
         redo.add(fingerOf.get(b)!);
       }
     if (!redo.size) break;
-    for (const f of redo)
-      closeFinger(
-        f,
-        hs.fingers.filter((_, h) => h !== f).flat(),
-        [f - 1, f + 1]
-          .filter((h) => h >= 0 && h < 4 && !(forward && h === 0))
-          .map(sumOf),
-      );
+    for (const f of redo) closeFinger(f, others(f), nbs(f));
   }
   let backed = 0,
     worst = 0;
@@ -937,7 +987,7 @@ export function graspFingers(
     extraMm: hs.fingers.map(
       (ch) => Math.max(...ch.map((b) => extra.get(b) ?? 0)) * 1000,
     ),
-    spread: hs.fingers.map((ch) => pose.angles[ch[0]].z),
+    spread: zs,
     thumb: th.map((b) => ({ ...pose.angles[b] })),
     backed,
     skinMm: worst * 1000,
@@ -973,6 +1023,10 @@ export interface GraspNumbers {
   /** Deepest finger capsule in another finger's capsule, mm. */
   fingerInFinger: number;
   flex: number[][];
+  /** The wrapping fingers (0 index .. 3 little) the numbers count. */
+  fingers: number[];
+  /** Firing hand: the middle base phalanx's capsule to the trigger guard, mm. */
+  guardMm?: number;
   /** The thumb's end bone against the part's axis toward the muzzle, degrees, and its pad's gap, mm. */
   thumbDeg: number;
   thumbGap: number;
@@ -994,6 +1048,7 @@ export function graspReport(
   const inv = rInv(place);
   const g = (q: V3) => rApply(inv, q);
   const contactMax = (f: number) => (f === 3 ? 0.008 : 0.004);
+  const wrapF = ps.part.grip.fingers ?? [0, 1, 2, 3];
   const gaps: number[][] = [];
   const perFinger = [0, 0, 0, 0];
   let touching = 0,
@@ -1011,6 +1066,7 @@ export function graspReport(
               rad(b),
           );
         const L = sk.bones[b].length;
+        if (!wrapF.includes(f)) return m * 1000;
         allLen += L;
         if (m >= -0.0015 && m <= contactMax(f)) {
           touching += 1;
@@ -1024,7 +1080,11 @@ export function graspReport(
       g(rApply(P.world[ch[2]], [0, sk.bones[ch[2]].length, 0])),
       ps.part.frame.at,
     );
-    tipOver = Math.max(tipOver, (dot(tip, ps.up) + rad(ch[2]) - ps.top) * 1000);
+    if (wrapF.includes(f))
+      tipOver = Math.max(
+        tipOver,
+        (dot(tip, ps.up) + rad(ch[2]) - ps.top) * 1000,
+      );
   });
   const Hw = P.world[hs.hand];
   const n = qRot(Hw.q, [0, 0, 1]);
@@ -1060,26 +1120,31 @@ export function graspReport(
   const names = ["index", "middle", "ring", "little"];
   const flex = hs.fingers.map((ch) => ch.map((b) => pose.angles[b].x));
   const tieOff = names.filter((_, f) => {
+    if (!wrapF.includes(f)) return false;
     const [, m, en] = flex[f];
     return en < m / 3 - 0.5 || en > 0.9 * m + 15 + 0.5;
   });
   const spread = hs.fingers.map(
     (ch, f) => pose.angles[ch[0]].z - hd.neutral[f],
   );
+  // neighbours among the wrapping fingers
+  const pairs = wrapF.slice(1).map((f, i) => [wrapF[i], f]);
   const spreadStep = Math.max(
-    ...[0, 1, 2].map((k) => Math.abs(spread[k] - spread[k + 1])),
+    0,
+    ...pairs.map(([a, b]) => Math.abs(spread[a] - spread[b])),
   );
   const curl = flex.map((a) => a[0] + a[1] + a[2]);
   const curlStep = Math.max(
-    ...[0, 1, 2].map((k) => Math.abs(curl[k] - curl[k + 1])),
+    0,
+    ...pairs.map(([a, b]) => Math.abs(curl[a] - curl[b])),
   );
   let fif = 0;
   const segOf = (b: number): [V3, V3] => [
     P.world[b].t,
     rApply(P.world[b], [0, sk.bones[b].length, 0]),
   ];
-  for (let f = 0; f < 4; f++)
-    for (let h = f + 1; h < 4; h++)
+  for (const f of wrapF)
+    for (const h of wrapF.filter((x) => x > f))
       for (const b of hs.fingers[f])
         for (const o of hs.fingers[h]) {
           const [a0, a1] = segOf(b),
@@ -1105,12 +1170,27 @@ export function graspReport(
       ps.sdf(g(rApply(P.world[t3], [0, s * sk.bones[t3].length, 0]))) - rad(t3),
     );
   thumbGap *= 1000;
+  // the firing hand: the middle base phalanx's capsule under the trigger guard, mm: the box distance in
+  // the weapon's side view (y, z), as the phalanx lies on the grip's side and the guard is narrower
+  let guardMm: number | undefined;
+  const tg = ps.part.triggerGuard;
+  if (tg) {
+    const b = hs.fingers[1][0];
+    guardMm = Infinity;
+    for (const s of [0.2, 0.4, 0.6, 0.8, 1]) {
+      const q = g(rApply(P.world[b], [0, s * sk.bones[b].length, 0]));
+      const d = Math.hypot(
+        ...[1, 2].map((k) => Math.max(0, tg.min[k] - q[k], q[k] - tg.max[k])),
+      );
+      guardMm = Math.min(guardMm, (d - rad(b)) * 1000);
+    }
+  }
   const f1 = (x: number) => x.toFixed(1);
   const reply =
     `${S} hand on the ${ps.part.name}: distal palm skin ${f1(palmMm)} mm off the surface (palm centre ${f1(palmCentreMm)}), normal ${normalDeg.toFixed(0)} deg off; ` +
-    `${touching} of 12 phalanges touch (${(share * 100).toFixed(0)} % of finger length); skin ${f1(skin * 1000)} mm inside; ` +
+    `${touching} of ${3 * wrapF.length} phalanges touch (${(share * 100).toFixed(0)} % of finger length); skin ${f1(skin * 1000)} mm inside; ` +
     `highest fingertip ${f1(tipOver)} mm against the top plane; end joint tie ${tieOff.length ? `off on ${tieOff.join(", ")}` : "holds"}; ` +
-    `spread off neutral ${spread.map((x) => x.toFixed(0)).join("/")} deg; neighbours' curl differ up to ${curlStep.toFixed(0)} deg; finger in finger ${f1(Math.max(0, fif))} mm; thumb ${thumbDeg.toFixed(0)} deg off the axis, pad ${f1(thumbGap)} mm off`;
+    `spread off neutral ${spread.map((x) => x.toFixed(0)).join("/")} deg; neighbours' curl differ up to ${curlStep.toFixed(0)} deg; finger in finger ${f1(Math.max(0, fif))} mm; thumb ${thumbDeg.toFixed(0)} deg off the axis, pad ${f1(thumbGap)} mm off${guardMm !== undefined ? `; middle base phalanx ${f1(guardMm)} mm under the trigger guard` : ""}`;
   return {
     palmMm,
     palmCentreMm,
@@ -1118,6 +1198,8 @@ export function graspReport(
     gaps,
     touching,
     perFinger,
+    fingers: wrapF,
+    ...(guardMm !== undefined ? { guardMm } : {}),
     share,
     skinMm: skin * 1000,
     tipOverTop: tipOver,
@@ -1136,7 +1218,64 @@ export function graspReport(
 /** The part of a weapon by name, with its section resolved against the weapon's body. */
 export function gunPart(rig: FpRig, name: GripPartName): PartShape | null {
   const p = rig.gun.frames.parts?.find((x) => x.name === name);
-  return p ? partShape(p, rig.gun.body) : null;
+  if (!p) return null;
+  // the magazine and the bolt are their own meshes (weapon space at rest)
+  const mesh =
+    name === "magazine"
+      ? (rig.gun.magazine ?? rig.gun.body)
+      : name === "bolt"
+        ? (rig.gun.bolt ?? rig.gun.body)
+        : rig.gun.body;
+  return partShape(p, mesh);
+}
+
+/** One hand's bone capsules in weapon space (hand bone at the palm's thickness), for a hand over a hand. */
+export function handCapsules(
+  rig: FpRig,
+  pose: FpPose,
+  S: Side,
+): { a: V3; b: V3; r: number }[] {
+  const hd = handData(rig, S);
+  const { hs, rad } = hd;
+  const P = fpForward(rig, pose);
+  const inv = rInv(P.world[rig.roots.weapon]);
+  const cap = (b: number, r: number) => ({
+    a: rApply(inv, P.world[b].t),
+    b: rApply(inv, rApply(P.world[b], [0, rig.sk.bones[b].length, 0])),
+    r,
+  });
+  return [
+    cap(hs.hand, hd.palmSkin * 0.8),
+    ...[...hs.thumb, ...hs.fingers.flat()].map((b) => cap(b, rad(b))),
+  ];
+}
+
+/** Distance from a point to a segment, metres. */
+const pointSeg = (p: V3, a: V3, b: V3) => {
+  const ab = sub(b, a);
+  const t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
+  return len(sub(p, add(a, scl(ab, t))));
+};
+
+/**
+ * A part joined with the other hand's capsules (a pistol's second hand closing over the firing
+ * hand): the signed distance is the least of the part's and the capsules'. `handSdf` is the
+ * capsules' alone (the support phalanges on the firing hand, and hand in hand).
+ */
+export function partWithHand(
+  ps: PartShape,
+  caps: { a: V3; b: V3; r: number }[],
+): PartShape & { handSdf: (q: V3) => number } {
+  const handSdf = (q: V3) => {
+    let m = Infinity;
+    for (const c of caps) m = Math.min(m, pointSeg(q, c.a, c.b) - c.r);
+    return m;
+  };
+  return {
+    ...ps,
+    sdf: (q) => Math.min(ps.sdf(q), handSdf(q)),
+    handSdf,
+  };
 }
 
 /**
@@ -1151,30 +1290,36 @@ export function graspMisses(
   const f1 = (x: number) => x.toFixed(1);
   const skinMax = opts.gloved ? 3 : 2;
   if (n.palmMm < 0 || n.palmMm > 3)
-    out.push(`support palm skin ${f1(n.palmMm)} mm off the part (0 to 3)`);
+    out.push(`palm skin ${f1(n.palmMm)} mm off the part (0 to 3)`);
   if (n.normalDeg > 10)
     out.push(
-      `support palm normal ${n.normalDeg.toFixed(0)} deg off the surface (most 10)`,
+      `palm normal ${n.normalDeg.toFixed(0)} deg off the surface (most 10)`,
     );
-  if (n.touching < 8 || n.share < 0.6)
+  // two thirds of the wrapping fingers' phalanges (8 of 12; 6 of 9 for a firing hand)
+  const all = 3 * n.fingers.length,
+    need = Math.ceil((2 * all) / 3);
+  if (n.touching < need || n.share < 0.6)
     out.push(
-      `support fingers: ${n.touching} of 12 phalanges, ${(n.share * 100).toFixed(0)} % of length touch (least 8, 60 %)`,
+      `fingers: ${n.touching} of ${all} phalanges, ${(n.share * 100).toFixed(0)} % of length touch (least ${need}, 60 %)`,
     );
   const names = ["index", "middle", "ring"];
-  const few = names.filter((_, f) => n.perFinger[f] < 2);
+  const few = names.filter(
+    (_, f) => n.fingers.includes(f) && n.perFinger[f] < 2,
+  );
   if (few.length)
-    out.push(`support ${few.join(", ")} touch with fewer than 2 phalanges`);
+    out.push(`${few.join(", ")} touch with fewer than 2 phalanges`);
   if (n.skinMm > skinMax)
-    out.push(
-      `support hand skin ${f1(n.skinMm)} mm inside the part (most ${skinMax})`,
-    );
+    out.push(`hand skin ${f1(n.skinMm)} mm inside the part (most ${skinMax})`);
   if (n.tipOverTop > 0)
     out.push(
-      `support fingertip ${f1(n.tipOverTop)} mm over the part's top plane (most 0)`,
+      `fingertip ${f1(n.tipOverTop)} mm over the part's top plane (most 0)`,
     );
   if (n.tieOff.length)
     out.push(`end joint off its middle joint on ${n.tieOff.join(", ")}`);
-  if (Math.max(...n.spread.map(Math.abs)) > 6 || n.spreadStep > 6)
+  if (
+    Math.max(...n.fingers.map((f) => Math.abs(n.spread[f]))) > 6 ||
+    n.spreadStep > 6
+  )
     out.push(
       `spread ${n.spread.map((x) => x.toFixed(0)).join("/")} deg off neutral (most 6, neighbours 6)`,
     );
@@ -1182,6 +1327,10 @@ export function graspMisses(
     out.push(`neighbours' curl differ ${n.curlStep.toFixed(0)} deg (most 45)`);
   if (n.fingerInFinger > 1)
     out.push(`finger in finger ${f1(n.fingerInFinger)} mm (most 1)`);
+  if (n.guardMm !== undefined && (n.guardMm < 0 || n.guardMm > 3))
+    out.push(
+      `middle base phalanx ${f1(n.guardMm)} mm from the trigger guard (0 to 3)`,
+    );
   return out;
 }
 

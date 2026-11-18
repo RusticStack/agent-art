@@ -1,11 +1,13 @@
 // Finger joints of the first-person hands kept inside their anatomical range. Each finger has three
 // joints (base, middle, end); the thumb three bones. Angles are the bone's local angles in degrees:
 // x flexes toward the palm, y twists about the bone, z spreads sideways. A finger never bends
-// backward at any joint, spreads only a few degrees past its base joint, and its end joint follows
+// backward at any joint, spreads at most SPREAD degrees either side of its adducted neutral (parallel to the middle finger), and its end joint follows
 // its middle joint (the shared tendon: at least a third of it, at most 0.9 of it plus 15 degrees). A finger that rests on nothing
 // takes a relaxed curl instead of standing straight.
 
 import type { FpPose, FpRig, Side } from "./fparms.ts";
+import { fpForward } from "./fparms.ts";
+import { dot, norm, sub } from "./math.ts";
 import { handShape } from "./thumb.ts";
 
 type R = [number, number];
@@ -18,6 +20,7 @@ export interface JointRange {
 /** The ranges, per finger joint (base, middle, end) and per thumb bone, degrees. */
 export const FINGER_RANGES: { finger: JointRange[]; thumb: JointRange[] } = {
   finger: [
+    // base z: stated about each finger's adducted neutral (spreadRange); this entry is the middle finger's
     { x: [0, 90], y: [-5, 5], z: [-10, 10] },
     { x: [0, 100], y: [-3, 3], z: [-3, 3] },
     { x: [0, 75], y: [-3, 3], z: [-3, 3] },
@@ -44,6 +47,83 @@ export interface FingerIssue {
   value: number;
   range?: R;
 }
+
+/** Base spread either side of the adducted neutral, degrees (the base joint's z range). */
+export const SPREAD = 10;
+const neutralCache = new WeakMap<FpRig, Partial<Record<Side, number[]>>>();
+
+/**
+ * The adducted neutral per finger (index .. little): the base joint's spread that lays the finger
+ * parallel to the middle finger at rest, degrees (searched over +-40). A rest mesh whose fingers fan
+ * (the index 28 degrees off the middle finger) gets its neutral here, and the base range is stated
+ * about it (`spreadRange`), not about the fan.
+ */
+export function spreadNeutral(rig: FpRig, S: Side): number[] {
+  const c = neutralCache.get(rig)?.[S];
+  if (c) return c;
+  const hs = handShape(rig.sides[S], S);
+  const pose: FpPose = {
+    name: "rest",
+    angles: rig.sk.bones.map(() => ({ x: 0, y: 0, z: 0 })),
+    at: rig.sk.bones.map((b) => [...b.head] as [number, number, number]),
+  };
+  const mid = hs.fingers[1];
+  const dirOf = (P: ReturnType<typeof fpForward>, ch: number[]) =>
+    norm(sub(P.world[ch[1]].t, P.world[ch[0]].t));
+  const out = hs.fingers.map((ch, f) => {
+    if (f === 1) return 0;
+    let bz = 0,
+      ba = Infinity;
+    for (let z = -40; z <= 40; z += 0.5) {
+      pose.angles[ch[0]] = { x: 0, y: 0, z };
+      const P = fpForward(rig, pose);
+      const a = Math.acos(Math.min(1, dot(dirOf(P, ch), dirOf(P, mid))));
+      if (a < ba) ((ba = a), (bz = z));
+    }
+    pose.angles[ch[0]] = { x: 0, y: 0, z: 0 };
+    return bz;
+  });
+  if (!neutralCache.has(rig)) neutralCache.set(rig, {});
+  neutralCache.get(rig)![S] = out;
+  return out;
+}
+
+/** The index abducts further toward the thumb (a trigger finger reaching forward), degrees. */
+export const INDEX_ABDUCT = 25;
+
+/**
+ * The base joint's spread range of finger `f` (0 index .. 3 little): the neutral +- SPREAD; the
+ * index reaches INDEX_ABDUCT toward the thumb (toward its rest fan, never past it).
+ */
+export function spreadRange(rig: FpRig, S: Side, f: number): R {
+  const ns = spreadNeutral(rig, S);
+  const n = ns[f];
+  if (f !== 0) return [n - SPREAD, n + SPREAD];
+  // toward the thumb: back toward z = 0 (the rest fan)
+  const reach = Math.min(INDEX_ABDUCT, Math.abs(n));
+  return n > 0 ? [n - reach, n + SPREAD] : [n - SPREAD, n + reach];
+}
+
+/** How far the trigger index stays off parallel to the middle finger, degrees (their skins touch at parallel). */
+export const TRIGGER_CLEAR = 3;
+
+/**
+ * The trigger index's base spread range: the index's range, kept TRIGGER_CLEAR short of parallel
+ * on the middle finger's side, since the middle finger beside it may be straight or wrapped.
+ */
+export function triggerSpread(rig: FpRig, S: Side): R {
+  const n = spreadNeutral(rig, S)[0];
+  const [lo, hi] = spreadRange(rig, S, 0);
+  return n > 0
+    ? [lo, Math.min(hi, n - TRIGGER_CLEAR)]
+    : [Math.max(lo, n + TRIGGER_CLEAR), hi];
+}
+
+/** The range of finger joint `k` of finger `f`, the base spread stated about the neutral. */
+const fingerRange = (rig: FpRig, S: Side, f: number, k: number): JointRange =>
+  k === 0
+    ? { ...FINGER_RANGES.finger[0], z: spreadRange(rig, S, f) }
+    : FINGER_RANGES.finger[k];
 
 const fingersOf = (rig: FpRig, S: Side) => {
   const hs = handShape(rig.sides[S], S);
@@ -74,7 +154,7 @@ export function fingerIssues(
     };
     thumb.forEach((b, k) => check(b, FINGER_RANGES.thumb[k]));
     fingers.forEach((ch, f) => {
-      ch.forEach((b, k) => check(b, FINGER_RANGES.finger[k]));
+      ch.forEach((b, k) => check(b, fingerRange(rig, S, f, k)));
       const mid = pose.angles[ch[1]].x,
         end = pose.angles[ch[2]].x;
       if (
@@ -131,7 +211,7 @@ export function clampFingers(
         ch.forEach((b, k) =>
           set(b, "x", Math.max(pose.angles[b].x, RELAXED[k])),
         );
-      ch.forEach((b, k) => clamp(b, FINGER_RANGES.finger[k]));
+      ch.forEach((b, k) => clamp(b, fingerRange(rig, S, f, k)));
       const mid = pose.angles[ch[1]].x;
       set(
         ch[2],

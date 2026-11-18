@@ -367,6 +367,8 @@ export interface FpMeasure {
   trigger?: number;
   /** The support hand on a stated hand guard: the grip's section 4 numbers (grasp.ts). */
   grasp?: GraspNumbers;
+  /** The firing hand on a stated pistol grip (or pistol frame): its section 4 numbers. */
+  fire?: GraspNumbers;
 }
 
 /** The vertex lists of each hand (hand and finger bones own most of the vertex). */
@@ -644,6 +646,7 @@ export function fpMeasure(
   const tr = triggerMm(rig, pose, F);
   // a long gun that states its hand guard: the support hand's grip numbers
   const guard = fr.fore ? gunPart(rig, "handguard") : null;
+  const grip = gunPart(rig, "pistol_grip") ?? gunPart(rig, "pistol_frame");
   const cr =
     opts.crossings === false ? { all: 0, added: 0 } : poseCrossings(rig, P);
   return {
@@ -660,6 +663,7 @@ export function fpMeasure(
     turn: gunTurn(rig, place, F),
     ...(tr !== undefined ? { trigger: tr } : {}),
     ...(guard ? { grasp: graspReport(rig, pose, guard, Sd) } : {}),
+    ...(grip ? { fire: graspReport(rig, pose, grip, F) } : {}),
   };
 }
 
@@ -706,7 +710,8 @@ export function targetResiduals(
     );
   if (m.crossings > 2)
     misses.push(`${m.crossings} crossings added by the pose (most 2)`);
-  if (m.grasp) misses.push(...graspMisses(m.grasp));
+  if (m.grasp) misses.push(...graspMisses(m.grasp).map((x) => `support ${x}`));
+  if (m.fire) misses.push(...graspMisses(m.fire).map((x) => `firing ${x}`));
   return { anchors, misses };
 }
 
