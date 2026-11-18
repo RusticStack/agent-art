@@ -7,17 +7,19 @@ import {
   BEARDS,
 } from "../../../../../src/core3d/human/hair/styles.ts";
 import { loadMesh } from "../../../../../src/core3d/backends/mesh.ts";
+import { crossings } from "../../../../../src/core3d/rig/measure.ts";
 
 const lib = await loadMesh();
 const ALL = { ...HAIR_STYLES, ...BEARDS };
 const names = process.argv[2] ? process.argv[2].split(",") : Object.keys(ALL);
-for (const sex of ["female", "male"] as const) {
+const sexes = (process.env.SEX ?? "female,male").split(",") as ("female" | "male")[];
+for (const sex of sexes) {
   const f = loadBase(sex);
   for (const n of names) {
     const h = await buildHair(ALL[n], f, { lib });
     const x = h.facts;
     console.log(
-      `${sex} ${n}: ${x.triangles} tris ${x.closed ? "closed" : "OPEN"} pieces ${x.pieces} tips ${x.tips}${ALL[n].tips !== undefined ? `/${ALL[n].tips}` : ""} spikes ${x.spikes} planes ${x.plane_mm} mm ${x.inBudget ? "" : "OUT OF BUDGET"} ${h.ms} ms`,
+      `${sex} ${n}: ${x.triangles} tris ${x.closed ? "closed" : "OPEN"} pieces ${x.pieces} tips ${x.tips}${ALL[n].tips !== undefined ? `/${ALL[n].tips}` : ""} spikes ${x.spikes} cross ${crossings(h.positions, h.triangles).count} planes ${x.plane_mm} mm ${x.inBudget ? "" : "OUT OF BUDGET"} ${h.ms} ms`,
     );
   }
 }
