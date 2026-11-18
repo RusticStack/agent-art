@@ -71,7 +71,10 @@ export interface HoldSpec {
   stance: HoldStance;
   /** The firing hand (default "R"). */
   hand?: "L" | "R";
-  /** The firing-side eye at rest (world, metres); the head bone carries it. */
+  /**
+   * The firing-side eye at rest (world, metres): the iris front (the base's `right_eye` landmark);
+   * the sight point is `SIGHT_BEHIND_IRIS` behind it. The head bone carries it.
+   */
   eye: V3;
   /** Where the muzzle points (world, metres; default straight ahead of the eye). */
   aim?: V3;
@@ -96,6 +99,12 @@ export interface HoldSpec {
   /** Cost per metre of an elbow off its stated height (default 200; first-person views hold it harder). */
   elbowWeight?: number;
 }
+
+/**
+ * How far the sight point sits behind the iris front, metres, along the rest forward (+z): the
+ * eyeball's front pole stands 2.1 mm ahead of the domed lid surface the holds were solved to.
+ */
+export const SIGHT_BEHIND_IRIS = 0.0021;
 
 /** The first-person camera at the eye: where it looks (the aim), its up, field of view and near plane. */
 export interface HoldCamera {
@@ -789,9 +798,15 @@ export function solveHold(
     );
   const elb = { ...DEFAULT_ELBOWS[st], ...(spec.elbows ?? {}) };
   const head = boneIndex(sk, "head", "hold");
+  // the sight point: behind the iris front, where the eye's front sat before the eyeballs (P7.10)
+  const sightEye: V3 = [
+    spec.eye[0],
+    spec.eye[1],
+    spec.eye[2] - SIGHT_BEHIND_IRIS,
+  ];
   const eyeLocal = rApply(
     { q: qConj(sk.bones[head].rest.q), t: [0, 0, 0] },
-    sub(spec.eye, sk.bones[head].rest.t),
+    sub(sightEye, sk.bones[head].rest.t),
   );
   const eyeAt = (P: ReturnType<typeof forward>) =>
     rApply(P.world[head], eyeLocal);
