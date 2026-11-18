@@ -6,6 +6,10 @@
 // regions, landmarks (cast again), the morphs (the body's own offsets kept; the head's carried by
 // head-carry; the lids and the gaze as morphs: the eye rig), and the vertex maps from the old hashes.
 // Usage: node splice.ts <folder with the old base-female.json and base-male.json> <out folder>
+// P7.10b option (off by default, not applied to the published bases): P710_FIRST=<folder with the
+// 45862f2685f45beb bases> puts the body corners, source weights, body morph offsets and body
+// landmarks back as on that base; P710_NECKJOINT=1 also places neck_front and crown so the
+// skeleton's neck joint is that base's. See handover/P7.10.md, "Base check (P7.10b)".
 import fs from "node:fs";
 import path from "node:path";
 import { fixedFromJSON } from "../../../../../src/core3d/soft/fixed/json.ts";
@@ -116,6 +120,52 @@ for (const sex of ["female", "male"] as const) {
   const nb = order.length;
   const P: number[] = [];
   for (const v of order) P.push(P0[v * 3], P0[v * 3 + 1], P0[v * 3 + 2]);
+  // P7.10b: the body below the head as on the first base (45862f2685f45beb, folder P710_FIRST):
+  // the dense remesh had moved its top corners (neck ring, upper chest) by 0.5 to 5.4 mm
+  const first = process.env.P710_FIRST
+    ? fixedFromJSON(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(process.env.P710_FIRST, `base-${sex}.json`),
+            "utf8",
+          ),
+        ).frozen as JsonObject,
+      )
+    : null;
+  // body corner to its first-base corner (-1: none)
+  const firstOf = new Int32Array(nb).fill(-1);
+  if (first) {
+    const fg = groupRegions();
+    const headLeaf =
+      /^(scalp|forehead|nose|lips|chin|jaw|(left|right)_(eye|brow|ear|cheek))$/;
+    const fHead = new Set<number>();
+    for (const r of first.regions)
+      if (!fg[r.name] && headLeaf.test(r.name))
+        for (const v of r.vertices) fHead.add(v);
+    const FP = first.positions;
+    const back: string[] = [];
+    for (let i = 0; i < FP.length / 3; i++) {
+      if (fHead.has(i)) continue;
+      let bd = 0.006,
+        bj = -1;
+      for (let j = 0; j < nb; j++) {
+        const d = Math.hypot(
+          P[j * 3] - FP[i * 3],
+          P[j * 3 + 1] - FP[i * 3 + 1],
+          P[j * 3 + 2] - FP[i * 3 + 2],
+        );
+        if (d < bd) ((bd = d), (bj = j));
+      }
+      if (bj < 0) continue;
+      firstOf[bj] = i;
+      if (bd < 1e-7) continue;
+      for (let q = 0; q < 3; q++) P[bj * 3 + q] = FP[i * 3 + q];
+      back.push(`${bj} ${(bd * 1000).toFixed(2)} mm`);
+    }
+    console.log(
+      `${sex}: ${back.length} body corners back on the first base: ${back.join(", ")}`,
+    );
+  }
   const T: number[] = [];
   const triOld = new Int32Array(F0).fill(-1);
   for (const t of keptT) {
@@ -465,6 +515,28 @@ for (const sex of ["female", "male"] as const) {
       bw[i * st + q] = bw0.data[v * st + q];
     }
   });
+  // P7.10b: the body's source weights as on the first base
+  if (first) {
+    const fi = first.carried.perVertex.source_bone,
+      fw = first.carried.perVertex.source_weight;
+    if (fi.stride !== st) throw new Error("splice: first base weight stride");
+    let changed = 0;
+    firstOf.forEach((o, i) => {
+      if (o < 0) return;
+      for (let q = 0; q < st; q++) {
+        if (
+          bi[i * st + q] !== fi.data[o * st + q] ||
+          Math.abs(bw[i * st + q] - fw.data[o * st + q]) > 1e-7
+        )
+          changed++;
+        bi[i * st + q] = fi.data[o * st + q];
+        bw[i * st + q] = fw.data[o * st + q];
+      }
+    });
+    console.log(
+      `${sex}: body source weights from the first base (${changed} values differed)`,
+    );
+  }
   const oldHead = new SurfaceGrid(
     P0,
     T0,
@@ -573,6 +645,7 @@ for (const sex of ["female", "male"] as const) {
       how: { from: "P7.10 head template", gap_mm: +(cp.d * 1000).toFixed(2) },
     });
   }
+  if (first) keepFirstLandmarks(f, first, sex);
 
   // morphs: the stored three and every human morph that moves the head, carried
   const have = new Set(f0.morphs.map((x) => x.name));
@@ -626,6 +699,20 @@ for (const sex of ["female", "male"] as const) {
         Q.set(R, b.o * 3);
       });
     write.push([name, Q]);
+  }
+  // P7.10b: the body's morph offsets as on the first base (every morph it has; none for the rest)
+  if (first) {
+    const ff = withHumanMorphs(first).fixed;
+    const FP = first.positions;
+    for (const [name, Q] of write) {
+      const has = ff.morphs.some((x) => x.name === name);
+      const A = has ? posed(ff, { [name]: 1 }) : FP;
+      firstOf.forEach((o, j) => {
+        if (o < 0) return;
+        for (let q = 0; q < 3; q++)
+          Q[j * 3 + q] = Pf[j * 3 + q] + (A[o * 3 + q] - FP[o * 3 + q]);
+      });
+    }
   }
   for (const [name, Q] of write) {
     const r = applyFixed(f, [{ morph: "difference", name }], {
@@ -830,4 +917,124 @@ function openRing(T: number[]): number[] {
         .flatMap(([key]) => key.split(",").map(Number)),
     ),
   ];
+}
+
+/**
+ * P7.10b: the landmarks of the first base (45862f2685f45beb) whose triangle is still on the body
+ * take that triangle and barycentric again; `neck_front` and `crown` are placed so the skeleton's
+ * neck joint (`baseSkeleton`: [0, neck_front.y, (neck_front.z + crown.z) / 2 - 0.02]) is the first
+ * base's, so no bone below the neck moves (neck_front on the neck's front midline at the old height,
+ * crown on the scalp's midline at the depth that keeps the sum).
+ */
+function keepFirstLandmarks(f: FixedMesh, o: FixedMesh, sex: string): void {
+  const key = (Q: ArrayLike<number>, i: number) =>
+    [0, 1, 2].map((q) => Q[i * 3 + q].toFixed(6)).join(",");
+  const idx = new Map<string, number>();
+  for (let i = 0; i < f.positions.length / 3; i++)
+    idx.set(key(f.positions, i), i);
+  const tk = new Map<string, number>();
+  for (let t = 0; t < f.triangles.length / 3; t++)
+    tk.set([0, 1, 2].map((q) => f.triangles[t * 3 + q]).join(","), t);
+  const kept: string[] = [];
+  for (const l of o.landmarks) {
+    const c = [0, 1, 2].map((q) =>
+      idx.get(key(o.positions, o.triangles[l.face * 3 + q])),
+    );
+    if (c.includes(undefined)) continue;
+    for (let r = 0; r < 3; r++) {
+      const t = tk.get([c[r], c[(r + 1) % 3], c[(r + 2) % 3]].join(","));
+      if (t === undefined) continue;
+      const k = f.landmarks.findIndex((x) => x.name === l.name);
+      f.landmarks[k] = {
+        ...f.landmarks[k],
+        face: t,
+        bary: [l.bary[r], l.bary[(r + 1) % 3], l.bary[(r + 2) % 3]],
+      };
+      kept.push(l.name);
+      break;
+    }
+  }
+  const at = (m: FixedMesh, n: string): V3 => {
+    const l = m.landmarks.find((x) => x.name === n)!;
+    return [0, 1, 2].map((q) =>
+      l.bary.reduce(
+        (s, w, j) => s + w * m.positions[m.triangles[l.face * 3 + j] * 3 + q],
+        0,
+      ),
+    ) as V3;
+  };
+  const onf = at(o, "neck_front"),
+    ocr = at(o, "crown");
+  if (!process.env.P710_NECKJOINT) {
+    console.log(
+      `${sex}: landmarks on their first-base faces: ${kept.join(", ")}`,
+    );
+    return;
+  }
+  const nfh = rayHit(f, [0, onf[1], 1], [0, 0, -1]);
+  const nfz = [0, 1, 2].reduce(
+    (s, j) =>
+      s + nfh.bary[j] * f.positions[f.triangles[nfh.face * 3 + j] * 3 + 2],
+    0,
+  );
+  const crh = rayHit(f, [0, 3, onf[2] + ocr[2] - nfz], [0, -1, 0]);
+  for (const [name, h] of [
+    ["neck_front", nfh],
+    ["crown", crh],
+  ] as const) {
+    const k = f.landmarks.findIndex((x) => x.name === name);
+    f.landmarks[k] = {
+      ...f.landmarks[k],
+      face: h.face,
+      bary: h.bary,
+      how: { from: "P7.10b: the first base's neck joint kept" },
+    };
+  }
+  console.log(
+    `${sex}: landmarks on their first-base faces: ${kept.join(", ")}; neck_front and crown keep the neck joint`,
+  );
+}
+
+/** The first triangle a ray meets (Moller-Trumbore), with its barycentric. */
+function rayHit(
+  f: FixedMesh,
+  o: V3,
+  d: V3,
+): { face: number; bary: [number, number, number] } {
+  const P = f.positions,
+    T = f.triangles;
+  let best = Infinity,
+    bf = -1,
+    bb: [number, number, number] = [0, 0, 0];
+  const c = (t: number, j: number) =>
+    [0, 1, 2].map((q) => P[T[t * 3 + j] * 3 + q]);
+  for (let t = 0; t < T.length / 3; t++) {
+    const a = c(t, 0),
+      b = c(t, 1),
+      cc = c(t, 2);
+    const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+      e2 = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+    const p = [
+      d[1] * e2[2] - d[2] * e2[1],
+      d[2] * e2[0] - d[0] * e2[2],
+      d[0] * e2[1] - d[1] * e2[0],
+    ];
+    const det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+    if (Math.abs(det) < 1e-14) continue;
+    const s = [o[0] - a[0], o[1] - a[1], o[2] - a[2]];
+    const u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det;
+    if (u < -1e-9 || u > 1 + 1e-9) continue;
+    const qv = [
+      s[1] * e1[2] - s[2] * e1[1],
+      s[2] * e1[0] - s[0] * e1[2],
+      s[0] * e1[1] - s[1] * e1[0],
+    ];
+    const v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) / det;
+    if (v < -1e-9 || u + v > 1 + 1e-9) continue;
+    const dist = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det;
+    if (dist > 0 && dist < best)
+      ((best = dist), (bf = t), (bb = [1 - u - v, u, v]));
+  }
+  if (bf < 0) throw new Error(`splice: no surface along the ray from ${o}`);
+  return { face: bf, bary: bb };
 }
