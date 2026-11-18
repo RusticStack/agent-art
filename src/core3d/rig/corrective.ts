@@ -253,6 +253,40 @@ export function skinLinear(
   return out;
 }
 
+/**
+ * withCorrectives then skinLinear for the listed vertices only: the same arithmetic per vertex in
+ * the same order, so those vertices carry the same bits. The array has the whole mesh's length;
+ * other vertices are left at 0.
+ */
+export function skinCorrectedAt(
+  rest: ArrayLike<number>,
+  list: Corrective[],
+  weights: number[],
+  w: Weights,
+  posed: Posed,
+  verts: Iterable<number>,
+): Float64Array {
+  const out = new Float64Array(rest.length);
+  const p: V3 = [0, 0, 0];
+  for (const v of verts) {
+    for (let a = 0; a < 3; a++) {
+      const i = 3 * v + a;
+      let x = +rest[i];
+      for (let k = 0; k < list.length; k++) {
+        const s = weights[k];
+        if (!s) continue;
+        x += list[k].offsets[i] * s;
+      }
+      p[a] = x;
+    }
+    const q = lbs([p[0], p[1], p[2]], w, v, posed);
+    out[3 * v] = q[0];
+    out[3 * v + 1] = q[1];
+    out[3 * v + 2] = q[2];
+  }
+  return out;
+}
+
 /** Makes one corrective at a key pose. The reply gives its size and the crossings before and after. */
 export function makeCorrective(
   mesh: TriMesh,

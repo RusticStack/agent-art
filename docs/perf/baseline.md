@@ -40,3 +40,16 @@ Later packages add one row per case they change, with their branch and date, bel
 - `look-clay`, `look-colors`, `look-textured`: one look sheet per mode, browser launch included.
 - `hard-build-cold`, `hard-build-store`: a small hard part built cold and from the build store.
 - `bake-occlusion`, `wear-fit`, `grip-compose`: occlusion bake (24 rays, 512 px), trousers fit check on the female base, support-hand grip compose on the test carbine.
+
+## OPT7: grip, skin and crossing search shape
+
+Median of 3, one case at a time, same machine. Outputs identical (corpus check same).
+
+| case | before wall ms | after wall ms | speed-up | before / after node peak RSS MB |
+|---|---|---|---|---|
+| grip-compose | 11081 (10577-11510) | 4147 (4063-4231) | 2.67 x | 217.4 / 207.7 |
+| grip-compose-male | 11108 (10668-11446) | 4239 (4214-4327) | 2.62 x | 215.6 / 216.1 |
+| pistol-two-compose | 23479 (22689-24047) | 8819 (8643-9488) | 2.66 x | 225 / 208.5 |
+| wear-fit | 3051 (2985-3149) | 2750 (2744-2778) | 1.11 x | 257.6 / 248.8 |
+
+New cases: `grip-compose-male` (the male support-hand compose), `pistol-two-compose` (the proof pistol in two hands, female, pose and both hands' reports hashed).
