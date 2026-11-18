@@ -593,8 +593,25 @@ export function fixFit(
   const PT = piece.triangles;
   // pairs: a soft piece's outer vertex v and inner vertex v + N move together
   const N = piece.kind === "soft" ? (piece.shell ?? nv / 2) : 0;
-  // at rest: faces crossing the body or a piece under it step out (outer and inner together)
-  const restLeft = resolveRest(body, P, PT, N, piece.anchors, under);
+  // at rest: faces crossing the body or a piece under it step out (outer and inner together);
+  // kept only when that leaves fewer crossings than were there
+  const restCount = (Q: Float64Array) =>
+    crossPairs(Q, PT, body.positions, body.triangles).count +
+    under.reduce(
+      (s, u) => s + crossPairs(Q, PT, u.positions, u.triangles).count,
+      0,
+    );
+  const restBefore = restCount(P);
+  let restLeft = restBefore;
+  if (restBefore) {
+    const Q = Float64Array.from(P);
+    resolveRest(body, Q, PT, N, piece.anchors, under);
+    const after = restCount(Q);
+    if (after < restBefore) {
+      P.set(Q);
+      restLeft = after;
+    }
+  }
   const nbr = neighbours(PT, nv);
   const restSurf = posedSurface(body.positions, body.triangles);
   const restD = new Float64Array(nv);
@@ -957,7 +974,7 @@ export function compressBody(
   const restJoined = joinSurfaces(
     pieces.map((p) => ({ P: p.positions, T: p.triangles })),
   );
-  const crossedAtRest = crossPairs(BP, BT, restJoined.P, restJoined.T).a;
+  const crossedAtRest = crossPairs(restJoined.P, restJoined.T, BP, BT).b;
   const nbr = neighbours(BT, nv);
   const carrier = { weights: body.weights };
   const book: KeyBook = {
@@ -1021,8 +1038,9 @@ export function compressBody(
         const want = new Float64Array(nv * 3);
         const wantLen = new Float64Array(nv);
         let pairs = 0;
-        const c = crossPairs(bp, BT, joined.P, joined.T);
-        for (const [fb, fq] of c.pairs) {
+        // counted as the check counts them (the piece first: the count depends on the order)
+        const c = crossPairs(joined.P, joined.T, bp, BT);
+        for (const [fq, fb] of c.pairs) {
           if (!owns[pieceOf[fq]][fb] || crossedAtRest.has(fb)) continue;
           pairs++;
           const a = corner(joined.P, joined.T[3 * fq]),

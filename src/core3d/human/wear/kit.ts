@@ -48,6 +48,7 @@ const glove = (fingers: "full" | "cut"): SoftSpec => ({
   even: 1,
   stiffness: 0.1,
   drape: false,
+  room: {},
   zones: [
     {
       near: { landmark: "left_knuckle_middle" },

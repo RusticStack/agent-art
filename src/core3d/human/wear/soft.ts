@@ -208,6 +208,12 @@ export interface SoftSpec {
   fill?: { region: string[]; passes?: number; room?: number };
   /** A sole built from the piece's own outline at the welt, part of the piece (a boot). */
   sole?: SoleSpec;
+  /**
+   * Shells per digit: every point of the cloth stays within `share` (default 0.5) of the free room
+   * along its normal to the next body part (a finger's side facing the next finger, a toe), and the
+   * cloth thins there, so the shells of two fingers meet in contact instead of crossing.
+   */
+  room?: { share?: number };
 }
 
 /** A ridge: `height` out (negative: a groove) within `width` of a plane through `at` facing `out`. */
@@ -1183,16 +1189,102 @@ export function buildSoft(
   }
   // thickness: inner surface, rolled bands thicker, rims along every opening
   const outer = Float64Array.from(positions);
+  const gap = Math.max(0.001, 0.4 * spec.clearance);
+  // shells per digit: the free room along each point's normal to the next body part
+  const room = new Float64Array(N).fill(Infinity);
+  if (spec.room) {
+    const share = spec.room.share ?? 0.5;
+    // the digits under the piece (fingers, thumb, toes by leaf name), each its own surface: the
+    // room of a point on one digit is also the gap to the nearest other digit, whichever way
+    const digitOf = (leaf: number) =>
+      (body.leafNames[leaf] ?? "").match(
+        /^(?:left|right)_(thumb|index|middle|ring|little|toe_\d)(?:_\d)?$/,
+      )?.[1] ?? "";
+    const digitFaces = new Map<string, number[]>();
+    for (let t = 0; t < body.triangles.length / 3; t++) {
+      const d = digitOf(body.leafOfFace[t]);
+      if (!d || !regionLeaves.has(body.leafOfFace[t])) continue;
+      const l = digitFaces.get(d) ?? [];
+      for (let k = 0; k < 3; k++) l.push(body.triangles[3 * t + k]);
+      digitFaces.set(d, l);
+    }
+    const digitTrees = [...digitFaces].map(([d, l]) => ({
+      d,
+      tree: new TriTree({
+        positions: body.positions,
+        triangles: Uint32Array.from(l),
+      }),
+    }));
+    // a point on a digit: the gap to the nearest other digit; a point off the digits (the web
+    // between two fingers, the knuckles): the gap to the second nearest
+    if (digitTrees.length > 1)
+      for (let v = 0; v < nv; v++) {
+        const own = digitOf(body.leafOfFace[anchorTri[v]]);
+        const b = anchorPoint(
+          body.positions,
+          body.triangles,
+          anchorTri[v],
+          anchorBary,
+          3 * v,
+        );
+        const ds: number[] = [];
+        for (const x of digitTrees) {
+          if (x.d === own) continue;
+          const c = x.tree.closest(b, 0.03);
+          if (c.tri >= 0) ds.push(c.dist);
+        }
+        ds.sort((a, b2) => a - b2);
+        const r = own ? ds[0] : ds[1];
+        if (r !== undefined) room[v] = Math.min(room[v], r);
+      }
+    for (let v = 0; v < nv; v++) {
+      const b = anchorPoint(
+        body.positions,
+        body.triangles,
+        anchorTri[v],
+        anchorBary,
+        3 * v,
+      );
+      const n = anchorNormal(
+        body.normals,
+        body.triangles,
+        anchorTri[v],
+        anchorBary,
+        3 * v,
+      );
+      const o = add3(b, scale3(n, 0.0004));
+      const far = 0.03;
+      if (body.tree.anyHit(o, n, far, anchorTri[v])) {
+        let lo = 0,
+          hi = far;
+        for (let it = 0; it < 10; it++) {
+          const m = (lo + hi) / 2;
+          if (body.tree.anyHit(o, n, m, anchorTri[v])) hi = m;
+          else lo = m;
+        }
+        room[v] = Math.min(room[v], lo + 0.0004);
+      }
+      if (room[v] === Infinity) continue;
+      // no farther out than its share of the room
+      const q = corner(outer, v);
+      const along = dot3(sub3(q, b), n);
+      const lim = share * room[v];
+      if (along > lim)
+        for (let k = 0; k < 3; k++) outer[3 * v + k] -= n[k] * (along - lim);
+    }
+  }
   const gn = surfaceNormals(outer, F, N);
   const inner = new Float64Array(N * 3);
-  const gap = Math.max(0.001, 0.4 * spec.clearance);
   for (let v = 0; v < N; v++) {
+    // where the room is short the cloth thins and keeps a smaller gap
+    const gv = Math.max(0.0002, Math.min(gap, 0.25 * room[v]));
+    const tv = Math.max(0.0003, Math.min(spec.thickness, 0.5 * room[v] - gv));
     for (let k = 0; k < 3; k++)
-      inner[3 * v + k] = outer[3 * v + k] - gn[3 * v + k] * spec.thickness;
-    // the inner side never comes nearer the body than `gap`
+      inner[3 * v + k] = outer[3 * v + k] - gn[3 * v + k] * tv;
+    // the inner side never comes nearer the body than the gap
     const r = bodyDistance(body, corner(inner, v));
-    if (r.d < gap)
-      for (let k = 0; k < 3; k++) inner[3 * v + k] += r.n[k] * (gap - r.d);
+    if (r.d < gv)
+      for (let k = 0; k < 3; k++) inner[3 * v + k] += r.n[k] * (gv - r.d);
   }
   const roll = new Float64Array(N);
   spec.cuts.forEach((c) => {
@@ -1283,8 +1375,9 @@ export function buildSoft(
   const clearInner = () => {
     for (let it = 0; it < 8; it++)
       for (let v = 0; v < N; v++) {
+        const gv = Math.max(0.0002, Math.min(gap, 0.25 * room[v]));
         const r = bodyDistance(body, corner(allP, N + v));
-        if (r.tri < 0 || r.d >= gap) continue;
+        if (r.tri < 0 || r.d >= gv) continue;
         // out along the closest face's way, or the anchor's normal when inside (a thin ankle or
         // wrist flips the closest face from step to step)
         const dir =
@@ -1298,7 +1391,7 @@ export function buildSoft(
               )
             : r.n;
         for (const u of [v, N + v])
-          for (let k = 0; k < 3; k++) allP[3 * u + k] += dir[k] * (gap - r.d);
+          for (let k = 0; k < 3; k++) allP[3 * u + k] += dir[k] * (gv - r.d);
       }
   };
   clearInner();
@@ -1389,6 +1482,19 @@ export function resolveRest(
     const c = crossPairs(P, T, body.positions, body.triangles);
     left += c.count;
     for (const t of c.a) hit.add(t);
+    // a face crossing the skin of another part (the next finger) steps away from that skin; one
+    // crossing the skin it stands on steps out along that skin's normal
+    const away = new Map<number, V3>();
+    for (const [fa, fb] of c.pairs)
+      for (let k = 0; k < 3; k++) {
+        const v0 = T[3 * fa + k];
+        const v = N && v0 < 2 * N ? v0 % N : v0;
+        // only skin of another part than the one the point stands on
+        if (body.leafOfFace[fb] === body.leafOfFace[anchors.tri[v0]]) continue;
+        const a = away.get(v) ?? [0, 0, 0];
+        for (let j = 0; j < 3; j++) a[j] += body.faceNormals[3 * fb + j];
+        away.set(v, a);
+      }
     for (const u of under) {
       const cu = crossPairs(P, T, u.positions, u.triangles);
       left += cu.count;
@@ -1405,13 +1511,17 @@ export function resolveRest(
         } else move.add(v);
       }
     for (const v of move) {
-      const n = anchorNormal(
-        body.normals,
-        body.triangles,
-        anchors.tri[v],
-        anchors.bary,
-        3 * v,
-      );
+      const a = away.get(N && v < 2 * N ? v % N : v);
+      const n =
+        a && len3(a) > 1e-9
+          ? unit3(a)
+          : anchorNormal(
+              body.normals,
+              body.triangles,
+              anchors.tri[v],
+              anchors.bary,
+              3 * v,
+            );
       for (let k = 0; k < 3; k++) P[3 * v + k] += n[k] * step;
     }
   }
