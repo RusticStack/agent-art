@@ -1,0 +1,1040 @@
+// A hand that grips a weapon part by contact. The weapon states its grip parts (a frame on the
+// part's centre line, the usable length, a convex section, where the palm sits round it); the hand
+// is placed with its distal palm skin on the section's surface, then each finger closes on bone
+// capsules against the section (a grid over its flexions) until its phalanges lie on the surface,
+// the three flexions refined together (no phalanx inside, the end joint tied to the middle joint), the skinned mesh is
+// checked and backed off where it still enters, and the thumb is laid along the near face.
+//
+// Weapon space: +Z toward the muzzle, +Y up, +X the weapon's left side; metres. Section
+// coordinates: (side, up), side = up x axis.
+
+import type { Rigid, V3 } from "./math.ts";
+import {
+  DEG,
+  add,
+  cross,
+  dist,
+  dot,
+  norm,
+  perp,
+  qAxis,
+  qNorm,
+  qMul,
+  qRot,
+  rApply,
+  rInv,
+  scl,
+  sub,
+} from "./math.ts";
+import type { Posed } from "./pose.ts";
+import { alignRotation } from "./grip.ts";
+import type { TriMesh } from "./geom.ts";
+import { INFLUENCES } from "./weights.ts";
+import { handShape } from "./thumb.ts";
+import type { HandShape } from "./thumb.ts";
+import type {
+  ArmAim,
+  ArmResult,
+  FpPose,
+  FpRig,
+  HandGoal,
+  Side,
+} from "./fparms.ts";
+import { fpForward, fpSkin, handGoal, solveArm } from "./fparms.ts";
+import { FINGER_RANGES } from "./fpfingers.ts";
+
+type P2 = [number, number];
+
+export type GripPartName =
+  "handguard" | "pistol_grip" | "magazine" | "pistol_frame" | "bolt";
+
+/** A part of the weapon a hand can grip (weapon space, metres, degrees). */
+export interface GripPart {
+  name: GripPartName;
+  /** `at` on the part's centre line; `axis` along it; `up` the section's up. */
+  frame: { at: V3; axis: V3; up: V3 };
+  /** Usable length along the axis, metres from `at`. */
+  span: [number, number];
+  /** Convex outline in the (side, up) plane, counter-clockwise; derived from the mesh when missing. */
+  section?: P2[];
+  /** Height of the top plane in the section (a wrapping fingertip stays below it). */
+  top?: number;
+  /** Boxes no finger may enter (weapon space). */
+  keepOut?: { min: V3; max: V3 }[];
+  grip: {
+    /** Where the palm sits round the section, degrees from straight down toward the holding hand's side. */
+    contact: [number, number];
+    /** The fingers' angle off square to the axis, degrees toward the muzzle. */
+    spin: [number, number];
+    thumb: "side" | "over" | "opposed";
+  };
+}
+
+/** A part with its section resolved and its signed distance (weapon space, negative inside). */
+export interface PartShape {
+  part: GripPart;
+  side: V3;
+  up: V3;
+  axis: V3;
+  section: P2[];
+  top: number;
+  sdf: (q: V3) => number;
+}
+
+/** Convex hull of 2D points, counter-clockwise. */
+export function hull2(points: P2[]): P2[] {
+  const s = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o: P2, a: P2, b: P2) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo: P2[] = [],
+    up: P2[] = [];
+  for (const q of s) {
+    while (
+      lo.length >= 2 &&
+      cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 1e-12
+    )
+      lo.pop();
+    lo.push(q);
+  }
+  for (const q of s.reverse()) {
+    while (
+      up.length >= 2 &&
+      cr(up[up.length - 2], up[up.length - 1], q) <= 1e-12
+    )
+      up.pop();
+    up.push(q);
+  }
+  return [...lo.slice(0, -1), ...up.slice(0, -1)];
+}
+
+const basis = (fr: GripPart["frame"]) => {
+  const axis = norm(fr.axis);
+  const up = norm(perp(fr.up, axis));
+  return { axis, up, side: norm(cross(up, axis)) };
+};
+
+/**
+ * A part's section from a mesh: the convex hull of the vertices inside its span, projected on the
+ * section plane; vertices above `top` (section up, metres) left out when it is given.
+ */
+export function sectionOf(
+  mesh: TriMesh,
+  frame: GripPart["frame"],
+  span: [number, number],
+  top?: number,
+): P2[] {
+  const { axis, up, side } = basis(frame);
+  const P = mesh.positions;
+  const T = mesh.triangles;
+  const pts: P2[] = [];
+  const loc = (v: number): V3 => {
+    const d = sub([P[3 * v], P[3 * v + 1], P[3 * v + 2]], frame.at);
+    return [dot(d, side), dot(d, up), dot(d, axis)];
+  };
+  const keep = (s: number, u: number) => {
+    if (top === undefined || u <= top + 1e-9) pts.push([s, u]);
+  };
+  // vertices inside the span, and every edge cut by the span's end planes and a few planes between
+  // (a long part's faces have their vertices only at its ends)
+  for (let v = 0; v < P.length / 3; v++) {
+    const q = loc(v);
+    if (q[2] >= span[0] - 1e-9 && q[2] <= span[1] + 1e-9) keep(q[0], q[1]);
+  }
+  const planes = [0, 0.25, 0.5, 0.75, 1].map(
+    (s) => span[0] + s * (span[1] - span[0]),
+  );
+  for (let t = 0; t < T.length / 3; t++)
+    for (let e = 0; e < 3; e++) {
+      const a = loc(T[3 * t + e]),
+        b = loc(T[3 * t + ((e + 1) % 3)]);
+      for (const z of planes) {
+        if ((a[2] - z) * (b[2] - z) >= 0) continue;
+        const s = (z - a[2]) / (b[2] - a[2]);
+        keep(a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1]));
+      }
+    }
+  return hull2(pts);
+}
+
+/** The part's section resolved (from `mesh` when the part states none) and its signed distance. */
+export function partShape(part: GripPart, mesh: TriMesh): PartShape {
+  const { axis, up, side } = basis(part.frame);
+  const section = part.section ?? sectionOf(mesh, part.frame, part.span);
+  const top = part.top ?? Math.max(...section.map((p) => p[1]));
+  const n = section.length;
+  const edges = section.map((a, i) => {
+    const b = section[(i + 1) % n];
+    const ex = b[0] - a[0],
+      ey = b[1] - a[1];
+    const L = Math.hypot(ex, ey);
+    return { a, ex, ey, L, nx: ey / L, ny: -ex / L };
+  });
+  const sdf = (q: V3): number => {
+    const d = sub(q, part.frame.at);
+    const s = dot(d, side),
+      u = dot(d, up),
+      a = dot(d, axis);
+    let inside = true,
+      dOut = Infinity,
+      dIn = -Infinity;
+    for (const e of edges) {
+      const k = (s - e.a[0]) * e.nx + (u - e.a[1]) * e.ny;
+      if (k > 0) inside = false;
+      dIn = Math.max(dIn, k);
+      const t = Math.max(
+        0,
+        Math.min(1, ((s - e.a[0]) * e.ex + (u - e.a[1]) * e.ey) / (e.L * e.L)),
+      );
+      dOut = Math.min(
+        dOut,
+        Math.hypot(s - e.a[0] - t * e.ex, u - e.a[1] - t * e.ey),
+      );
+    }
+    const d2 = inside ? dIn : dOut;
+    const dz = Math.max(part.span[0] - a, a - part.span[1]);
+    return dz <= 0 ? d2 : d2 <= 0 ? dz : Math.hypot(d2, dz);
+  };
+  return { part, side, up, axis, section, top, sdf };
+}
+
+/** The outward direction (weapon space) at contact angle `phi` (degrees) for hand side `S`. */
+export function contactDir(ps: PartShape, phi: number, S: Side): V3 {
+  const toHand = dot([S === "L" ? 1 : -1, 0, 0], ps.side) >= 0 ? 1 : -1;
+  return norm(
+    add(
+      scl(ps.side, toHand * Math.sin(phi * DEG)),
+      scl(ps.up, -Math.cos(phi * DEG)),
+    ),
+  );
+}
+
+/** Distance from the centre line to the surface along `d` at `along` metres (bisection; starts inside). */
+export function surfaceAt(ps: PartShape, d: V3, along: number): number {
+  const O = add(ps.part.frame.at, scl(ps.axis, along));
+  let lo = 0,
+    hi = 0.2;
+  for (let i = 0; i < 40; i++) {
+    const m = (lo + hi) / 2;
+    if (ps.sdf(add(O, scl(d, m))) < 0) lo = m;
+    else hi = m;
+  }
+  return (lo + hi) / 2;
+}
+
+// ------------------------------------------------------------------ the hand's own measures
+
+export interface HandData {
+  hs: HandShape;
+  /** Vertices led by a hand, thumb or finger bone; palm vertices (hand and thumb base at least half). */
+  verts: number[];
+  palm: number[];
+  /** The palm point in the hand bone's frame (bone axis) and the palm skin's height over it, metres. */
+  palmLocal: V3;
+  palmSkin: number;
+  /** The middle finger's rest direction in the hand bone's frame, square to the palm normal. */
+  fingerLocal: V3;
+  /**
+   * The contact point: the distal palm, 0.65 of the way from the palm point to the middle
+   * knuckle in the palm's plane (a support hand holds a narrow part in the root of the fingers, not
+   * in the palm's hollow), and its skin height, metres.
+   */
+  contactLocal: V3;
+  contactSkin: number;
+  /** Capsule radius per bone (0.8 of the vertex radius: a 3 to 5 sided loop over-states its flats). */
+  rad: (b: number) => number;
+  /** Per finger: the base joint's spread that lays it parallel to the middle finger, degrees. */
+  neutral: number[];
+}
+
+const handCache = new WeakMap<FpRig, Partial<Record<Side, HandData>>>();
+export const CAPSULE = 0.8;
+
+const share = (rig: FpRig, v: number, set: Set<number>) => {
+  let s = 0;
+  for (let k = 0; k < INFLUENCES; k++)
+    if (set.has(rig.w.joints[v * INFLUENCES + k]))
+      s += rig.w.shares[v * INFLUENCES + k];
+  return s;
+};
+
+/** The hand's vertices, palm skin height and adducted neutral (cached per rig and side). */
+export function handData(rig: FpRig, S: Side): HandData {
+  const c = handCache.get(rig)?.[S];
+  if (c) return c;
+  const sk = rig.sk;
+  const hs = handShape(rig.sides[S], S);
+  const own = new Set([hs.hand, ...hs.thumb, ...hs.fingers.flat()]);
+  const verts: number[] = [];
+  for (let v = 0; v < rig.armsV; v++) {
+    let b = -1,
+      s = 0;
+    for (let q = 0; q < INFLUENCES; q++)
+      if (rig.w.shares[v * INFLUENCES + q] > s) {
+        s = rig.w.shares[v * INFLUENCES + q];
+        b = rig.w.joints[v * INFLUENCES + q];
+      }
+    if (own.has(b)) verts.push(v);
+  }
+  const palmSet = new Set([hs.hand, hs.thumb[0]]);
+  const palm = verts.filter((v) => share(rig, v, palmSet) >= 0.5);
+  const palmLocal = handGoal(rig, S, [0, 0, 0], [0, 0, 1], [1, 0, 0]).local;
+  // ray from the bone-axis palm point along the palm normal to the rest skin
+  const Hr = sk.bones[hs.hand].rest;
+  const ro = rApply(Hr, palmLocal),
+    rd = qRot(Hr.q, [0, 0, 1]);
+  const T = rig.mesh.triangles,
+    Pm = rig.mesh.positions;
+  const pset = new Set(palm);
+  const vx = (i: number): V3 => [Pm[3 * i], Pm[3 * i + 1], Pm[3 * i + 2]];
+  let palmSkin = 0;
+  for (let t = 0; t < rig.armsT; t++) {
+    const ia = T[3 * t],
+      ib = T[3 * t + 1],
+      ic = T[3 * t + 2];
+    if (!pset.has(ia) && !pset.has(ib) && !pset.has(ic)) continue;
+    const hit = rayTri(ro, rd, vx(ia), vx(ib), vx(ic));
+    if (hit !== null && hit > 0 && hit < 0.06)
+      palmSkin = Math.max(palmSkin, hit);
+  }
+  if (!palmSkin) palmSkin = hs.palmZ - palmLocal[2];
+  const rad = (b: number) => (hs.radius.get(b) ?? 0.008) * CAPSULE;
+  // neutral spread: each base bone as parallel to the middle finger's as the range lets it (rest)
+  const R = FINGER_RANGES.finger[0].z;
+  const restPose: FpPose = {
+    name: "rest",
+    angles: sk.bones.map(() => ({ x: 0, y: 0, z: 0 })),
+    at: sk.bones.map((b) => [...b.head] as V3),
+  };
+  const mid = hs.fingers[1];
+  const neutral = hs.fingers.map((ch, f) => {
+    if (f === 1) return 0;
+    let bz = 0,
+      ba = Infinity;
+    for (let z = R[0]; z <= R[1]; z += 0.5) {
+      restPose.angles[ch[0]] = { x: 0, y: 0, z };
+      const P = fpForward(rig, restPose);
+      const a = Math.acos(
+        Math.min(
+          1,
+          dot(
+            norm(sub(P.world[ch[1]].t, P.world[ch[0]].t)),
+            norm(sub(P.world[mid[1]].t, P.world[mid[0]].t)),
+          ),
+        ),
+      );
+      if (a < ba) ((ba = a), (bz = z));
+    }
+    restPose.angles[ch[0]] = { x: 0, y: 0, z: 0 };
+    return bz;
+  });
+  // the middle finger's line at rest (base head to end tip) in the hand bone's frame
+  const P0 = fpForward(rig, restPose);
+  const tipW = rApply(P0.world[mid[2]], [0, sk.bones[mid[2]].length, 0]);
+  const Hq = P0.world[hs.hand].q;
+  const fl = qRot(
+    [-Hq[0], -Hq[1], -Hq[2], Hq[3]],
+    sub(tipW, P0.world[mid[0]].t),
+  );
+  const fingerLocal = norm(perp(fl, [0, 0, 1]));
+  const knuckle = qRot(
+    [-Hq[0], -Hq[1], -Hq[2], Hq[3]],
+    sub(P0.world[mid[0]].t, P0.world[hs.hand].t),
+  );
+  const toK = perp(sub(knuckle, palmLocal), [0, 0, 1]);
+  const contactLocal = add(palmLocal, scl(toK, 0.3));
+  // its skin: the first hand surface along the palm normal
+  const co = rApply(Hr, contactLocal);
+  let contactSkin = Infinity;
+  const hset = new Set(verts);
+  for (let t = 0; t < rig.armsT; t++) {
+    if (
+      !hset.has(T[3 * t]) ||
+      !hset.has(T[3 * t + 1]) ||
+      !hset.has(T[3 * t + 2])
+    )
+      continue;
+    const hit = rayTri(
+      co,
+      rd,
+      vx(T[3 * t]),
+      vx(T[3 * t + 1]),
+      vx(T[3 * t + 2]),
+    );
+    if (hit !== null && hit > 0 && hit < contactSkin) contactSkin = hit;
+  }
+  if (!Number.isFinite(contactSkin)) contactSkin = palmSkin;
+  const out: HandData = {
+    hs,
+    verts,
+    palm,
+    palmLocal,
+    palmSkin,
+    fingerLocal,
+    contactLocal,
+    contactSkin,
+    rad,
+    neutral,
+  };
+  handCache.set(rig, { ...(handCache.get(rig) ?? {}), [S]: out });
+  return out;
+}
+
+function rayTri(o: V3, d: V3, a: V3, b: V3, c: V3): number | null {
+  const e1 = sub(b, a),
+    e2 = sub(c, a),
+    h = cross(d, e2),
+    det = dot(e1, h);
+  if (Math.abs(det) < 1e-12) return null;
+  const s = sub(o, a),
+    u = dot(s, h) / det;
+  if (u < 0 || u > 1) return null;
+  const q = cross(s, e1),
+    v = dot(d, q) / det;
+  if (v < 0 || u + v > 1) return null;
+  return dot(e2, q) / det;
+}
+
+/** Closest distance between segments ab and cd. */
+export function segDist(a: V3, b: V3, c: V3, d: V3): number {
+  const u = sub(b, a),
+    v = sub(d, c),
+    w = sub(a, c);
+  const A = dot(u, u),
+    B = dot(u, v),
+    C = dot(v, v),
+    D = dot(u, w),
+    E = dot(v, w);
+  const den = A * C - B * B;
+  let s = den > 1e-14 ? Math.max(0, Math.min(1, (B * E - C * D) / den)) : 0;
+  let t = C > 1e-14 ? (B * s + E) / C : 0;
+  if (t < 0) {
+    t = 0;
+    s = A > 1e-14 ? Math.max(0, Math.min(1, -D / A)) : 0;
+  } else if (t > 1) {
+    t = 1;
+    s = A > 1e-14 ? Math.max(0, Math.min(1, (B - D) / A)) : 0;
+  }
+  return dist(add(a, scl(u, s)), add(c, scl(v, t)));
+}
+
+const boxDepth = (q: V3, b: { min: V3; max: V3 }) => {
+  // positive inside (metres to the nearest face), negative outside
+  let m = Infinity;
+  for (let k = 0; k < 3; k++) m = Math.min(m, q[k] - b.min[k], b.max[k] - q[k]);
+  return m;
+};
+
+// ------------------------------------------------------------------ steps 1 to 3: place and seat
+
+export interface GraspPlace {
+  arm: ArmResult;
+  /** Contact angle, spin (degrees) and place along the axis (metres) used. */
+  phi: number;
+  spin: number;
+  along: number;
+  /** Extra offset of the bone-axis palm point over (surface + palm skin), metres, after seating. */
+  offset: number;
+  rounds: number;
+}
+
+const mid2 = (r: [number, number]) => (r[0] + r[1]) / 2;
+
+/** A hand goal with its palm skin on the part at (phi, along), spun by `spin` degrees toward the muzzle. */
+export function graspGoal(
+  rig: FpRig,
+  place: Rigid,
+  ps: PartShape,
+  S: Side,
+  phi: number,
+  spin: number,
+  along: number,
+  extra = 0.001,
+): HandGoal {
+  const hd = handData(rig, S);
+  const d = contactDir(ps, phi, S);
+  const r = surfaceAt(ps, d, along);
+  const at = add(ps.part.frame.at, scl(ps.axis, along));
+  const palmW = rApply(place, add(at, scl(d, r + hd.contactSkin + extra)));
+  const dW = qRot(place.q, d),
+    axW = qRot(place.q, ps.axis);
+  const g = handGoal(rig, S, palmW, scl(dW, -1), axW);
+  // the fingers square to the axis, round the part away from the hand's side (under it, then up
+  // the far side), then spun about the palm normal toward the muzzle
+  const hand = rApply(place, [S === "L" ? 1 : -1, 0, 0]);
+  let t = norm(cross(axW, dW));
+  if (dot(t, sub(rApply(place, [0, 0, 0]), hand)) < 0) t = scl(t, -1);
+  const q0 = alignRotation([0, 0, 1], hd.fingerLocal, scl(dW, -1), t);
+  const fingerOf = (q: HandGoal["q"]) => qRot(q, hd.fingerLocal);
+  const qa = qNorm(qMul(qAxis(dW, spin * DEG), q0)),
+    qb = qNorm(qMul(qAxis(dW, -spin * DEG), q0));
+  const q = dot(fingerOf(qa), axW) >= dot(fingerOf(qb), axW) ? qa : qb;
+  return { ...g, q, local: hd.contactLocal };
+}
+
+/**
+ * Steps 1 to 3: the palm skin on the part's surface. Searches the contact angle, spin and place
+ * along the part inside the part's ranges with the arm, rebuilds the goal on the surface at the
+ * angle found, and seats it: while palm skin is more than 1 mm inside, moves out and solves again.
+ */
+export function graspPlace(
+  rig: FpRig,
+  pose: FpPose,
+  place: Rigid,
+  ps: PartShape,
+  S: Side,
+  aim: ArmAim,
+): GraspPlace {
+  const g = ps.part.grip;
+  const hd = handData(rig, S);
+  // the palm's centre slides only where the whole palm is on the part
+  const half = Math.min(
+    (hd.hs.palmX[1] - hd.hs.palmX[0]) / 2,
+    (ps.part.span[1] - ps.part.span[0]) / 2,
+  );
+  const slide: [number, number] = [
+    ps.part.span[0] + half,
+    ps.part.span[1] - half,
+  ];
+  const phi0 = mid2(g.contact),
+    spin0 = mid2(g.spin),
+    along0 = mid2(slide);
+  const axW = qRot(place.q, ps.axis);
+  const at0W = rApply(place, add(ps.part.frame.at, scl(ps.axis, along0)));
+  const g0 = graspGoal(rig, place, ps, S, phi0, spin0, along0);
+  const dW0 = qRot(place.q, contactDir(ps, phi0, S));
+  for (const b of [...hd.hs.thumb, ...hd.hs.fingers.flat()])
+    pose.angles[b] = { x: 0, y: 0, z: 0 };
+  const first = solveArm(
+    rig,
+    pose,
+    {
+      ...g0,
+      // spin first (about the palm normal through the palm point), then round the part, then slide
+      turns: [
+        {
+          name: "spin",
+          axis: dW0,
+          pivot: g0.palm,
+          range: (g.spin[1] - g.spin[0]) / 2,
+        },
+        {
+          name: "round the part",
+          axis: axW,
+          pivot: at0W,
+          range: (g.contact[1] - g.contact[0]) / 2,
+        },
+        {
+          name: "slide along the part (mm)",
+          axis: axW,
+          pivot: at0W,
+          range: ((slide[1] - slide[0]) / 2) * 1000,
+          slide: true,
+        },
+      ],
+    },
+    aim,
+  );
+  // the angle and place found, read back from the turned goal (weapon space)
+  const inv = rInv(place);
+  const pal = rApply(inv, first.goal.palm);
+  const rel = sub(pal, ps.part.frame.at);
+  const along = Math.max(slide[0], Math.min(slide[1], dot(rel, ps.axis)));
+  const toHand = dot([S === "L" ? 1 : -1, 0, 0], ps.side) >= 0 ? 1 : -1;
+  const phi = Math.atan2(toHand * dot(rel, ps.side), -dot(rel, ps.up)) / DEG;
+  const d = contactDir(ps, phi, S);
+  // spin read back as the fingers' angle toward the muzzle
+  const spin =
+    Math.asin(
+      Math.max(-1, Math.min(1, dot(qRot(first.goal.q, hd.fingerLocal), axW))),
+    ) / DEG;
+  let extra = 0.001,
+    arm: ArmResult = first,
+    rounds = 0;
+  for (; rounds < 4; rounds++) {
+    const r = surfaceAt(ps, d, along);
+    const at = add(ps.part.frame.at, scl(ps.axis, along));
+    const goal: HandGoal = {
+      ...first.goal,
+      palm: rApply(place, add(at, scl(d, r + hd.contactSkin + extra))),
+      turns: [],
+    };
+    arm = solveArm(rig, pose, goal, aim);
+    const P = fpSkin(rig, pose);
+    let pen = 0;
+    for (const v of hd.palm)
+      pen = Math.max(
+        pen,
+        -ps.sdf(rApply(inv, [P[3 * v], P[3 * v + 1], P[3 * v + 2]])),
+      );
+    if (pen <= 0.001) break;
+    extra += pen - 0.0005;
+  }
+  return { arm, phi, spin, along, offset: extra, rounds: rounds + 1 };
+}
+
+// ------------------------------------------------------------------ steps 4 to 8: fingers and thumb
+
+const LIM = FINGER_RANGES.finger.map((r) => r.x[1]);
+
+export interface GraspFingers {
+  /** Per finger (index .. little) the three flexions and the base spread, degrees. */
+  flex: number[][];
+  spread: number[];
+  /** Capsule radius added by the skin check, per finger its largest over the three bones, mm. */
+  extraMm: number[];
+  thumb: { x: number; y: number; z: number }[];
+  /** Joint steps backed off by the skin check, and the worst skin depth left, mm. */
+  backed: number;
+  skinMm: number;
+}
+
+/**
+ * Steps 4 to 8 on one hand already placed: spread to the adducted neutral, close each finger on
+ * capsules against the part (a grid, then the three flexions together), close again with thicker
+ * capsules where the skinned mesh still enters, and lay the thumb along the near face ("side").
+ */
+export function graspFingers(
+  rig: FpRig,
+  pose: FpPose,
+  place: Rigid,
+  ps: PartShape,
+  S: Side,
+): GraspFingers {
+  const sk = rig.sk;
+  const hd = handData(rig, S);
+  const { hs, rad } = hd;
+  const inv = rInv(place);
+  const keep = ps.part.keepOut ?? [];
+  const capGap = (P: Posed, b: number, extra = 0) => {
+    let m = Infinity;
+    const L = sk.bones[b].length;
+    const r = rad(b) + extra;
+    for (const s of [0.15, 0.4, 0.65, 0.9, 1]) {
+      const q = rApply(inv, rApply(P.world[b], [0, s * L, 0]));
+      m = Math.min(m, ps.sdf(q) - r);
+      for (const bx of keep) m = Math.min(m, -boxDepth(q, bx) - r);
+    }
+    return m;
+  };
+  const seg = (P: Posed, b: number): [V3, V3] => [
+    P.world[b].t,
+    rApply(P.world[b], [0, sk.bones[b].length, 0]),
+  ];
+  for (const b of [...hs.thumb, ...hs.fingers.flat()])
+    pose.angles[b] = { x: 0, y: 0, z: 0 };
+  // per finger: extra capsule radius the skin check found needed (metres)
+  const extra = new Map<number, number>();
+  const closeFinger = (f: number, done: number[]) => {
+    const ch = hs.fingers[f];
+    pose.angles[ch[0]] = { x: 0, y: 0, z: hd.neutral[f] };
+    const set = (a: number[]) =>
+      ch.forEach((b, k) => (pose.angles[b] = { ...pose.angles[b], x: a[k] }));
+    const evalA = (a: number[]) => {
+      set(a);
+      const P = fpForward(rig, pose);
+      const gaps = ch.map((b) => capGap(P, b, extra.get(b) ?? 0));
+      // overlap with the fingers already closed
+      let over = 0;
+      for (const b of ch) {
+        const [p0, p1] = seg(P, b);
+        for (const o of done) {
+          const [q0, q1] = seg(P, o);
+          over = Math.max(over, rad(b) + rad(o) - segDist(p0, p1, q0, q1));
+        }
+      }
+      // the fingertip stays under the part's top plane (a wrap grip)
+      const tip = sub(
+        rApply(inv, rApply(P.world[ch[2]], [0, sk.bones[ch[2]].length, 0])),
+        ps.part.frame.at,
+      );
+      const above = dot(tip, ps.up) + rad(ch[2]) - ps.top;
+      return { gaps, over: Math.max(over, above) };
+    };
+    const cost = (t: number[]) => {
+      const e = evalA(t);
+      let c = 0;
+      e.gaps.forEach((q, k) => {
+        const mm = q * 1000;
+        c += mm > 0 ? mm * mm * (k === 2 ? 1.5 : 1) : 60 * mm * mm;
+      });
+      const ov = Math.max(0, e.over * 1000);
+      c += 60 * ov * ov;
+      const tie = Math.max(0, t[1] / 3 - t[2], t[2] - (t[1] * 0.9 + 15));
+      // a curl, not a flat finger standing on its base joint: the middle joint follows the base
+      const flat = Math.max(0, 0.7 * t[0] - t[1]);
+      return c + 4 * tie * tie + 0.05 * flat * flat;
+    };
+    // a grid over base and middle (end at a third, two thirds and the full tie of the middle), so
+    // the curl is chosen as a whole instead of base first
+    let a = [0, 0, 0],
+      best = cost(a);
+    for (let b0 = 0; b0 <= LIM[0]; b0 += 6)
+      for (let b1 = 0; b1 <= LIM[1]; b1 += 6)
+        for (const s of [1 / 3, 2 / 3, 0.9]) {
+          const t = [
+            b0,
+            b1,
+            Math.min(LIM[2], Math.max(b1 / 3, s * b1 + (s === 0.9 ? 10 : 0))),
+          ];
+          const c = cost(t);
+          if (c < best) ((best = c), (a = t));
+        }
+    for (let step = 8; step >= 0.5; step /= 2) {
+      let moved = true;
+      while (moved) {
+        moved = false;
+        for (let k = 0; k < 3; k++)
+          for (const s of [-1, 1]) {
+            const t = [...a];
+            t[k] = Math.max(0, Math.min(LIM[k], t[k] + s * step));
+            const c = cost(t);
+            if (c < best - 1e-9) ((best = c), (a[k] = t[k]), (moved = true));
+          }
+      }
+    }
+    set(a);
+  };
+  hs.fingers.forEach((_, f) => closeFinger(f, hs.fingers.slice(0, f).flat()));
+  // thumb along the near face: pad on the surface, pointing toward the muzzle, clear of the index
+  const th = hs.thumb;
+  const TR = FINGER_RANGES.thumb;
+  const lo5 = [TR[0].x[0], TR[0].y[0], TR[0].z[0], TR[1].x[0], TR[2].x[0]],
+    hi5 = [TR[0].x[1], TR[0].y[1], TR[0].z[1], TR[1].x[1], TR[2].x[1]];
+  const evalT = (t: number[]) => {
+    pose.angles[th[0]] = { x: t[0], y: t[1], z: t[2] };
+    pose.angles[th[1]] = { x: t[3], y: 0, z: 0 };
+    pose.angles[th[2]] = { x: t[4], y: 0, z: 0 };
+    const P = fpForward(rig, pose);
+    let c = 0;
+    th.forEach((b, k) => {
+      const q = capGap(P, b) * 1000;
+      c += q > 0 ? q * q * [0.2, 0.6, 1][k] : 60 * q * q;
+    });
+    const dir = qRot(inv.q, qRot(P.world[th[2]].q, [0, 1, 0]));
+    c += 600 * (1 - dot(dir, ps.axis)) ** 2;
+    const [t0, t1] = seg(P, th[2]);
+    for (const b of hs.fingers[0]) {
+      const [i0, i1] = seg(P, b);
+      const di = segDist(t0, t1, i0, i1) - rad(th[2]) - rad(b);
+      if (di < 0) c += 60 * (di * 1000) ** 2;
+    }
+    return c;
+  };
+  let tb = Infinity,
+    ta: number[] = [0, 0, 0, 0, 0];
+  for (let x = -15; x <= 45; x += 10)
+    for (let y = -45; y <= 45; y += 15)
+      for (let z = -35; z <= 35; z += 10)
+        for (const t2 of [0, 20, 40])
+          for (const t3 of [0, 20, 40]) {
+            const c = evalT([x, y, z, t2, t3]);
+            if (c < tb) ((tb = c), (ta = [x, y, z, t2, t3]));
+          }
+  for (let step = 5; step >= 0.6; step /= 2)
+    for (let k = 0; k < 5; k++)
+      for (const s of [-1, 1]) {
+        const t = [...ta];
+        t[k] = Math.max(lo5[k], Math.min(hi5[k], t[k] + s * step));
+        const c = evalT(t);
+        if (c < tb) ((tb = c), (ta = t));
+      }
+  evalT(ta);
+  // step 7: the skinned mesh. A finger whose skin enters more than 1.5 mm closes again with a
+  // thicker capsule (keeps its curl); what is left (the thumb) backs its worst joint off
+  const fingerBones = new Set([...hs.fingers.flat(), ...th]);
+  const lead = (v: number) => {
+    let b = -1,
+      s = 0;
+    for (let q = 0; q < INFLUENCES; q++)
+      if (rig.w.shares[v * INFLUENCES + q] > s)
+        ((s = rig.w.shares[v * INFLUENCES + q]),
+          (b = rig.w.joints[v * INFLUENCES + q]));
+    return b;
+  };
+  const vset = new Set(hd.verts);
+  const tris: number[] = [];
+  const T = rig.mesh.triangles;
+  for (let t = 0; t < rig.armsT; t++)
+    if (vset.has(T[3 * t]) && vset.has(T[3 * t + 1]) && vset.has(T[3 * t + 2]))
+      tris.push(t);
+  const fingerOf = new Map<number, number>();
+  hs.fingers.forEach((ch, f) => ch.forEach((b) => fingerOf.set(b, f)));
+  for (let round = 0; round < 4; round++) {
+    const P = fpSkin(rig, pose);
+    // the deepest skin per finger bone (the bone that leads the vertex)
+    const deep = new Map<number, number>();
+    const note = (b: number, d: number) => {
+      if (fingerOf.has(b)) deep.set(b, Math.max(deep.get(b) ?? 0, d));
+    };
+    for (const v of hd.verts)
+      note(
+        lead(v),
+        -ps.sdf(rApply(inv, [P[3 * v], P[3 * v + 1], P[3 * v + 2]])),
+      );
+    for (const t of tris) {
+      const c = scl(
+        add(
+          add(
+            [P[3 * T[3 * t]], P[3 * T[3 * t] + 1], P[3 * T[3 * t] + 2]],
+            [
+              P[3 * T[3 * t + 1]],
+              P[3 * T[3 * t + 1] + 1],
+              P[3 * T[3 * t + 1] + 2],
+            ],
+          ),
+          [
+            P[3 * T[3 * t + 2]],
+            P[3 * T[3 * t + 2] + 1],
+            P[3 * T[3 * t + 2] + 2],
+          ],
+        ),
+        1 / 3,
+      );
+      note(lead(T[3 * t]), -ps.sdf(rApply(inv, c)));
+    }
+    const redo = new Set<number>();
+    for (const [b, d] of deep)
+      if (d > 0.0015) {
+        extra.set(b, Math.min(0.004, (extra.get(b) ?? 0) + d - 0.0012));
+        redo.add(fingerOf.get(b)!);
+      }
+    if (!redo.size) break;
+    for (const f of redo)
+      closeFinger(f, hs.fingers.filter((_, h) => h !== f).flat());
+  }
+  let backed = 0,
+    worst = 0;
+  for (let it = 0; it < 80; it++) {
+    const P = fpSkin(rig, pose);
+    const pt = (v: number): V3 =>
+      rApply(inv, [P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
+    worst = 0;
+    let wb = -1;
+    for (const v of hd.verts) {
+      const dpt = -ps.sdf(pt(v));
+      if (dpt > worst) ((worst = dpt), (wb = lead(v)));
+    }
+    for (const t of tris) {
+      const a = pt(T[3 * t]),
+        b = pt(T[3 * t + 1]),
+        c = pt(T[3 * t + 2]);
+      const dpt = -ps.sdf(scl(add(add(a, b), c), 1 / 3));
+      if (dpt > worst) ((worst = dpt), (wb = lead(T[3 * t])));
+    }
+    if (worst <= 0.0015 || wb < 0 || !fingerBones.has(wb)) break;
+    // the joint to open: the bone itself, or its parent when it is already straight
+    let j = wb;
+    while (fingerBones.has(j) && pose.angles[j].x <= 0) j = sk.bones[j].parent;
+    if (!fingerBones.has(j)) break;
+    pose.angles[j] = {
+      ...pose.angles[j],
+      x: Math.max(0, pose.angles[j].x - 1),
+    };
+    // keep the end joint inside its tie with the middle joint
+    for (const ch of hs.fingers) {
+      const m = pose.angles[ch[1]].x,
+        e = pose.angles[ch[2]].x;
+      if (e < m / 3) pose.angles[ch[2]] = { ...pose.angles[ch[2]], x: m / 3 };
+      if (e > m * 0.9 + 15)
+        pose.angles[ch[2]] = { ...pose.angles[ch[2]], x: m * 0.9 + 15 };
+    }
+    backed++;
+  }
+  return {
+    flex: hs.fingers.map((ch) => ch.map((b) => pose.angles[b].x)),
+    extraMm: hs.fingers.map(
+      (ch) => Math.max(...ch.map((b) => extra.get(b) ?? 0)) * 1000,
+    ),
+    spread: hs.fingers.map((ch) => pose.angles[ch[0]].z),
+    thumb: th.map((b) => ({ ...pose.angles[b] })),
+    backed,
+    skinMm: worst * 1000,
+  };
+}
+
+// ------------------------------------------------------------------ the numbers
+
+export interface GraspNumbers {
+  /** The contact point's skin (distal palm) to the part's surface, mm (negative inside); the palm centre's. */
+  palmMm: number;
+  palmCentreMm: number;
+  /** Palm normal against the surface normal there, degrees. */
+  normalDeg: number;
+  /** Capsule gap per phalanx (index .. little, base, middle, end), mm. */
+  gaps: number[][];
+  /** Phalanges with a gap from -1.5 to 4 mm (little finger to 8) and their share of the finger length. */
+  touching: number;
+  share: number;
+  /** Deepest skin of the hand inside the part (vertices and triangle centres), mm. */
+  skinMm: number;
+  /** Highest fingertip (top of its capsule) against the part's top plane, mm. */
+  tipOverTop: number;
+  /** Fingers whose end joint is outside [middle / 3, 0.9 * middle + 15]. */
+  tieOff: string[];
+  /** Base spread off the adducted neutral per finger, and the largest neighbour difference, degrees. */
+  spread: number[];
+  spreadStep: number;
+  /** Largest difference of neighbours' total curl, degrees. */
+  curlStep: number;
+  /** Deepest finger capsule in another finger's capsule, mm. */
+  fingerInFinger: number;
+  flex: number[][];
+  /** The thumb's end bone against the part's axis toward the muzzle, degrees, and its pad's gap, mm. */
+  thumbDeg: number;
+  thumbGap: number;
+  reply: string;
+}
+
+/** The section 4 numbers of one hand on one part. */
+export function graspReport(
+  rig: FpRig,
+  pose: FpPose,
+  ps: PartShape,
+  S: Side,
+): GraspNumbers {
+  const sk = rig.sk;
+  const hd = handData(rig, S);
+  const { hs, rad } = hd;
+  const P = fpForward(rig, pose);
+  const place = P.world[rig.roots.weapon];
+  const inv = rInv(place);
+  const g = (q: V3) => rApply(inv, q);
+  const contactMax = (f: number) => (f === 3 ? 0.008 : 0.004);
+  const gaps: number[][] = [];
+  let touching = 0,
+    inLen = 0,
+    allLen = 0,
+    tipOver = -Infinity;
+  hs.fingers.forEach((ch, f) => {
+    gaps.push(
+      ch.map((b) => {
+        let m = Infinity;
+        for (const s of [0.15, 0.4, 0.65, 0.9, 1])
+          m = Math.min(
+            m,
+            ps.sdf(g(rApply(P.world[b], [0, s * sk.bones[b].length, 0]))) -
+              rad(b),
+          );
+        const L = sk.bones[b].length;
+        allLen += L;
+        if (m >= -0.0015 && m <= contactMax(f)) ((touching += 1), (inLen += L));
+        return m * 1000;
+      }),
+    );
+    const tip = sub(
+      g(rApply(P.world[ch[2]], [0, sk.bones[ch[2]].length, 0])),
+      ps.part.frame.at,
+    );
+    tipOver = Math.max(tipOver, (dot(tip, ps.up) + rad(ch[2]) - ps.top) * 1000);
+  });
+  const Hw = P.world[hs.hand];
+  const n = qRot(Hw.q, [0, 0, 1]);
+  const skinPt = g(add(rApply(Hw, hd.contactLocal), scl(n, hd.contactSkin)));
+  const palmMm = ps.sdf(skinPt) * 1000;
+  const palmCentreMm =
+    ps.sdf(g(add(rApply(Hw, hd.palmLocal), scl(n, hd.palmSkin)))) * 1000;
+  const e = 1e-4;
+  const grad = norm([
+    ps.sdf(add(skinPt, [e, 0, 0])) - ps.sdf(add(skinPt, [-e, 0, 0])),
+    ps.sdf(add(skinPt, [0, e, 0])) - ps.sdf(add(skinPt, [0, -e, 0])),
+    ps.sdf(add(skinPt, [0, 0, e])) - ps.sdf(add(skinPt, [0, 0, -e])),
+  ]);
+  const nW = qRot(inv.q, n);
+  const normalDeg = Math.acos(Math.max(-1, Math.min(1, -dot(nW, grad)))) / DEG;
+  const Sk = fpSkin(rig, pose);
+  const pt = (v: number): V3 => g([Sk[3 * v], Sk[3 * v + 1], Sk[3 * v + 2]]);
+  let skin = 0;
+  const vset = new Set(hd.verts);
+  for (const v of hd.verts) skin = Math.max(skin, -ps.sdf(pt(v)));
+  const T = rig.mesh.triangles;
+  for (let t = 0; t < rig.armsT; t++)
+    if (vset.has(T[3 * t]) && vset.has(T[3 * t + 1]) && vset.has(T[3 * t + 2]))
+      skin = Math.max(
+        skin,
+        -ps.sdf(
+          scl(
+            add(add(pt(T[3 * t]), pt(T[3 * t + 1])), pt(T[3 * t + 2])),
+            1 / 3,
+          ),
+        ),
+      );
+  const names = ["index", "middle", "ring", "little"];
+  const flex = hs.fingers.map((ch) => ch.map((b) => pose.angles[b].x));
+  const tieOff = names.filter((_, f) => {
+    const [, m, en] = flex[f];
+    return en < m / 3 - 0.5 || en > 0.9 * m + 15 + 0.5;
+  });
+  const spread = hs.fingers.map(
+    (ch, f) => pose.angles[ch[0]].z - hd.neutral[f],
+  );
+  const spreadStep = Math.max(
+    ...[0, 1, 2].map((k) => Math.abs(spread[k] - spread[k + 1])),
+  );
+  const curl = flex.map((a) => a[0] + a[1] + a[2]);
+  const curlStep = Math.max(
+    ...[0, 1, 2].map((k) => Math.abs(curl[k] - curl[k + 1])),
+  );
+  let fif = 0;
+  const segOf = (b: number): [V3, V3] => [
+    P.world[b].t,
+    rApply(P.world[b], [0, sk.bones[b].length, 0]),
+  ];
+  for (let f = 0; f < 4; f++)
+    for (let h = f + 1; h < 4; h++)
+      for (const b of hs.fingers[f])
+        for (const o of hs.fingers[h]) {
+          const [a0, a1] = segOf(b),
+            [b0, b1] = segOf(o);
+          fif = Math.max(
+            fif,
+            (rad(b) + rad(o) - segDist(a0, a1, b0, b1)) * 1000,
+          );
+        }
+  const share = inLen / allLen;
+  const t3 = hs.thumb[2];
+  const thumbDeg =
+    Math.acos(
+      Math.max(
+        -1,
+        Math.min(1, dot(qRot(inv.q, qRot(P.world[t3].q, [0, 1, 0])), ps.axis)),
+      ),
+    ) / DEG;
+  let thumbGap = Infinity;
+  for (const s of [0.4, 0.7, 1])
+    thumbGap = Math.min(
+      thumbGap,
+      ps.sdf(g(rApply(P.world[t3], [0, s * sk.bones[t3].length, 0]))) - rad(t3),
+    );
+  thumbGap *= 1000;
+  const f1 = (x: number) => x.toFixed(1);
+  const reply =
+    `${S} hand on the ${ps.part.name}: distal palm skin ${f1(palmMm)} mm off the surface (palm centre ${f1(palmCentreMm)}), normal ${normalDeg.toFixed(0)} deg off; ` +
+    `${touching} of 12 phalanges touch (${(share * 100).toFixed(0)} % of finger length); skin ${f1(skin * 1000)} mm inside; ` +
+    `highest fingertip ${f1(tipOver)} mm against the top plane; end joint tie ${tieOff.length ? `off on ${tieOff.join(", ")}` : "holds"}; ` +
+    `spread off neutral ${spread.map((x) => x.toFixed(0)).join("/")} deg; neighbours' curl differ up to ${curlStep.toFixed(0)} deg; finger in finger ${f1(Math.max(0, fif))} mm; thumb ${thumbDeg.toFixed(0)} deg off the axis, pad ${f1(thumbGap)} mm off`;
+  return {
+    palmMm,
+    palmCentreMm,
+    normalDeg,
+    gaps,
+    touching,
+    share,
+    skinMm: skin * 1000,
+    tipOverTop: tipOver,
+    tieOff,
+    spread,
+    spreadStep,
+    curlStep,
+    fingerInFinger: Math.max(0, fif),
+    flex,
+    thumbDeg,
+    thumbGap,
+    reply,
+  };
+}
+
+/** The part of a weapon by name, with its section resolved against the weapon's body. */
+export function gunPart(rig: FpRig, name: GripPartName): PartShape | null {
+  const p = rig.gun.frames.parts?.find((x) => x.name === name);
+  return p ? partShape(p, rig.gun.body) : null;
+}

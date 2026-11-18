@@ -62,6 +62,8 @@ import type { CutPart } from "./cut.ts";
 import { cutOffsets, cutPart, cutWeights } from "./cut.ts";
 import { crossings } from "./measure.ts";
 import { END_FOLLOWS, FINGER_RANGES, clampFingers } from "./fpfingers.ts";
+import type { GraspFingers, GraspPlace, GripPart } from "./grasp.ts";
+import { graspFingers, graspPlace, gunPart } from "./grasp.ts";
 
 export type Side = "L" | "R";
 
@@ -75,6 +77,8 @@ export interface FpGunFrames extends HoldFrames {
   muzzle?: V3;
   /** The rear of the receiver (the frame target's "rear" anchor; default the butt, then the rear sight). */
   rear?: V3;
+  /** Parts a hand grips by contact (grasp.ts); a "handguard" takes the support hand of a long gun. */
+  parts?: GripPart[];
 }
 
 /** A weapon for the arms: meshes in weapon space, its parts that move in clips, its frames. */
@@ -1474,6 +1478,8 @@ export interface FpComposed {
   place: Rigid;
   arms: (ArmResult & { side: Side; role: string })[];
   fingers: FingerReport;
+  /** The support hand's grip by contact, when the weapon states its hand guard (grasp.ts). */
+  grasp?: { place: GraspPlace; fingers?: GraspFingers };
   ms: number;
 }
 
@@ -1517,13 +1523,21 @@ export function fpCompose(
   const s = F === "R" ? 1 : -1;
   const flip = (o: [number, number, number]): V3 => rdf([s * o[0], o[1], o[2]]);
   const arms: FpComposed["arms"] = [];
+  // a long gun that states its hand guard: the support hand grips it by contact (grasp.ts)
+  const guard = role === "support" ? gunPart(rig, "handguard") : null;
+  let grasp: FpComposed["grasp"];
   for (const g of goals) {
     const t = g.side === F ? c.firing : (c.support ?? c.firing);
-    const r = solveArm(rig, pose, g, {
+    const aim = {
       elbow: flip(t.elbow),
       shoulder: flip(t.shoulder),
       ...(opts.prev?.[g.side] ? { prev: opts.prev[g.side] } : {}),
-    });
+    };
+    let r: ArmResult;
+    if (guard && g.side === Sd) {
+      grasp = { place: graspPlace(rig, pose, place, guard, Sd, aim) };
+      r = grasp.place.arm;
+    } else r = solveArm(rig, pose, g, aim);
     arms.push({
       ...r,
       side: g.side,
@@ -1531,14 +1545,23 @@ export function fpCompose(
     });
   }
   if (goals.length < 2) hangArm(rig, pose, Sd);
-  const fingers =
-    opts.fingers === false
-      ? { contacts: 0 }
-      : closeHands(rig, pose, {
-          hand: F,
-          support: goals.length < 2 ? "none" : role,
-        });
-  return { pose, place, arms, fingers, ms: performance.now() - t0 };
+  let fingers: FingerReport = { contacts: 0 };
+  if (opts.fingers !== false) {
+    fingers = closeHands(rig, pose, {
+      hand: F,
+      support: goals.length < 2 || guard ? "none" : role,
+    });
+    if (guard && grasp)
+      grasp.fingers = graspFingers(rig, pose, place, guard, Sd);
+  }
+  return {
+    pose,
+    place,
+    arms,
+    fingers,
+    ...(grasp ? { grasp } : {}),
+    ms: performance.now() - t0,
+  };
 }
 
 // ------------------------------------------------------------------ the frame check
