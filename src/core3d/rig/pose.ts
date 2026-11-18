@@ -432,9 +432,46 @@ export function forwardPackedMoved(
   raw: Float64Array,
   moved: readonly number[],
 ): number[] {
+  const aff = affectedBones(sk, moved);
+  forwardPackedList(sk, angles, raw, aff);
+  return aff;
+}
+
+/** Each bone's chain from its root down to it (parent before child). */
+const chains = new WeakMap<SkConst, number[][]>();
+
+/**
+ * World frame (root at zero) of bone `i` alone into `raw`: its chain from the root posed with
+ * forwardWorld's expressions, the same bits as forwardWorld(sk, pose)[i]. Returns the offset.
+ */
+export function forwardPackedBone(
+  sk: Skeleton,
+  angles: Pose["angles"],
+  raw: Float64Array,
+  i: number,
+): number {
+  const C = skConst(sk);
+  let all = chains.get(C);
+  if (!all) chains.set(C, (all = []));
+  let ch = all[i];
+  if (!ch) {
+    ch = [];
+    for (let b = i; b >= 0; b = sk.bones[b].parent) ch.unshift(b);
+    all[i] = ch;
+  }
+  forwardPackedList(sk, angles, raw, ch);
+  return 7 * i;
+}
+
+/** The listed bones (parent before child; each parent listed or already in `raw`) posed in `raw`. */
+function forwardPackedList(
+  sk: Skeleton,
+  angles: Pose["angles"],
+  raw: Float64Array,
+  aff: readonly number[],
+): void {
   const C = skConst(sk);
   const K = skPack(sk, C);
-  const aff = affectedBones(sk, moved);
   for (let n = 0; n < aff.length; n++) {
     const i = aff[n];
     const a = angles[i];
@@ -516,7 +553,6 @@ export function forwardPackedMoved(
     raw[o + 5] = PK[5];
     raw[o + 6] = PK[6];
   }
-  return aff;
 }
 
 /** Forward kinematics: posed world frames and skin transforms. */

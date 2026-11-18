@@ -1540,13 +1540,6 @@ export function handCapsules(
   ];
 }
 
-/** Distance from a point to a segment, metres. */
-const pointSeg = (p: V3, a: V3, b: V3) => {
-  const ab = sub(b, a);
-  const t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
-  return len(sub(p, add(a, scl(ab, t))));
-};
-
 /**
  * A part joined with the other hand's capsules (a pistol's second hand closing over the firing
  * hand): the signed distance is the least of the part's and the capsules'. `handSdf` is the
@@ -1556,16 +1549,64 @@ export function partWithHand(
   ps: PartShape,
   caps: { a: V3; b: V3; r: number }[],
 ): PartShape & { handSdf: (q: V3) => number } {
-  const handSdf = (q: V3) => {
+  // the capsules as data: per capsule a, ab = b - a, dot(ab, ab), r
+  const nc = caps.length;
+  const C = new Float64Array(8 * nc);
+  caps.forEach((c, i) => {
+    const ab = sub(c.b, c.a);
+    C.set(
+      [c.a[0], c.a[1], c.a[2], ab[0], ab[1], ab[2], dot(ab, ab), c.r],
+      8 * i,
+    );
+  });
+  const DX = new Float64Array(3 * nc),
+    AP = new Float64Array(nc);
+  /**
+   * Distance from the point to each capsule's segment less its radius, least over the capsules: square roots pick the candidates (within 1e-9 m
+   * of the least, far wider than either form's rounding), hypot is taken for those only, so the
+   * least is the same bits as taking hypot of each.
+   */
+  const handSdf3 = (x: number, y: number, z: number) => {
+    let best = Infinity,
+      bad = false;
+    for (let i = 0, o = 0; i < nc; i++, o += 8) {
+      const a0 = C[o],
+        a1 = C[o + 1],
+        a2 = C[o + 2],
+        b0 = C[o + 3],
+        b1 = C[o + 4],
+        b2 = C[o + 5];
+      const t = Math.max(
+        0,
+        Math.min(1, ((x - a0) * b0 + (y - a1) * b1 + (z - a2) * b2) / C[o + 6]),
+      );
+      const px = x - (a0 + b0 * t),
+        py = y - (a1 + b1 * t),
+        pz = z - (a2 + b2 * t);
+      DX[3 * i] = px;
+      DX[3 * i + 1] = py;
+      DX[3 * i + 2] = pz;
+      const ap = Math.sqrt(px * px + py * py + pz * pz) - C[o + 7];
+      AP[i] = ap;
+      if (ap < best) best = ap;
+      else if (ap !== ap) bad = true;
+    }
+    const cut = best + 1e-9;
     let m = Infinity;
-    for (const c of caps) m = Math.min(m, pointSeg(q, c.a, c.b) - c.r);
+    for (let i = 0; i < nc; i++)
+      if (bad || AP[i] <= cut)
+        m = Math.min(
+          m,
+          Math.hypot(DX[3 * i], DX[3 * i + 1], DX[3 * i + 2]) - C[8 * i + 7],
+        );
     return m;
   };
+  const handSdf = (q: V3) => handSdf3(q[0], q[1], q[2]);
   const own = sdfOf(ps);
   return {
     ...ps,
     sdf: (q) => Math.min(ps.sdf(q), handSdf(q)),
-    sdf3: (x, y, z) => Math.min(own(x, y, z), handSdf([x, y, z])),
+    sdf3: (x, y, z) => Math.min(own(x, y, z), handSdf3(x, y, z)),
     handSdf,
   };
 }

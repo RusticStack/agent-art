@@ -17,7 +17,10 @@ import {
   fpCompose,
   fpForward,
   fpForwardMoved,
+  fpForwardPacked,
+  fpPack,
   fpRig,
+  fpWorldOf,
   fpSkin,
   fpSkinAt,
   placeGun,
@@ -27,6 +30,7 @@ import {
   graspFingers,
   graspPlace,
   partShape,
+  partWithHand,
 } from "../../../src/core3d/rig/grasp.ts";
 import type { GripPart } from "../../../src/core3d/rig/grasp.ts";
 import { handShape } from "../../../src/core3d/rig/thumb.ts";
@@ -133,6 +137,15 @@ test("posing only the moved bones gives the same frames as posing the whole skel
     const full = fpForward(rig, pose).world;
     const part = fpForwardMoved(rig, pose, base, moved).world;
     assert.equal(bits(part), bits(full));
+    // packed: the moved bones in place, and one bone's chain alone
+    const pk = fpPack(rig, pose, base);
+    fpForwardPacked(rig, pose, pk, moved);
+    assert.equal(
+      bits(Array.from(pk.world)),
+      bits(full.flatMap((w) => [...w.q, ...w.t])),
+    );
+    for (let b = 0; b < full.length; b += 7)
+      assert.equal(bits(fpWorldOf(rig, pose, b)), bits(full[b]));
   }
 });
 
@@ -274,6 +287,61 @@ test("the prism distance as data gives the same bits as the closure over edges",
         );
         assert.ok(Object.is(ps.sdf3!(q[0], q[1], q[2]), want));
       }
+    }
+  }
+});
+
+test("the hand capsules as data give the same bits as the distance to each segment", () => {
+  const ps0 = partShape(randomGuard(rnd(5)), testCarbine().body);
+  for (let seed = 1; seed <= 6; seed++) {
+    const r = rnd(seed * 53);
+    const caps = Array.from({ length: 4 + Math.floor(r() * 14) }, () => {
+      const a: V3 = [
+        between(r, -0.05, 0.05),
+        between(r, -0.05, 0.05),
+        between(r, 0.1, 0.3),
+      ];
+      const b: V3 = [
+        a[0] + between(r, -0.03, 0.03),
+        a[1] + between(r, -0.03, 0.03),
+        a[2] + between(r, -0.03, 0.03),
+      ];
+      return { a, b, r: between(r, 0.005, 0.01) };
+    });
+    // the segment distance as it was written: hypot per capsule
+    const ref = (q: V3) => {
+      let m = Infinity;
+      for (const c of caps) {
+        const ab: V3 = [c.b[0] - c.a[0], c.b[1] - c.a[1], c.b[2] - c.a[2]];
+        const ap: V3 = [q[0] - c.a[0], q[1] - c.a[1], q[2] - c.a[2]];
+        const t = Math.max(
+          0,
+          Math.min(
+            1,
+            (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) /
+              (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]),
+          ),
+        );
+        const d = Math.hypot(
+          q[0] - (c.a[0] + ab[0] * t),
+          q[1] - (c.a[1] + ab[1] * t),
+          q[2] - (c.a[2] + ab[2] * t),
+        );
+        m = Math.min(m, d - c.r);
+      }
+      return m;
+    };
+    const ph = partWithHand(ps0, caps);
+    for (let k = 0; k < 4000; k++) {
+      const q: V3 = [
+        between(r, -0.06, 0.06),
+        between(r, -0.06, 0.06),
+        between(r, 0.08, 0.32),
+      ];
+      assert.ok(Object.is(ph.handSdf(q), ref(q)), `seed ${seed} point ${q}`);
+      assert.ok(
+        Object.is(ph.sdf3!(q[0], q[1], q[2]), Math.min(ps0.sdf(q), ref(q))),
+      );
     }
   }
 });

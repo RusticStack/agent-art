@@ -37,6 +37,7 @@ import { vcount } from "./geom.ts";
 import type { Pose, Posed } from "./pose.ts";
 import {
   affectedBones,
+  forwardPackedBone,
   forwardPackedMoved,
   forwardWorld,
   forwardWorldMoved,
@@ -576,6 +577,25 @@ export function fpForwardPacked(
   }
 }
 
+let oneRaw = new Float64Array(0);
+/**
+ * fpForward(rig, pose).world[i] alone: bone i's chain posed on packed frames, the same bits.
+ */
+export function fpWorldOf(rig: FpRig, pose: FpPose, i: number): Rigid {
+  if (FP_REFERENCE.full) return fpForward(rig, pose).world[i];
+  const sk = rig.sk;
+  if (oneRaw.length < 7 * sk.bones.length)
+    oneRaw = new Float64Array(7 * sk.bones.length);
+  const o = forwardPackedBone(sk, pose.angles, oneRaw, i);
+  const r = rootOf(sk, i);
+  const d = sub(pose.at[r], sk.bones[r].rest.t);
+  const R = oneRaw;
+  return {
+    q: [R[o], R[o + 1], R[o + 2], R[o + 3]],
+    t: [R[o + 4] + d[0], R[o + 5] + d[1], R[o + 6] + d[2]],
+  };
+}
+
 /** A root's world placement set (rotation and head). */
 export function setRoot(
   rig: FpRig,
@@ -1010,7 +1030,7 @@ function armFrom(
   // the hand: its local angles for the goal rotation, the twist (pronation) shared with the forearm
   const handLocal = () => {
     for (let it = 0; it < 3; it++) {
-      const C2 = fpForward(rig, pose).world[hi].q;
+      const C2 = fpWorldOf(rig, pose, hi).q;
       pose.angles[hi] = anglesOfQ(
         qNorm(qMul(qOfAngles(pose.angles[hi]), qMul(qConj(C2), goal.q))),
       );
@@ -1043,8 +1063,7 @@ function armFrom(
     const l = hl[ax];
     if (l) a[ax] = Math.max(l[0], Math.min(l[1], a[ax]));
   }
-  const posed = fpForward(rig, pose);
-  const Hw = posed.world[hi];
+  const Hw = fpWorldOf(rig, pose, hi);
   const mm = dist(rApply(Hw, goal.local), goal.palm) * 1000;
   const qe = qMul(goal.q, qConj(Hw.q));
   const degrees = (2 * Math.acos(Math.min(1, Math.abs(qe[3])))) / DEG;
