@@ -437,6 +437,25 @@ export function forwardPackedMoved(
   return aff;
 }
 
+/**
+ * A bone's packed constants for a chain kernel (native grip cost): rel's rotation (x y z w) and
+ * rMul's translation term, or null when the bone is a root or takes follower adjustments (the
+ * kernel poses neither).
+ */
+export function chainConsts(
+  sk: Skeleton,
+  i: number,
+): { q: number[]; t: number[] } | null {
+  const C = skConst(sk);
+  const K = skPack(sk, C);
+  if (sk.bones[i].parent < 0 || !C.rel[i] || K.follow.has(i)) return null;
+  const o = 7 * i;
+  return {
+    q: Array.from(K.rel.subarray(o, o + 4)),
+    t: Array.from(K.relT.subarray(3 * i, 3 * i + 3)),
+  };
+}
+
 /** Each bone's chain from its root down to it (parent before child). */
 const chains = new WeakMap<SkConst, number[][]>();
 

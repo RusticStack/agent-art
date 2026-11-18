@@ -58,7 +58,8 @@ import {
   solveArm,
 } from "./fparms.ts";
 import { FINGER_RANGES, spreadNeutral } from "./fpfingers.ts";
-import { packedOut, rotAddS, rotS } from "./pose.ts";
+import { chainConsts, packedOut, rotAddS, rotS } from "./pose.ts";
+import { kernels } from "../backends/kernels.ts";
 
 type P2 = [number, number];
 
@@ -120,6 +121,11 @@ export interface PartShape {
   sdf: (q: V3) => number;
   /** sdf on scalars (same bits), when the shape has one: the search's form, no tuple per call. */
   sdf3?: (x: number, y: number, z: number) => number;
+  /**
+   * sdf3 as data, for the native grip cost: the frame (at, side, up, axis, span lo, hi), the prism
+   * edges (7 each) and the other hand's capsules (8 each, or null). Missing: TypeScript only.
+   */
+  kernel?: { frame: Float64Array; E: Float64Array; caps: Float64Array | null };
 }
 
 /** A part's signed distance on scalars (its sdf3, or its sdf on a tuple). */
@@ -278,7 +284,27 @@ export function partShape(part: GripPart, mesh: TriMesh): PartShape {
     return dz <= 0 ? d2 : d2 <= 0 ? dz : Math.hypot(d2, dz);
   };
   const sdf = (q: V3): number => sdf3(q[0], q[1], q[2]);
-  return { part, side, up, axis, section, top, sdf, sdf3 };
+  const kernel = {
+    frame: Float64Array.from([
+      f0,
+      f1,
+      f2,
+      s0,
+      s1,
+      s2,
+      u0,
+      u1,
+      u2,
+      x0,
+      x1,
+      x2,
+      lo,
+      hi,
+    ]),
+    E,
+    caps: null,
+  };
+  return { part, side, up, axis, section, top, sdf, sdf3, kernel };
 }
 
 /** The outward direction (weapon space) at contact angle `phi` (degrees) for hand side `S`. */
@@ -942,6 +968,83 @@ export function graspFingers(
     else fpForwardPacked(rig, pose, hpk, handBones);
     return hpk;
   };
+  // the native grip cost (rig/grip.rs): one input array per search, built here; null runs the
+  // TypeScript (no kernel, no part data, or a chain the kernel does not pose)
+  const KN = packed ? kernels() : null;
+  const kd = ps.kernel;
+  const kernelS = (
+    chain: readonly number[],
+    mode: 0 | 1,
+    oth: readonly number[],
+    pk: FpPacked,
+    extraOf: (b: number) => number,
+    dir: V3,
+  ): Float64Array | null => {
+    if (!KN || !kd || chain.length !== 3) return null;
+    const cc = chain.map((b) => chainConsts(sk, b));
+    if (
+      cc.some((c) => !c) ||
+      sk.bones[chain[1]].parent !== chain[0] ||
+      sk.bones[chain[2]].parent !== chain[1]
+    )
+      return null;
+    const ne = kd.E.length / 7,
+      nc = kd.caps ? kd.caps.length / 8 : 0,
+      nk = KB.length / 6,
+      nd = oth.length;
+    const S = new Float64Array(95 + 7 * ne + 8 * nc + 6 * nk + 9 * nd);
+    S[19] = mode;
+    S[20] = ne;
+    S[21] = nc;
+    S[22] = nk;
+    S[23] = nd;
+    S.set([...inv.q, ...inv.t], 24);
+    S.set(kd.frame, 31);
+    S.set([...ps.part.frame.at, ...ps.up, ps.top], 45);
+    const pp = 7 * sk.bones[chain[0]].parent;
+    S.set(pk.raw.subarray(pp, pp + 7), 52);
+    S.set(pk.d.subarray(3 * chain[0], 3 * chain[0] + 3), 59);
+    S.set(dir, 62);
+    chain.forEach((b, k) =>
+      S.set(
+        [...cc[k]!.q, ...cc[k]!.t, LEN[b], RAD[b], extraOf(b)],
+        65 + 10 * k,
+      ),
+    );
+    let o = 95;
+    S.set(kd.E, o);
+    o += 7 * ne;
+    if (kd.caps) S.set(kd.caps, o);
+    o += 8 * nc;
+    S.set(KB, o);
+    o += 6 * nk;
+    for (const b of oth) {
+      S.set(pk.world.subarray(7 * b, 7 * b + 7), o);
+      S[o + 7] = LEN[b];
+      S[o + 8] = RAD[b];
+      o += 9;
+    }
+    return S;
+  };
+  /** The sines and cosines of a bone's half angles into S (forwardPackedList's expressions). */
+  const trigInto = (
+    S: Float64Array,
+    k: number,
+    x: number,
+    y: number,
+    z: number,
+  ) => {
+    const xa = x * DEG,
+      ya = y * DEG,
+      za = z * DEG;
+    const o = 1 + 6 * k;
+    S[o] = Math.sin(xa / 2);
+    S[o + 1] = Math.cos(xa / 2);
+    S[o + 2] = Math.sin(ya / 2);
+    S[o + 3] = Math.cos(ya / 2);
+    S[o + 4] = Math.sin(za / 2);
+    S[o + 5] = Math.cos(za / 2);
+  };
   // nb: neighbours' total curl to stay within 40 degrees of (a wrap reads as one fist)
   const closeFinger = (f: number, done: number[], nb: number[] = []) => {
     const ch = hs.fingers[f];
@@ -979,8 +1082,26 @@ export function graspFingers(
       pk = syncPk();
     }
     const c2 = ch[2];
+    const KS = pk
+      ? kernelS(ch, 0, done, pk, (b) => extra.get(b) ?? 0, [0, 0, 0])
+      : null;
+    if (KS)
+      for (let k = 0; k < 3; k++) {
+        const A = pose.angles[ch[k]];
+        trigInto(KS, k, 0, A.y, A.z);
+      }
     const costGaps = (t: number[]): number => {
       for (let k = 0; k < 3; k++) pose.angles[ch[k]].x = t[k];
+      if (KS) {
+        for (let k = 0; k < 3; k++) {
+          const xa = t[k] * DEG;
+          KS[1 + 6 * k] = Math.sin(xa / 2);
+          KS[2 + 6 * k] = Math.cos(xa / 2);
+        }
+        const c = KN!.gripCost(KS);
+        COV[0] = KS[0];
+        return c;
+      }
       fpForwardPacked(rig, pose, pk!, ch);
       const W = pk!.world;
       let c = 0;
@@ -1149,6 +1270,7 @@ export function graspFingers(
     for (const b of th) pose.angles[b] = { x: 0, y: 0, z: 0 };
     tpk = syncPk();
   }
+  const TS = tpk ? kernelS(th, 1, hs.fingers[0], tpk, () => 0, thumbDir) : null;
   const [td0, td1, td2] = thumbDir;
   const evalTP = (t: number[]) => {
     const A0 = pose.angles[th[0]],
@@ -1163,6 +1285,12 @@ export function graspFingers(
     A2.x = t[4];
     A2.y = 0;
     A2.z = 0;
+    if (TS) {
+      trigInto(TS, 0, A0.x, A0.y, A0.z);
+      trigInto(TS, 1, A1.x, A1.y, A1.z);
+      trigInto(TS, 2, A2.x, A2.y, A2.z);
+      return KN!.gripCost(TS);
+    }
     fpForwardPacked(rig, pose, tpk!, th);
     const W = tpk!.world;
     let c = 0;
@@ -1635,6 +1763,9 @@ export function partWithHand(
     ...ps,
     sdf: (q) => Math.min(ps.sdf(q), handSdf(q)),
     sdf3: (x, y, z) => Math.min(own(x, y, z), handSdf3(x, y, z)),
+    // one set of capsules over a prism as data; a part joined twice stays TypeScript
+    kernel:
+      ps.kernel && !ps.kernel.caps ? { ...ps.kernel, caps: C } : undefined,
     handSdf,
   };
 }

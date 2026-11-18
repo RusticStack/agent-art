@@ -46,6 +46,11 @@ import {
   objectDepthTuple,
 } from "../../../src/core3d/rig/grip.ts";
 import type { GripObject } from "../../../src/core3d/rig/grip.ts";
+import {
+  loadKernels,
+  useKernels,
+} from "../../../src/core3d/backends/kernels.ts";
+import type { Kernels } from "../../../src/core3d/backends/kernels.ts";
 import { handShape } from "../../../src/core3d/rig/thumb.ts";
 import type { V3 } from "../../../src/core3d/rig/math.ts";
 
@@ -414,6 +419,63 @@ test("the object depth as data (cylinder, mesh tree on scalars) gives the same b
     const w = uw(q);
     assert.ok(Object.is(ug(q), w), `union point ${q}`);
     assert.ok(Object.is(u3(q[0], q[1], q[2]), w));
+  }
+});
+
+test("the grip cost kernel: TypeScript, WASM and native give the same finger and thumb search, bit for bit", (t) => {
+  const modes: [string, Kernels | null][] = [["js", null]];
+  for (const m of ["wasm", "native"] as const) {
+    const k = loadKernels(m);
+    if (typeof k === "string") {
+      if (process.env.AGENT_ART_KERNELS_REQUIRE === "1") assert.fail(k);
+      t.diagnostic(`${m} skipped: ${k}`);
+    } else modes.push([m, k]);
+  }
+  const rig = rigOf(1);
+  const place = placeGun(rig.gun, FP_COMPOSITIONS.long.ready!.place, "R");
+  for (let seed = 1; seed <= 4; seed++) {
+    const r = rnd(seed * 307);
+    const guard: GripPart = {
+      ...randomGuard(r),
+      ...(seed % 2
+        ? {
+            keepOut: [
+              {
+                min: [-0.03, -0.05, 0.22] as V3,
+                max: [-0.01, -0.02, 0.26] as V3,
+              },
+            ],
+          }
+        : {}),
+    };
+    let ps = partShape(guard, testCarbine().body);
+    // the other hand's capsules too (a part joined with a hand)
+    if (seed > 2) {
+      const caps = Array.from({ length: 6 }, () => {
+        const a: V3 = [
+          between(r, -0.05, 0.05),
+          between(r, -0.06, 0.0),
+          between(r, 0.15, 0.4),
+        ];
+        return {
+          a,
+          b: [a[0] + 0.02, a[1] - 0.01, a[2] + 0.03] as V3,
+          r: 0.008,
+        };
+      });
+      ps = partWithHand(ps, caps);
+    }
+    const out = modes.map(([m, k]) => {
+      const was = useKernels(k);
+      try {
+        const pose = clonePose(startOf(rig));
+        return [m, bits({ f: graspFingers(rig, pose, place, ps, "L"), pose })];
+      } finally {
+        useKernels(was);
+      }
+    });
+    for (const [m, b] of out.slice(1))
+      assert.equal(b, out[0][1], `seed ${seed}: ${m} against js`);
   }
 });
 
