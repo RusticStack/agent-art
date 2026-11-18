@@ -34,7 +34,9 @@ import {
   cross3,
 } from "./body.ts";
 import type { SettleSpec } from "./drape.ts";
-import { evenFacets, settle, smoothShell } from "./drape.ts";
+import { evenFacets, fillHollows, settle, smoothShell } from "./drape.ts";
+import type { SoleSpec } from "./sole.ts";
+import { soleFor } from "./sole.ts";
 import type { Added, EdgeSpec, PatchSpec, SeamSpec } from "./detail.ts";
 import { edgeStrips, laySurface, patch, seamLines } from "./detail.ts";
 import type { Anchors } from "./anchor.ts";
@@ -198,6 +200,14 @@ export interface SoftSpec {
   seams?: SeamSpec[];
   /** Ridges: the surface raised along where a plane crosses it (a plate's rib, a panel line). */
   ridges?: RidgeSpec[];
+  /**
+   * Hollows filled over these regions: the shell only moves out until it is a calm convex form
+   * (a boot's last over the toes, a mitten), `passes` rounds (default 30); it stays `room`
+   * metres outside the regions' hull (default clearance plus thickness).
+   */
+  fill?: { region: string[]; passes?: number; room?: number };
+  /** A sole built from the piece's own outline at the welt, part of the piece (a boot). */
+  sole?: SoleSpec;
 }
 
 /** A ridge: `height` out (negative: a groove) within `width` of a plane through `at` facing `out`. */
@@ -1151,6 +1161,26 @@ export function buildSoft(
     positions = Array.from(PP);
     settleInfo = `settled ${d.iterations ?? 40} iterations: mean move ${(r.mean * 1000).toFixed(1)} mm, largest ${(r.moved * 1000).toFixed(1)} mm, ${r.touching} of ${N} points resting on the body, ${r.ms} ms`;
   }
+  // filled hollows: over the stated regions the shell becomes a calm convex form (a last)
+  if (spec.fill) {
+    const leaves = leafSet(body, spec.fill.region);
+    const on = new Uint8Array(N);
+    for (let v = 0; v < nv; v++)
+      if (leaves.has(body.leafOfFace[anchorTri[v]]) && !w.band[v]) on[v] = 1;
+    const PP = Float64Array.from(positions);
+    // the floor: each point stays `room` off the body (the membrane spans a slit between toes at
+    // the toes' tops: once lifted, the nearest skin is the toe top under it)
+    const room = spec.fill.room ?? spec.clearance + spec.thickness;
+    fillHollows(PP, F, N, spec.fill.passes ?? 30, on, () => {
+      for (let v = 0; v < N; v++) {
+        if (!on[v]) continue;
+        const b = bodyDistance(body, corner(PP, v));
+        if (b.tri < 0 || b.d >= room) continue;
+        for (let k = 0; k < 3; k++) PP[3 * v + k] += b.n[k] * (room - b.d);
+      }
+    });
+    positions = Array.from(PP);
+  }
   // thickness: inner surface, rolled bands thicker, rims along every opening
   const outer = Float64Array.from(positions);
   const gn = surfaceNormals(outer, F, N);
@@ -1218,6 +1248,7 @@ export function buildSoft(
     );
     for (const p of spec.patches) detailInfo.push(patch(body, lay, p, add));
   }
+  if (spec.sole) detailInfo.push(soleFor(body, outer, N, spec.sole, add));
   const D = add.P.length / 3;
   for (let f = 0; f < add.T.length / 3; f++) {
     tris.push(

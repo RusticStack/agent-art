@@ -67,6 +67,23 @@ const glove = (fingers: "full" | "cut"): SoftSpec => ({
   ],
 });
 
+/** Laces over a boot's tongue: `rows` crossings, each two thin bars turned left and right. */
+const laces = (rows: number): PatchSpec[] =>
+  Array.from({ length: rows }, (_, i) => {
+    const y = -0.03 + i * 0.022;
+    return [25, -25].map(
+      (t, j) =>
+        ({
+          name: `lace_${i}_${j}`,
+          at: { landmark: "left_ankle", offset: [-0.01, y, 0.08 - 0.35 * y] },
+          size: [0.005, 0.05],
+          up: { dir: "left", tilt: ["up", t] },
+          thickness: 0.003,
+          cells: [1, 3],
+        }) as PatchSpec,
+    );
+  }).flat();
+
 const boot = (high: boolean): SoftSpec => ({
   name: high ? "boot_high" : "boot",
   kind: "soft",
@@ -92,6 +109,15 @@ const boot = (high: boolean): SoftSpec => ({
   stiffness: 0.5,
   smooth: 8,
   drape: false,
+  // the last: no dips between the toes or under the arch; the sole is the boot's own
+  fill: { region: ["left_whole_foot"], passes: 60 },
+  sole: {
+    heel: { landmark: "left_heel" },
+    toe: { landmark: "left_toe_2_tip" },
+    height: 0.016,
+    lip: 0.004,
+    thickness: 0.009,
+  },
   edges: [{ cut: "top", kind: "band", height: 0.022, thickness: 0.005 }],
   ridges: [
     {
@@ -111,6 +137,18 @@ const boot = (high: boolean): SoftSpec => ({
       thickness: 0.004,
       cells: [2, 5],
     },
+    // a toe cap stitched over the toe box
+    {
+      name: "toe_cap",
+      at: { landmark: "left_toe_2_tip", offset: [0, 0.022, -0.035] },
+      size: [0.085, 0.075],
+      up: { dir: "front", tilt: ["up", 35] },
+      thickness: 0.0025,
+      lip: 0.002,
+      cells: [5, 4],
+    },
+    // laces crossing the tongue: pairs of bars turned each way
+    ...laces(high ? 6 : 4),
   ],
   seams: [
     {
@@ -207,9 +245,11 @@ const jacket: SoftSpec = {
     {
       cut: "collar",
       kind: "collar",
-      height: 0.035,
+      // a low stand with the fall folded close over it (not a funnel round the neck)
+      height: 0.024,
       thickness: 0.004,
-      fall: 0.045,
+      fall: 0.036,
+      spread: 0.012,
     },
     { cut: "hem", kind: "band", height: 0.035, thickness: 0.005 },
     { cut: "cuff", kind: "band", height: 0.04, thickness: 0.005 },
@@ -718,6 +758,8 @@ export const GEAR: Record<string, GearSpec> = {
     name: "chest_rig",
     kind: "plate",
     bone: "upper_chest",
+    // canvas: it moves with the chest and shoulders and is pushed out by the jacket under it
+    hold: "skin",
     regions: ["torso"],
     cuts: [
       {

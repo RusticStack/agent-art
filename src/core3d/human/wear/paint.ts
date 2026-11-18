@@ -25,6 +25,7 @@ import type { WearPiece } from "./soft.ts";
 import { ROLE } from "./soft.ts";
 import type { Dressed } from "./dress.ts";
 import { corner } from "./anchor.ts";
+import { landmarkAt } from "../../soft/fixed/mesh.ts";
 
 export type WearMaterial =
   | "cloth"
@@ -48,6 +49,21 @@ export interface PaintSpec {
   /** Atlas side, texels (default from the piece's size: 128 to 512). */
   size?: number;
   seed?: number;
+  /**
+   * Rubbed patches where the cloth takes wear (knees, elbows, seat, the toe of a boot): a point in
+   * metres (rest pose) and a radius; lighter, flatter, the weave worn down. `dressedGlb` fills
+   * these from `scuffAt` landmarks when the paint names them.
+   */
+  scuffs?: { at: V3; radius: number }[];
+  /** Landmarks of the scuffs, resolved on the dressed body ("left_knee", "right_elbow"). */
+  scuffAt?: string[];
+  /**
+   * A printed pattern over the base colour: "digital" (square blocks of `scale` metres) or "blotch"
+   * (soft patches), in the stated colours (the base colour is the ground).
+   */
+  pattern?: { kind: "digital" | "blotch"; colours: string[]; scale?: number };
+  /** Stitch lines along every opening (hems, cuffs, collars), metres in from the edge (default 0.006; 0 none). */
+  hemStitch?: number;
 }
 
 /** Per material: roughness, metallic, weave period (m), weave height (normal strength), grain. */
@@ -203,6 +219,99 @@ export function paintPiece(p: WearPiece, spec: PaintSpec): PaintedPiece {
       l.push(...s.seg.slice(6 * i, 6 * i + 6));
       segs.set(f, l);
     });
+  // the openings' edges: the outer side of every rim face (for the hem stitching)
+  const hemIn = spec.hemStitch ?? 0.006;
+  const hemSegs: number[] = [];
+  if (hemIn > 0)
+    for (let f = 0; f < p.role.length; f++) {
+      if (p.role[f] !== ROLE.rim) continue;
+      const vs = [0, 1, 2].map((k) => p.triangles[3 * f + k]);
+      // a rim face joins outer v to inner v + N: its outer corners are those below the shell size
+      const outer = vs.filter((v) => p.shell !== undefined && v < p.shell);
+      if (outer.length === 2)
+        hemSegs.push(
+          ...corner(p.positions, outer[0]),
+          ...corner(p.positions, outer[1]),
+        );
+    }
+  const hemGrid = new Map<string, number[]>();
+  const cell = (q: V3) => q.map((x) => Math.floor(x / 0.02)).join(",");
+  for (let i = 0; i < hemSegs.length; i += 6) {
+    const m: V3 = [
+      (hemSegs[i] + hemSegs[i + 3]) / 2,
+      (hemSegs[i + 1] + hemSegs[i + 4]) / 2,
+      (hemSegs[i + 2] + hemSegs[i + 5]) / 2,
+    ];
+    const key = cell(m);
+    const l = hemGrid.get(key) ?? [];
+    l.push(i);
+    hemGrid.set(key, l);
+  }
+  const hemDistance = (q: V3): { d: number; along: number } => {
+    let best = Infinity,
+      along = 0;
+    const c = q.map((x) => Math.floor(x / 0.02));
+    for (let a = -1; a <= 1; a++)
+      for (let b = -1; b <= 1; b++)
+        for (let e = -1; e <= 1; e++)
+          for (const i of hemGrid.get(`${c[0] + a},${c[1] + b},${c[2] + e}`) ??
+            []) {
+            const ab = [
+              hemSegs[i + 3] - hemSegs[i],
+              hemSegs[i + 4] - hemSegs[i + 1],
+              hemSegs[i + 5] - hemSegs[i + 2],
+            ];
+            const L2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1e-12;
+            const t = Math.max(
+              0,
+              Math.min(
+                1,
+                ((q[0] - hemSegs[i]) * ab[0] +
+                  (q[1] - hemSegs[i + 1]) * ab[1] +
+                  (q[2] - hemSegs[i + 2]) * ab[2]) /
+                  L2,
+              ),
+            );
+            const d = Math.hypot(
+              q[0] - hemSegs[i] - ab[0] * t,
+              q[1] - hemSegs[i + 1] - ab[1] * t,
+              q[2] - hemSegs[i + 2] - ab[2] * t,
+            );
+            if (d < best) ((best = d), (along = q[0] + q[1] + q[2]));
+          }
+    return { d: best, along };
+  };
+  const scuffs = spec.scuffs ?? [];
+  const patCols = (spec.pattern?.colours ?? []).map(hex);
+  const patScale =
+    spec.pattern?.scale ?? (spec.pattern?.kind === "digital" ? 0.012 : 0.06);
+  /** The pattern colour index at a point (-1: the ground). */
+  const patternAt = (q: V3): number => {
+    if (!patCols.length) return -1;
+    let c: V3 = q;
+    if (spec.pattern!.kind === "digital") {
+      // blocks: the noise read at the block's centre, two block sizes mixed
+      const big = q.map(
+        (x) => (Math.floor(x / (2 * patScale)) + 0.5) * 2 * patScale,
+      ) as V3;
+      const small = q.map(
+        (x) => (Math.floor(x / patScale) + 0.5) * patScale,
+      ) as V3;
+      c =
+        fbm3(small[0] * 97, small[1] * 97, small[2] * 97, seed + 21) > 0.62
+          ? small
+          : big;
+    }
+    const f = fbm3(
+      c[0] / patScale / 3,
+      c[1] / patScale / 3,
+      c[2] / patScale / 3,
+      seed + 17,
+    );
+    const steps = patCols.length + 1;
+    const i = Math.min(steps - 1, Math.floor(f * steps * 1.15 - 0.1));
+    return i <= 0 ? -1 : i - 1;
+  };
   const texelM = 1 / (layout.density || S); // metres per texel (density: texels per metre)
   const per = mat.period > 0 ? Math.max(2, mat.period / texelM) : 0;
   for (let i = 0; i < n; i++) {
@@ -264,9 +373,36 @@ export function paintPiece(p: WearPiece, spec: PaintSpec): PaintedPiece {
         else if (d > 0.0025 && d < 0.0042 && along - Math.floor(along) < 0.55)
           stitch = 1;
       }
+    // a hem's stitching: a dashed line (or two) a stated distance in from the opening
+    if (hemSegs.length && role !== ROLE.inner) {
+      const hd = hemDistance(q);
+      const run = hd.along / 0.0045;
+      if (
+        (Math.abs(hd.d - hemIn) < 0.0007 ||
+          Math.abs(hd.d - hemIn - 0.004) < 0.0007) &&
+        run - Math.floor(run) < 0.6
+      )
+        stitch = 1;
+    }
     if (stitch) {
       hh += 0.8;
       k *= 1.12;
+    }
+    // rubbed patches at the joints: lighter, flatter weave, a broken edge
+    let rub = 0;
+    for (const sc of scuffs) {
+      const d = Math.hypot(q[0] - sc.at[0], q[1] - sc.at[1], q[2] - sc.at[2]);
+      if (d >= sc.radius) continue;
+      const fade = 1 - d / sc.radius;
+      const brk = fbm3(q[0] * 60, q[1] * 60, q[2] * 60, seed + 11);
+      rub = Math.max(
+        rub,
+        Math.max(0, Math.min(1, fade * 1.6 - 0.35 + (brk - 0.5))),
+      );
+    }
+    if (rub > 0) {
+      k *= 1 + 0.22 * rub * (0.5 + wear);
+      hh *= 1 - 0.6 * rub;
     }
     // restrained wear on edges, dirt toward the ground
     if (role === ROLE.rim || role === ROLE.band || role === ROLE.detail)
@@ -285,7 +421,7 @@ export function paintPiece(p: WearPiece, spec: PaintSpec): PaintedPiece {
           0.35 *
           (1 - q[1] / 0.45) *
           (0.6 + 0.8 * fbm3(q[0] * 25, q[1] * 25, q[2] * 25, seed + 9));
-    let rough = mat.rough;
+    let rough = Math.min(1, mat.rough + 0.06 * rub);
     if (
       spec.material === "painted_metal" &&
       role === ROLE.rim &&
@@ -296,9 +432,12 @@ export function paintPiece(p: WearPiece, spec: PaintSpec): PaintedPiece {
       base[i * 4 + 1] = 152;
       base[i * 4 + 2] = 150;
       rough = 0.35;
-    } else
+    } else {
+      const pi = role === ROLE.inner ? -1 : patternAt(q);
+      const cc = pi >= 0 ? patCols[pi] : col;
       for (let c = 0; c < 3; c++)
-        base[i * 4 + c] = Math.round(255 * Math.min(1, col[c] * k));
+        base[i * 4 + c] = Math.round(255 * Math.min(1, cc[c] * k));
+    }
     base[i * 4 + 3] = 255;
     orm[i * 4] = 255;
     orm[i * 4 + 1] = Math.round(255 * rough);
@@ -449,7 +588,15 @@ export function dressedGlb(
       throw new Error(
         `dressed glb: no paint for "${p.name}"; give paints["${p.name}"] = { material, colour }`,
       );
-    const pp = paintPiece(p, spec);
+    // scuffs named by landmark sit where that landmark is on this body
+    const scuffs = [
+      ...(spec.scuffs ?? []),
+      ...(spec.scuffAt ?? []).map((name) => ({
+        at: landmarkAt(d.body.base, name, d.body.positions) as V3,
+        radius: /knee|elbow/.test(name) ? 0.07 : 0.05,
+      })),
+    ];
+    const pp = paintPiece(p, scuffs.length ? { ...spec, scuffs } : spec);
     painted.push(pp.reply);
     inputs.push(pp.input);
   }

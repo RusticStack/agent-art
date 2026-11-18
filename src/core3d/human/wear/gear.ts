@@ -34,6 +34,11 @@ import { sweep } from "./detail.ts";
 export interface PlateSpec extends Omit<SoftSpec, "kind"> {
   kind: "plate";
   bone: string;
+  /**
+   * "bone" (default): rigid on `bone`; "skin": a stiff soft piece (a chest rig of canvas) that
+   * moves with the skin and is fixed over the layers under it like cloth.
+   */
+  hold?: "bone" | "skin";
 }
 
 /** A strap: wraps the body where a plane crosses it (a loop, or an arc over open regions). */
@@ -80,6 +85,11 @@ export interface CaseSpec {
   cells?: number;
   /** Placed by its own point and axes exactly (no move onto the surface). */
   free?: boolean;
+  /**
+   * How it is held: "skin" (default for a seated case) moves it as the skin under its back moves,
+   * so it stays on the body in every pose; "bone" binds it to `bone` alone (a free case always).
+   */
+  hold?: "skin" | "bone";
 }
 
 export type GearSpec = PlateSpec | StrapSpec | CaseSpec;
@@ -383,6 +393,95 @@ function mount(
   return { p: c.point, n, occ: occAtPoint(body, occ, c.point) };
 }
 
+/** Distance along a ray to the first face of a surface (Infinity: none within `far`). */
+function rayHit(
+  s: { P: Float64Array; T: Uint32Array },
+  o: V3,
+  d: V3,
+  far: number,
+): number {
+  let best = Infinity;
+  for (let f = 0; f < s.T.length / 3; f++) {
+    const a = corner(s.P, s.T[3 * f]),
+      b = corner(s.P, s.T[3 * f + 1]),
+      c = corner(s.P, s.T[3 * f + 2]);
+    // quick reject: the face is far from the ray's span
+    const m = scale3(add3(add3(a, b), c), 1 / 3);
+    const rel = sub3(m, o);
+    const along = dot3(rel, d);
+    if (along < -0.05 || along > far + 0.05) continue;
+    if (len3(sub3(rel, scale3(d, along))) > 0.08) continue;
+    const e1 = sub3(b, a),
+      e2 = sub3(c, a);
+    const pv = cross3(d, e2);
+    const det = dot3(e1, pv);
+    if (Math.abs(det) < 1e-12) continue;
+    const tv = sub3(o, a);
+    const u = dot3(tv, pv) / det;
+    if (u < 0 || u > 1) continue;
+    const qv = cross3(tv, e1);
+    const v = dot3(d, qv) / det;
+    if (v < 0 || u + v > 1) continue;
+    const t = dot3(e2, qv) / det;
+    if (t > 0 && t < best && t <= far) best = t;
+  }
+  return best;
+}
+
+/** The surface a case sits on: the body and the outer faces of the pieces under it, joined. */
+function seatSurface(
+  body: WearBody,
+  under: WearPiece[],
+): { P: Float64Array; T: Uint32Array } {
+  const P: number[] = Array.from(body.positions);
+  const T: number[] = Array.from(body.triangles);
+  for (const u of under) {
+    const o = P.length / 3;
+    for (let i = 0; i < u.positions.length; i++) P.push(u.positions[i]);
+    for (let f = 0; f < u.role.length; f++) {
+      if (u.kind === "soft" && u.role[f] === ROLE.inner) continue;
+      T.push(
+        u.triangles[3 * f] + o,
+        u.triangles[3 * f + 1] + o,
+        u.triangles[3 * f + 2] + o,
+      );
+    }
+  }
+  return { P: Float64Array.from(P), T: Uint32Array.from(T) };
+}
+
+/**
+ * The body's skin weights at a point (its closest face, blended by the corners), as every
+ * vertex's weights: the piece moves as the skin under that point moves, held on it in every pose.
+ */
+function seatWeights(body: WearBody, p: V3, nv: number) {
+  const c = body.tree.closest(p, 1);
+  const acc = new Map<number, number>();
+  if (c.tri >= 0)
+    for (let k = 0; k < 3; k++) {
+      const v = body.triangles[3 * c.tri + k];
+      for (let i = 0; i < INFLUENCES; i++) {
+        const j = body.weights.joints[v * INFLUENCES + i];
+        if (j < 0) continue;
+        acc.set(
+          j,
+          (acc.get(j) ?? 0) +
+            body.weights.shares[v * INFLUENCES + i] * c.bary[k],
+        );
+      }
+    }
+  const top = [...acc].sort((a, b) => b[1] - a[1]).slice(0, INFLUENCES);
+  const sum = top.reduce((s, x) => s + x[1], 0) || 1;
+  const joints = new Int16Array(nv * INFLUENCES).fill(-1);
+  const shares = new Float64Array(nv * INFLUENCES);
+  for (let v = 0; v < nv; v++)
+    top.forEach(([j, s], i) => {
+      joints[v * INFLUENCES + i] = j;
+      shares[v * INFLUENCES + i] = s / sum;
+    });
+  return { joints, shares };
+}
+
 function buildCase(
   body: WearBody,
   s: CaseSpec,
@@ -394,6 +493,7 @@ function buildCase(
   const [w, h, d] = s.size;
   const r = s.round ?? Math.min(w, h, d) / 4;
   let centre: V3, ax: [V3, V3, V3];
+  let seatAt: V3 | null = null;
   const upW = dirOf(body, s.up ?? "up");
   if (s.free) {
     const z = dirOf(body, s.out ?? "front");
@@ -402,6 +502,7 @@ function buildCase(
     ax = [cross3(y, z), y, z];
   } else {
     const m = mount(body, occ, s.at);
+    seatAt = m.p;
     const z = s.out ? dirOf(body, s.out) : m.n;
     let y = sub3(upW, scale3(z, dot3(upW, z)));
     if (len3(y) < 1e-6) y = [0, 0, 1];
@@ -433,6 +534,25 @@ function buildCase(
       if (need <= 0.0002) break;
       centre = add3(centre, scale3(z, need));
     }
+    // seated: the layers' standoff above is read coarsely (a grown ring of the body); rays from
+    // its back along -out find the real surface under it (the body and the outer faces of the
+    // pieces under) and the case comes in until its nearest back point stands `standoff` off it
+    const surf = seatSurface(body, under);
+    const sd = s.standoff ?? 0.003;
+    let gapMin = Infinity;
+    for (const i of [-1, -0.5, 0, 0.5, 1])
+      for (const j of [-1, -0.5, 0, 0.5, 1]) {
+        const q = add3(
+          centre,
+          add3(
+            add3(scale3(ax[0], i * w * 0.42), scale3(ax[1], j * h * 0.42)),
+            scale3(z, -d / 2),
+          ),
+        );
+        gapMin = Math.min(gapMin, rayHit(surf, q, scale3(z, -1), 0.15));
+      }
+    if (gapMin < Infinity && gapMin > sd)
+      centre = add3(centre, scale3(z, -(gapMin - sd)));
   }
   roundedBox(centre, ax, [w, h, d], r, s.cells ?? 4, add);
   const caseFaces = add.T.length / 3;
@@ -472,7 +592,9 @@ function buildCase(
     bone: s.bone,
     t0,
   });
-  piece.reply = `${piece.reply}\ncase ${Math.round(w * 1000)} x ${Math.round(h * 1000)} x ${Math.round(d * 1000)} mm on ${s.bone}${s.flap ? `, flap ${Math.round(s.flap.height * 1000)} mm` : ""}`;
+  const bySkin = seatAt !== null && (s.hold ?? "skin") === "skin";
+  if (bySkin) piece.weights = seatWeights(body, seatAt as V3, P.length / 3);
+  piece.reply = `${piece.reply}${bySkin ? "; held by the skin under its back" : ""}\ncase ${Math.round(w * 1000)} x ${Math.round(h * 1000)} x ${Math.round(d * 1000)} mm on ${s.bone}${s.flap ? `, flap ${Math.round(s.flap.height * 1000)} mm` : ""}`;
   return piece;
 }
 
@@ -716,6 +838,7 @@ export function buildGear(
       { ...spec, kind: "soft", drape: spec.drape ?? false } as SoftSpec,
       under,
     );
+    if (spec.hold === "skin") return { ...soft, layer: spec.layer };
     return toRigid(soft, spec.bone, body);
   }
   if (spec.kind === "strap") return buildStrap(body, spec, under, t0);

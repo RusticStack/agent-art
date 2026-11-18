@@ -10,7 +10,7 @@ import { LAYERS, buildSoft } from "./soft.ts";
 import type { GearSpec } from "./gear.ts";
 import { buildGear } from "./gear.ts";
 import type { FitPose, FitReport } from "./fit.ts";
-import { allPoses, fitCheck, fixFit } from "./fit.ts";
+import { allPoses, compressBody, fitCheck, fixFit } from "./fit.ts";
 import type { HideMask } from "./hide.ts";
 import { hideMask } from "./hide.ts";
 
@@ -54,11 +54,18 @@ const meet = (a: [number[], number[]], b: [number[], number[]]) =>
  * squat, stride, hold, kneel, rifle hold).
  */
 export function dress(
-  body: WearBody,
+  person: WearBody,
   specs: PieceSpec[],
-  opts: { fix?: boolean; poses?: FitPose[]; margin?: number } = {},
+  opts: {
+    fix?: boolean;
+    poses?: FitPose[];
+    margin?: number;
+    /** Called with a line per step (piece built and fixed, body compressed, checks). */
+    log?: (line: string) => void;
+  } = {},
 ): Dressed {
   const t0 = performance.now();
+  let body = person;
   const names = new Set<string>();
   for (const s of specs) {
     if (names.has(s.name))
@@ -113,8 +120,18 @@ export function dress(
       unders.push(under);
     }
     built.push(p);
+    opts.log?.(`${p.name}: ${Math.round(performance.now() - t0)} ms`);
+  }
+  // flesh under the cloth gives way where the body folds onto itself (body keys per pose)
+  let compressed = "";
+  if (opts.fix !== false && built.length) {
+    const c = compressBody(body, built, { poses });
+    body = c.body;
+    compressed = c.reply.split("\n")[0];
+    opts.log?.(`${c.reply}\n${Math.round(performance.now() - t0)} ms`);
   }
   built.forEach((p, i) => fit.push(fitCheck(body, p, unders[i], poses)));
+  opts.log?.(`checked: ${Math.round(performance.now() - t0)} ms`);
   const mask = hideMask(body, built, { margin: opts.margin ?? 0.03 });
   const poseNames = fit[0]?.poses.map((x) => x.pose) ?? [];
   const totals = poseNames.map((pose, k) => {
@@ -148,7 +165,7 @@ export function dress(
     totals,
     poses,
     ms,
-    reply: `dressed ${body.sex} in ${built.length} pieces (${faces} faces), ${mask.count} body faces hidden, ${ms} ms\ncrossings per pose (body / layers / contact): ${totals.map((t) => `${t.pose} ${t.body}/${t.layers}/${t.contact}`).join(", ")}\n${lines.join("\n")}${poses
+    reply: `dressed ${body.sex} in ${built.length} pieces (${faces} faces), ${mask.count} body faces hidden, ${ms} ms${compressed ? `; ${compressed}` : ""}\ncrossings per pose (body / layers / contact): ${totals.map((t) => `${t.pose} ${t.body}/${t.layers}/${t.contact}`).join(", ")}\n${lines.join("\n")}${poses
       .filter((p) => p.note)
       .map((p) => `\npose ${p.name}: ${p.note}`)
       .join("")}`,

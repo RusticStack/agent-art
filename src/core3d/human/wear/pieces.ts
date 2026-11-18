@@ -451,3 +451,197 @@ export const PIECES: Record<string, SoftSpec> = {
     ],
   },
 };
+
+/**
+ * Trousers tucked into high boots: the leg ends inside the boot shaft (`hem` along the shin,
+ * 0 knee to 1 ankle), hugs the shin below the boot top (no flare), and bloused a little just
+ * above it. Pair with a boot whose top is above `hem`.
+ */
+export function tucked(base: SoftSpec, hem = 0.62, top = 0.45): SoftSpec {
+  const leg = (S: "L" | "R") => `lower_leg.${S}`;
+  return {
+    ...base,
+    name: `${base.name}_tucked`,
+    cuts: base.cuts.map((c) =>
+      c.name.startsWith("ankle")
+        ? {
+            ...c,
+            at: { bone: leg(c.name.endsWith("_r") ? "R" : "L"), t: hem },
+            out: {
+              from: { bone: leg(c.name.endsWith("_r") ? "R" : "L"), t: 0 },
+              to: { bone: leg(c.name.endsWith("_r") ? "R" : "L"), t: 1 },
+            },
+            band: { width: 0.015, roll: 0.001 },
+          }
+        : c,
+    ),
+    // no fall over the shin: the cloth hugs it inside the shaft
+    fall: (base.fall ?? []).filter(
+      (f) => !f.region.some((r) => /shin|foot/.test(r)),
+    ),
+    zones: [
+      ...(base.zones ?? []).filter(
+        (z) =>
+          !(z.near && "landmark" in z.near && /ankle/.test(z.near.landmark)),
+      ),
+      ...both({
+        near: { bone: "lower_leg.L", t: (hem + top) / 2 + 0.1 },
+        radius: 0.1,
+        clearance: 0.0025,
+      } as ZoneSpec),
+      // the blouse over the boot top
+      ...both({
+        near: { bone: "lower_leg.L", t: top - 0.08 },
+        radius: 0.07,
+        clearance: 0.016,
+      } as ZoneSpec),
+    ],
+    edges: (base.edges ?? []).map((e) =>
+      e.cut.startsWith("ankle") ? { ...e, height: 0.012, thickness: 0.002 } : e,
+    ),
+    folds: [
+      ...(base.folds ?? []).filter(
+        (f) =>
+          !(
+            f.kind === "compress" &&
+            "landmark" in f.at &&
+            /ankle/.test(f.at.landmark)
+          ),
+      ),
+      ...both({
+        kind: "compress",
+        at: { bone: "lower_leg.L", t: top - 0.06 },
+        axis: { bone: "lower_leg.L" },
+        count: 2,
+        depth: 0.006,
+        length: 0.07,
+      } as FoldSpec),
+    ],
+  };
+}
+PIECES.trousers_tucked = tucked(PIECES.trousers);
+
+/**
+ * A fitted hood with a short shoulder cape (a marksman's hood, worn under armour): up, it frames
+ * the face with a rolled rim and falls in folds at the neck; down, it lies gathered at the back of
+ * the neck.
+ */
+const hood = (up: boolean): SoftSpec => ({
+  name: up ? "hood" : "hood_down",
+  kind: "soft",
+  layer: "outer",
+  regions: up
+    ? ["head", "neck", "torso", "left_shoulder", "right_shoulder"]
+    : ["neck", "torso", "left_shoulder", "right_shoulder"],
+  cuts: [
+    ...(up ? [faceOpening(28)] : []),
+    {
+      name: "cape",
+      at: { bone: "neck", t: 0, offset: [0, -0.085, 0] },
+      out: { dir: "down", tilt: ["front", 12] },
+      band: { width: 0.018, roll: 0.003 },
+    },
+    ...both({
+      name: "shoulder",
+      at: { landmark: "left_shoulder", offset: [0.02, 0, 0] },
+      out: "left",
+      within: ["left_shoulder", "left_arm"],
+      band: { width: 0.018, roll: 0.003 },
+    } as CutSpec),
+    ...(up
+      ? []
+      : [
+          {
+            name: "neck",
+            at: { bone: "neck", t: 0.6 },
+            out: "up",
+            band: { width: 0.02, roll: 0.008 },
+          } as CutSpec,
+        ]),
+  ],
+  clearance: 0.008,
+  zones: up
+    ? [
+        // close over the crown and the cheeks, room behind for the gathered back
+        {
+          near: { landmark: "crown", offset: [0, 0.01, 0.02] },
+          radius: 0.12,
+          clearance: 0.016,
+        },
+        {
+          near: { landmark: "crown", offset: [0, -0.08, -0.08] },
+          radius: 0.12,
+          clearance: 0.03,
+        },
+        { near: { landmark: "neck_front" }, radius: 0.07, clearance: 0.016 },
+      ]
+    : [
+        {
+          near: { bone: "neck", t: 0, offset: [0, 0.02, -0.06] },
+          radius: 0.1,
+          clearance: 0.045,
+        },
+      ],
+  thickness: 0.004,
+  facet: 0.03,
+  stiffness: 0.7,
+  smooth: 10,
+  even: 4,
+  drape: false,
+  folds: up
+    ? [
+        {
+          kind: "bulge",
+          at: { landmark: "crown", offset: [0, 0.03, -0.06] },
+          radius: 0.1,
+          depth: 0.025,
+          shape: "point",
+        },
+        // the hood's fall bunching at the neck, front and sides
+        {
+          kind: "compress",
+          at: { bone: "neck", t: 0.4 },
+          axis: { bone: "neck" },
+          count: 3,
+          depth: 0.008,
+          length: 0.08,
+        },
+        ...both({
+          kind: "pull",
+          at: { landmark: "left_ear_top", offset: [0.02, -0.07, 0] },
+          to: { landmark: "left_shoulder", offset: [-0.04, 0, 0.03] },
+          count: 2,
+          depth: 0.006,
+          spread: 20,
+        } as FoldSpec),
+      ]
+    : [
+        {
+          kind: "compress",
+          at: { bone: "neck", t: 0.3, offset: [0, 0, -0.05] },
+          axis: "up",
+          count: 3,
+          depth: 0.012,
+          length: 0.09,
+        },
+      ],
+  edges: [
+    ...(up
+      ? [{ cut: "face", kind: "rim", height: 0.026, thickness: 0.006 } as const]
+      : [
+          { cut: "neck", kind: "rim", height: 0.03, thickness: 0.008 } as const,
+        ]),
+    { cut: "cape", kind: "band", height: 0.02, thickness: 0.004 },
+  ],
+  seams: [
+    { name: "crown", at: { landmark: "crown" }, out: "left", reach: 0.2 },
+    {
+      name: "cheek",
+      at: { landmark: "left_ear_top" },
+      out: "front",
+      reach: 0.12,
+    },
+  ],
+});
+PIECES.hood = hood(true);
+PIECES.hood_down = hood(false);

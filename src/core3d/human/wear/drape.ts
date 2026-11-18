@@ -90,6 +90,37 @@ export function evenFacets(
   }
 }
 
+/**
+ * Hollows filled: the vertices in `on` are pulled toward the mean of their neighbours like a
+ * membrane under tension, and `floor` (run after each pass) holds them off the body; the surface
+ * spans the dips (between toes, under the arch, at the ankle) and becomes a calm form with its own
+ * large planes instead of the body's small ones (a boot's last, a mitten). `passes` rounds.
+ */
+export function fillHollows(
+  P: Float64Array,
+  F: ArrayLike<number>,
+  nv: number,
+  passes: number,
+  on: Uint8Array,
+  floor: () => void,
+  nb: number[][] = vertexNeighbours(F, nv),
+): void {
+  for (let i = 0; i < passes; i++) {
+    const Q = Float64Array.from(P);
+    for (let v = 0; v < nv; v++) {
+      if (!on[v] || nb[v].length < 3) continue;
+      for (let k = 0; k < 3; k++) {
+        let m = 0;
+        for (const u of nb[v]) m += P[3 * u + k];
+        m /= nb[v].length;
+        Q[3 * v + k] = P[3 * v + k] + 0.6 * (m - P[3 * v + k]);
+      }
+    }
+    P.set(Q);
+    floor();
+  }
+}
+
 export interface SettleSpec {
   /** Iterations (default 40). */
   iterations?: number;
