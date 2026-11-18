@@ -37,8 +37,10 @@ import { vcount } from "./geom.ts";
 import type { Pose, Posed } from "./pose.ts";
 import {
   affectedBones,
+  forwardPackedMoved,
   forwardWorld,
   forwardWorldMoved,
+  packFrames,
   skinOf,
 } from "./pose.ts";
 import type { Skeleton } from "./skeleton.ts";
@@ -527,6 +529,51 @@ export function fpForwardMoved(
   for (const i of affectedBones(rig.sk, moved))
     world[i] = placeRoot(rig, pose, i, raw[i]);
   return { raw, world };
+}
+
+/** A pose's frames packed for the search kernel (pose.ts packFrames layout). */
+export interface FpPacked {
+  raw: Float64Array;
+  world: Float64Array;
+  /** Per bone: its root's move to the stated head (placeRoot's d). */
+  d: Float64Array;
+}
+
+/** The frames of `base` packed, to be moved in place by fpForwardPacked. */
+export function fpPack(rig: FpRig, pose: FpPose, base: FpBase): FpPacked {
+  const sk = rig.sk;
+  const n = sk.bones.length;
+  const d = new Float64Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    const r = rootOf(sk, i);
+    d.set(sub(pose.at[r], sk.bones[r].rest.t), 3 * i);
+  }
+  return { raw: packFrames(base.raw), world: packFrames(base.world), d };
+}
+
+/**
+ * fpForwardMoved on packed frames, in place: the bones `moved` affects are posed again (the others
+ * keep the frames `pk` was packed from). Same bits as fpForwardMoved.
+ */
+export function fpForwardPacked(
+  rig: FpRig,
+  pose: FpPose,
+  pk: FpPacked,
+  moved: readonly number[],
+): void {
+  const aff = forwardPackedMoved(rig.sk, pose.angles, pk.raw, moved);
+  const { raw, world, d } = pk;
+  for (let n = 0; n < aff.length; n++) {
+    const o = 7 * aff[n],
+      k = 3 * aff[n];
+    world[o] = raw[o];
+    world[o + 1] = raw[o + 1];
+    world[o + 2] = raw[o + 2];
+    world[o + 3] = raw[o + 3];
+    world[o + 4] = raw[o + 4] + d[k];
+    world[o + 5] = raw[o + 5] + d[k + 1];
+    world[o + 6] = raw[o + 6] + d[k + 2];
+  }
 }
 
 /** A root's world placement set (rotation and head). */

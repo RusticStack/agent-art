@@ -198,3 +198,82 @@ test("the seat on random guards (arm solve and skin check): short path and refer
     );
   }
 });
+
+/** The part's prism distance as it was written: a closure over edge objects, hypot per edge. */
+function prismReference(ps: ReturnType<typeof partShape>) {
+  const { part, side, up, axis, section } = ps;
+  const n = section.length;
+  const edges = section.map((a, i) => {
+    const b = section[(i + 1) % n];
+    const ex = b[0] - a[0],
+      ey = b[1] - a[1];
+    const L = Math.hypot(ex, ey);
+    return { a, ex, ey, L, nx: ey / L, ny: -ex / L };
+  });
+  const dot = (p: V3, q: V3) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  return (q: V3): number => {
+    const at = part.frame.at;
+    const d: V3 = [q[0] - at[0], q[1] - at[1], q[2] - at[2]];
+    const s = dot(d, side),
+      u = dot(d, up),
+      a = dot(d, axis);
+    let inside = true,
+      dOut = Infinity,
+      dIn = -Infinity;
+    for (const e of edges) {
+      const k = (s - e.a[0]) * e.nx + (u - e.a[1]) * e.ny;
+      if (k > 0) inside = false;
+      dIn = Math.max(dIn, k);
+      const t = Math.max(
+        0,
+        Math.min(1, ((s - e.a[0]) * e.ex + (u - e.a[1]) * e.ey) / (e.L * e.L)),
+      );
+      dOut = Math.min(
+        dOut,
+        Math.hypot(s - e.a[0] - t * e.ex, u - e.a[1] - t * e.ey),
+      );
+    }
+    const d2 = inside ? dIn : dOut;
+    const dz = Math.max(part.span[0] - a, a - part.span[1]);
+    return dz <= 0 ? d2 : d2 <= 0 ? dz : Math.hypot(d2, dz);
+  };
+}
+
+test("the prism distance as data gives the same bits as the closure over edges", () => {
+  const body = testCarbine().body;
+  for (let seed = 1; seed <= 8; seed++) {
+    const r = rnd(seed * 31);
+    const guard = randomGuard(r);
+    // a stated section too: a regular polygon of random size, sides and turn
+    const sides = 3 + Math.floor(r() * 9);
+    const rad = between(r, 0.01, 0.03),
+      turn = r() * 6.3;
+    const stated = {
+      ...guard,
+      section: Array.from({ length: sides }, (_, i): [number, number] => [
+        rad * Math.cos(turn + (i * 2 * Math.PI) / sides),
+        rad * Math.sin(turn + (i * 2 * Math.PI) / sides),
+      ]),
+    };
+    for (const part of [guard, stated]) {
+      const ps = partShape(part, body);
+      const ref = prismReference(ps);
+      for (let k = 0; k < 4000; k++) {
+        const q: V3 = [
+          between(r, -0.06, 0.06),
+          between(r, -0.06, 0.06),
+          between(r, 0.1, 0.5),
+        ];
+        // some points on the surface's scale (near ties between edges)
+        if (k % 4 === 0) for (let a = 0; a < 3; a++) q[a] *= 0.3;
+        const got = ps.sdf(q),
+          want = ref(q);
+        assert.ok(
+          Object.is(got, want),
+          `seed ${seed} point ${q}: ${got} ${want}`,
+        );
+        assert.ok(Object.is(ps.sdf3!(q[0], q[1], q[2]), want));
+      }
+    }
+  }
+});
