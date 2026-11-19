@@ -254,3 +254,18 @@ Before / after, median (min-max) of 3, one case at a time, about 33 GB free. New
 - No textured weapon fixture exists in the harness; `look-textured-2048` is the heavy textured case. Its maps are small PNGs (0.13 MB), so transport is not where its time goes.
 
 Corpus: `--check` and `--check --pow-legacy` all same for the five look cases.
+
+## OPT4: saves and undo (2026-11-19)
+
+Before (unchanged code) / after, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT4/perf`.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | allocated MB | CPU user ms | free MB at start |
+|---|---|---|---|---|---|---|
+| layer-edits-50 | 284098 (272887-303949) / 59794 (59700-59949) | 542.7 (538.3-545.7) / 297.4 (267.7-300.1) | 516.2 / 302.7 | 3145.2 / 3006.7 | 271688 / 58906 | 11503-9193 / 14687-14933 |
+| kit-render-owner (pair, back to back) | 481 (477-493) / 492 (487-500) | 208.3 / 208.6 | 215.0 / 215.5 | 371.6 / 379.2 | 485 / 469 | ~14700 / ~14750 |
+
+- A save writes the stored or last written PNG of every layer whose pixels hash (sha1) to what was encoded; only edited layers are deflated. Undo snapshots share one frozen pixel array per unchanged layer; the history byte limit still counts every snapshot in full, so trimming is unchanged.
+- What remains in layer-edits-50 is one level-9 deflate of the edited 512 x 512 layer per save.
+- kit-render-owner peak is unchanged (no doc.js lever: frames live in `src/modelops.js` and the encode copy in `src/base/png.js`, both outside OPT4).
+
+Corpus: `--check` and `--check --pow-legacy` all same, including layer-edits-50.

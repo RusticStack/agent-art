@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -203,6 +203,33 @@ async function grip(sex = 'female') {
   return n.reply;
 }
 
+// ---- 2D: one layer of a 20-layer 512 x 512 canvas edited and saved 50 times, then undo and redo
+// (saves and undo history). History bytes go to stderr only: they are a measure, not an output.
+async function layerEdits() {
+  const { Engine } = await import('../../src/engine.js');
+  const { heldBytes } = await import('../../src/doc.js');
+  const e = new Engine({ home: home() });
+  const say = [];
+  try {
+    e.run('create', { name: 'stack', width: 512, height: 512, background: '#203040' });
+    for (let i = 1; i < 20; i++) {
+      e.run('layer', { canvas: 'stack', action: 'add', name: `l${i}` });
+      e.run('draw', { canvas: 'stack', layer: i, commands: [{ op: 'noise', x: 0, y: 0, w: 512, h: 512, colors: ['#a05030', '#30a050', '#5030a0'], seed: i, scale: 4 }] });
+    }
+    e.flush();
+    for (let k = 0; k < 50; k++) {
+      e.run('draw', { canvas: 'stack', layer: 7, commands: [{ op: 'rect', x: (k * 9) % 480, y: (k * 13) % 480, w: 24, h: 24, color: k % 2 ? '#ffcc00' : '#00ccff' }] });
+      e.flush();
+    }
+    say.push(JSON.stringify(e.run('undo', { canvas: 'stack', steps: 5 })));
+    say.push(JSON.stringify(e.run('undo', { canvas: 'stack', steps: 3, redo: true })));
+    const d = e.docs.get('stack');
+    process.stderr.write(`[run3d] history bytes ${heldBytes(d)} undo ${d.undoStack.length} redo ${d.redoStack.length}\n`);
+  } finally { e.flush(); }
+  return say.join('\n');
+}
+
+
 /** 200 unions and differences of the same two solids through the mesh kernel; WASM memory at iteration 1 and 200 to stderr. */
 async function meshBooleanLoop() {
   const mems = [];
@@ -233,6 +260,7 @@ async function meshBooleanLoop() {
 }
 
 export async function run3d(op) {
+  if (op === 'layer-edits') return layerEdits();
   if (op === 'look-textured-2048') return lookTexturedBig();
   if (op === 'look-three') return lookThree();
   if (op.startsWith('look-')) return look(op.slice(5));
