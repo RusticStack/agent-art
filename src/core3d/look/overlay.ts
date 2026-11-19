@@ -117,7 +117,9 @@ export function lines(
   alpha: number,
   depth: Float64Array | null,
   bias = 0,
+  aa = false,
 ): void {
+  if (aa) return aaLines(t, segs, colour, alpha, depth, bias);
   for (let s = 0; s + 5 < segs.length; s += 6) {
     const a = toPixel(t, [segs[s], segs[s + 1], segs[s + 2]]);
     const b = toPixel(t, [segs[s + 3], segs[s + 4], segs[s + 5]]);
@@ -138,6 +140,60 @@ export function lines(
       if (depth && !(z <= depth[p] + bias)) continue;
       blend(t, x, y, colour, alpha);
     }
+  }
+}
+
+/** The four sample points of a pixel (render-spec: the standard 4-sample table, y down). */
+const AA_SAMPLES = [
+  [0.375, 0.125],
+  [0.875, 0.375],
+  [0.125, 0.625],
+  [0.625, 0.875],
+];
+
+/**
+ * 1 px lines antialiased as the faces are: each pixel's share of the four samples that fall
+ * inside the line (a 1 px wide band round the segment), depth tested at the pixel centre.
+ */
+function aaLines(
+  t: Tile,
+  segs: ArrayLike<number>,
+  colour: V3,
+  alpha: number,
+  depth: Float64Array | null,
+  bias: number,
+): void {
+  for (let s = 0; s + 5 < segs.length; s += 6) {
+    const a = toPixel(t, [segs[s], segs[s + 1], segs[s + 2]]);
+    const b = toPixel(t, [segs[s + 3], segs[s + 4], segs[s + 5]]);
+    const dx = b[0] - a[0],
+      dy = b[1] - a[1];
+    const len2 = dx * dx + dy * dy;
+    const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) - 1));
+    const x1 = Math.min(t.w - 1, Math.floor(Math.max(a[0], b[0]) + 1));
+    const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) - 1));
+    const y1 = Math.min(t.h - 1, Math.floor(Math.max(a[1], b[1]) + 1));
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        let inside = 0;
+        for (const [sx, sy] of AA_SAMPLES) {
+          const px = x + sx - a[0],
+            py = y + sy - a[1];
+          const f = len2 > 0 ? Math.min(1, Math.max(0, (px * dx + py * dy) / len2)) : 0;
+          const ex = px - dx * f,
+            ey = py - dy * f;
+          if (ex * ex + ey * ey <= 0.25) inside++;
+        }
+        if (!inside) continue;
+        if (depth) {
+          const cx = x + 0.5 - a[0],
+            cy = y + 0.5 - a[1];
+          const f = len2 > 0 ? Math.min(1, Math.max(0, (cx * dx + cy * dy) / len2)) : 0;
+          const z = a[2] + (b[2] - a[2]) * f;
+          if (!(z <= depth[y * t.w + x] + bias)) continue;
+        }
+        blend(t, x, y, colour, (alpha * inside) / 4);
+      }
   }
 }
 

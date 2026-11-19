@@ -1800,9 +1800,9 @@ export function cpuSheet(
         idsOf(raster, t, pos, tri, null, opt.threads),
       );
       if (hardSegs)
-        drawLines(t, turn(q, tr, hardSegs), overlayRgb(HARD), 1, depth);
+        drawLines(t, turn(q, tr, hardSegs), overlayRgb(HARD), 1, depth, 0, true);
       if (seamSegs)
-        drawLines(t, turn(q, tr, seamSegs), overlayRgb(SEAM), 0.95, depth);
+        drawLines(t, turn(q, tr, seamSegs), overlayRgb(SEAM), 0.95, depth, 0, true);
     }
     // fault triangles: red over the model, seen through it
     if (faultTris.length) {
