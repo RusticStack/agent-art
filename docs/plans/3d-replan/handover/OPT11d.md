@@ -41,6 +41,18 @@ The mesh step is about 5 % slower (cold high +7 %, stored +4 %): outside the spr
 
 Harness, median of 3 (`PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`), wall ms before / after: hard-build-cold 465 / 474, hard-build-store 233 / 221, bake-1024 4188 / 3989, look-textured 1836 / 1818 (all within spread; free memory 24.8 / 24.9 GB at start).
 
+## Revert and fix (2026-11-19)
+
+The first merge broke 7 tests in `test/3d/hard`. None of them fail on the base 9612ab7b (22/22 pass there). Causes and fixes:
+
+- Flips in space on curved strips made ear chords owned by 4 faces. Curved faces now flip only in (u, v); all-border faces flip only at ties, with ear and cusp guards.
+- The (u, v) stretch was fitted across the seam jump. It is now fitted on border edges.
+- A cocircular floor took a diameter. Ties now take the shorter diagonal.
+- A holed face was counted as having inside nodes. The border set is now counted.
+- Triangles started at the lowest x, which skewed `roundFrame`. They now start at a hash of the position bits.
+
+The corpus write was redone for the same 8 rows; every other row is unchanged. Weapon cold equals stored for all 6 files. Mesh step is now 7975 / 11669 ms cold / stored high (single run).
+
 ## Not done
 
 - No change to `mesh.ts` or `mesh-bodies.ts` (every CAD mesh goes through `cad.mesh`).
