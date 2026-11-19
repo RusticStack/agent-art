@@ -17,6 +17,9 @@ import { unwrap } from "../../../src/core3d/surface/unwrap.ts";
 import { block } from "../surface/solids.ts";
 import { box, facetedSphere, holedPlate } from "./solids.ts";
 
+// the browser backend's own service (the cpu default opens no browser for these sheets)
+process.env.AGENT_ART_RENDERER = "browser";
+
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 type Case = { name: string; mesh: Mesh; opts: SheetOptions };
