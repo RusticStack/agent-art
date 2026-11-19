@@ -1,4 +1,6 @@
 // HTTP helpers: JSON GET / POST with error mapping, the per-process UI token, binary loads.
+// Every request names the page's project (withProject), so a bound page only reads its own store.
+import { withProject } from './project';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly op?: string) { super(message); this.name = 'ApiError'; }
@@ -37,7 +39,7 @@ async function readJson(r: Response): Promise<unknown> {
 }
 
 export async function getJSON<T>(url: string, init: { signal?: AbortSignal } = {}): Promise<T> {
-  const r = await fetch(url, { signal: init.signal });
+  const r = await fetch(withProject(url), { signal: init.signal });
   const j = (await readJson(r)) as { ok?: boolean; error?: string } | undefined;
   if (j === undefined) throw new ApiError(`HTTP ${r.status}`, r.status);
   if (!r.ok || (j && typeof j === 'object' && j.ok === false)) throw new ApiError((j && typeof j === 'object' && j.error) || `HTTP ${r.status}`, r.status);
@@ -45,7 +47,7 @@ export async function getJSON<T>(url: string, init: { signal?: AbortSignal } = {
 }
 
 export async function postJSON<T>(url: string, body: unknown): Promise<T> {
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', [TOKEN_HEADER]: uiToken() }, body: JSON.stringify(body) });
+  const r = await fetch(withProject(url), { method: 'POST', headers: { 'content-type': 'application/json', [TOKEN_HEADER]: uiToken() }, body: JSON.stringify(body) });
   const j = (await readJson(r)) as T | undefined;
   if (j === undefined) throw new ApiError(`HTTP ${r.status}`, r.status);
   if (!r.ok) throw new ApiError(((j as { error?: string })?.error) || `HTTP ${r.status}`, r.status);
@@ -59,19 +61,19 @@ async function errorOf(r: Response, url: string): Promise<ApiError> {
 }
 
 export async function getBitmap(url: string, init: { signal?: AbortSignal } = {}): Promise<ImageBitmap> {
-  const r = await fetch(url, { signal: init.signal });
+  const r = await fetch(withProject(url), { signal: init.signal });
   if (!r.ok) throw await errorOf(r, url);
   return createImageBitmap(await r.blob());
 }
 
 export async function getArrayBuffer(url: string, init: { signal?: AbortSignal } = {}): Promise<ArrayBuffer> {
-  const r = await fetch(url, { signal: init.signal });
+  const r = await fetch(withProject(url), { signal: init.signal });
   if (!r.ok) throw await errorOf(r, url);
   return r.arrayBuffer();
 }
 
 export async function getText(url: string, init: { signal?: AbortSignal } = {}): Promise<string> {
-  const r = await fetch(url, { signal: init.signal });
+  const r = await fetch(withProject(url), { signal: init.signal });
   if (!r.ok) throw await errorOf(r, url);
   return r.text();
 }

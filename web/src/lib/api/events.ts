@@ -1,4 +1,5 @@
 // Server-sent events with our own reconnect (exponential backoff, never gives up) and a resync hook.
+import { withProject } from './project';
 import type { AnyEvent } from './types';
 
 export interface EventStreamOptions {
@@ -57,7 +58,7 @@ export class EventStream {
     this._state = 'connecting';
     const make = this.o.makeSource ?? ((u: string) => new EventSource(u));
     let src: EventSource;
-    try { src = make(this.o.url ?? '/api/events'); } catch { this.fail(); return; }
+    try { src = make(withProject(this.o.url ?? '/api/events')); } catch { this.fail(); return; }
     this.src = src;
     src.onmessage = (m: MessageEvent) => {
       if (this.src !== src) return;

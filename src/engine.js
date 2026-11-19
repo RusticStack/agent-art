@@ -97,6 +97,7 @@ export class Engine extends EventEmitter {
     this.log = [];
     this.saveTimers = new Map();
     this.uiUrl = null;
+    this.uiPage = ''; // '?project=<name>' for a project store's Engine (set by the server's hub)
     this.load();
     // timeline of ops / tool calls for the web UI, and the asset graph (relations, tags, groups)
     this.activity = new Activity(this);
@@ -335,7 +336,7 @@ const docEntry = (d) => ({ name: d.name, project: d.project, width: d.width, hei
 const isRigPartsDoc = (d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object';
 
 function uiHint(engine, name) {
-  return engine.uiUrl ? `${engine.uiUrl}/#${encodeURIComponent(name)}` : undefined;
+  return engine.uiUrl ? `${engine.uiUrl}/${engine.uiPage}#${encodeURIComponent(name)}` : undefined;
 }
 
 function packRoot(engine, pack) {
@@ -379,7 +380,7 @@ const OPS = {
         .filter((d) => !a.project || d.project === a.project)
         .sort((x, y) => y.updated - x.updated),
       projects: [...this.projects.values()].map((p) => ({ name: p.name, description: p.description, canvases: this.projectCount(p.name) })),
-      ui: this.uiUrl,
+      ui: this.uiUrl && this.uiPage ? `${this.uiUrl}/${this.uiPage}` : this.uiUrl,
     };
   },
 
@@ -392,7 +393,7 @@ const OPS = {
     const p = { name: a.name, description: a.description || '', notes: a.notes || '', palette, meta: a.meta || {}, created: Date.now() };
     this.projects.set(p.name, p);
     this.saveProject(p, source, 'project created');
-    return { project: p, ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined };
+    return { project: p, ui: this.uiUrl ? `${this.uiUrl}/${this.uiPage}#project:${encodeURIComponent(p.name)}` : undefined };
   },
 
   project_update(a, source) {
@@ -414,7 +415,7 @@ const OPS = {
     return {
       ...p,
       canvases: this.projectDocs(p.name).map((d) => ({ name: d.name, size: `${d.width}x${d.frameHeight || d.height}`, frames: d.frames, meta: d.meta })),
-      ui: this.uiUrl ? `${this.uiUrl}/#project:${encodeURIComponent(p.name)}` : undefined,
+      ui: this.uiUrl ? `${this.uiUrl}/${this.uiPage}#project:${encodeURIComponent(p.name)}` : undefined,
     };
   },
 

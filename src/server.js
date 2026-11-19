@@ -13,7 +13,7 @@ import { assembleGLB, modelDefs, modelThumbnail } from './modelops.js';
 import { getAudio } from './audio/ops.js';
 import { encodeWAV } from './audio/wav.js';
 import { rigLayers, rigDebugRender } from './rigdebug.js';
-import { storePath, FLAT } from './project.js';
+import { storePath, validSlug, FLAT } from './project.js';
 
 /**
  * The Engines of one server process: the flat home (the Engine the server was started with, used
@@ -37,6 +37,7 @@ export class EngineHub {
     if (!e) {
       const store = storePath(this.top, project); // checks the slug
       e = { engine: new this.main.constructor({ home: store, sharedHome: this.top }), last: Date.now(), listeners: 0 };
+      e.engine.uiPage = `?project=${encodeURIComponent(project)}`; // reply links open this store's page
       this.projects.set(project, e);
       this.share();
       this.onEngine?.(project, e.engine);
@@ -44,6 +45,12 @@ export class EngineHub {
     }
     e.last = Date.now();
     return e.engine;
+  }
+  /** Project stores on disk (folder names under <home>/spaces); no store is opened. */
+  stores() {
+    let list = [];
+    try { list = fs.readdirSync(path.join(this.top, 'spaces'), { withFileTypes: true }); } catch { /* no spaces yet */ }
+    return list.filter((d) => d.isDirectory() && validSlug(d.name)).map((d) => d.name).sort();
   }
   /** Live project names (the flat home is not listed). */
   names() { return [...this.projects.keys()]; }
@@ -279,6 +286,8 @@ export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR, 
       }
 
       // home and canvases stay the flat home's; projects lists the live project Engines
+      // the web UI's project picker: stores on disk and the live Engines (opens no store)
+      if (p === '/api/projects') return sendJSON(res, 200, { stores: hub.stores(), live: hub.names() });
       if (p === '/api/health') return sendJSON(res, 200, { app: APP_ID, version: VERSION, pid: process.pid, home: top.home, canvases: top.docs.size, ui: uiStatus(), projects: hub.names() });
       if (p === '/api/canvases') return sendJSON(res, 200, engine.peek('list'));
       if (p === '/api/assets') return sendJSON(res, 200, assetIndex(engine));
