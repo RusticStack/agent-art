@@ -2,6 +2,10 @@
 // Decode to a pixel buffer, encode PNG, crop, scale, draw an SVG layer on top.
 import sharp from "sharp";
 
+// libvips keeps up to 50 MB of finished operations for reuse by default. Every call here is a
+// one-shot decode or encode of new bytes, so the cache only holds memory: it is off.
+sharp.cache(false);
+
 /** Interleaved 8-bit pixels, row by row. */
 export type Raster = {
   width: number;
