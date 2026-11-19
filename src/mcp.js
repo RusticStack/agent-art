@@ -527,7 +527,7 @@ export const TOOLS = [
     description: "Open the live web UI in the user's browser.",
     inputSchema: { type: 'object', properties: { canvas: { type: 'string' } } },
     run: async (call, a, ctx) => {
-      const url = ctx.uiUrl() + (a.canvas ? `/#${encodeURIComponent(a.canvas)}` : '');
+      const url = openUiUrl(ctx.uiUrl(), ctx.project, a.canvas);
       openBrowser(url);
       // a source checkout without a (fresh) UI build: say what to run (step 21); the schema is unchanged
       const h = await fetch(`${ctx.uiUrl()}/api/health`, { signal: AbortSignal.timeout(1000) }).then((r) => r.json()).catch(() => null);
@@ -537,6 +537,12 @@ export const TOOLS = [
   },
   HUD_TOOL, // art_hud: src/hud/index.js; profiles 2d and all, not the default list (inDefault: false)
 ];
+
+/** art_open_ui's URL: a bound session opens its project's page (/?project=<name>); unbound is unchanged. */
+export function openUiUrl(base, project, canvas) {
+  const page = project ? `/?project=${encodeURIComponent(project)}` : '';
+  return base + page + (canvas ? `${page ? '' : '/'}#${encodeURIComponent(canvas)}` : '');
+}
 
 /** Asset ids (graph node ids) a tool call names in its arguments, for the review hint. */
 export function touchedAssets(tool, a = {}) {

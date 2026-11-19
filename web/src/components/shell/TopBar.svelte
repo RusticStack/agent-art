@@ -1,6 +1,6 @@
 <!--
   Top bar (T1–T13): pane toggles (narrow layout), brand, connection status, workspace path, follow
-  button + mode, Search (command palette, Ctrl+K), Compare, Review, Notes (open count), Graph, Cleanup, Help.
+  button + mode, project picker (only when project stores exist), Search (command palette, Ctrl+K), Compare, Review, Notes (open count), Graph, Cleanup, Help.
   Narrow layout (4.5, step 19): pane toggles, status, Follow, then the overflow menu (Search, Compare,
   Review, Notes with the count, Graph, Cleanup, Help, follow mode) instead of a horizontally scrolling bar.
 -->
@@ -18,6 +18,7 @@
   import Icon from '../ui/Icon.svelte';
   import IconButton from '../ui/IconButton.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
+  import ProjectPicker from './ProjectPicker.svelte';
   import StatusPill from './StatusPill.svelte';
 
   const home = $derived(assets.index?.home ?? '');
@@ -40,6 +41,7 @@
   {/if}
   <div class="brand"><img class="logo" src={icon16} srcset={`${icon16} 1x, ${icon32} 2x`} width="16" height="16" alt="" aria-hidden="true" />Agent Art</div>
   <StatusPill />
+  <ProjectPicker />
   <span id="wsPath" class="ws mono" title={home ? `workspace: ${home}` : undefined}>{home}</span>
   <div class="spacer"></div>
   <div class="group">

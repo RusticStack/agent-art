@@ -53,18 +53,18 @@ const audioFiles = (e, name) => { const s = audioStore(e); return [path.join(s.d
 
 registerAssetType('canvas', {
   builtin: true, sub: ['layer', 'anim', 'frame'],
-  list: (e) => [...e.docs.values()].filter((d) => !isRigParts(d)).map((d) => d.name),
+  list: (e) => [...e.canvasViews()].filter((d) => !isRigParts(d)).map((d) => d.name),
   exists: (e, n) => e.docs.has(n),
-  info: (e, n) => { const d = e.docs.get(n); return d ? { project: d.project, updated: d.updated, created: d.created } : {}; },
+  info: (e, n) => { const d = e.canvasView(n); return d ? { project: d.project, updated: d.updated, created: d.created } : {}; },
   files: (e, n) => [canvasFile(e, n)],
   estimate: (e, n) => { const d = e.docs.get(n); return d ? JSON.stringify(d.toJSON()).length : 0; },
   flush: flushCanvas, unload: unloadCanvas, reload: reloadCanvas,
 });
 registerAssetType('rig', {
   builtin: true, sub: ['rigpart'],
-  list: (e) => [...e.docs.values()].filter(isRigParts).map((d) => d.name.slice(0, -6)),
-  exists: (e, n) => isRigParts(e.docs.get(`${n}_parts`)),
-  info: (e, n) => { const d = e.docs.get(`${n}_parts`); return d ? { project: d.project, updated: d.updated } : {}; },
+  list: (e) => [...e.canvasViews()].filter(isRigParts).map((d) => d.name.slice(0, -6)),
+  exists: (e, n) => isRigParts(e.canvasView(`${n}_parts`)),
+  info: (e, n) => { const d = e.canvasView(`${n}_parts`); return d ? { project: d.project, updated: d.updated } : {}; },
   files: (e, n) => [canvasFile(e, `${n}_parts`)],
   estimate: (e, n) => { const d = e.docs.get(`${n}_parts`); return d ? JSON.stringify(d.toJSON()).length : 0; },
   flush: (e, n) => flushCanvas(e, `${n}_parts`),
@@ -184,7 +184,7 @@ export class Cleanup {
   // ----- ids -----
   /** canvas:x_parts (a rig's parts canvas) -> rig:x; everything else unchanged. */
   canon(id) {
-    if (kindOf(id) === 'canvas' && isRigParts(this.e.docs.get(nameOf(id)))) return `rig:${nameOf(id).slice(0, -6)}`;
+    if (kindOf(id) === 'canvas' && isRigParts(this.e.canvasView(nameOf(id)))) return `rig:${nameOf(id).slice(0, -6)}`;
     return id;
   }
   /** The removable asset an id belongs to (layer:c/l -> canvas:c, palette:p -> project:p), or null. */

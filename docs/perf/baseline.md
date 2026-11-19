@@ -406,6 +406,32 @@ Harness, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11b2/perf`, after:
 
 Corpus: `--check` and `--check --pow-legacy` all same; `pool-start` row recorded new.
 
+## A4: web UI start-up per project (`scripts/perf/ui-projects.mjs`)
+
+Fixture: flat home 400 canvases, `spaces/a` 200, `spaces/b` 200 (32x32, a link every 4th). Fresh server per run, Chromium, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/A4/perf`, under the bench lock, probes 50/54 ms before and 52/48 ms after (fast state, agree), free memory 24.1 / 22.4 GB. "Opened" = distinct canvas files the server opened.
+
+| case | start requests | start KB | start ms | graph requests | graph KB | graph nodes | canvases opened (flat/a/b) |
+|---|---|---|---|---|---|---|---|
+| before, `/` | 56 | 429.4 | 1238 | 152 | 775.4 | 400 | 400/0/0 |
+| before, `/?project=a` | 56 | 429.4 | 1223 | 152 | 775.4 | 400 | 400/0/0 |
+| after, `/` | 58 | 431.6 | 1387 | 154 | 777.6 | 400 | 400/0/0 |
+| after, `/?project=a` | 58 | 389.5 | 1210 | 113 | 675.5 | 200 | 0/200/0 |
+
+Unbound gains one request (`/api/projects`, the picker, sent after mount and in parallel); everything else it fetches is the same list. The separate-session unbound ms above (1238 vs 1387) did not hold up when the pair was rerun:
+
+### A4 rerun: alternated pairs, and `/api/assets` + graph from the canvas index
+
+Base = `next/core3d` export with its own UI build, new = this branch (canvas index version 2: assets, graph and cleanup lists read canvas views, no file). Alternated base/new, 3 pairs, one run each, own fixture copy each, under the lock; probes 47-60 ms on every run (fast state), free memory 24.8 GB. Start = page shell to network quiet; paint = top bar visible. Opened = canvas files opened after the server was up; thumbs = canvases whose PNG the page requested.
+
+| case | start ms median (3) | paint ms median (3) | start req / KB | start opened (flat/a/b) / thumbs | graph req / KB / nodes | graph opened / thumbs |
+|---|---|---|---|---|---|---|
+| base `/` | 1222 (1212-1226) | 158 (146-160) | 56 / 429.4 | 400/0/0 / 31 | 152 / 775.4 / 400 | 400/0/0 / 119 |
+| new `/` | 1201 (1193-1203) | 132 (128-136) | 58 / 431.6 | 31/0/0 / 31 | 154 / 777.6 / 400 | 119/0/0 / 119 |
+| base `/?project=a` | 1391 (1237-1446) | 158 (156-162) | 56 / 429.4 | 400/0/0 / 31 | 152 / 775.4 / 400 | 400/0/0 / 119 |
+| new `/?project=a` | 1209 (1191-1365) | 131 (127-133) | 58 / 389.5 | 0/31/0 / 31 | 113 / 675.5 / 200 | 0/78/0 / 78 |
+
+Every canvas file opened is one whose thumbnail is shown. The unbound row is not slower (1201 vs 1222 ms, ranges do not overlap). Corpus `--check`, `--pow-legacy`, `--broker`: all cases same.
+
 ## B6: look folder test run (`npm run t3d -- test/3d/look`, scripts/perf/treepeak.mjs, one run each)
 
 | run | wall s | tree peak WS MB | free MB at start |

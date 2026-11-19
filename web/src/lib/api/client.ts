@@ -60,6 +60,8 @@ const retried = new WeakSet<object>();
 
 export const api = {
   health: () => getJSON<Health>('/api/health'),
+  /** Project stores on disk and the live ones (the header's project picker). */
+  projects: () => getJSON<{ stores: string[]; live: string[] }>('/api/projects'),
   assets: (signal?: AbortSignal) => getJSON<AssetIndex>('/api/assets', { signal }),
   uiState: () => getJSON<UiStateDoc>('/api/ui-state'),
   saveUiState: (s: { hidden: string[]; pinned: string[] }) => postJSON<{ ok: boolean; state: UiStateDoc }>('/api/ui-state', s),
