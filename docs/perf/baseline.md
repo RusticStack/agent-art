@@ -377,3 +377,19 @@ Median of 3, one case at a time, about 23.8 GB free. Before: browser backend (th
 | look-clay | cpu | 451 (440-501) | 178.1 | 119.2 | 51.8 (42.9-55.6) |
 
 Gate (OPT18 plan B4): `look-textured-2048` renderer delta at most 300 MB native: 131 MB. Sheet call (PERF_MARKS) 1980 ms cpu against the 3.0 s budget (browser 1218 ms). Cold prefilter, 24 threads, p50 of 5: studio 49 ms, reflect 51 ms (base cube in JS 25 to 31 ms); budget 300 ms.
+
+## B5: cpu renderer as default (median of 3, one case at a time)
+
+| case | browser wall ms | cpu wall ms | browser tree peak MB | cpu tree peak MB |
+|---|---|---|---|---|
+| look-clay | 614 | 476 | 473 | 120 |
+| look-colors | 607 | 502 | 481 | 115 |
+| look-textured | 1970 | 1911 | 730 | 367 |
+| look-textured-2048 | 4191 | 5006 | 905 | 670 |
+| look-glass | 2317 | 1143 | 784 | 216 |
+| look-weapon | 709 | 783 | 616 | 130 |
+| look-head | 873 | 941 | 742 | 214 |
+| look-place | 1301 | 1279 | 639 | 220 |
+| look-maps | 1226 | 1311 | 565 | 190 |
+
+CPU time is several times higher on the cpu backend (all cores shade); memory falls by 2 to 5 times (no browser process).

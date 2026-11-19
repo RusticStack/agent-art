@@ -70,3 +70,12 @@ Reading: for sin, cos, atan2, exp and ln, `alice-det-math` is a line-by-line por
 Choice: `libm` 0.2.16. The plan's literal rule ("alice if its largest relative difference from libm is at most 1e-12 and the bits agree") is met by `alice-det-math` (1.94e-15, bits equal), but that rule measures agreement with `libm`, not accuracy; against the reference `alice-det-math` is never better and is 20 times worse in `pow`. Q2.3's argument for alice (no explicit `fma` to trust) is weak here: `libm`'s `fma` appears only in `cbrt` and in runtime-dispatched x86 paths, both exact, and the renderer does not call `cbrt`. Bit identity was measured on x86-64 and wasm32 only; aarch64 rests on the assembly scan of Q2.3 until the arm64 differential test runs.
 
 `THIRD-PARTY.md` gets the `libm` row (MIT) in B6.
+
+## B5 changes
+
+- Default backend: cpu when the native renderer loads (`AGENT_ART_RENDERER=browser` keeps the page).
+- Probes: the value check and the light probe are drawn by the renderer on a square facing +z with the lights and surround turned into its frame (n = v = (0,0,1)); reference `src/core3d/look/probe.ts`, proven byte-equal in `test/3d/look/probe-identity.test.ts`.
+- Cone shadow rule: `tan = clamp(soft / (4 R), 0.0005, 0.2)` (was reached at R / 4, eight times too wide).
+- Mat: one-sided; the key shadow scales the encoded backdrop (`srgb(linear_to_srgb(bg) * f)`), as the page's ShadowMaterial blends.
+- File tangents turn with the model; the back-side bitangent comes from the unturned tangent.
+- Cut-outs that cast shadows go to the page.
