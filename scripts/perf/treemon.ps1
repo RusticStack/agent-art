@@ -4,6 +4,8 @@
 # ~25 ms), the sum of each process's own peak working set, per-name peaks, and GPU
 # utilisation / dedicated memory of the tree from the Windows "GPU Engine" and
 # "GPU Process Memory" counters ("n/a" when they cannot be read).
+# With $env:PERF_SERIES_OUT set, also writes every sample as "<unix ms> <tree bytes>" to that file
+# (for the renderer delta: measure.mjs reads it against the sheet marks of run3d.mjs).
 $ErrorActionPreference = 'SilentlyContinue'
 $root = [int]$env:PERF_ROOT_PID
 $members = @{}; $members[$root] = $true
@@ -49,10 +51,12 @@ function Read-Gpu {
   } catch { $script:gpuOk = $false; $script:gpuErr = $_.Exception.Message }
 }
 
+$seriesOut = $env:PERF_SERIES_OUT
+$series = New-Object System.Text.StringBuilder
 $lastTree = [Environment]::TickCount - 1000; $lastGpu = 0; $ready = $false
 while ($true) {
   $now = [Environment]::TickCount
-  if ($now - $lastTree -ge 300) { Update-Members; $lastTree = $now }
+  if ($now - $lastTree -ge $(if ($seriesOut) { 100 } else { 300 })) { Update-Members; $lastTree = $now }
   if ($now - $lastGpu -ge 400) { Read-Gpu; $lastGpu = [Environment]::TickCount }
   $sum = 0; $rootAlive = $false
   foreach ($id in @($members.Keys)) {
@@ -66,11 +70,13 @@ while ($true) {
     $p.Dispose()
   }
   $samples++
+  if ($seriesOut) { [void]$series.Append([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()).Append(' ').Append($sum).Append("`n") }
   if ($sum -gt $peakTree) { $peakTree = $sum }
   if (-not $ready) { [Console]::Out.WriteLine('READY'); [Console]::Out.Flush(); $ready = $true }
   if (-not $rootAlive) { break }
   Start-Sleep -Milliseconds 20
 }
+if ($seriesOut) { [System.IO.File]::WriteAllText($seriesOut, $series.ToString()) }
 $byName = @{}
 foreach ($id in $peakOwn.Keys) { $n = $names[$id]; if (-not $byName.ContainsKey($n)) { $byName[$n] = 0 }; $byName[$n] += $peakOwn[$id] }
 $mb = { param($x) [math]::Round($x / 1048576, 1) }

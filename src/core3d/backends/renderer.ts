@@ -360,12 +360,36 @@ async function loadStudio(page: Page): Promise<void> {
   }
 }
 
+/**
+ * The renderer backends by name. "browser" (the default): headless Chromium drawing with three.js.
+ * The Rust CPU renderer (native/render, OPT18 plan section B) joins this list when it exists.
+ */
+export const RENDERER_BACKENDS = ["browser"] as const;
+export type RendererBackend = (typeof RENDERER_BACKENDS)[number];
+
+/** The backend named by AGENT_ART_RENDERER (unset or empty: "browser"); an unknown name throws. */
+export function rendererBackend(
+  env: Record<string, string | undefined> = process.env,
+): RendererBackend {
+  const v = (env.AGENT_ART_RENDERER ?? "").trim().toLowerCase();
+  if (!v) return "browser";
+  const known = RENDERER_BACKENDS.find((b) => b === v);
+  if (!known)
+    throw new Error(
+      `renderer: unknown backend "${v}" in AGENT_ART_RENDERER; known: ${RENDERER_BACKENDS.join(", ")}`,
+    );
+  return known;
+}
+
 export class Renderer {
   #page: Page | null = null;
   #counted = false;
+  /** The backend this renderer draws with, fixed when it starts. */
+  backend: RendererBackend | null = null;
 
   async start(): Promise<void> {
     if (this.#page) return;
+    this.backend = rendererBackend();
     if (!this.#counted) {
       users++;
       this.#counted = true;

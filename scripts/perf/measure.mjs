@@ -113,11 +113,11 @@ async function fixtureHome(c) {
 }
 
 /** Starts the Windows tree monitor on process pid: { ready, done } promises; done gives its JSON. */
-export function startMonitor(pid) {
+export function startMonitor(pid, seriesOut = null) {
   if (process.platform !== 'win32') return { ready: Promise.resolve(), done: Promise.resolve({ note: 'tree and GPU counters are Windows only' }) };
   const script = fs.readFileSync(path.join(HERE, 'treemon.ps1'), 'utf8');
   const enc = Buffer.from(script, 'utf16le').toString('base64');
-  const m = spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { env: { ...process.env, PERF_ROOT_PID: String(pid) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const m = spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { env: { ...process.env, PERF_ROOT_PID: String(pid), PERF_SERIES_OUT: seriesOut ?? "" }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let buf = '';
   let onReady;
   const ready = new Promise((r) => (onReady = r));
@@ -128,6 +128,31 @@ export function startMonitor(pid) {
     try { resolve(JSON.parse(line)); } catch { resolve({ note: `monitor gave no result: ${buf.slice(0, 200)}` }); }
   }));
   return { ready, done };
+}
+
+/**
+ * Renderer delta (render-spec "Memory gate"): per sheet call (marks from run3d.mjs, {start, end}
+ * in unix ms), the largest tree working set sampled from the call to its return, minus the tree
+ * working set at the last sample before the call; the largest over the run's sheet calls, in MB.
+ * Null without marks or samples (non-sheet cases, or off Windows).
+ */
+export function rendererDelta(seriesText, marksText) {
+  const lines = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean);
+  const S = lines(seriesText).map((l) => l.split(' ').map(Number));
+  const M = lines(marksText).map((l) => JSON.parse(l));
+  if (!S.length || !M.length) return null;
+  let best = null;
+  for (const { start, end } of M) {
+    let base = null, peak = null;
+    for (const [t, b] of S) {
+      if (t < start) base = b;
+      else if (t <= end && (peak === null || b > peak)) peak = b;
+    }
+    if (base === null || peak === null) continue;
+    const d = (peak - base) / 1048576;
+    if (best === null || d > best) best = d;
+  }
+  return best === null ? null : Math.round(best * 10) / 10;
 }
 
 /** Wait until the broker of a run's home has removed its lock (it has exited), up to 5 s. */
@@ -159,14 +184,16 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   const freeMb = Math.round(os.freemem() / 1048576);
   const cold = !fs.existsSync(COMPILE_CACHE);
   // cases run in the measured process (AGENT_ART_NO_BROKER=1) unless the caller asks for the broker (corpus --broker)
-  const env = { ...process.env, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, AGENT_ART_NO_BROKER: '1', ...extraEnv };
+  const seriesOut = path.join(work, 'series.txt');
+  const marksOut = path.join(work, 'marks.jsonl');
+  const env = { ...process.env, PERF_SERIES_OUT: seriesOut, PERF_MARKS: marksOut, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, AGENT_ART_NO_BROKER: '1', ...extraEnv };
   delete env.NODE_DISABLE_COMPILE_CACHE;
   const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(HERE, 'probe.mjs')).href, ...argv], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '', stderr = '';
   child.stdout.on('data', (d) => (stdout += d));
   child.stderr.on('data', (d) => (stderr += d));
   const exited = new Promise((r) => child.on('exit', (code) => r(code)));
-  const mon = startMonitor(child.pid);
+  const mon = startMonitor(child.pid, c.op3d ? seriesOut : null);
   await mon.ready;
   const t0 = performance.now();
   fs.writeFileSync(go, '');
@@ -176,6 +203,8 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   clearTimeout(timer);
   const tree = await mon.done;
   const probe = fs.existsSync(probeOut) ? JSON.parse(fs.readFileSync(probeOut, 'utf8').trim().split('\n').pop()) : {};
+  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+  const renderer_delta_mb = rendererDelta(read(seriesOut), read(marksOut));
   const after = hashTree(home);
   if (!env.AGENT_ART_NO_BROKER) { const { stopBroker } = await import('../../src/broker.js'); if (await stopBroker(home)) await waitGone(home); }
   const files = Object.fromEntries(Object.entries(after).filter(([k, v]) => before[k] !== v));
@@ -183,7 +212,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   const reply = untimed(normalize(stdout, home));
   if (code === 0 && !process.env.PERF_KEEP_RUNS) fs.rmSync(work, { recursive: true, force: true });
   return {
-    case: c.name, run: i, cold, code, free_mb_at_start: freeMb, wall_ms: wall, ...probe, ...tree,
+    case: c.name, run: i, cold, code, free_mb_at_start: freeMb, wall_ms: wall, ...probe, ...tree, renderer_delta_mb,
     outputs: { reply: sha(reply), files, removed },
     reply_head: reply.slice(0, 300), stderr_tail: stderr.slice(-300),
   };
@@ -191,7 +220,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
 
 const r1 = (x) => Math.round(x * 10) / 10;
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
-const METRICS = [['wall_ms', 'wall ms'], ['peak_rss_mb', 'node peak RSS MB'], ['tree_peak_ws_mb', 'tree peak WS MB'], ['tree_sum_own_peak_mb', 'tree sum of peaks MB'], ['peak_heap_mb', 'heap MB'], ['peak_external_mb', 'external MB'], ['allocated_mb', 'allocated MB'], ['cpu_user_ms', 'CPU user ms'], ['cpu_sys_ms', 'CPU sys ms'], ['gpu_util_peak_pct', 'GPU peak %'], ['gpu_dedicated_peak_mb', 'GPU ded. MB']];
+const METRICS = [['wall_ms', 'wall ms'], ['peak_rss_mb', 'node peak RSS MB'], ['tree_peak_ws_mb', 'tree peak WS MB'], ['tree_sum_own_peak_mb', 'tree sum of peaks MB'], ['renderer_delta_mb', 'renderer delta MB'], ['peak_heap_mb', 'heap MB'], ['peak_external_mb', 'external MB'], ['allocated_mb', 'allocated MB'], ['cpu_user_ms', 'CPU user ms'], ['cpu_sys_ms', 'CPU sys ms'], ['gpu_util_peak_pct', 'GPU peak %'], ['gpu_dedicated_peak_mb', 'GPU ded. MB']];
 
 /** Median and spread (min-max) of each metric over a case's runs. */
 export function summarize(runs) {
@@ -218,7 +247,7 @@ export async function measure(cases, runs = 3, log = () => {}) {
     let cold;
     for (let i = 0; rs.length < runs; i++) {
       const r = await runOnce(c, i);
-      log(`${c.name} #${i}${r.cold ? ' (cold compile cache, not counted)' : ''}: code ${r.code}, ${r.wall_ms} ms, node ${r.peak_rss_mb} MB, tree ${r.tree_peak_ws_mb} MB, free ${r.free_mb_at_start} MB`);
+      log(`${c.name} #${i}${r.cold ? ' (cold compile cache, not counted)' : ''}: code ${r.code}, ${r.wall_ms} ms, node ${r.peak_rss_mb} MB, tree ${r.tree_peak_ws_mb} MB${r.renderer_delta_mb != null ? `, renderer delta ${r.renderer_delta_mb} MB` : ''}, free ${r.free_mb_at_start} MB`);
       if (r.code !== 0) log(`  stderr: ${r.stderr_tail}`);
       if (r.cold && !cold) cold = r;
       else rs.push(r);

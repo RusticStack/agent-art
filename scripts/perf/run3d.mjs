@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'look-glass', 'look-weapon', 'look-head', 'look-place', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -19,6 +19,17 @@ const outDir = () => { const d = path.join(home(), 'out'); fs.mkdirSync(d, { rec
 const clean = (v) => JSON.parse(JSON.stringify(v, (k, x) => (k === 'ms' || /_ms$|Ms$/.test(k) ? undefined : x)));
 const writeJson = (name, v) => fs.writeFileSync(path.join(outDir(), name), JSON.stringify(clean(v), null, 1));
 const r6 = (a) => Array.from(a, (x) => Math.round(x * 1e6) / 1e6);
+
+// ---- sheet marks: with PERF_MARKS set, each lookSheet call appends {start, end} (Date.now() ms) to
+// that file, so the harness can read the renderer delta (tree working set during the sheet call
+// over the last sample before it). Off without the variable; the sheet itself is untouched.
+async function sheetOf(mesh, opts) {
+  const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
+  const start = Date.now();
+  const s = await lookSheet(mesh, opts);
+  if (process.env.PERF_MARKS) fs.appendFileSync(process.env.PERF_MARKS, JSON.stringify({ start, end: Date.now() }) + '\n');
+  return s;
+}
 
 // ---- hard build (a small receiver-like part: profile, pocket, profile, union, chamfer finish)
 const STAGE = { profile: 'form', finish: 'finish' };
@@ -52,7 +63,6 @@ export async function hardBuild() {
 
 /** A textured sheet with 2048 px maps and a raised decal (normal and height maps): the heavy transport case. */
 async function lookTexturedBig() {
-  const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
   const { block } = await import('../../test/3d/surface/solids.ts');
   const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
   const { bake } = await import('../../src/core3d/surface/bake.ts');
@@ -66,7 +76,7 @@ async function lookTexturedBig() {
   ];
   const f = compose(m, l, bake(m, l, { occlusion: false }), layers, {}, { relief_edge_mm: 0.4 });
   const mesh = texturedMesh(m, l, f);
-  const s = await lookSheet(mesh, { tile: 700, mode: 'textured', look: { preset: 'flat_studio', ground: false } });
+  const s = await sheetOf(mesh, { tile: 700, mode: 'textured', look: { preset: 'flat_studio', ground: false } });
   fs.writeFileSync(path.join(outDir(), 'sheet-textured-2048.png'), s.png);
   return `look sheet textured 2048: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
 }
@@ -86,7 +96,6 @@ async function lookThree() {
 }
 
 async function look(mode) {
-  const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
   let mesh, opts = { tile: 700 };
   if (mode === 'textured') {
     const { block } = await import('../../test/3d/surface/solids.ts');
@@ -108,9 +117,60 @@ async function look(mode) {
       opts = { ...opts, mode: 'colors' };
     }
   }
-  const s = await lookSheet(mesh, opts);
+  const s = await sheetOf(mesh, opts);
   fs.writeFileSync(path.join(outDir(), `sheet-${mode}.png`), s.png);
   return `look sheet ${mode}: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
+}
+
+/** Look meshes from test solids: each part keeps its own region name. */
+function joined(parts) {
+  const pos = [], idx = [], region = [], names = [];
+  for (const { m, name } of parts) {
+    const base = pos.length / 3;
+    pos.push(...m.positions);
+    for (const i of m.indices ?? m.triangles) idx.push(i + base);
+    const n = (m.indices ?? m.triangles).length / 3;
+    for (let t = 0; t < n; t++) region.push(names.length);
+    names.push(name);
+  }
+  return { positions: Float64Array.from(pos), indices: Uint32Array.from(idx), region: Uint32Array.from(region), regionNames: names };
+}
+const moved = (m, d) => ({ ...m, positions: Array.from(m.positions, (x, i) => x + d[i % 3]) });
+
+/** The sheet corpus beyond clay, colours and textured (package B1): glass, a weapon, a human head, a place. */
+async function lookMore(kind) {
+  const S = await import('../../test/3d/look/solids.ts');
+  let mesh, opts;
+  if (kind === 'glass') {
+    // a steel block behind a glass pane, materials with the shop surround
+    mesh = joined([{ m: S.box(0.1, 0.1, 0.1), name: 'blk:body' }, { m: moved(S.box(0.16, 0.12, 0.004), [0, 0, 0.08]), name: 'gl:pane' }]);
+    opts = { tile: 700, materials: {}, assign: [{ region: 'blk:body', material: 'bare_metal' }, { region: 'gl:pane', material: 'glass' }], environment: 'shop', look: { preset: 'flat_studio', ground: false } };
+  } else if (kind === 'weapon') {
+    // the H9 proof carbine in its face colours, studio look
+    const { carbine } = await import('../../docs/plans/3d-replan/handover/H9/weapons.ts');
+    const g = carbine();
+    mesh = { positions: Float64Array.from(g.body.positions), indices: Uint32Array.from(g.body.triangles), faceColors: g.colours.body.flat() };
+    opts = { tile: 700, mode: 'colors', look: { preset: 'flat_studio', ground: false } };
+  } else if (kind === 'head') {
+    // the female base body, framed on the head, document shading
+    const { loadBase } = await import('../../src/core3d/human/base.ts');
+    const f = loadBase('female');
+    mesh = { positions: f.positions, indices: f.triangles };
+    opts = { tile: 700, close: { box: [[-0.12, 1.42, -0.14], [0.12, 1.66, 0.16]] }, shading: 'document', look: { preset: 'flat_studio', ground: false } };
+  } else {
+    // a place: four solids on a slab, studio look with the mat and contact shadows
+    mesh = joined([
+      { m: moved(S.box(1.2, 0.02, 0.8), [0, -0.01, 0]), name: 'ground' },
+      { m: moved(S.slottedBlock(), [-0.35, 0.04, -0.15]), name: 'block' },
+      { m: moved(S.facetedSphere(), [0.3, 0.1, -0.1]), name: 'ball' },
+      { m: moved(S.holedPlate(), [-0.2, 0.01, 0.2]), name: 'plate' },
+      { m: moved(S.box(0.15, 0.3, 0.15), [0.3, 0.15, 0.25]), name: 'post' },
+    ]);
+    opts = { tile: 700, look: { preset: 'flat_studio' } };
+  }
+  const s = await sheetOf(mesh, opts);
+  fs.writeFileSync(path.join(outDir(), `sheet-${kind}.png`), s.png);
+  return `look sheet ${kind}: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
 }
 
 async function bakeOp() {
@@ -263,6 +323,7 @@ export async function run3d(op) {
   if (op === 'layer-edits') return layerEdits();
   if (op === 'look-textured-2048') return lookTexturedBig();
   if (op === 'look-three') return lookThree();
+  if (['look-glass', 'look-weapon', 'look-head', 'look-place'].includes(op)) return lookMore(op.slice(5));
   if (op.startsWith('look-')) return look(op.slice(5));
   if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
   if (op === 'bake') return bakeOp();
