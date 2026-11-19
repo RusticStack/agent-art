@@ -377,7 +377,3 @@ Median of 3, one case at a time, about 23.8 GB free. Before: browser backend (th
 | look-clay | cpu | 451 (440-501) | 178.1 | 119.2 | 51.8 (42.9-55.6) |
 
 Gate (OPT18 plan B4): `look-textured-2048` renderer delta at most 300 MB native: 131 MB. Sheet call (PERF_MARKS) 1980 ms cpu against the 3.0 s budget (browser 1218 ms). Cold prefilter, 24 threads, p50 of 5: studio 49 ms, reflect 51 ms (base cube in JS 25 to 31 ms); budget 300 ms.
-
-## OPT11d: canonical CAD triangles
-
-Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/core3d` 9612ab7b. Wall ms before / after: hard-build-cold 465 (456-495) / 474 (462-485); hard-build-store 233 (223-237) / 221 (217-228); bake-1024 4188 (4183-4197) / 3989 (3988-4006); look-textured 1836 (1800-1860) / 1818 (1799-1827). Compact weapon mesh step (private runner, cold high / stored high): 6994 / 10570 ms before, 7495 / 10969 ms after (about 5 % slower; breakdown in the OPT11d handover).
