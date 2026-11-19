@@ -296,13 +296,38 @@ let loaded: Promise<Cad> | null = null;
  * default is a plain import; the 3D tools pass the set-up loader (`load3d` with the home folder).
  */
 export function loadCad(
-  options: { importer?: Importer; fresh?: boolean } = {},
+  options: {
+    importer?: Importer;
+    fresh?: boolean;
+    /** The library's compiled WebAssembly (`compileCadModule`): instantiated, not compiled again. */
+    module?: WebAssembly.Module;
+  } = {},
 ): Promise<Cad> {
-  if (options.importer) return open(options.importer);
+  if (options.importer) return open(options.importer, options.module);
   // a new library instance with its own memory (after one stopped); it becomes the cached one
-  if (options.fresh) return (loaded = open(defaultImporter));
-  loaded ??= open(defaultImporter);
+  if (options.fresh) return (loaded = open(defaultImporter, options.module));
+  loaded ??= open(defaultImporter, options.module);
   return loaded;
+}
+
+/** Library instances opened with the plain import (a worker thread can open the same library). */
+const plainImport = new WeakSet<object>();
+
+/** True when `cad` was opened with the plain import, so another thread can load the same library. */
+export const cadOfPlainImport = (cad: Cad): boolean => plainImport.has(cad);
+
+/**
+ * The library's WebAssembly compiled once, for library instances in worker threads (each
+ * instantiates it, no compile). Null when the library is not found by the plain import.
+ */
+export async function compileCadModule(): Promise<WebAssembly.Module | null> {
+  try {
+    const url = import.meta.resolve("replicad-opencascadejs/wasm");
+    const fs = await import("node:fs");
+    return await WebAssembly.compile(fs.readFileSync(new URL(url)));
+  } catch {
+    return null;
+  }
 }
 
 const missing = (cause: unknown): Error =>
@@ -312,19 +337,37 @@ const missing = (cause: unknown): Error =>
       String((cause as Error)?.message ?? cause).slice(0, 160),
   );
 
-async function open(importer: Importer): Promise<Cad> {
+async function open(
+  importer: Importer,
+  module?: WebAssembly.Module,
+): Promise<Cad> {
   let OC: any;
   let R: any;
   try {
     const ocModule = await importer("replicad-opencascadejs");
-    // the module finds its WebAssembly file beside itself, wherever it was installed
-    OC = await ocModule.default();
+    // the module finds its WebAssembly file beside itself, wherever it was installed; a module
+    // compiled once (a worker thread's) is instantiated instead
+    OC = await ocModule.default(
+      module
+        ? {
+            instantiateWasm(
+              imports: WebAssembly.Imports,
+              ok: (i: WebAssembly.Instance) => void,
+            ) {
+              void WebAssembly.instantiate(module, imports).then(ok);
+              return {};
+            },
+          }
+        : undefined,
+    );
     R = await importer("replicad");
     R.setOC(OC);
   } catch (e) {
     throw missing(e);
   }
-  return makeCad(OC, R, importer);
+  const cad = makeCad(OC, R, importer);
+  if (importer === defaultImporter) plainImport.add(cad);
+  return cad;
 }
 
 // replicad keeps one library instance for the whole process (setOC): an instance points it at
