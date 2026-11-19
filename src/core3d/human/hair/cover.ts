@@ -153,6 +153,8 @@ export function standInCap(
   lib: MeshLib,
   opts: { over?: number; brim?: number; segments?: number } = {},
 ): { positions: Float64Array; triangles: Uint32Array } {
+  // the solids made here are freed on return (the result is plain data)
+  using _scope = lib.scope();
   const fr = hair.frame;
   const c = fr.centre;
   const over = opts.over ?? 0.008;

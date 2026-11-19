@@ -214,6 +214,8 @@ export function buildBlend(
   op: string,
   spec: BlendSpec,
 ): SoftBody {
+  // the level-set solid is freed on return (the body is plain data)
+  using _scope = k.lib.scope();
   const prims = spec.primitives;
   if (!Array.isArray(prims) || !prims.length)
     throw fail(
