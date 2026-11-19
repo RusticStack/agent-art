@@ -132,6 +132,13 @@ export function startMonitor(pid) {
 
 /** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes.
  *  `cold` is true when the compile cache folder did not exist before this run. */
+/** Wait until the broker of a run's home has removed its lock (it has exited), up to 5 s. */
+async function waitGone(home) {
+  const f = path.join(home, 'cache', 'broker.json');
+  for (let i = 0; i < 100 && fs.existsSync(f); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 150));
+}
+
 export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv = {} } = {}) {
   const fix = await fixtureHome(c);
   const work = path.join(RUNS_DIR, `${c.name}-${i}`);
@@ -151,7 +158,8 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   }
   const freeMb = Math.round(os.freemem() / 1048576);
   const cold = !fs.existsSync(COMPILE_CACHE);
-  const env = { ...process.env, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, ...extraEnv };
+  // cases run in the measured process (AGENT_ART_NO_BROKER=1) unless the caller asks for the broker (corpus --broker)
+  const env = { ...process.env, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, AGENT_ART_NO_BROKER: '1', ...extraEnv };
   delete env.NODE_DISABLE_COMPILE_CACHE;
   const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(HERE, 'probe.mjs')).href, ...argv], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '', stderr = '';
@@ -169,6 +177,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   const tree = await mon.done;
   const probe = fs.existsSync(probeOut) ? JSON.parse(fs.readFileSync(probeOut, 'utf8').trim().split('\n').pop()) : {};
   const after = hashTree(home);
+  if (!env.AGENT_ART_NO_BROKER) { const { stopBroker } = await import('../../src/broker.js'); if (await stopBroker(home)) await waitGone(home); }
   const files = Object.fromEntries(Object.entries(after).filter(([k, v]) => before[k] !== v));
   const removed = Object.keys(before).filter((k) => !(k in after));
   const reply = untimed(normalize(stdout, home));
