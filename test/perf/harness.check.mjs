@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { buildFixture, rng } from '../../scripts/perf/fixtures.mjs';
+import { buildFixture, rng, FIXTURES } from '../../scripts/perf/fixtures.mjs';
 import { loadCases, runOnce, summarize, tableOf, normalize } from '../../scripts/perf/measure.mjs';
 import { CORPUS, diffOutputs } from '../../scripts/perf/corpus.mjs';
 
@@ -22,7 +22,7 @@ test('the seeded generator repeats and fixtures start from an empty folder', asy
 
 test('every case file names a fixture and one way to run', () => {
   for (const c of loadCases()) {
-    assert.ok(['empty', 'canvases-200', 'kit', 'hard-store'].includes(c.fixture), c.name);
+    assert.ok(FIXTURES.includes(c.fixture), c.name);
     assert.ok(Boolean(c.tool) !== Boolean(c.op3d), `${c.name}: tool or op3d, not both`);
   }
 });

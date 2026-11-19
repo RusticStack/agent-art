@@ -5,7 +5,8 @@
 //
 // Use: node scripts/perf/measure.mjs [case ...] [--runs 3] [--json out.json] [--table]
 //   no case names = every case. Work folders go under PERF_DIR (default
-//   C:/dev-overflow/claude-tmp/OPT1/perf, or <os tmp>/agent-art-perf off Windows).
+//   C:/dev-overflow/claude-tmp/OPT1/perf, or <os tmp>/agent-art-perf off Windows): runs/<pid>-<t>/<case>-<i>.
+//   Fixture homes come from the shared cache (fixture-cache.mjs) and are copied into each run.
 //
 // A case file: {name, fixture: "empty"|"canvases-200"|"canvases-2000"|"kit"|"hard-store", seed?,
 //   profile?, pre?: [{tool, args}] (unmeasured, after the fixture), and either
@@ -17,6 +18,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildFixture } from './fixtures.mjs';
+import { cachedFixture } from './fixture-cache.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(HERE, '..', '..');
@@ -24,6 +26,9 @@ export const CASES_DIR = path.join(ROOT, 'test', 'perf', 'cases');
 export const PERF_DIR = process.env.PERF_DIR || (process.platform === 'win32' ? 'C:/dev-overflow/claude-tmp/OPT1/perf' : path.join(os.tmpdir(), 'agent-art-perf'));
 /** Node's compile cache for every measured child, so runs are warm and repeatable. */
 export const COMPILE_CACHE = path.join(PERF_DIR, 'compile-cache');
+/** This process's own run folders: two harness processes on one PERF_DIR never share a home.
+ *  A run's folder is removed when it passes (PERF_KEEP_RUNS=1 keeps it) and kept when it fails. */
+export const RUNS_DIR = path.join(PERF_DIR, 'runs', `${process.pid}-${Date.now().toString(36)}`);
 
 export function loadCases(names = []) {
   const all = fs.readdirSync(CASES_DIR).filter((f) => f.endsWith('.json')).sort().map((f) => {
@@ -93,19 +98,22 @@ async function fixtureHome(c) {
   const seed = c.seed ?? 1;
   const key = `${c.fixture}-${seed}${c.pre ? '-' + sha(JSON.stringify(c.pre)).slice(0, 8) : ''}`;
   if (fixtureCache.has(key)) return fixtureCache.get(key);
-  const dir = path.join(PERF_DIR, 'fixtures', key);
-  await buildFixture(c.fixture, dir, seed);
-  if (c.pre?.length) {
-    const { Engine } = await import('../../src/engine.js');
-    const { runTool } = await import('../../src/mcp.js');
-    const engine = new Engine({ home: dir });
-    try { for (const p of c.pre) await runTool(p.tool, p.args, (op, a) => engine.run(op, a), undefined, c.profile || 'default'); } finally { engine.flush(); }
-  }
+  const pre = c.pre?.length ? c.pre : null;
+  const dir = await cachedFixture({ name: c.fixture, seed, pre, profile: pre ? c.profile || 'default' : null }, async (dir) => {
+    await buildFixture(c.fixture, dir, seed);
+    if (pre) {
+      const { Engine } = await import('../../src/engine.js');
+      const { runTool } = await import('../../src/mcp.js');
+      const engine = new Engine({ home: dir });
+      try { for (const p of pre) await runTool(p.tool, p.args, (op, a) => engine.run(op, a), undefined, c.profile || 'default'); } finally { engine.flush(); }
+    }
+  }, (l) => console.error(l));
   fixtureCache.set(key, dir);
   return dir;
 }
 
-function startMonitor(pid) {
+/** Starts the Windows tree monitor on process pid: { ready, done } promises; done gives its JSON. */
+export function startMonitor(pid) {
   if (process.platform !== 'win32') return { ready: Promise.resolve(), done: Promise.resolve({ note: 'tree and GPU counters are Windows only' }) };
   const script = fs.readFileSync(path.join(HERE, 'treemon.ps1'), 'utf8');
   const enc = Buffer.from(script, 'utf16le').toString('base64');
@@ -122,8 +130,6 @@ function startMonitor(pid) {
   return { ready, done };
 }
 
-/** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes.
- *  `cold` is true when the compile cache folder did not exist before this run. */
 /** Wait until the broker of a run's home has removed its lock (it has exited), up to 5 s. */
 async function waitGone(home) {
   const f = path.join(home, 'cache', 'broker.json');
@@ -131,9 +137,11 @@ async function waitGone(home) {
   await new Promise((r) => setTimeout(r, 150));
 }
 
+/** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes.
+ *  `cold` is true when the compile cache folder did not exist before this run. */
 export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv = {} } = {}) {
   const fix = await fixtureHome(c);
-  const work = path.join(PERF_DIR, 'runs', `${c.name}-${i}`);
+  const work = path.join(RUNS_DIR, `${c.name}-${i}`);
   fs.rmSync(work, { recursive: true, force: true });
   const home = path.join(work, 'home');
   fs.cpSync(fix, home, { recursive: true });
@@ -173,6 +181,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   const files = Object.fromEntries(Object.entries(after).filter(([k, v]) => before[k] !== v));
   const removed = Object.keys(before).filter((k) => !(k in after));
   const reply = untimed(normalize(stdout, home));
+  if (code === 0 && !process.env.PERF_KEEP_RUNS) fs.rmSync(work, { recursive: true, force: true });
   return {
     case: c.name, run: i, cold, code, free_mb_at_start: freeMb, wall_ms: wall, ...probe, ...tree,
     outputs: { reply: sha(reply), files, removed },

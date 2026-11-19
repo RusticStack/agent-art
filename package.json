@@ -26,6 +26,7 @@
     "check:ui": "svelte-check --tsconfig ./tsconfig.json",
     "test": "node --import ./scripts/preload.mjs --test test/",
     "t": "node --import ./scripts/preload.mjs --test",
+    "t3d": "node scripts/test3d.mjs",
     "test:ui": "vitest run",
     "check:build": "node scripts/check-ui-build.js",
     "test:e2e": "npm run build:ui && node scripts/pw.mjs test",
