@@ -744,6 +744,44 @@ export class Backend {
   }
 }
 
+// Protocol versions. Legacy versions open with `initialize`; modern ones (2026-07-28 on) carry
+// the version in every request's _meta. initialize answers the requested legacy version when we
+// support it, else our newest legacy one, never an echo of an unknown version.
+export const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+export const MODERN_VERSIONS = ['2026-07-28'];
+export const SUPPORTED_VERSIONS = [...MODERN_VERSIONS, ...LEGACY_VERSIONS];
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
+const META_CAPS = 'io.modelcontextprotocol/clientCapabilities';
+const META_SERVER = 'io.modelcontextprotocol/serverInfo';
+export function legacyVersion(requested) {
+  if (!requested) return '2025-06-18'; // what a client that names no version has always been told
+  return LEGACY_VERSIONS.includes(requested) ? requested : LEGACY_VERSIONS[0];
+}
+const isResponse = (m) => m && typeof m === 'object' && m.method === undefined && m.id !== undefined && m.id !== null && ('result' in m || 'error' in m);
+
+// Server-to-client requests: request() sends one and resolves with the client's answer, which
+// arrives outside the request queue. A response with no pending request is dropped.
+export class PendingRequests {
+  constructor(send) { this.send = send; this.seq = 0; this.waiting = new Map(); }
+  request(method, params, { timeoutMs = 5000 } = {}) {
+    const id = `s${++this.seq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error(`${method}: no answer in ${timeoutMs} ms`)); }, timeoutMs);
+      this.waiting.set(id, { resolve, reject, timer });
+      this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+    });
+  }
+  settle(m) {
+    const w = this.waiting.get(m.id);
+    if (!w) return false;
+    this.waiting.delete(m.id);
+    clearTimeout(w.timer);
+    if (m.error) w.reject(Object.assign(new Error(m.error.message || 'error'), { code: m.error.code, data: m.error.data }));
+    else w.resolve(m.result);
+    return true;
+  }
+}
+
 export async function runMcp({ port, home, open, debug = null, profile = 'default' }) {
   resolveProfile(profile); // an unknown profile fails before the handshake, with the valid names
   const backend = new Backend({ port, home, open });
@@ -766,12 +804,31 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
   async function handle(msg) {
     const { id, method, params } = msg;
     const isRequest = id !== undefined && id !== null;
+    // 2026-07-28 (modern) requests carry their version and capabilities in _meta, with no handshake
+    const meta = params?._meta;
+    const modernVersion = meta && typeof meta === 'object' ? meta[META_VERSION] : undefined;
+    const modern = modernVersion !== undefined;
+    if (modern && isRequest) {
+      if (!MODERN_VERSIONS.includes(modernVersion)) {
+        return send({ jsonrpc: '2.0', id, error: { code: -32022, message: 'Unsupported protocol version', data: { supported: SUPPORTED_VERSIONS, requested: modernVersion } } });
+      }
+      if (!meta[META_CAPS] || typeof meta[META_CAPS] !== 'object') {
+        return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Invalid params: _meta is missing ${META_CAPS}` } });
+      }
+    }
     try {
       let result;
       switch (method) {
+        case 'server/discover':
+          result = {
+            supportedVersions: SUPPORTED_VERSIONS,
+            capabilities: { tools: {}, prompts: {} },
+            instructions: INSTRUCTIONS,
+          };
+          break;
         case 'initialize':
           result = {
-            protocolVersion: params?.protocolVersion || '2025-06-18',
+            protocolVersion: legacyVersion(params?.protocolVersion),
             capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
             serverInfo: { name: 'agent-art', version: VERSION },
             instructions: INSTRUCTIONS,
@@ -838,6 +895,10 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
           if (!isRequest) return; // notifications (initialized, cancelled, ...)
           return send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
       }
+      if (isRequest && (modern || method === 'server/discover')) {
+        // modern results name their type and identify the server; legacy replies stay as they were
+        result = { resultType: 'complete', ...result, _meta: { ...result._meta, [META_SERVER]: { name: 'agent-art', version: VERSION } } };
+      }
       if (isRequest) send({ jsonrpc: '2.0', id, result });
     } catch (e) {
       if (isRequest) send({ jsonrpc: '2.0', id, error: { code: -32603, message: e.message } });
@@ -845,7 +906,8 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
   }
 
   let queue = Promise.resolve();
-  const rl = readline.createInterface({ input: process.stdin });
+  const pending = new PendingRequests(send);
+  const rl =readline.createInterface({ input: process.stdin });
   rl.on('line', (line) => {
     if (!line.trim()) return;
     poke();
@@ -855,8 +917,13 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
     } catch {
       return send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
-    // serialize: drawing ops must apply in the order they were sent
-    for (const m of Array.isArray(msg) ? msg : [msg]) queue = queue.then(() => handle(m));
+    // serialize: drawing ops must apply in the order they were sent. A response from the client
+    // (an id, no method) answers a server request: it never joins the queue, so a handler that
+    // awaits one cannot deadlock, and it is never answered with an error.
+    for (const m of Array.isArray(msg) ? msg : [msg]) {
+      if (isResponse(m)) { pending.settle(m); continue; }
+      queue = queue.then(() => handle(m));
+    }
   });
   rl.on('close', async () => {
     await queue;

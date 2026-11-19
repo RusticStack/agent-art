@@ -74,6 +74,6 @@ test('mcp answers the handshake before loading the workspace (short client conne
   w({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   w({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'art_list', arguments: {} } });
   try { await done; } finally { c.kill(); }
-  assert.deepEqual(events.slice(0, 3), ['err:0', 'res:1', 'res:2'], events.join(' '));
+  assert.deepEqual(events.slice(0, 3), ['res:0', 'res:1', 'res:2'], events.join(' '));
   assert.ok(events.indexOf('ui') < events.indexOf('res:3'), `a tool call waits for the workspace: ${events.join(' ')}`);
 });
