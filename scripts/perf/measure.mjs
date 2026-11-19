@@ -130,8 +130,6 @@ export function startMonitor(pid) {
   return { ready, done };
 }
 
-/** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes.
- *  `cold` is true when the compile cache folder did not exist before this run. */
 /** Wait until the broker of a run's home has removed its lock (it has exited), up to 5 s. */
 async function waitGone(home) {
   const f = path.join(home, 'cache', 'broker.json');
@@ -139,6 +137,8 @@ async function waitGone(home) {
   await new Promise((r) => setTimeout(r, 150));
 }
 
+/** Runs case c once in a fresh copy of its fixture home. Returns metrics and output hashes.
+ *  `cold` is true when the compile cache folder did not exist before this run. */
 export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv = {} } = {}) {
   const fix = await fixtureHome(c);
   const work = path.join(RUNS_DIR, `${c.name}-${i}`);
