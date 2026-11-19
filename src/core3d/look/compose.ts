@@ -25,9 +25,8 @@ import {
   idsOf,
   lines as drawLines,
   markDisc,
-  overBackground,
   referenceMask,
-  resampleCrop,
+  resampleCropOver,
   regionSpots,
   ring,
   stroke,
@@ -1614,7 +1613,7 @@ function refGeometry(ref: WireRef, imgW: number, imgH: number, tile: number) {
 /**
  * The reference crop at the row's size, in Node: the picture decoded by sharp and turned by its
  * EXIF orientation (as the page's createImageBitmap), the crop (fractions kept, as drawImage)
- * scaled to W x H by `resampleCrop` (a Mitchell-Netravali cubic, B = C = 1/3, widened on a
+ * scaled to W x H by `resampleCropOver` (a Mitchell-Netravali cubic, B = C = 1/3, widened on a
  * downscale, on premultiplied alpha), laid over the band colour where it is see-through and
  * mirrored for `flip`. The page drew it with canvas high-quality smoothing (see the B6c handover
  * for how far the two differ).
@@ -1634,9 +1633,17 @@ export async function referencePixels(req: {
   const imgW = src.info.width,
     imgH = src.info.height;
   const { crop, W, H } = refGeometry(ref, imgW, imgH, req.tile);
-  const pm = resampleCrop(new Uint8Array(src.data), imgW, imgH, crop, W, H);
   const band = hexRgb(BAND).map((c) => c * 255) as V3;
-  const rgba = overBackground(pm, W, H, band, !!ref.flip);
+  const rgba = resampleCropOver(
+    new Uint8Array(src.data.buffer, src.data.byteOffset, src.data.byteLength),
+    imgW,
+    imgH,
+    crop,
+    W,
+    H,
+    band,
+    !!ref.flip,
+  );
   return { rgba, w: W, h: H, imgW, imgH };
 }
 

@@ -796,32 +796,45 @@ function axisWeights(
   return { first, taps, w };
 }
 
+/** A premultiplied value over a background value (0 to 255) at coverage `a`, as a byte. */
+const over = (v: number, bg: number, a: number): number =>
+  Math.min(255, Math.max(0, Math.round(v + bg * (1 - a))));
+
 /**
  * The crop [x, y, w, h] (source pixels, fractions allowed) of RGBA rows scaled to W x H with a
  * separable Mitchell-Netravali cubic (B = C = 1/3; on a downscale widened by the scale, so every
- * source pixel counts), on premultiplied alpha, source pixels clamped at the picture's edges.
- * Plain TypeScript in f64: the same bytes on every machine.
+ * source pixel counts), on premultiplied alpha, source pixels clamped at the picture's edges,
+ * then laid over a background colour (0 to 255) and mirrored left to right when asked: opaque
+ * RGBA rows. Plain TypeScript in f64: the same bytes on every machine.
+ *
+ * Memory: the horizontal pass keeps only the source rows the vertical filter still reads (a ring
+ * of `taps` rows of W premultiplied pixels), and each output pixel is laid over the background as
+ * it is made, so no full-size f64 picture is held. The sums are the same, in the same order.
  */
-export function resampleCrop(
+export function resampleCropOver(
   rgba: Uint8Array,
   sw: number,
   sh: number,
   crop: number[],
   W: number,
   H: number,
-): Float64Array {
+  bg: V3,
+  flip: boolean,
+): Uint8Array {
   const ax = axisWeights(W, crop[0], crop[2]);
   const ay = axisWeights(H, crop[1], crop[3]);
   const clampX = (x: number) => Math.min(sw - 1, Math.max(0, x));
   const clampY = (y: number) => Math.min(sh - 1, Math.max(0, y));
-  // rows the vertical pass reads
-  const y0 = clampY(ay.first[0]);
-  const y1 = clampY(ay.first[H - 1] + ay.taps - 1);
-  const rows = y1 - y0 + 1;
-  // horizontal pass: premultiplied, 4 channels
-  const mid = new Float64Array(rows * W * 4);
-  for (let y = 0; y < rows; y++) {
-    const ro = (y0 + y) * sw * 4;
+  // the rows a vertical window reads span at most `taps` source rows, and windows only move down
+  const ring = ay.taps;
+  const mid = new Float64Array(ring * W * 4);
+  const held = new Int32Array(ring).fill(-1); // the source row each ring slot holds
+  // horizontal pass of one source row into its ring slot: premultiplied, 4 channels
+  const rowOf = (sy: number): number => {
+    const slot = sy % ring;
+    if (held[slot] === sy) return slot;
+    held[slot] = sy;
+    const ro = sy * sw * 4;
     for (let i = 0; i < W; i++) {
       let r = 0,
         g = 0,
@@ -838,16 +851,20 @@ export function resampleCrop(
         b += wt * rgba[o + 2] * al;
         a += wt * al;
       }
-      const m = (y * W + i) * 4;
+      const m = (slot * W + i) * 4;
       mid[m] = r;
       mid[m + 1] = g;
       mid[m + 2] = b;
       mid[m + 3] = a;
     }
-  }
-  const out = new Float64Array(W * H * 4);
+    return slot;
+  };
+  const out = new Uint8Array(W * H * 4);
+  const slots = new Int32Array(ay.taps);
   for (let j = 0; j < H; j++) {
     const f = ay.first[j];
+    for (let k = 0; k < ay.taps; k++)
+      slots[k] = ay.w[j * ay.taps + k] ? rowOf(clampY(f + k)) : -1;
     for (let i = 0; i < W; i++) {
       let r = 0,
         g = 0,
@@ -856,43 +873,19 @@ export function resampleCrop(
       for (let k = 0; k < ay.taps; k++) {
         const wt = ay.w[j * ay.taps + k];
         if (!wt) continue;
-        const m = ((clampY(f + k) - y0) * W + i) * 4;
+        const m = (slots[k] * W + i) * 4;
         r += wt * mid[m];
         g += wt * mid[m + 1];
         b += wt * mid[m + 2];
         a += wt * mid[m + 3];
       }
-      const o = (j * W + i) * 4;
-      out[o] = r;
-      out[o + 1] = g;
-      out[o + 2] = b;
-      out[o + 3] = Math.min(1, Math.max(0, a));
-    }
-  }
-  return out;
-}
-
-/** Premultiplied pixels (`resampleCrop`) laid over a background colour (0 to 255), mirrored
- *  left to right when asked: opaque RGBA rows. */
-export function overBackground(
-  pm: Float64Array,
-  W: number,
-  H: number,
-  bg: V3,
-  flip: boolean,
-): Uint8Array {
-  const out = new Uint8Array(W * H * 4);
-  for (let j = 0; j < H; j++)
-    for (let i = 0; i < W; i++) {
-      const s = (j * W + i) * 4;
+      a = Math.min(1, Math.max(0, a));
       const o = (j * W + (flip ? W - 1 - i : i)) * 4;
-      const a = pm[s + 3];
-      for (let c = 0; c < 3; c++)
-        out[o + c] = Math.min(
-          255,
-          Math.max(0, Math.round(pm[s + c] + bg[c] * (1 - a))),
-        );
+      out[o] = over(r, bg[0], a);
+      out[o + 1] = over(g, bg[1], a);
+      out[o + 2] = over(b, bg[2], a);
       out[o + 3] = 255;
     }
+  }
   return out;
 }
