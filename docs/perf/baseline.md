@@ -406,3 +406,20 @@ Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/c
 | after (cameras, shadow length, marks, faults, fit, hard edges, seams on the cpu) | 34.5 | 5,686 | 29,519 |
 
 These are single runs, and the scheduler's parallelism makes the peak noisy. The browser is still started for the kinds left on the page (chrome-headless-shell sum of process peaks 10.4 GB after).
+
+## B7: look folder test run under 1 GB (branch `wp/B7-render`, 2026-11-19)
+
+`npm run t3d -- test/3d/look` under scripts/perf/treepeak.mjs, 3 runs each, alternated, about 29.6 GB free. Before: `wp/B6c-render`. Breakdown and method: `docs/plans/3d-replan/handover/B7.md`.
+
+| run | wall s | tree peak WS MB | sum of own peaks MB |
+|---|---|---|---|
+| before | 31.5 (31.4-31.5) | 2,124 (2,052-2,135) | 3,419 (3,388-3,565) |
+| before, runner cap only (`--jobs 2`) | 33.8 (33.7-33.9) | 1,016 (1,011-1,070) | 3,485 (3,416-3,603) |
+| after (per-process cuts, at most 2 look chunks at once) | 28.5 (28.4-28.5) | 808 (806-829) | 2,916 (2,874-2,919) |
+
+Single sheet processes, median of 3, one case at a time (before / after):
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | renderer delta MB |
+|---|---|---|---|---|
+| look-glass | 1567 / 1096 | 306.3 / 169.4 | 222.2 / 164.8 | 167.9 / 110.4 |
+| look-textured-2048 | 4794 / 4747 | 675.0 / 676.9 | 667.3 / 668.1 | 140.8 / 104.5 |

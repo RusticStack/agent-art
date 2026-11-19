@@ -169,13 +169,69 @@ type Case = {
   flip: boolean;
 };
 const CASES: Case[] = [
-  { name: "same size", sw: 64, sh: 48, crop: [0, 0, 64, 48], W: 64, H: 48, flip: false },
-  { name: "upscale x7.6", sw: 20, sh: 14, crop: [0, 0, 20, 14], W: 152, H: 106, flip: false },
-  { name: "downscale x0.3", sw: 300, sh: 210, crop: [0, 0, 300, 210], W: 90, H: 63, flip: true },
-  { name: "fractional crop", sw: 120, sh: 90, crop: [10.4, 7.25, 61.3, 40.9], W: 77, H: 51, flip: false },
-  { name: "crop past the edges", sw: 50, sh: 40, crop: [-6.5, -3, 70, 52], W: 61, H: 45, flip: true },
-  { name: "tall downscale", sw: 40, sh: 400, crop: [0, 0, 40, 400], W: 13, H: 37, flip: false },
-  { name: "one row", sw: 30, sh: 1, crop: [0, 0, 30, 1], W: 45, H: 3, flip: false },
+  {
+    name: "same size",
+    sw: 64,
+    sh: 48,
+    crop: [0, 0, 64, 48],
+    W: 64,
+    H: 48,
+    flip: false,
+  },
+  {
+    name: "upscale x7.6",
+    sw: 20,
+    sh: 14,
+    crop: [0, 0, 20, 14],
+    W: 152,
+    H: 106,
+    flip: false,
+  },
+  {
+    name: "downscale x0.3",
+    sw: 300,
+    sh: 210,
+    crop: [0, 0, 300, 210],
+    W: 90,
+    H: 63,
+    flip: true,
+  },
+  {
+    name: "fractional crop",
+    sw: 120,
+    sh: 90,
+    crop: [10.4, 7.25, 61.3, 40.9],
+    W: 77,
+    H: 51,
+    flip: false,
+  },
+  {
+    name: "crop past the edges",
+    sw: 50,
+    sh: 40,
+    crop: [-6.5, -3, 70, 52],
+    W: 61,
+    H: 45,
+    flip: true,
+  },
+  {
+    name: "tall downscale",
+    sw: 40,
+    sh: 400,
+    crop: [0, 0, 40, 400],
+    W: 13,
+    H: 37,
+    flip: false,
+  },
+  {
+    name: "one row",
+    sw: 30,
+    sh: 1,
+    crop: [0, 0, 30, 1],
+    W: 45,
+    H: 3,
+    flip: false,
+  },
 ];
 
 test("reference crop: the row-strip resample gives the bytes of the full-size one", () => {
@@ -186,6 +242,9 @@ test("reference crop: the row-strip resample gives the bytes of the full-size on
     const want = overBackground(pm, c.W, c.H, bg, c.flip);
     const got = resampleCropOver(src, c.sw, c.sh, c.crop, c.W, c.H, bg, c.flip);
     assert.equal(got.length, want.length, c.name);
-    assert.ok(Buffer.from(got).equals(Buffer.from(want)), `${c.name}: bytes differ`);
+    assert.ok(
+      Buffer.from(got).equals(Buffer.from(want)),
+      `${c.name}: bytes differ`,
+    );
   }
 });
