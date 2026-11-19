@@ -252,3 +252,21 @@ Before (unchanged code) / after, median of 3, `PERF_DIR=C:/dev-overflow/claude-t
 - kit-render-owner peak is unchanged (no doc.js lever: frames live in `src/modelops.js` and the encode copy in `src/base/png.js`, both outside OPT4).
 
 Corpus: `--check` and `--check --pow-legacy` all same, including layer-edits-50.
+
+## OPT14: fixture cache and test runs that fit in memory (2026-11-19)
+
+Harness and test tooling only; no product file changed. `PERF_DIR=C:/dev-overflow/claude-tmp/OPT14/perf-*`.
+
+| measure | before | after |
+|---|---|---|
+| full `corpus.mjs --check`, cold (no fixture built) | 1507 s | 411 s |
+| full `corpus.mjs --check`, warm (fixtures cached) | 1507 s (every invocation rebuilt every fixture) | 158 s |
+| canvases-2000 fixture build | about 16 min (in the cold check) | 155 s (worker threads, workers' index entries kept) |
+| look folder, whole, tree peak WS | 10,208 MB in 29.5 s (`npm run t`) | 6,171 MB in 37.6 s (`npm run t3d`, default budget); 2,868 MB in 73.8 s with `--memory-mb 3000` |
+
+- Fixture homes now come from a shared cache, `C:/dev-overflow/claude-tmp/perf-fixtures` (`PERF_FIXTURE_CACHE`), one folder per key (`scripts/perf/fixture-cache.mjs`): built in a temp folder and renamed into place, with a lock folder so a second builder waits for the first. Each run still copies its home into its own folder, now `PERF_DIR/runs/<pid>-<t>/<case>-<i>`, removed when the run passes (`PERF_KEEP_RUNS=1` keeps it). `PERF_FIXTURE_REBUILD=1` forces a build.
+- canvases-2000: the calls are planned from the same seed sequence, each batch of 100 runs in a worker thread in its own side home with a fresh engine (as the sequential build did), and the workers' canvas-index entries are merged, so the final start on the full home reads nothing again (that pass alone was 285 s). `PERF_FIXTURE_WORKERS=0` is the old sequential build.
+- Identity of the homes: every one of the 2,006 canvas, model and other files of canvases-2000 (and the 200 of canvases-200) is byte-equal to the old builder's; only `cache/canvas-index.json` and `cache/model-index.json` differ, by their `mtimeMs` fields (they differ between any two builds); with those zeroed and the entries sorted they are equal. `hashTree` of the homes is equal.
+- Look folder: see `docs/perf/test-memory.md`.
+
+Corpus: `--check` all same cold and warm; `--check --pow-legacy` all same cold (own fresh cache) and warm; both 2000-canvas cases included.
