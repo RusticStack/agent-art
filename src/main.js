@@ -7,6 +7,7 @@ import os from 'node:os';
 import { isMainThread, workerData, parentPort } from 'node:worker_threads';
 import { resolveHome, batchOutPath } from '../src/cli.js';
 import { debugLevel, readUsage, summarizeUsage, formatUsage, transcriptUsage, formatTranscript, UsageLog, usageFile } from '../src/usage.js';
+import { resolveBinding, startFolder, validSlug, CONFIG_NAME, CONFIG_VERSION, FLAT } from '../src/project.js';
 import { brokerOff, brokerStamp, findBroker, brokerCall, runBroker, stopBroker, brokerStatus, workerMain, getJSON } from '../src/broker.js';
 // The program's modules are loaded on first use, so a call that the broker runs (tool, op, batch)
 // starts a thin client: these few modules and node built-ins only.
@@ -36,6 +37,13 @@ const legacyNote = () => {
   if (fs.existsSync(legacy) && path.resolve(legacy) !== home) console.error(`note: ${legacy} is no longer used implicitly (since 0.3.0); the workspace is ${home}. Pass --home "${legacy}" to use it.`);
 };
 const open = flag('open');
+// project per folder: --project <name> / AGENT_ART_PROJECT, else --dir, else the current folder, then
+// the nearest .agent-art.json. No config and no name: the flat home, exactly as before.
+const projectFlag = flag('project'), dirFlag = flag('dir');
+let bindingCache;
+const binding = () => bindingCache ??= resolveBinding({ home, project: projectFlag === true ? undefined : projectFlag, dir: dirFlag === true ? undefined : dirFlag, env: process.env, cwd: process.cwd(), client: 'cli' });
+/** The store of a tool / op / batch call; a bad config is an error (never the flat home). */
+const callStore = () => { const b = binding(); if (b.error) throw new Error(b.error); return b.store; };
 // --in-process (a switch, never takes a value) or AGENT_ART_NO_BROKER=1: tool / op / batch run in this process
 const inProcess = (() => { const i = argv.indexOf('--in-process'); if (i < 0) return false; argv.splice(i, 1); return true; })() || brokerOff();
 const profileFlag = flag('profile'); // --profile / AGENT_ART_PROFILE: which tools mcp, tools and tool offer
@@ -72,6 +80,7 @@ const usageText = (OP_NAMES) => `agent-art — pixel art editor for AI agents, w
   agent-art setup 3d [--check]          install the 3D profile's libraries into <home>/setup3d (--check: list present / missing, installs nothing)
   agent-art setup 3d picture            also fetch the picture models (cut-out and part masks, about 1.9 GB, size and sha256 checked)
   agent-art skills [--out DIR]         write the agent skills as <DIR>/<name>/SKILL.md (default ./agent-art-skills)
+  agent-art project where | use <name>|(home) [--dir DIR]   which store this folder binds to (.agent-art.json); use writes it
   agent-art broker [status|stop]       the home's broker: tool, op and batch calls run in it (started on first use,
         stops after 10 idle minutes). --in-process / AGENT_ART_NO_BROKER=1: run the call in the calling process
 
@@ -105,6 +114,8 @@ function parseArgs(json) {
 
 /** Runner: through the live server when it is up (so the UI updates), else in-process. */
 async function makeRunner() {
+  const store = callStore();
+  const bound = binding().project != null;
   let remote = false;
   try {
     const h = (await getJSON(`http://127.0.0.1:${port}/api/health`, { timeout: 1000 })).body; // node:http: the thin client does not load fetch
@@ -123,7 +134,7 @@ async function makeRunner() {
     if (found.broker) {
       const b = found.broker;
       const send = async (call) => {
-        const r = await brokerCall(b, { ...call, cwd: process.cwd() });
+        const r = await brokerCall(b, bound ? { ...call, cwd: process.cwd(), project: binding().project } : { ...call, cwd: process.cwd() });
         if (r.stdout) process.stdout.write(r.stdout);
         if (r.stderr) process.stderr.write(r.stderr);
         return r;
@@ -141,7 +152,8 @@ async function makeRunner() {
   if (remote) {
     return {
       run: async (op, args) => {
-        const r = await (await fetch(`http://127.0.0.1:${port}/api/op`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, args }) })).json();
+        // a bound call names its project; the server keeps one Engine per store
+        const r = await (await fetch(`http://127.0.0.1:${port}/api/op`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(bound ? { op, args, project: binding().project } : { op, args }) })).json();
         if (!r.ok) throw new Error(r.error);
         return r.result;
       },
@@ -149,7 +161,7 @@ async function makeRunner() {
     };
   }
   const [{ Engine }, { packResult }] = await Promise.all([engineMod(), serverMod()]);
-  const engine = new Engine({ home });
+  const engine = bound ? new Engine({ home: store, sharedHome: home }) : new Engine({ home });
   return { run: async (op, args) => packResult(await engine.run(op, args)), close: () => engine.flush() };
 }
 
@@ -165,10 +177,16 @@ async function main() {
     legacyNote();
     const [{ Engine }, { startServer }, { openBrowser }] = await Promise.all([engineMod(), serverMod(), mcpMod()]);
     const engine = new Engine({ home });
-    await startServer(engine, { port });
-    console.log(`Agent Art UI: http://localhost:${port}  (workspace: ${home})`);
-    if (open) openBrowser(`http://localhost:${port}`);
-    const stop = () => { engine.flush(); process.exit(0); };
+    const { EngineHub } = await serverMod();
+    const hub = new EngineHub(engine);
+    await startServer(engine, { port, hub });
+    // the current folder's binding is the project the UI opens on; requests without one stay on the flat home
+    const b = binding();
+    const page = b.project ? `/?project=${encodeURIComponent(b.project)}` : '';
+    if (b.error) console.error(`note: ${b.error}; the UI opens on the flat home`);
+    console.log(`Agent Art UI: http://localhost:${port}${page}  (workspace: ${b.project ? b.store : home})`);
+    if (open) openBrowser(`http://localhost:${port}${page}`);
+    const stop = () => { hub.flush(); process.exit(0); };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
   } else if (cmd === 'mcp') {
@@ -176,7 +194,7 @@ async function main() {
     const [{ runMcp }, { activeProfile }] = await Promise.all([mcpMod(), profilesMod()]);
     const debug = debugLevel(debugFlag); // --debug [full] or AGENT_ART_DEBUG
     const profile = activeProfile(profileFlag).join(','); // an unknown name fails here with the valid ones
-    await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug, profile });
+    await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug, profile, project: projectFlag === true ? undefined : projectFlag, dir: dirFlag === true ? undefined : dirFlag });
   } else if (cmd === 'op') {
     const [op, json] = rest;
     if (!op) throw new Error('usage: agent-art op <op> <json>');
@@ -184,7 +202,7 @@ async function main() {
     const args = parseArgs(json);
     const runner = await makeRunner();
     try {
-      const result = saveImage(await runner.run(op, args), out || path.join(home, 'views', 'render.png'));
+      const result = saveImage(await runner.run(op, args), out || path.join(callStore(), 'views', 'render.png'));
       console.log(JSON.stringify(result, null, 2));
     } finally {
       runner.close();
@@ -257,7 +275,7 @@ async function main() {
   } else if (cmd === 'tool') {
     const [name, json] = rest;
     if (!name) throw new Error('usage: agent-art tool <art_tool> <json>');
-    const out = flag('out') || path.join(home, 'views', 'view.png'); // never litter the current folder
+    const out = flag('out') || path.join(callStore(), 'views', 'view.png'); // never litter the current folder
     const runner = await makeRunner();
     const usage = cliUsage();
     const args = parseArgs(json);
@@ -322,6 +340,21 @@ async function main() {
       fs.writeFileSync(path.join(dir, 'SKILL.md'), skillFile(name));
     }
     console.log(`wrote ${Object.keys(SKILLS).length} skills to ${out}`);
+  } else if (cmd === 'project') {
+    // where: the binding of this folder; use <name>|(home): write or remove this folder's config
+    const [what, name] = rest;
+    const where = (b) => [`project: ${b.project ?? FLAT}`, `store: ${b.store ?? '(none)'}`, `start: ${b.start} (rule: ${b.rule})`, `config: ${b.config ?? '(none)'}`, ...(b.error ? [`error: ${b.error}`] : [])].join('\n');
+    if (what === 'where') console.log(where(binding()));
+    else if (what === 'use' && name) {
+      const dir = startFolder({ dir: dirFlag === true ? undefined : dirFlag, env: {}, cwd: process.cwd(), client: 'cli' }).dir;
+      const file = path.join(dir, CONFIG_NAME);
+      if (name === FLAT) fs.rmSync(file, { force: true });
+      else {
+        if (!validSlug(name)) throw new Error(`project ${JSON.stringify(name)} is not a valid name ([a-z0-9][a-z0-9._-]{0,63})`);
+        fs.writeFileSync(file, JSON.stringify({ version: CONFIG_VERSION, project: name }) + '\n');
+      }
+      console.log(where(resolveBinding({ home, dir, env: {}, cwd: process.cwd(), client: 'cli' })));
+    } else throw new Error('usage: agent-art project where | use <name>|(home) [--dir DIR]');
   } else if (cmd === 'broker') {
     // the broker of this home: run it here (how the CLI starts it), or ask its status / stop it
     const [what] = rest;

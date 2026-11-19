@@ -164,7 +164,8 @@ export class Engine extends EventEmitter {
   /** Drop clean canvases (never changed here, no undo, nothing unsaved) above the memory budget. */
   evict() {
     if (!this.lazy) return;
-    const budget = (Number(process.env.AGENT_ART_MEMORY_MB) || 512) * 1048576;
+    // one budget per process: a server holding several project Engines gives each its share (EngineHub)
+    const budget = (Number(process.env.AGENT_ART_MEMORY_MB) || 512) * 1048576 / (this.budgetShare || 1);
     const held = [];
     let total = 0;
     for (const d of this.docs.loadedValues()) { const b = heldBytes(d); total += b; held.push([d, b]); }

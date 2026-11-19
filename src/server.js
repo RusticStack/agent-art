@@ -13,6 +13,60 @@ import { assembleGLB, modelDefs, modelThumbnail } from './modelops.js';
 import { getAudio } from './audio/ops.js';
 import { encodeWAV } from './audio/wav.js';
 import { rigLayers, rigDebugRender } from './rigdebug.js';
+import { storePath, FLAT } from './project.js';
+
+/**
+ * The Engines of one server process: the flat home (the Engine the server was started with, used
+ * when a request names no project) plus one Engine per project store, made on first use. A project
+ * Engine with no call and no event listener for `idleMs` is flushed and dropped. The memory budget
+ * (AGENT_ART_MEMORY_MB) is shared: each live Engine gets an equal part.
+ */
+export class EngineHub {
+  constructor(engine, { idleMs = 10 * 60 * 1000 } = {}) {
+    this.main = engine;
+    this.top = engine.sharedHome ?? engine.home;
+    this.idleMs = idleMs;
+    this.projects = new Map(); // project -> { engine, last, listeners }
+    this.sweeper = null;
+    this.onEngine = null;
+  }
+  /** The Engine of a project name; null, '' and "(home)" are the flat home. Throws on a bad name. */
+  get(project) {
+    if (project == null || project === '' || project === FLAT) return this.main;
+    let e = this.projects.get(project);
+    if (!e) {
+      const store = storePath(this.top, project); // checks the slug
+      e = { engine: new this.main.constructor({ home: store, sharedHome: this.top }), last: Date.now(), listeners: 0 };
+      this.projects.set(project, e);
+      this.share();
+      this.onEngine?.(project, e.engine);
+      if (!this.sweeper) { this.sweeper = setInterval(() => this.sweep(), Math.min(60000, this.idleMs)); this.sweeper.unref(); }
+    }
+    e.last = Date.now();
+    return e.engine;
+  }
+  /** Live project names (the flat home is not listed). */
+  names() { return [...this.projects.keys()]; }
+  /** An SSE listener opens (+1) or closes (-1) on a project: a listened Engine is never dropped. */
+  listen(project, delta) { const e = project ? this.projects.get(project) : null; if (e) { e.listeners += delta; e.last = Date.now(); } }
+  share() {
+    const n = 1 + this.projects.size;
+    this.main.budgetShare = n > 1 ? n : undefined;
+    for (const e of this.projects.values()) e.engine.budgetShare = n;
+  }
+  /** Flush and drop the project Engines idle longer than idleMs with no listener. */
+  sweep(now = Date.now()) {
+    for (const [name, e] of this.projects) {
+      if (e.listeners > 0 || now - e.last < this.idleMs) continue;
+      e.engine.flush();
+      e.engine.removeAllListeners('event');
+      this.projects.delete(name);
+    }
+    this.share();
+    if (!this.projects.size && this.sweeper) { clearInterval(this.sweeper); this.sweeper = null; }
+  }
+  flush() { this.main.flush(); for (const e of this.projects.values()) e.engine.flush(); }
+}
 
 /**
  * The built web UI (npm run build:ui; the npm package ships it). Its sources in web/ need the
@@ -161,31 +215,44 @@ function sendBin(res, type, buf, extra = {}) {
   res.end(buf);
 }
 
-export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR }) {
-  const clients = new Set();
+export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR, hub = new EngineHub(engine) }) {
+  // SSE clients per project ('' = the flat home): each Engine's events go to its own clients only
+  const clientSets = new Map();
+  const clientsOf = (project) => { const k = project || ''; let c = clientSets.get(k); if (!c) clientSets.set(k, c = new Set()); return c; };
+  const clients = clientsOf('');
   const uiToken = crypto.randomBytes(24).toString('hex');
-  const modelThumbs = new Map(); // `${model name}\n${size}` -> {key, png}
+  const thumbsOf = new WeakMap(); // engine -> Map(`${model name}\n${size}` -> {key, png})
   // UI build status (step 21): the sources are walked once here; /api/health re-reads only build.json,
   // so a rebuild while the server runs clears the stale flag without a restart
   const sourcesMtime = uiSourcesMtime(path.resolve(uiDir, '..', '..'));
   const uiStatus = () => { const s = uiBuildStatus(uiDir, { sourcesMtime }); return { built: s.built, stale: s.stale }; };
-  engine.on('event', (ev) => {
+  const relay = (set) => (ev) => {
     const msg = `data: ${JSON.stringify(ev)}\n\n`;
-    for (const c of clients) c.write(msg);
-  });
-  const heartbeat = setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 20000);
+    for (const c of set) c.write(msg);
+  };
+  engine.on('event', relay(clients));
+  hub.onEngine = (project, e) => { e.uiUrl = engine.uiUrl; e.on('event', relay(clientsOf(project))); };
+  for (const name of hub.names()) hub.onEngine(name, hub.get(name));
+  const heartbeat = setInterval(() => { for (const set of clientSets.values()) for (const c of set) c.write(': ping\n\n'); }, 20000);
   heartbeat.unref();
 
+  const top = engine;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const p = url.pathname;
+    // ?project=<name> (or "project" in an op / trace body) picks the store; absent = the flat home
+    let project = url.searchParams.get('project') || null;
     try {
+      let engine = hub.get(project);
+      if (!thumbsOf.has(engine)) thumbsOf.set(engine, new Map());
+      const modelThumbs = thumbsOf.get(engine);
       if (req.method === 'POST') {
         if (!isLocalOrigin(req.headers.origin, port)) return sendJSON(res, 403, { ok: false, error: 'Cross-origin request refused' });
         if (!String(req.headers['content-type'] || '').includes('application/json')) return sendJSON(res, 415, { ok: false, error: 'Use application/json' });
         if (p === '/api/op') {
-          const { op, args, source, trace } = JSON.parse((await readBody(req)) || '{}');
+          const { op, args, source, trace, project: bodyProject } = JSON.parse((await readBody(req)) || '{}');
           try {
+            if (bodyProject != null) engine = hub.get(project = String(bodyProject));
             // trace (optional): {call, tool} of the MCP tool call this op belongs to (activity timeline)
             const ctx = trace && typeof trace === 'object' && trace.call ? { call: String(trace.call).slice(0, 64), tool: trace.tool ? String(trace.tool).slice(0, 64) : undefined } : null;
             const result = await engine.run(op, args || {}, opSource(req, source, uiToken, port), ctx);
@@ -198,6 +265,7 @@ export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR }
           // MCP tool call start / end (sent by MCP processes that proxy to this server)
           const t = JSON.parse((await readBody(req, 1024 * 1024)) || '{}');
           if (!t.call) return sendJSON(res, 400, { ok: false, error: 'trace needs "call"' });
+          if (t.project != null) { engine = hub.get(String(t.project)); delete t.project; }
           const entry = t.phase === 'end' ? engine.activity.toolEnd(t) : engine.activity.toolStart(t);
           return sendJSON(res, 200, { ok: true, id: entry?.id ?? null });
         }
@@ -210,7 +278,8 @@ export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR }
         return sendJSON(res, 404, { ok: false, error: 'Not found' });
       }
 
-      if (p === '/api/health') return sendJSON(res, 200, { app: APP_ID, version: VERSION, pid: process.pid, home: engine.home, canvases: engine.docs.size, ui: uiStatus() });
+      // home and canvases stay the flat home's; projects lists the live project Engines
+      if (p === '/api/health') return sendJSON(res, 200, { app: APP_ID, version: VERSION, pid: process.pid, home: top.home, canvases: top.docs.size, ui: uiStatus(), projects: hub.names() });
       if (p === '/api/canvases') return sendJSON(res, 200, engine.peek('list'));
       if (p === '/api/assets') return sendJSON(res, 200, assetIndex(engine));
       if (p === '/api/ui-state') return sendJSON(res, 200, readUiState(engine));
@@ -333,8 +402,10 @@ export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR }
       if (p === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
         res.write(`data: ${JSON.stringify({ type: 'hello', ts: Date.now() })}\n\n`);
-        clients.add(res);
-        req.on('close', () => clients.delete(res));
+        const set = clientsOf(project);
+        set.add(res);
+        hub.listen(project, 1);
+        req.on('close', () => { set.delete(res); hub.listen(project, -1); });
         return;
       }
       let m = p.match(/^\/api\/project\/([^/]+)$/);
@@ -407,6 +478,7 @@ export function startServer(engine, { port, host = '127.0.0.1', uiDir = UI_DIR }
     server.listen(port, host, () => {
       server.off('error', reject);
       engine.uiUrl = `http://localhost:${port}`;
+      for (const name of hub.names()) hub.get(name).uiUrl = engine.uiUrl;
       // one line at startup when the UI is missing or older than its sources (a source checkout)
       const st = uiBuildStatus(uiDir, { sourcesMtime });
       if (!st.built) { warnedNotBuilt = true; process.stderr.write(`${UI_NOT_BUILT} (${path.resolve(uiDir)} is missing)\n`); }
