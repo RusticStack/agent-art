@@ -302,6 +302,20 @@
    },
    "removed": []
   },
+  "look-maps": {
+   "reply": "fd65a0fd387f497800e9b6187a0c84dcde86750cfd6b962f3f58967b4c3e775c",
+   "files": {
+    "out/sheet-maps.png": "10e7b68b86747f1cb7536e442468306055575c6bd9527156f89858a73744feea"
+   },
+   "removed": []
+  },
+  "look-maps-tiled": {
+   "reply": "d3f9ca59adf0c39008e58e5fe704e488e055228753d8b5de43e58bd308c6da3a",
+   "files": {
+    "out/sheet-maps-tiled.png": "162d1f36e7bb1358c82428eb89531e9d2ccebf069f42c27ac99f940a936832d0"
+   },
+   "removed": []
+  },
   "look-place": {
    "reply": "8225788d86e56a5c7a84cffdf04855ea835e29c2355e9d248506246abc67b234",
    "files": {
