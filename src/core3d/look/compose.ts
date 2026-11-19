@@ -57,6 +57,7 @@ const CLAY = "#b4b4b4";
 const EDGE = "#15181c";
 const HARD = "#f2b134"; // hard edges, when asked for
 const SEAM = "#0b0d10"; // lines drawn on the panels (seams), not built
+const GLASS = "#9fd3f0"; // the see-through tint of glass regions (studio.js GLASS)
 const MARK_EDGE = overlayRgb("#ff4fd8"); // named edges and landmarks
 const EDGE_ANGLE = 20;
 const MARGIN = 0.06;
@@ -166,6 +167,7 @@ const KNOWN = new Set([
   "marks",
   "faults",
   "fit",
+  "glass",
 ]);
 
 /** Textured mode's own surround strength (studio.js ENV_INTENSITY). */
@@ -532,8 +534,17 @@ function buildModel(req: Req): Model {
     req.texture && req.tangents && req.normals
       ? Float64Array.from(f32(req.tangents))
       : new Float64Array(0);
-  // materials: triangles of material i wear entry i (0: the sheet's own)
-  const matOf = req.materials ? u32(req.materials.of) : new Uint32Array(0);
+  // materials: triangles of material i wear entry i (0: the sheet's own); glass regions without
+  // materials wear entry 1, a pane (studio.js: the studio tint in clay, the face's own colour)
+  let matOf = req.materials ? u32(req.materials.of) : new Uint32Array(0);
+  if (!req.materials && req.glass) {
+    matOf = new Uint32Array(T);
+    const gc = linHex(GLASS);
+    for (const t of u32(req.glass)) {
+      matOf[t] = 1;
+      if (!(req.useColors && req.faceColors)) col.set(gc, t * 3);
+    }
+  }
   return { pts, nrm, col, lines, center, uv, tan, matOf };
 }
 
@@ -1144,7 +1155,8 @@ function surfaceOf(
   const stated = req.environment ?? null;
   const wantsContact =
     !!L && !!L.ground && L.shadows !== false && (L.contact ?? 0.6) > 0;
-  if (!tex && !ml && !stated && !wantsContact) return null;
+  const pane = !ml && !empty(req.glass);
+  if (!tex && !ml && !stated && !wantsContact && !pane) return null;
   const reflectEx = ex * (stated && L ? (L.exposure ?? 1) : 1);
   const sceneEnv = L ? (L.environment ?? 1) * (L.exposure ?? 1) : 1;
   // the materials table: 0 the sheet's own (textured, clay or colours), then the list
@@ -1233,6 +1245,18 @@ function surfaceOf(
         0,
       );
     });
+  }
+  if (pane) {
+    // glass regions (studio.js): a transparent standard material at opacity 0.28 (0.22 in its own
+    // colour), roughness 0.15, the surround at 1.5 times; it casts a shadow as the page's does
+    const op = req.useColors && req.faceColors && !tex ? 0.22 : 0.28;
+    const envAt =
+      env && env.kind === "stated"
+        ? (tex ? ENV_INTENSITY : 1) * 1.5 * reflectEx
+        : env
+          ? ENV_INTENSITY * 1.5 * sceneEnv * ex
+          : 0;
+    mats.push(tex ? 4 : 3, 1, 1, 1, 0.15, 0, 0, 0, 1 - op, 1, 1, 1, 0, 0, 0, envAt, tex ? 1 : 0);
   }
   const envData = env
     ? prefiltered(env, raster, { threads: opt.threads }).env

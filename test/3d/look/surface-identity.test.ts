@@ -139,6 +139,25 @@ function glass() {
   } as never;
 }
 
+/** Glass regions without materials: the pane in clay and in its own colour. */
+function pane(colours: boolean) {
+  const r = glass() as Record<string, unknown>;
+  const T = new Uint32Array((r.indices as Uint8Array).buffer).length / 3;
+  const of = new Uint32Array((r.materials as { of: Uint8Array }).of.buffer);
+  const tris = [...Array(T).keys()].filter((t) => of[t] === 2);
+  const fc: number[] = [];
+  for (let t = 0; t < T; t++) fc.push(...(of[t] === 2 ? [0.3, 0.7, 0.4] : [0.8, 0.3, 0.2]));
+  return {
+    ...r,
+    materials: null,
+    environment: undefined,
+    look: LOOK,
+    useColors: colours,
+    faceColors: colours ? f32(fc) : undefined,
+    glass: u32(tris),
+  } as never;
+}
+
 function kernels(t: { skip(m: string): void }) {
   const nat = loadKernels("native");
   const wasm = loadKernels("wasm");
@@ -160,6 +179,8 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
   for (const [name, req] of [
     ["textured", textured()],
     ["glass", glass()],
+    ["pane", pane(false)],
+    ["pane in colours", pane(true)],
   ] as const) {
     assert.equal(cpuUnsupported(req), null, name);
     const hash = (r: RasterKernels, threads: number): string => {

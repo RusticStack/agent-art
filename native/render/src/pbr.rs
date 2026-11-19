@@ -680,6 +680,8 @@ pub const PER_MAT: usize = 17;
 /// colour, 1 the base colour map times the colour, 2 the colour), colour rgb linear 1..4,
 /// roughness 4, metalness 5, clear coat 6, its roughness 7, transmission 8, tint rgb linear
 /// 9..12, emissive rgb linear times strength 12..15, environment strength 15, uses the maps 16.
+/// A base source of 3 or 4 is 0 or 1 drawn as a pane: blended over what is behind at opacity
+/// `1 - transmission` with its diffuse kept (the page's transparent glass regions).
 #[derive(Clone, Copy, Debug)]
 pub struct Mat {
     pub base_from: u8,
@@ -693,6 +695,8 @@ pub struct Mat {
     pub emissive: [f64; 3],
     pub env: f64,
     pub maps: bool,
+    /// A see-through pane blended at `1 - transmission` (base source 3 or 4).
+    pub pane: bool,
 }
 
 pub fn parse_mats(p: &[f64]) -> Result<Vec<Mat>, String> {
@@ -704,7 +708,7 @@ pub fn parse_mats(p: &[f64]) -> Result<Vec<Mat>, String> {
     }
     Ok(p.chunks_exact(PER_MAT)
         .map(|m| Mat {
-            base_from: m[0] as u8,
+            base_from: if m[0] >= 3.0 { m[0] as u8 - 3 } else { m[0] as u8 },
             colour: [m[1], m[2], m[3]],
             roughness: m[4],
             metalness: m[5],
@@ -715,6 +719,7 @@ pub fn parse_mats(p: &[f64]) -> Result<Vec<Mat>, String> {
             emissive: [m[12], m[13], m[14]],
             env: m[15],
             maps: m[16] != 0.0,
+            pane: m[0] >= 3.0,
         })
         .collect())
 }

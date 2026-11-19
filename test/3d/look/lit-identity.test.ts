@@ -162,11 +162,4 @@ test("lit sheets: unsupported fields go to the browser", () => {
     } as never),
     "reference",
   );
-  assert.equal(
-    cpuUnsupported({
-      ...(request(false) as object),
-      glass: new Uint8Array(4),
-    } as never),
-    "glass",
-  );
 });

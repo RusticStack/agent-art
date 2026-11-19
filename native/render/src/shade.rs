@@ -865,7 +865,7 @@ pub fn draw(
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, dx, dy, 0.0, 1.0,
         ];
         let vp = raster::mat_mul(&shift, view_proj);
-        let run = |tri: &[u32], id: &[u32]| {
+        let run = |tri: &[u32], id: &[u32], cull: Cull| {
             let d = [Draw {
                 first: 0,
                 count: id.len(),
@@ -877,18 +877,22 @@ pub fn draw(
                 mats: &mats,
                 draws: &d,
                 view_proj: &vp,
-                cull: Cull::None,
+                cull,
             };
             raster::ids_pass(&sc, w, h, tile, threads)
         };
         if any_glass {
-            let p = run(&sets[0].0, &sets[0].1);
-            let g = run(&sets[1].0, &sets[1].1);
-            covered += p.covered + g.covered;
+            // the see-through parts in two layers, as the page draws double-sided see-through
+            // objects: the nearest back faces first, then the nearest front faces over them
+            let p = run(&sets[0].0, &sets[0].1, Cull::None);
+            let gb = run(&sets[1].0, &sets[1].1, Cull::Front);
+            let gf = run(&sets[1].0, &sets[1].1, Cull::Back);
+            covered += p.covered + gf.covered;
             cover.push(p.ids);
-            glass_cover.push(g.ids);
+            glass_cover.push(gb.ids);
+            glass_cover.push(gf.ids);
         } else {
-            let pass = run(m.tri, &ids);
+            let pass = run(m.tri, &ids, Cull::None);
             covered += pass.covered;
             cover.push(pass.ids);
         }
@@ -946,7 +950,10 @@ pub fn draw(
                     }
                     hits.push(hit);
                     if !glass_cover.is_empty() {
-                        glass_hits.push(hit_of(m, l, &inv, glass_cover[k][i], x, y0 + j, *s, w, h));
+                        for layer in 0..2 {
+                            let id = glass_cover[k * 2 + layer][i];
+                            glass_hits.push(hit_of(m, l, &inv, id, x, y0 + j, *s, w, h));
+                        }
                     }
                 }
             }
@@ -1007,6 +1014,7 @@ pub fn draw(
                 }
             }
         }
+        let ones = vec![1.0f64; nl];
         for b in 0..n {
             let mut acc = [0.0f64; 3];
             for k in 0..4 {
@@ -1056,18 +1064,26 @@ pub fn draw(
                 };
                 // a see-through surface in front: the light through it (tinted, less what it
                 // reflects) plus its own reflections; it takes no shadow
-                if let (Some(sf), Some(gh)) = (surf, glass_hits.get(b * 4 + k)) {
+                // (back layer, then front layer); a pane blends over at its opacity instead
+                for layer in 0..2 {
+                    let (Some(sf), Some(gh)) = (surf, glass_hits.get((b * 4 + k) * 2 + layer))
+                    else {
+                        break;
+                    };
                     if gh.kind == 1 && gh.t < hit.t {
                         let t = gh.tri as usize;
                         let mat = sf.mat(t);
                         let base = [m.col[t * 3], m.col[t * 3 + 1], m.col[t * 3 + 2]];
                         let d = deriv_of(m, sf.uv, view_proj, t, w, h);
                         let pt = sf.point(t, gh.w, gh.n, gh.front, base, &d);
-                        let ones = vec![1.0f64; nl];
-                        let (own, fr) = radiance_surface(l, sf, mat, &pt, gh.n, gh.v, &ones, true);
+                        let (own, fr) =
+                            radiance_surface(l, sf, mat, &pt, gh.n, gh.v, &ones, !mat.pane);
                         for ch in 0..3 {
-                            c[ch] =
-                                c[ch] * mat.tint[ch] * mat.transmission * (1.0 - fr[ch]) + own[ch];
+                            c[ch] = if mat.pane {
+                                c[ch] * mat.transmission + own[ch] * (1.0 - mat.transmission)
+                            } else {
+                                c[ch] * mat.tint[ch] * mat.transmission * (1.0 - fr[ch]) + own[ch]
+                            };
                         }
                     }
                 }
