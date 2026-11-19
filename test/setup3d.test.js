@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { MANIFEST, MODEL_SETS, STEPS, setupDir, modelsDir, checkSetup, formatCheck, fetchModel, runSetup, load3d, installCommand } from '../src/setup3d.js';
+import { MANIFEST, MODEL_SETS, STEPS, setupDir, modelsDir, checkSetup, formatCheck, fetchModel, runSetup, load3d, installCommand, browserCommand, browsersDir } from '../src/setup3d.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -36,7 +36,7 @@ test('setup 3d manifest: in devDependencies with the same exact versions (not th
 });
 
 test('setup 3d: steps list, folder under the home, npm install --prefix', () => {
-  assert.deepEqual(STEPS.map((s) => s.id), ['libraries', 'models']);
+  assert.deepEqual(STEPS.map((s) => s.id), ['libraries', 'browser', 'models']);
   const home = tmp();
   assert.equal(setupDir(home), path.join(home, 'setup3d'));
   const c = installCommand(home);
@@ -62,6 +62,23 @@ test('setup 3d --check: every library missing in a fresh home, without installin
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /usage: agent-art setup 3d \[picture\] \[--check\]/);
   assert.match(text, /\nmissing +model birefnet .*`agent-art setup 3d picture`/);
+});
+
+test('setup 3d browser: the headless shell only, into <home>/setup3d/browsers, through the set-up folder playwright', () => {
+  const home = tmp();
+  const c = browserCommand(home);
+  assert.equal(c.cmd, process.execPath);
+  assert.equal(c.args[0], path.join(setupDir(home), 'node_modules', 'playwright', 'cli.js'));
+  assert.deepEqual(c.args.slice(1), ['install', '--only-shell', 'chromium']);
+  assert.deepEqual(c.env, { PLAYWRIGHT_BROWSERS_PATH: browsersDir(home) });
+  const r = checkSetup(home);
+  assert.equal(r.browser.present, false);
+  assert.match(formatCheck(r), /\nmissing +browser chrome-headless-shell/);
+  fs.mkdirSync(path.join(browsersDir(home), 'chromium_headless_shell-1255'), { recursive: true });
+  fs.writeFileSync(path.join(browsersDir(home), 'chromium_headless_shell-1255', 'x'), 'abc');
+  const r2 = checkSetup(home);
+  assert.equal(r2.browser.present, true);
+  assert.equal(r2.browser.bytes, 3);
 });
 
 test('setup 3d models: the picture set matches the backend, with sizes, hashes, licences and sources', async () => {

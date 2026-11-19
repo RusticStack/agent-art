@@ -211,3 +211,46 @@ Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT9/perf`
 | bake-2048 | 25730 (25639-26631) | 2395 (2357-2445) | 16493 (16378-16516) | 25644 (25191-25689) | 2657 / 963 / 971 / 2656 | 466.4 / 471.9 |
 | bake-occlusion | 1220 (1210-1246) | 848 (844-852) | 1064 (1050-1070) | 1171 (1167-1178) | 713 / 537 / 536 / 705 | 304.3 / 325.0 |
 | look-textured | 1848 (1829-2082) | 1775 (1774-1856) | 1787 (1763-1788) | 1763 (1762-1828) | 647 / 657 / 650 / 639 | 306.5 / 318.6 |
+## OPT5b contact-sheet packer (branch `wp/OPT5b-sheet`, 2026-11-19)
+
+`packImages` in `src/sheet.js` on typed arrays, no array per pixel, same bytes. PNG encode unchanged. Median of 3, one case at a time, about 31.9 GB free. Before / after.
+
+| case | wall ms | node peak RSS MB | allocated MB |
+|---|---|---|---|
+| kit-render-owner | 679 (666-690) / 491 (462-496) | 202.1 (201.8-202.3) / 204.4 (204.3-204.6) | 2018.4 (2009.9-2018.6) / 369.9 (341.3-374) |
+| kit-render-lit | 186 (182-195) / 181 (181-183) | 91.9 (90.2-100.1) / 92.1 (91.2-92.3) | 157.7 (157.5-159.9) / 142.1 (142-144.1) |
+| kit-render-quant | 229 (228-230) / 226 (221-237) | 120.6 (120.5-121) / 113.1 (108.4-113.4) | 201.5 (198.4-202.5) / 183.6 (180.5-184.4) |
+| kit-render-near | 197 (196-200) / 198 (197-199) | 91.8 (91.5-91.9) / 92.1 | 166.5 (163.7-170.9) / 162.7 (155.8-163.2) |
+| kit-render-angles | 302 (300-390) / 269 (231-272) | 116.3 (116-117.6) / 116.5 (114.7-116.7) | 268 (267.7-272.4) / 191.4 (191.1-195.5) |
+| kit-render-clip | 271 (271-284) / 254 (249-269) | 122.6 (119.4-123.1) / 125.2 (121.1-126.1) | 302.8 (301.9-304.1) / 208.4 (205-211.7) |
+| kit-render-skin | 177 (173-178) / 177 (171-189) | 89.1 (89-89.7) / 90.5 (90.5-90.6) | 128.2 (125.3-130.6) / 121.6 (120.3-128.9) |
+| kit-render-after-40 | 276 (273-277) / 255 (251-260) | 122.8 (118.5-123.4) / 124.6 (120.8-126) | 313.9 (311.6-314.4) / 214.7 (212.3-216.2) |
+| kit-preview | 260 (259-276) / 244 (226-247) | 118.4 (117.5-118.5) / 117.3 (115.2-117.5) | 269.9 (269.6-274.3) / 188.6 (177.8-192.9) |
+| kit-preview-clip | 286 (249-287) / 264 (261-265) | 122.4 (111.8-122.5) / 122.9 (122.5-123.3) | 299.9 (296.3-300.9) / 210.7 (204.8-211.1) |
+| kit-preview-mood | 358 (300-370) / 321 (308-349) | 113 (112.6-113.5) / 113.5 (113.5-117.4) | 510.3 (507.8-511.7) / 431.6 (428.5-483.7) |
+| kit-export-glb | 220 (219-230) / 218 (217-218) | 101.4 (101.3-101.6) / 102 (101.8-102.6) | 192.3 (192.1-197.4) / 190.9 (188.9-196.6) |
+| kit-export-skin-glb | 173 (172-174) / 173 (171-186) | 87.5 (87-87.7) / 87.6 (87.5-87.8) | 133.4 (128.9-137.4) / 131.1 (128.3-133.3) |
+| fx-muzzle | 162 (162-163) / 160 (159-173) | 82.9 (82.8-82.9) / 83.4 (83.1-83.5) | 118.8 (112.9-119.4) / 115.5 (113-116.5) |
+| fp-kit | 1544 (1353-1637) / 1514 (1389-1570) | 209.3 (199.6-211.4) / 204.1 (199.8-209.2) | 1877.8 (1858.4-1893) / 1875.6 (1872.3-1891.7) |
+| rig-humanoid-animate | 171 (165-180) / 166 (165-177) | 89.5 (89.3-90.1) / 89.9 (89.2-90) | 126.2 (123-127.3) / 129.4 (121.3-132.3) |
+
+Corpus: `--check` and `--check --pow-legacy` all same, 32 of 32 (2000-canvas cases not run).
+
+## OPT12: renderer as a warm service, binary transport (branch `wp/OPT12-renderer`, 2026-11-19)
+
+Before / after, median (min-max) of 3, one case at a time, about 33 GB free. New cases `look-textured-2048` (2048 px maps with a raised decal: normal and height maps) and `look-three` (clay, colors and textured one-shot sheets in one process; after the change the run holds the renderer warm with `holdRenderer`, as a long-lived host would) were recorded in the corpus on the unchanged code.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | tree sum of peaks MB | launches | MB to page / back / page files |
+|---|---|---|---|---|---|---|
+| look-clay | 541 (529-547) / 536 (525-591) | 125.6 / 126.2 | 131.5 (131.4-186.5) / 186.6 (131.7-360.5) | 132.7 / 193.3 | 1 / 1 | 0 / 0.19 / 1.97, same |
+| look-colors | 548 (536-557) / 528 (526-544) | 127.2 / 128.4 | 186.4 (131.8-187.5) / 187.9 (186.7-349.1) | 193.6 / 194.3 | 1 / 1 | 0 / 0.25 / 1.97, same |
+| look-textured | 1801 (1793-1802) / 1754 (1745-1788) | 320.5 / 319.3 | 720.5 (719.4-833.5) / 723.9 (718.9-741.5) | 741.5 / 745.2 | 1 / 1 | 0.03 / 0.28 / 1.97, same |
+| look-textured-2048 | 4578 (4485-4634) / 4449 (4414-4562) | 687.8 / 677.7 | 950.7 (945.8-1006.5) / 921.1 (905.1-940.7) | 1343.6 / 1311.3 | 1 / 1 | 0.13 / 0.29 / 1.97, same |
+| look-three | 2547 (2541-2590) / 2087 (2076-2111) | 334.1 / 330.6 | 732.3 (731.2-752.4) / 826.2 (823.4-837.6) | 1216.5 / 861.1 | 3 / 1 | 0.03 / 0.71 / 5.92 -> 1.98 |
+
+- Bytes are counted at Playwright's client API (`C:\dev-overflow\claude-tmp\OPT12\bytes.mjs`), binary as its base64 text, because both `evaluate` and `route.fulfill` carry binary as base64 on the DevTools pipe (R12). The wire bytes do not change; what goes is the page's own base64 decode and encode loops (`atob` and `charCodeAt`, `toDataURL` text) and the base64 strings in Node.
+- Short cases: the tree monitor often misses the short-lived browser (look-clay min 131 MB is node alone), so their tree peaks spread widely.
+- look-three: one browser instead of three saves 460 ms and 355 MB of summed peaks, but the single warm browser peaks about 90 MB higher than any one of the three short-lived ones did (its GPU process keeps memory from the earlier sheets). Reloading the page between users did not lower it (819 MB, and 100 ms slower), so it is not done.
+- No textured weapon fixture exists in the harness; `look-textured-2048` is the heavy textured case. Its maps are small PNGs (0.13 MB), so transport is not where its time goes.
+
+Corpus: `--check` and `--check --pow-legacy` all same for the five look cases.
