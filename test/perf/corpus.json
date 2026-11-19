@@ -9,6 +9,20 @@
    },
    "removed": []
   },
+  "bake-1024": {
+   "reply": "0a8c7cb9e6b4deb804e314c68454079cd41ab11a91e7faefa3ab6513a2170460",
+   "files": {
+    "out/result.json": "769b810d5aac854e3b9133c426a0207e282895fafc65cd7c05ce30c4541eb881"
+   },
+   "removed": []
+  },
+  "bake-2048": {
+   "reply": "310aba0805a17fb1a0c9aeea546028efe0e81d7493cc356a19abfb45ecbd598d",
+   "files": {
+    "out/result.json": "d130d5d398ebd0e699ead191fdb78320a4802fe06fc80e0d6c262bea998bb522"
+   },
+   "removed": []
+  },
   "bake-occlusion": {
    "reply": "492ecb2e0a5f5403faa23bb1a9ac15a993c896b618248e927ae15431c1780f96",
    "files": {
