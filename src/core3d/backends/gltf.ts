@@ -2897,7 +2897,7 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
       ext === "EXT_meshopt_compression"
     )
       fail(`${ext} is not read; export the file without mesh compression`);
-  let bin = new Uint8Array(0);
+  let bin: Uint8Array = new Uint8Array(0);
   const o = 20 + jsLen;
   if (o + 8 <= bytes.byteLength)
     bin = bytes.subarray(o + 8, o + 8 + dv.getUint32(o, true));
