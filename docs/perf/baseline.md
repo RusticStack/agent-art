@@ -336,3 +336,11 @@ Corpus: `--check` all same and `--check --pow-legacy` all same (43 cases each, i
 ## OPT11d: canonical CAD triangles
 
 Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/core3d` 9612ab7b. Wall ms before / after: hard-build-cold 465 (456-495) / 474 (462-485); hard-build-store 233 (223-237) / 221 (217-228); bake-1024 4188 (4183-4197) / 3989 (3988-4006); look-textured 1836 (1800-1860) / 1818 (1799-1827). Compact weapon mesh step (private runner, cold high / stored high): 6994 / 10570 ms before, 7975 / 11669 ms after the fixed rule (single run; about 14 / 10 % slower). The harness rows above were measured on the first version.
+
+## OPT11b2: CAD worker pool
+
+Compact weapon cold build (private runner, fresh store), 3 runs alternated, `next/core3d` 7d2db756 export against the branch export: wall 198.4 s (198.2-200.3) / 115.5 s (115.2-116.2), 1.72x; tree peak WS 2633 MB (2622-2637) / 3203 MB (3151-3205) with 8 workers. Every output file byte-equal in all three pairs.
+
+Harness, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11b2/perf`, after: hard-build-cold 481 ms (476-491), tree 207.8 MB (no pool: fewer than 24 statements; OPT11d's row 474 (462-485)); pool-start (new) 427 ms (415-689) to 8 ready workers, node peak RSS 692 MB.
+
+Corpus: `--check` and `--check --pow-legacy` all same; `pool-start` row recorded new.
