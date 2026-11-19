@@ -287,3 +287,19 @@ Harness and test tooling only; no product file changed. `PERF_DIR=C:/dev-overflo
 - Look folder: see `docs/perf/test-memory.md`.
 
 Corpus: `--check` all same cold and warm; `--check --pow-legacy` all same cold (own fresh cache) and warm; both 2000-canvas cases included.
+
+## OPT11a: CAD weld, packed stores, store key and pruning (branch `wp/OPT11-cad`, 2026-11-19)
+
+Before (unchanged code) / after, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11/perf`.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | allocated MB | free MB at start |
+|---|---|---|---|---|---|
+| hard-build-cold | 474 (467-499) / 488 (461-498) | 212.2 / 190.0 | 201.5 / 190.2 | 215.7 / 220.6 | ~12100 / ~10870 |
+| hard-build-store | 225 (222-229) / 227 (226-240) | 164.8 (164-187.4) / 187.5 (187.5-188); 5 runs after 189.2 (165.6-189.6) | 153.4 / 142.7 | 163.3 / 173.1 | ~12150 / ~10900 |
+
+- The store case's node RSS is bimodal (about 165 or 188 MB per run) before and after.
+- Weapon store (P2.38, private): 2156 MB plain, 284 MB packed (zstd 3). Decode is 771 MB/s for build records and 1027 MB/s for surface records.
+- Store after two code edits (perf hard build, edits an hour apart): 28 KB in 11 files, against 443 KB in 33 files before.
+- Weapon statement graph: width 2.51 detailed and 1.62 plain. The best 8-worker speed-up is 2.1 and 1.6 times (handover OPT11).
+
+Corpus: `--check` and `--check --pow-legacy` all same (every case but the two 2000-canvas ones).

@@ -14,6 +14,7 @@
 // are entries of their own, `<body>/chamfer` and `<body>/round`, by the body of the edge.
 
 import type { Cad } from "../backends/cad.ts";
+import { PointWeld } from "../backends/mesh.ts";
 import { nearestNames } from "../kernel/exact/errors.ts";
 import type { Part } from "../kernel/exact/part.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
@@ -203,8 +204,8 @@ function stripBodies(
   for (const e of part.edges({}).items) {
     const [a, b] = e.faces;
     if (a === undefined || b === undefined || a === b) continue;
-    meets.set(a, [...(meets.get(a) ?? []), b]);
-    meets.set(b, [...(meets.get(b) ?? []), a]);
+    meets.getOrInsertComputed(a, () => []).push(b);
+    meets.getOrInsertComputed(b, () => []).push(a);
   }
   return out.map((b, i) => {
     if (b) return b;
@@ -261,15 +262,13 @@ function meshBySetting(
   });
   // the combined mesh, vertices welded by position
   const pos: number[] = [];
-  const at = new Map<string, number>();
+  const at = new PointWeld(
+    meshes.reduce((s, m) => s + m.positions.length / 3, 0),
+  );
   const vid = (x: number, y: number, z: number) => {
-    const k = `${x}|${y}|${z}`;
-    let v = at.get(k);
-    if (v === undefined) {
-      v = pos.length / 3;
-      at.set(k, v);
-      pos.push(x, y, z);
-    }
+    const n = at.size;
+    const v = at.add(x, y, z);
+    if (v === n) pos.push(x, y, z);
     return v;
   };
   const tris: number[] = [];

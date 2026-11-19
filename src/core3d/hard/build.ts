@@ -614,7 +614,7 @@ export class HardBuilder {
       for (const r of op.inputs)
         if (!parts.has(r)) {
           const w = refOwner(r);
-          takers.set(w, [...(takers.get(w) ?? []), op]);
+          takers.getOrInsertComputed(w, () => []).push(op);
         }
     // a finish whose input is a union only it takes: finished per part (decided at the union)
     const perPartOn = this.opts.perPart !== false && !check;

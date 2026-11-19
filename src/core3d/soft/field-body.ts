@@ -127,6 +127,8 @@ export function areaOf(m: RegionMesh): number {
 export function fieldBody(kernel: MeshKernel, f: FieldBodyIn): FieldBodyOut {
   const t0 = performance.now();
   const lib = kernel.lib;
+  // the level-set solids are freed on return (the body is plain data)
+  using _scope = lib.scope();
   const sample = (res: number) => {
     const pad = 2 * res;
     const lo = f.lo.map((x) => x - pad) as Vec3;

@@ -15,24 +15,90 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PackedPart } from "../kernel/exact/part.ts";
-import { readStore, trimStore, writeStore } from "../surface/store.ts";
+import {
+  decodeRecord,
+  plainRecord,
+  readStore,
+  trimStore,
+  writeStore,
+} from "../surface/store.ts";
 import type { FinishReport } from "./finish.ts";
 
 /**
  * Changes whenever what a statement's result holds, how it is keyed, or the code that builds it
  * changes. The last part is a hash of every source file the build reaches by import (from
- * `build.ts`) and of `package.json` (its library versions): a merge that changes how a statement
- * builds gives new keys by itself, with no stamp to remember. Records of other code are simply
- * not matched (nothing is deleted; the folder's limit trims the oldest used files as before).
+ * `build.ts`) but the files that only store or list documents (STAMP_SKIP), and of the versions
+ * of the libraries the backends load (from `package.json`): a merge that changes how a statement
+ * builds gives new keys by itself, with no stamp to remember. Records of other code are not
+ * matched; when a new version first writes, records of other versions not used for
+ * PRUNE_IDLE_MS are deleted (BuildStore.prune).
  */
 // 2: a finish refuses a result with a loose vertex (parts finished before that may carry one)
 // 3: keys hold the traced outlines, pictures and other statements' faces a statement reads;
 //    a union keeps its bodies separate (records of joined unions are not read)
 // 4: the code hash
-export const BUILD_STORE_VERSION = `hard-build-4/${toolVersion()}/${codeStamp(
-  new URL("./build.ts", import.meta.url),
-  [new URL("../../../package.json", import.meta.url)],
-)}`;
+
+/**
+ * Files the build reaches that cannot change a statement's result: document saving, undo history
+ * and listings, and the stores' own file code (a record says how it is packed; the record's
+ * shape is the number at the head of BUILD_STORE_VERSION). Paths from `hard/`.
+ */
+export const STAMP_SKIP = [
+  "build-store.ts",
+  "../surface/store.ts",
+  "../doc/store.ts",
+  "../doc/history.ts",
+  "../doc/summary.ts",
+  "../../base/store.js",
+];
+
+/** The libraries whose versions key the store (the backends load them). */
+const STAMP_LIBRARIES = [
+  "replicad",
+  "replicad-opencascadejs",
+  "manifold-3d",
+  "meshoptimizer",
+];
+
+/** The build's code stamp: `build.ts` and what it imports but STAMP_SKIP, and the library versions. */
+export function buildStamp(): string {
+  const here = new URL("./build.ts", import.meta.url);
+  return codeStamp(
+    here,
+    [libraryVersions()],
+    STAMP_SKIP.map((p) => new URL(p, here)),
+  );
+}
+
+/** `{ key, text }` of the library versions in `package.json` (all sections), as the stamp reads them. */
+export function libraryVersions(): { key: string; text: string } {
+  let pkg: Record<string, Record<string, string> | undefined> = {};
+  try {
+    pkg = JSON.parse(
+      fs.readFileSync(
+        new URL("../../../package.json", import.meta.url),
+        "utf8",
+      ),
+    );
+  } catch {
+    // missing: no versions
+  }
+  const v = STAMP_LIBRARIES.map((n) => [
+    n,
+    pkg.dependencies?.[n] ??
+      pkg.optionalDependencies?.[n] ??
+      pkg.peerDependencies?.[n] ??
+      pkg.devDependencies?.[n] ??
+      null,
+  ]);
+  return { key: "libraries", text: JSON.stringify(v) };
+}
+
+/** Records of another version unused this long are deleted when a new version first writes. */
+export const PRUNE_IDLE_MS = 60 * 60 * 1000;
+
+// (after the lists it reads)
+export const BUILD_STORE_VERSION = `hard-build-4/${toolVersion()}/${buildStamp()}`;
 
 /** The folder is kept under this many bytes (the oldest used files go first). */
 export const BUILD_STORE_LIMIT = 4 * 1024 ** 3;
@@ -56,9 +122,13 @@ function toolVersion(): string {
  * with a literal path, re-exports), in a fixed order, plus the `extra` files. A file that cannot
  * be read counts as its path alone. 16 hex characters.
  */
-export function codeStamp(entry: URL, extra: URL[] = []): string {
+export function codeStamp(
+  entry: URL,
+  extra: (URL | { key: string; text: string })[] = [],
+  skip: URL[] = [],
+): string {
   const h = createHash("sha256");
-  const seen = new Set<string>();
+  const seen = new Set<string>(skip.map((u) => fileURLToPath(u)));
   const IMPORT_RE =
     /(?:\bfrom\s+|\bimport\s*\(?\s*|\bexport\s+\*\s+from\s+)["'](\.{1,2}\/[^"']+)["']/g;
   const root = path.dirname(fileURLToPath(entry));
@@ -80,6 +150,10 @@ export function codeStamp(entry: URL, extra: URL[] = []): string {
     for (const m of text.matchAll(IMPORT_RE)) queue.push(new URL(m[1]!, u));
   }
   for (const u of extra) {
+    if (!(u instanceof URL)) {
+      files.push({ key: `extra:${u.key}`, text: u.text });
+      continue;
+    }
     let text = "";
     try {
       text = fs.readFileSync(u, "utf8");
@@ -164,7 +238,82 @@ export class BuildStore {
     return fs.existsSync(this.file(key, "meta"));
   }
 
+  private pruned = false;
+  /** Records deleted by `prune` in this store's life. */
+  prunedFiles = 0;
+
+  /**
+   * Deletes the records of other versions (and parts without a record) not used for `idleMs`,
+   * once per version: the folder's `version` file names the version that last pruned. A record
+   * that does not read is another version's. Returns the files deleted.
+   */
+  prune(idleMs = PRUNE_IDLE_MS, version = BUILD_STORE_VERSION): number {
+    const mark = path.join(this.dir, "version");
+    try {
+      if (fs.readFileSync(mark, "utf8") === version) return 0;
+    } catch {
+      // no mark yet
+    }
+    if (!fs.existsSync(this.dir)) return 0;
+    const old = Date.now() - idleMs;
+    const names = fs.readdirSync(this.dir);
+    const live = new Set<string>();
+    let n = 0;
+    const drop = (f: string) => {
+      try {
+        fs.rmSync(path.join(this.dir, f), { force: true });
+        n++;
+      } catch {
+        // another process has it open: left for next time
+      }
+    };
+    const idle = (f: string) => {
+      try {
+        return fs.statSync(path.join(this.dir, f)).mtimeMs < old;
+      } catch {
+        return false;
+      }
+    };
+    for (const f of names) {
+      if (!f.endsWith(".meta.bin")) continue;
+      const key = f.slice(0, -".meta.bin".length);
+      let v: string | undefined;
+      try {
+        // read without marking it used
+        const m = decodeRecord<{ version?: string }>(
+          plainRecord(fs.readFileSync(path.join(this.dir, f))),
+        );
+        v = m.version;
+      } catch {
+        v = undefined;
+      }
+      if (v === version || !idle(f)) {
+        live.add(key);
+        continue;
+      }
+      drop(f);
+    }
+    for (const f of names)
+      if (
+        f.endsWith(".part.bin") &&
+        !live.has(f.slice(0, -".part.bin".length)) &&
+        idle(f)
+      )
+        drop(f);
+    try {
+      fs.writeFileSync(mark, version);
+    } catch {
+      // a read-only folder: pruned again next time
+    }
+    this.prunedFiles += n;
+    return n;
+  }
+
   put(key: string, meta: StoredMeta, part?: PackedPart): void {
+    if (!this.pruned) {
+      this.pruned = true;
+      this.prune();
+    }
     if (part) {
       this.written += writeStore(this.file(key, "part"), part);
       this.writtenFiles++;
