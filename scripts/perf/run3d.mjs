@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -48,6 +48,41 @@ export async function hardBuild() {
   const line = `hard build ok: ran ${r.ran.length}, reused ${r.reused.length}, store written ${r.disk?.written ?? 0}, loaded ${r.disk?.loaded ?? 0}`;
   b.dispose();
   return line;
+}
+
+/** A textured sheet with 2048 px maps and a raised decal (normal and height maps): the heavy transport case. */
+async function lookTexturedBig() {
+  const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
+  const { block } = await import('../../test/3d/surface/solids.ts');
+  const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
+  const { bake } = await import('../../src/core3d/surface/bake.ts');
+  const { compose } = await import('../../src/core3d/surface/layers.ts');
+  const { texturedMesh } = await import('../../src/core3d/surface/look.ts');
+  const { mesh: m } = await block();
+  const l = unwrap(m, { size: 2048 });
+  const layers = [
+    { id: 'all', kind: 'fill', colour: '#8a8c90' },
+    { id: 'bar', kind: 'decal', colour: '#8a8c90', decal: { face: 'blk:base.top', text: 'I', height_mm: 14, letters: { weight: 'heavy' }, at: { point: [0, 0.05, 0.042] }, effect: 'raised', depth_mm: 0.4, contrast: 'keep' } },
+  ];
+  const f = compose(m, l, bake(m, l, { occlusion: false }), layers, {}, { relief_edge_mm: 0.4 });
+  const mesh = texturedMesh(m, l, f);
+  const s = await lookSheet(mesh, { tile: 700, mode: 'textured', look: { preset: 'flat_studio', ground: false } });
+  fs.writeFileSync(path.join(outDir(), 'sheet-textured-2048.png'), s.png);
+  return `look sheet textured 2048: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
+}
+
+/** Three one-shot sheets in one process (clay, colors, textured), each through lookSheet, the browser
+ * held warm between them as a long-lived host would (when the renderer offers a hold). */
+async function lookThree() {
+  const r = await import('../../src/core3d/backends/renderer.ts');
+  const hold = r.holdRenderer ? r.holdRenderer() : null;
+  try {
+    const lines = [];
+    for (const m of ['clay', 'colors', 'textured']) lines.push(await look(m));
+    return lines.join(' | ');
+  } finally {
+    await hold?.release();
+  }
 }
 
 async function look(mode) {
@@ -198,6 +233,8 @@ async function meshBooleanLoop() {
 }
 
 export async function run3d(op) {
+  if (op === 'look-textured-2048') return lookTexturedBig();
+  if (op === 'look-three') return lookThree();
   if (op.startsWith('look-')) return look(op.slice(5));
   if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
   if (op === 'bake') return bakeOp();
