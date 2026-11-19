@@ -690,8 +690,16 @@ fn rows_par<T: Send, F: Fn(usize, &mut [T]) + Sync>(
     });
 }
 
-/// Rows per band: a band is shaded by one thread, its shadow rays walked in one batch.
-const BAND_ROWS: usize = 8;
+/// Pixels per band, at most: a band is shaded by one thread, its shadow rays walked in one batch.
+/// Each thread holds one band's samples (four hits of about 136 bytes per pixel) at a time, so this
+/// bounds the per-thread scratch (about 0.6 MB) whatever the picture width. Every pixel is shaded
+/// on its own, so the band size changes no byte.
+const BAND_PIXELS: usize = 1024;
+
+/// Rows per band for a picture `w` wide: as many as fit in BAND_PIXELS, at least one.
+fn band_rows(w: usize) -> usize {
+    (BAND_PIXELS / w.max(1)).max(1)
+}
 
 /// The hit of one sample: the camera ray through it against its triangle (or the mat).
 #[allow(clippy::too_many_arguments)]
@@ -1062,9 +1070,10 @@ pub fn draw(
     let mat_op = l.mat.map(|m| m.2).unwrap_or(0.0);
     let first_shadow = l.lights.iter().position(|x| x.shadow);
     let steps = byte_steps();
-    let bands = h.div_ceil(BAND_ROWS);
-    rows_par(out, w * 4 * BAND_ROWS, bands, threads, |band, rows| {
-        let y0 = band * BAND_ROWS;
+    let band_h = band_rows(w);
+    let bands = h.div_ceil(band_h);
+    rows_par(out, w * 4 * band_h, bands, threads, |band, rows| {
+        let y0 = band * band_h;
         let bh = rows.len() / (w * 4);
         let n = bh * w;
         let mut hits: Vec<Hit> = Vec::with_capacity(n * 4);
@@ -1251,6 +1260,10 @@ pub fn draw(
             rows[b * 4 + 3] = 255;
         }
     });
+    // the sample coverage is read only by the shading above: freed before the line pass
+    drop(cover);
+    drop(glass_cover);
+    drop(sets);
     // crease lines over the resolved picture, against the depth of the pixel centres pushed back
     // by the surface's polygon offset (factor 1, units 1), blended on encoded values
     if !m.lines.is_empty() && l.line_alpha > 0.0 {
@@ -1272,15 +1285,18 @@ pub fn draw(
             }
         }
         let pass = raster::run(&tris, w, h, tile, threads);
-        let depth: Vec<f64> = (0..np)
-            .map(|i| {
-                if pass.ids[i] > 0 {
-                    pass.depth[i] + off[pass.ids[i] as usize]
-                } else {
-                    1.0
-                }
-            })
-            .collect();
+        drop(tris);
+        // the offset depth written over the pass's own depth picture (no second picture)
+        let pids = pass.ids;
+        let mut depth = pass.depth;
+        for i in 0..np {
+            depth[i] = if pids[i] > 0 {
+                depth[i] + off[pids[i] as usize]
+            } else {
+                1.0
+            };
+        }
+        drop(pids);
         let lm = visible_lines(m.lines, &mats, view_proj, &depth, w, h);
         let a = l.line_alpha;
         for i in 0..np {
