@@ -7,7 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 
-if (!process.env.NODE_COMPILE_CACHE && !process.env.NODE_DISABLE_COMPILE_CACHE) {
+// CLI calls made by tests run in their own process (no broker left behind per temp home); the
+// broker's own tests clear this. An explicit value wins.
+if (process.env.AGENT_ART_NO_BROKER === undefined) process.env.AGENT_ART_NO_BROKER = '1';
+
+if (!process.env.NODE_COMPILE_CACHE &&!process.env.NODE_DISABLE_COMPILE_CACHE) {
   try {
     const version = String(JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
     const env = process.env;
