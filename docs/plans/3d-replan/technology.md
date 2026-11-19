@@ -24,7 +24,7 @@ The core (`architecture.md` section 4) is a set of services. Each service has on
 | UV unwrap | `xatlas` (WebAssembly build) | not tested | our own chart cutting along hard edges, then packing |
 | Finishing work on meshes (automatic skin weights, weight transfer, shrink-fit, voxel re-mesh, bakes of occlusion and curvature, projection of an image onto a texture) | our own implementation in the core, on a ray-casting library and the mesh kernel (section 5a) | to be built; each is a known method | none: no outside program |
 | Reading references (cut-out, part masks, depth and normals, camera, a rough 3D scaffold, clean views drawn from a perspective picture) | models run inside the MCP through a model runtime for Node (ONNX), fetched by our own setup: promptable segmentation, matting, depth and normal estimation; heavier ones (image-to-3D, image editing) where an export exists and the machine can run it | one piece tested (segmentation in Node); the rest not tested | classical image tools; the agent's own tracing |
-| Rendering for the look sheet | three.js in headless Chromium (as today) | exists | none needed |
+| Rendering for the look sheet | the Rust CPU renderer `native/render` (OPT18 section B; the headless Chromium page with three.js was removed in B6c) | exists | none needed |
 | glTF reading, writing, checking | our exporter + `gltf-transform` + the official validator | not tested together | none needed |
 | Human bases | our own two base bodies (male, female) in the target look, made once by us; open CC0 human data is the source we shape them from and is not shipped | licence of the source read; files not yet inspected | CC0 rigged characters as an alternative source |
 

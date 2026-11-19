@@ -57,7 +57,7 @@ Proof: `test/3d/kernel/native-kernels.test.ts` runs TypeScript, WASM and native 
 
 ## The cpu renderer of record (B5)
 
-From package B5 the look sheets are drawn by the Rust CPU renderer (`native/render`) whenever it loads; `AGENT_ART_RENDERER=browser` keeps the page. Sheets the cpu path cannot draw (`cpuUnsupported` in `src/core3d/look/compose.ts`: references, marks, fit, faults, perspective cameras, hard edges, a blurred surround backdrop, a .glb's own textures, a cut-out casting shadows) still go to the page. Native, WASM and 1, 4, 24 threads give the same RGBA (`test/3d/look/lit-identity.test.ts`, `surface-identity.test.ts`, `probe-identity.test.ts`).
+From package B5 the look sheets are drawn by the Rust CPU renderer (`native/render`), and from B6c only by it: the browser backend and its studio page are gone (`AGENT_ART_RENDERER=browser` is refused). References and the overlay (B6c) are composed in `src/core3d/look/compose.ts` and `overlay.ts`; the reference crop is scaled by a Mitchell-Netravali cubic in TypeScript, so its bytes are the same on every machine. Native, WASM and 1, 4, 24 threads give the same RGBA (`test/3d/look/lit-identity.test.ts`, `surface-identity.test.ts`, `probe-identity.test.ts`, `overlay-identity.test.ts`).
 
 One approved corpus update (the owner accepted the cpu pictures in B3 and B4): the eleven lit-sheet rows below changed; every other row is the same, also with `--pow-legacy`. Replies did not change, only the sheet PNGs.
 

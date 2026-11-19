@@ -73,7 +73,7 @@ Choice: `libm` 0.2.16. The plan's literal rule ("alice if its largest relative d
 
 ## B5 changes
 
-- Default backend: cpu when the native renderer loads (`AGENT_ART_RENDERER=browser` keeps the page).
+- Backend: cpu, the only one since B6c (the browser page was removed; `AGENT_ART_RENDERER=browser` is refused).
 - Probes: the value check and the light probe are drawn by the renderer on a square facing +z with the lights and surround turned into its frame (n = v = (0,0,1)); reference `src/core3d/look/probe.ts`, proven byte-equal in `test/3d/look/probe-identity.test.ts`.
 - Cone shadow rule: `tan = clamp(soft / (4 R), 0.0005, 0.2)` (was reached at R / 4, eight times too wide).
 - Mat: one-sided; the key shadow scales the encoded backdrop (`srgb(linear_to_srgb(bg) * f)`), as the page's ShadowMaterial blends.
