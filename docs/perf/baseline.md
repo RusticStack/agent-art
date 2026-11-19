@@ -436,3 +436,18 @@ Median of 3, alternated before / after, one case at a time, `PERF_DIR=C:/dev-ove
 | bake-2048 | 2339 (2315-2405) / 2375 (2350-2453) | 466.1 / 423.3 | 468.9 / 421.9 |
 
 `npm run t3d -- test/3d/look` tree peak median 829.7 / 822.6 MB, wall 28.4 / 28.3 s.
+
+## NB2: CAD library memory released after use (branch `wp/NB2-surface`, 2026-11-19)
+
+Median of 3 (range), alternated before / after, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/NB2/perf`. Before: `wp/NB-surface`; both trees exported side by side under `C:/dev-overflow/claude-tmp/NB2/` (same node_modules and native build). The machine was slower than during NB (look-textured-2048 about 7.2 s here against 4.5 s then). Breakdown: `docs/plans/3d-replan/handover/NB2.md`.
+
+| case | wall ms before / after | node peak RSS MB before / after | tree peak WS MB before / after |
+|---|---|---|---|
+| look-textured | 1865 (1831-1957) / 1905 (1866-2129) | 315.2 (314.2-337.3) / 329.9 (314.7-336.6) | 318.7 / 332.3 |
+| look-textured-2048 | 7251 (7225-7357) / 7201 (7174-7336) | 583.9 / 584.6 | 591.2 / 591.8 |
+| bake-1024 | 1000 (986-1026) / 989 (955-993) | 269.7 / 268.2 | 255.4 / 266.8 |
+| bake-2048 | 2683 (2648-2750) / 2436 (2432-2583) | 427.9 / 423.3 | 417.5 / 429.4 |
+| hard-build-cold | 513 (475-520) / 483 (480-494) | 212.4 / 189.7 | 211.6 / 184.5 |
+| hard-build-store | 247 (237-264) / 245 (244-250) | 187.2 / 186.9 | 153.5 / 153.8 |
+
+`npm run t3d -- test/3d/look` tree peak median 896.5 (890.0-926.4) / 832.3 (828.8-844.8) MB, wall 50.6 / 51.1 s; all 7 jobs passed in every run.
