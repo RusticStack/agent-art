@@ -5,6 +5,8 @@
 // (MM_PER_M = 1000) because its fixed tolerances (1e-7) suit part sizes of millimetres
 // to metres. Every value crosses this file's boundary converted exactly once.
 
+import { ScopeStack, type Scope as DisposeScope } from "./scope.ts";
+
 export const MM_PER_M = 1000;
 
 export type Vec3 = [number, number, number];
@@ -339,40 +341,29 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
   };
   replicadOn = OC;
   const toMm = (v: Vec3): Vec3 => [v[0] * S, v[1] * S, v[2] * S];
-  // scope tracking: every library object made while a scope runs is freed with it
-  const scopes: Set<any>[] = [];
-  const T = <X>(x: X): X => {
-    if (scopes.length && x && typeof (x as any).delete === "function")
-      scopes[scopes.length - 1].add(x);
-    return x;
-  };
+  // scope tracking: every library object made while a scope runs is freed with it. OpenCascade
+  // objects may already be freed by the library itself, so a failing delete counts as gone.
+  const scopes = new ScopeStack((x) => {
+    try {
+      x.delete();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const T = <X>(x: X): X =>
+    x && typeof (x as any).delete === "function" ? scopes.adopt(x) : x;
   const ref = (oc: unknown): ShapeRef => T(oc) as ShapeRef;
   /** Frees a refused attempt's builder at once (it holds the partial result) instead of at scope end. */
   const drop = (x: any): void => {
     if (!x) return;
-    for (const s of scopes) s.delete(x);
-    try {
-      x.delete();
-    } catch {
-      // already gone
-    }
+    scopes.forget(x);
+    scopes.release(x);
   };
   /** Runs `fn` with its own scope and frees what it made at once (fn returns plain values only). */
   const local = <X>(fn: () => X): X => {
-    const own = new Set<any>();
-    scopes.push(own);
-    try {
-      return fn();
-    } finally {
-      scopes.pop();
-      for (const x of own) {
-        try {
-          x.delete();
-        } catch {
-          // already gone
-        }
-      }
-    }
+    using _scope = scopes.open();
+    return fn();
   };
   const SURFACES: [string, string][] = [
     ["GeomAbs_Plane", "PLANE"],
@@ -1249,34 +1240,17 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
       });
     },
     scope() {
-      const own = new Set<any>();
+      const own: DisposeScope = scopes.create();
       const sc: Scope = {
         run(fn) {
-          scopes.push(own);
-          try {
-            return fn();
-          } finally {
-            scopes.pop();
-          }
+          using _entered = scopes.enter(own);
+          return fn();
         },
         absorb(other) {
-          const o = other as unknown as { objects?: Set<any> };
-          for (const x of o.objects ?? []) own.add(x);
-          o.objects?.clear();
+          const o = other as unknown as { objects?: DisposeScope };
+          if (o.objects) own.absorb(o.objects);
         },
-        free() {
-          let n = 0;
-          for (const x of own) {
-            try {
-              x.delete();
-              n++;
-            } catch {
-              // already gone
-            }
-          }
-          own.clear();
-          return n;
-        },
+        free: () => own.free(),
         get size() {
           return own.size;
         },

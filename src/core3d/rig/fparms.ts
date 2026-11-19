@@ -37,8 +37,13 @@ import { vcount } from "./geom.ts";
 import type { Pose, Posed } from "./pose.ts";
 import {
   affectedBones,
+  forwardPackedBone,
+  forwardPackedMoved,
   forwardWorld,
   forwardWorldMoved,
+  packFrames,
+  packedOut,
+  rotAddS,
   skinOf,
 } from "./pose.ts";
 import type { Skeleton } from "./skeleton.ts";
@@ -77,7 +82,9 @@ import {
   handCapsules,
   partShape,
   partWithHand,
+  unionData,
   unionDepth,
+  unionDepth3,
 } from "./grasp.ts";
 
 export type Side = "L" | "R";
@@ -529,6 +536,70 @@ export function fpForwardMoved(
   return { raw, world };
 }
 
+/** A pose's frames packed for the search kernel (pose.ts packFrames layout). */
+export interface FpPacked {
+  raw: Float64Array;
+  world: Float64Array;
+  /** Per bone: its root's move to the stated head (placeRoot's d). */
+  d: Float64Array;
+}
+
+/** The frames of `base` packed, to be moved in place by fpForwardPacked. */
+export function fpPack(rig: FpRig, pose: FpPose, base: FpBase): FpPacked {
+  const sk = rig.sk;
+  const n = sk.bones.length;
+  const d = new Float64Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    const r = rootOf(sk, i);
+    d.set(sub(pose.at[r], sk.bones[r].rest.t), 3 * i);
+  }
+  return { raw: packFrames(base.raw), world: packFrames(base.world), d };
+}
+
+/**
+ * fpForwardMoved on packed frames, in place: the bones `moved` affects are posed again (the others
+ * keep the frames `pk` was packed from). Same bits as fpForwardMoved.
+ */
+export function fpForwardPacked(
+  rig: FpRig,
+  pose: FpPose,
+  pk: FpPacked,
+  moved: readonly number[],
+): void {
+  const aff = forwardPackedMoved(rig.sk, pose.angles, pk.raw, moved);
+  const { raw, world, d } = pk;
+  for (let n = 0; n < aff.length; n++) {
+    const o = 7 * aff[n],
+      k = 3 * aff[n];
+    world[o] = raw[o];
+    world[o + 1] = raw[o + 1];
+    world[o + 2] = raw[o + 2];
+    world[o + 3] = raw[o + 3];
+    world[o + 4] = raw[o + 4] + d[k];
+    world[o + 5] = raw[o + 5] + d[k + 1];
+    world[o + 6] = raw[o + 6] + d[k + 2];
+  }
+}
+
+let oneRaw = new Float64Array(0);
+/**
+ * fpForward(rig, pose).world[i] alone: bone i's chain posed on packed frames, the same bits.
+ */
+export function fpWorldOf(rig: FpRig, pose: FpPose, i: number): Rigid {
+  if (FP_REFERENCE.full) return fpForward(rig, pose).world[i];
+  const sk = rig.sk;
+  if (oneRaw.length < 7 * sk.bones.length)
+    oneRaw = new Float64Array(7 * sk.bones.length);
+  const o = forwardPackedBone(sk, pose.angles, oneRaw, i);
+  const r = rootOf(sk, i);
+  const d = sub(pose.at[r], sk.bones[r].rest.t);
+  const R = oneRaw;
+  return {
+    q: [R[o], R[o + 1], R[o + 2], R[o + 3]],
+    t: [R[o + 4] + d[0], R[o + 5] + d[1], R[o + 6] + d[2]],
+  };
+}
+
 /** A root's world placement set (rotation and head). */
 export function setRoot(
   rig: FpRig,
@@ -963,7 +1034,7 @@ function armFrom(
   // the hand: its local angles for the goal rotation, the twist (pronation) shared with the forearm
   const handLocal = () => {
     for (let it = 0; it < 3; it++) {
-      const C2 = fpForward(rig, pose).world[hi].q;
+      const C2 = fpWorldOf(rig, pose, hi).q;
       pose.angles[hi] = anglesOfQ(
         qNorm(qMul(qOfAngles(pose.angles[hi]), qMul(qConj(C2), goal.q))),
       );
@@ -996,8 +1067,7 @@ function armFrom(
     const l = hl[ax];
     if (l) a[ax] = Math.max(l[0], Math.min(l[1], a[ax]));
   }
-  const posed = fpForward(rig, pose);
-  const Hw = posed.world[hi];
+  const Hw = fpWorldOf(rig, pose, hi);
   const mm = dist(rApply(Hw, goal.local), goal.palm) * 1000;
   const qe = qMul(goal.q, qConj(Hw.q));
   const degrees = (2 * Math.acos(Math.min(1, Math.abs(qe[3])))) / DEG;
@@ -1206,7 +1276,9 @@ export function closeHands(
   const posed = fpForward(rig, pose);
   const place = posed.world[rig.roots.weapon];
   const obj = opts.gun ?? gunObject(rig, place, pose);
-  const depth = unionDepth(obj);
+  // the depth as data on scalars (the packed trigger search), and on a tuple: the same bits
+  const depth3 = unionDepth3(unionData(obj));
+  const depth = (q: V3) => depth3(q[0], q[1], q[2]);
   const fr = rig.gun.frames;
   const copyFingers = (src: Pose, S: Side) => {
     const hs = handShape(rig.sides[S], S);
@@ -1329,7 +1401,7 @@ export function closeHands(
   if (trig !== undefined && fr.trigger) {
     trig = triggerMm(rig, pose, F) ?? trig;
     // the clamp may have pulled the pad off the trigger: search again inside the ranges
-    if (trig > 3) trig = triggerInRange(rig, pose, F, depth);
+    if (trig > 3) trig = triggerInRange(rig, pose, F, depth, depth3);
   }
   return { ...(trig !== undefined ? { trigger: trig } : {}), contacts };
 }
@@ -1344,6 +1416,9 @@ function triggerInRange(
   pose: FpPose,
   F: Side,
   depth: (p: V3) => number,
+  /** depth on scalars, the same bits (the packed search's form). */
+  depth3: (x: number, y: number, z: number) => number = (x, y, z) =>
+    depth([x, y, z]),
 ): number {
   const sk = rig.sk;
   const hs = handShape(rig.sides[F], F);
@@ -1375,13 +1450,81 @@ function triggerInRange(
       10 * Math.max(0, a[2] - (a[1] * END_UPTO + END_LEAD));
     return { cost: d + 0.3 * Math.max(0, over - 0.004) + 0.001 * tendon, d };
   };
+  // the packed form of evalA: the index chain posed in place on packed frames, same bits
+  let evalP = evalA;
+  if (!FP_REFERENCE.full) {
+    for (const b of idx) pose.angles[b] = { ...pose.angles[b] };
+    const pk = fpPack(rig, pose, fpBase(rig, pose));
+    const W = pk.world;
+    const PK = packedOut();
+    const wo = 7 * rig.roots.weapon;
+    const tr = rig.gun.frames.trigger!;
+    rotAddS(
+      W[wo],
+      W[wo + 1],
+      W[wo + 2],
+      W[wo + 3],
+      tr[0],
+      tr[1],
+      tr[2],
+      W[wo + 4],
+      W[wo + 5],
+      W[wo + 6],
+    );
+    const tx = PK[4],
+      ty = PK[5],
+      tz = PK[6];
+    const LEN = idx.map((b) => sk.bones[b].length);
+    evalP = (a: number[]) => {
+      for (let k = 0; k < 3; k++) pose.angles[idx[k]].x = a[k];
+      pose.angles[idx[0]].z = a[3];
+      fpForwardPacked(rig, pose, pk, idx);
+      const o2 = 7 * idx[2];
+      rotAddS(
+        W[o2],
+        W[o2 + 1],
+        W[o2 + 2],
+        W[o2 + 3],
+        0,
+        LEN[2] - 1.2 * rad[2],
+        0.6 * rad[2],
+        W[o2 + 4],
+        W[o2 + 5],
+        W[o2 + 6],
+      );
+      const d = Math.hypot(PK[4] - tx, PK[5] - ty, PK[6] - tz);
+      let over = 0;
+      for (let k = 0; k < 3; k++) {
+        const o = 7 * idx[k];
+        for (const f of [0.4, 0.8]) {
+          rotAddS(
+            W[o],
+            W[o + 1],
+            W[o + 2],
+            W[o + 3],
+            0,
+            f * LEN[k],
+            0,
+            W[o + 4],
+            W[o + 5],
+            W[o + 6],
+          );
+          over = Math.max(over, depth3(PK[4], PK[5], PK[6]) + rad[k]);
+        }
+      }
+      const tendon =
+        Math.max(0, a[1] * END_FOLLOWS - a[2]) +
+        10 * Math.max(0, a[2] - (a[1] * END_UPTO + END_LEAD));
+      return { cost: d + 0.3 * Math.max(0, over - 0.004) + 0.001 * tendon, d };
+    };
+  }
   let a = [
     pose.angles[idx[0]].x,
     pose.angles[idx[1]].x,
     pose.angles[idx[2]].x,
     pose.angles[idx[0]].z,
   ];
-  let best = evalA(a);
+  let best = evalP(a);
   // a grid over the three flexions (end at a third, two thirds or the tie's top of the middle) and
   // five spreads: a finger reaching round into the guard needs the curl chosen as a whole
   for (let a0 = 0; a0 <= 90; a0 += 6)
@@ -1393,7 +1536,7 @@ function triggerInRange(
             ? Math.max(a1 * share, 5)
             : Math.min(R[2].x[1], a1 * END_UPTO + END_LEAD);
           const c = [a0, a1, end, z];
-          const e = evalA(c);
+          const e = evalP(c);
           if (e.cost < best.cost) ((best = e), (a = c));
         }
   const step = [5, 5, 5, 4];
@@ -1403,7 +1546,7 @@ function triggerInRange(
       for (const s of [-1, 1]) {
         const c = [...a];
         c[k] = Math.max(lo[k], Math.min(hi[k], c[k] + s * step[k]));
-        const e = evalA(c);
+        const e = evalP(c);
         if (e.cost < best.cost) ((best = e), (a = c), (moved = true));
       }
     if (!moved) {

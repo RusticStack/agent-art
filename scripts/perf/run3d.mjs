@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip', 'grip-male', 'pistol-two', 'layer-edits'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -50,6 +50,41 @@ export async function hardBuild() {
   return line;
 }
 
+/** A textured sheet with 2048 px maps and a raised decal (normal and height maps): the heavy transport case. */
+async function lookTexturedBig() {
+  const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
+  const { block } = await import('../../test/3d/surface/solids.ts');
+  const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
+  const { bake } = await import('../../src/core3d/surface/bake.ts');
+  const { compose } = await import('../../src/core3d/surface/layers.ts');
+  const { texturedMesh } = await import('../../src/core3d/surface/look.ts');
+  const { mesh: m } = await block();
+  const l = unwrap(m, { size: 2048 });
+  const layers = [
+    { id: 'all', kind: 'fill', colour: '#8a8c90' },
+    { id: 'bar', kind: 'decal', colour: '#8a8c90', decal: { face: 'blk:base.top', text: 'I', height_mm: 14, letters: { weight: 'heavy' }, at: { point: [0, 0.05, 0.042] }, effect: 'raised', depth_mm: 0.4, contrast: 'keep' } },
+  ];
+  const f = compose(m, l, bake(m, l, { occlusion: false }), layers, {}, { relief_edge_mm: 0.4 });
+  const mesh = texturedMesh(m, l, f);
+  const s = await lookSheet(mesh, { tile: 700, mode: 'textured', look: { preset: 'flat_studio', ground: false } });
+  fs.writeFileSync(path.join(outDir(), 'sheet-textured-2048.png'), s.png);
+  return `look sheet textured 2048: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
+}
+
+/** Three one-shot sheets in one process (clay, colors, textured), each through lookSheet, the browser
+ * held warm between them as a long-lived host would (when the renderer offers a hold). */
+async function lookThree() {
+  const r = await import('../../src/core3d/backends/renderer.ts');
+  const hold = r.holdRenderer ? r.holdRenderer() : null;
+  try {
+    const lines = [];
+    for (const m of ['clay', 'colors', 'textured']) lines.push(await look(m));
+    return lines.join(' | ');
+  } finally {
+    await hold?.release();
+  }
+}
+
 async function look(mode) {
   const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
   let mesh, opts = { tile: 700 };
@@ -89,6 +124,24 @@ async function bakeOp() {
   process.stderr.write(`[run3d] bake ${Math.round(performance.now() - t0)} ms\n`);
   writeJson('result.json', { size: b.size, covered: b.covered, occlusion: r6(b.occlusion ?? []), curvature: r6(b.curvature ?? []) });
   return `bake: ${b.size} px a side, occlusion 24 rays`;
+}
+
+/** Occlusion bake at `size` texels a side, 16 rays, on the grooved rod; every map hashed by its bytes. */
+async function bakeSize(size) {
+  const { createHash } = await import('node:crypto');
+  const { round } = await import('../../test/3d/surface/solids.ts');
+  const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
+  const { bake } = await import('../../src/core3d/surface/bake.ts');
+  const { mesh } = await round();
+  const l = unwrap(mesh, { size });
+  const t0 = performance.now();
+  const b = bake(mesh, l, { occlusion: { rays: 16 } });
+  process.stderr.write(`[run3d] bake ${Math.round(performance.now() - t0)} ms (${Object.entries(b.ms).map(([k, v]) => `${k} ${Math.round(v)}`).join(', ')})\n`);
+  const h = (a) => createHash('sha256').update(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)).digest('hex');
+  const maps = {};
+  for (const k of ['covered', 'filled', 'tri', 'face', 'region', 'position', 'normal', 'occlusion', 'curvature']) maps[k] = h(b[k]);
+  writeJson('result.json', { size: b.size, triangles: mesh.triangles.length / 3, settings: b.settings, thin: b.thin, overlaps: b.overlaps, maps });
+  return `bake: ${b.size} px a side, ${mesh.triangles.length / 3} triangles, occlusion 16 rays`;
 }
 
 async function wearFit() {
@@ -176,15 +229,50 @@ async function layerEdits() {
   return say.join('\n');
 }
 
+
+/** 200 unions and differences of the same two solids through the mesh kernel; WASM memory at iteration 1 and 200 to stderr. */
+async function meshBooleanLoop() {
+  const mems = [];
+  const inst = WebAssembly.instantiate;
+  WebAssembly.instantiate = async (...a) => {
+    const r = await inst(...a);
+    for (const v of Object.values((r.instance ?? r).exports)) if (v instanceof WebAssembly.Memory) mems.push(v);
+    return r;
+  };
+  const { MeshKernel } = await import('../../src/core3d/kernel/mesh/index.ts');
+  const k = await MeshKernel.load();
+  WebAssembly.instantiate = inst;
+  const wasmMB = () => Math.round(mems.reduce((s, m) => s + m.buffer.byteLength, 0) / 1048576 * 10) / 10;
+  const a = k.box('a', [-0.2, -0.2, -0.2], [0.2, 0.2, 0.2]);
+  const b = k.field({ primitives: [{ kind: 'sphere', name: 'ball', center: [0.15, 0.1, 0.05], radius: 0.18 }], smoothness: 0, resolution: 0.012 });
+  const rows = [];
+  let at1 = 0;
+  for (let i = 1; i <= 200; i++) {
+    const u = k.union(a, b, 'u');
+    const d = k.difference(a, b, 'd');
+    if (i === 1) at1 = wasmMB();
+    if (i === 1 || i === 200) rows.push({ i, union: u.triangles.length / 3, difference: d.triangles.length / 3, uPos: r6(u.positions.slice(0, 30)), dPos: r6(d.positions.slice(0, 30)) });
+  }
+  process.stderr.write(`[run3d] wasm memory ${at1} MB at iteration 1, ${wasmMB()} MB at 200
+`);
+  writeJson('result.json', rows);
+  return `mesh boolean loop: 200 x (union + difference), ${rows[0].union} and ${rows[0].difference} triangles`;
+}
+
 export async function run3d(op) {
   if (op === 'layer-edits') return layerEdits();
+  if (op === 'look-textured-2048') return lookTexturedBig();
+  if (op === 'look-three') return lookThree();
   if (op.startsWith('look-')) return look(op.slice(5));
   if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
   if (op === 'bake') return bakeOp();
+  if (op === 'bake-1024') return bakeSize(1024);
+  if (op === 'bake-2048') return bakeSize(2048);
   if (op === 'wear-fit') return wearFit();
   if (op === 'grip') return grip();
   if (op === 'grip-male') return grip('male');
   if (op === 'pistol-two') return pistolTwo();
+  if (op === 'mesh-boolean-loop') return meshBooleanLoop();
   throw new Error(`unknown 3D op "${op}"; known: ${OPS3D.join(', ')}`);
 }
 

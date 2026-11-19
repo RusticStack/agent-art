@@ -103,3 +103,137 @@ Every other case: not slower than the OPT1 table (full after-table in `C:\dev-ov
 Pack proof (installed package, spawn to `tools/list`): first start 117 ms with an empty cache, warm starts 68, 73, 70 ms (40% less). Unbuilt sources: 225, 163, 131 ms.
 
 Corpus: `--check` passed twice (cold, then warm cache) and `--check --pow-legacy` passed twice: 25 of 25 same each time.
+
+## OPT8: kernel crate (branch `wp/OPT8-kernels`, 2026-11-18)
+
+Median of 3, one case at a time. "js" = same code with `AGENT_ART_KERNELS=js`, run right after native. Outputs identical in native, WASM and js (corpus same).
+
+| case | wall ms before | after native | after js | node peak RSS MB before | native | js | allocated MB before | native | js |
+|---|---|---|---|---|---|---|---|---|---|
+| wear-fit | 2408 (2407-2673) | 1786 (1779-1813) | 2634 (2552-2773) | 227.5 | 180 | 204.7 | 7801 | 1903 | 7763 |
+| grip-compose | 4770 (4524-5065) | 4294 (4263-4396) | 4398 (4338-4599) | 199.9 | 127.8 | 190.1 | 18703 | 15249 | 18674 |
+
+## OPT5: `art_model` render path (branch `wp/OPT5-render`, 2026-11-18)
+
+Median of 3, one case at a time, same machine, free memory 12.6 to 13.1 GB. Before = the code at `a5614126` (cases recorded there first). Outputs identical (corpus `--check` and `--check --pow-legacy`: 33 of 33 same).
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after |
+|---|---|---|---|---|---|---|
+| kit-render-owner (new: 16 frames 520 x 480) | 787 (763-806) | 666 (666-754) | 230.5 | 210.2 | 2451 | 2011 |
+| kit-render-clip | 284 (271-289) | 273 (272-280) | 129.6 | 131.8 | 382 | 319 |
+| kit-render-angles | 266 (263-275) | 298 (238-410) | 127 | 123.6 | 368 | 268 |
+| kit-render-skin | 160 (155-175) | 182 (181-185) | 96.8 | 97.6 | 135 | 131 |
+| kit-render-lit (new) | 170 (169-187) | 191 (180-192) | 107.8 | 99.2 | 163 | 157 |
+| kit-render-quant (new) | 237 (217-241) | 221 (221-238) | 127 | 129 | 234 | 203 |
+| kit-render-near (new) | 201 (195-203) | 213 (202-216) | 108.5 | 100.1 | 188 | 166 |
+| kit-preview-mood (new) | 314 (300-321) | 321 (317-335) | 121.4 | 124.8 | 532 | 542 |
+| kit-preview | 255 (230-286) | 260 (249-261) | 122.2 | 125.3 | 267 | 275 |
+| kit-preview-clip | 253 (243-256) | 259 (245-275) | 129.5 | 130.2 | 311 | 300 |
+| kit-render-after-40 | 290 (274-292) | 286 (272-304) | 130.1 | 132.1 | 388 | 316 |
+
+Rerun back to back later (old, then new): skin 180 / 202, lit 190 / 192, near 235 / 210 ms. The small cases move with machine load in both directions.
+
+Target (owner call under 0.6 s and 160 MB) not reached. In the owner call the render itself now takes about 65 ms; the rest is `packImages` in `src/sheet.js` (about 240 ms and most of the 2 GB allocated: arrays per pixel), PNG deflate of the contact sheet and the canvas (about 130 ms), and the canvas save. Those files are outside this package.
+## OPT10 step 1: grip search on packed frames, in TypeScript (branch `wp/OPT10-grip`, 2026-11-18)
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10/perf`. Wall time is the whole child process: about 1.4 s of it is loading the base and building the rig (`baseRig`, mesh validity), which this package does not touch. The compose and report alone (the `[run3d] compose + report` line): grip 2484 to 1147 ms, pistol in two hands 5388 to 2657 ms.
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after | CPU user ms before | after |
+|---|---|---|---|---|---|---|---|---|
+| grip-compose | 4087 (3970-4540) | 2547 (2534-2572) | 203.4 | 196.2 | 18641 | 7326 | 4641 | 2937 |
+| grip-compose-male | 4102 (4093-4159) | 2726 (2715-2820) | 205.3 | 209.7 | 18887 | 7903 | 4641 | 3313 |
+| pistol-two-compose | 8084 (8067-8087) | 3970 (3958-4031) | 202.8 | 203.7 | 47500 | 11450 | 8547 | 4563 |
+
+Corpus: `--check` and `--check --pow-legacy` passed on every case except the two 2000-canvas ones (not touched): all same.
+
+## OPT-N2 (dispose scopes in the backends), 2026-11-18, branch `wp/OPT-N2-dispose`
+
+Same machine, 3 runs each, one case at a time. "Before" on `next/core3d` at `3b0c5fbd` before the edits (24 GB free). "After" had 11 GB free (other agents on the machine). WASM memory is the size of the manifold-3d memory, read inside the run (stderr of `run3d.mjs mesh-boolean-loop`).
+
+| case | before wall ms | after wall ms | before / after node peak RSS MB | WASM memory at iteration 1 / 200, MB |
+|---|---|---|---|---|
+| mesh-boolean-loop | 16865 (16187-20295) | 16959 (16727-17277) | 2041.7 / 231.3 | before 19.4 / 1956.9, after 16.2 / 16.2 |
+| wear-fit | 2500 (2402-2747) | 2610 (2526-2699) | 198.8 / 229.4 | |
+| hard-build-cold | 552 (498-574) | 506 (475-511) | 213.5 / 215.5 | |
+
+wear-fit does not load the mesh or CAD backend. Its pair, rerun back to back at the same free memory: old 2510 (2485-2519) ms and 237.2 MB, new 2525 (2451-2564) ms and 231.9 MB. The gap in the first table is machine load.
+
+New case: `mesh-boolean-loop` (a box and a level-set ball, 200 x union + difference through the mesh kernel; triangle counts and the first positions of iterations 1 and 200 are hashed).
+
+## OPT10b grip search step 2: packed base per call, data depth, native cost (branch `wp/OPT10c-grip-native`, 2026-11-18)
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT10b/perf`. The machine was shared and loaded: free memory moved between 8 and 16 GB, and the same build's compose moved by up to 20 % between runs an hour apart.
+
+| case | wall ms before | after | node peak RSS MB before | after | allocated MB before | after | CPU user ms before | after |
+|---|---|---|---|---|---|---|---|---|
+| grip-compose | 2482 (2431-2522) | 2047 (2023-2093) | 132.4 | 133.0 | 3885 | 2092 | 2765 | 2343 |
+| grip-compose-male | 3180 (2510-3505) | 2155 (2142-2217) | 127.3 | 128.3 | 3821 | 2072 | 3453 | 2531 |
+| pistol-two-compose | 4159 (3930-4767) | 4631 (4503-4697) | 130.0 | 130.5 | 8066 | 4530 | 4531 | 4906 |
+
+The compose alone (run3d's `compose + report` line, median of 3 or 5), pairs run back to back:
+
+| step | grip ms | grip-male ms | pistol two-hand ms |
+|---|---|---|---|
+| before (next/core3d) | 1336 | 1203 | 2818 |
+| step 1 (one packed base) | 1184 | 1310 | 2682 |
+| step 2 (data depth), and step 1 again right after it | 1137 / 1135 | 1138 / 1143 | 3077 / 3081 |
+| step 4 native | 856 to 917 | 873 to 925 | 2627 to 2910 |
+| last pair: `AGENT_ART_KERNELS=js` / native | 1197 / 1099 | 1180 / 1132 | 3720 / 3857 |
+
+The pistol's wall-time row is worse: that run was under the heavier load. In the back-to-back pair the pistol's native and js runs are within noise, and the grip gains 8 to 25 %. Allocation (independent of load) halved on every case. The native step gives the pistol under 20 % over step 3. That is the brief's stop rule: stopped there.
+
+Corpus: `--check` and `--check --pow-legacy` all same (2000-canvas cases not run).
+
+## OPT9: occlusion bake kernel
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT9/perf`, about 31 GB free. "before" is next/core3d with the new cases only. After: default (native, 24 threads), then `AGENT_ART_KERNELS=wasm` and `=js`, run back to back.
+
+| case | before ms | native ms | wasm ms | js ms | allocated MB before / native / wasm / js | node peak RSS MB before / native |
+|---|---|---|---|---|---|---|
+| bake-1024 | 5922 (5746-5936) | 932 (930-938) | 3532 (3524-3581) | 5801 (5657-5856) | 972 / 566 / 566 / 994 | 274.0 / 273.0 |
+| bake-2048 | 25730 (25639-26631) | 2395 (2357-2445) | 16493 (16378-16516) | 25644 (25191-25689) | 2657 / 963 / 971 / 2656 | 466.4 / 471.9 |
+| bake-occlusion | 1220 (1210-1246) | 848 (844-852) | 1064 (1050-1070) | 1171 (1167-1178) | 713 / 537 / 536 / 705 | 304.3 / 325.0 |
+| look-textured | 1848 (1829-2082) | 1775 (1774-1856) | 1787 (1763-1788) | 1763 (1762-1828) | 647 / 657 / 650 / 639 | 306.5 / 318.6 |
+## OPT5b contact-sheet packer (branch `wp/OPT5b-sheet`, 2026-11-19)
+
+`packImages` in `src/sheet.js` on typed arrays, no array per pixel, same bytes. PNG encode unchanged. Median of 3, one case at a time, about 31.9 GB free. Before / after.
+
+| case | wall ms | node peak RSS MB | allocated MB |
+|---|---|---|---|
+| kit-render-owner | 679 (666-690) / 491 (462-496) | 202.1 (201.8-202.3) / 204.4 (204.3-204.6) | 2018.4 (2009.9-2018.6) / 369.9 (341.3-374) |
+| kit-render-lit | 186 (182-195) / 181 (181-183) | 91.9 (90.2-100.1) / 92.1 (91.2-92.3) | 157.7 (157.5-159.9) / 142.1 (142-144.1) |
+| kit-render-quant | 229 (228-230) / 226 (221-237) | 120.6 (120.5-121) / 113.1 (108.4-113.4) | 201.5 (198.4-202.5) / 183.6 (180.5-184.4) |
+| kit-render-near | 197 (196-200) / 198 (197-199) | 91.8 (91.5-91.9) / 92.1 | 166.5 (163.7-170.9) / 162.7 (155.8-163.2) |
+| kit-render-angles | 302 (300-390) / 269 (231-272) | 116.3 (116-117.6) / 116.5 (114.7-116.7) | 268 (267.7-272.4) / 191.4 (191.1-195.5) |
+| kit-render-clip | 271 (271-284) / 254 (249-269) | 122.6 (119.4-123.1) / 125.2 (121.1-126.1) | 302.8 (301.9-304.1) / 208.4 (205-211.7) |
+| kit-render-skin | 177 (173-178) / 177 (171-189) | 89.1 (89-89.7) / 90.5 (90.5-90.6) | 128.2 (125.3-130.6) / 121.6 (120.3-128.9) |
+| kit-render-after-40 | 276 (273-277) / 255 (251-260) | 122.8 (118.5-123.4) / 124.6 (120.8-126) | 313.9 (311.6-314.4) / 214.7 (212.3-216.2) |
+| kit-preview | 260 (259-276) / 244 (226-247) | 118.4 (117.5-118.5) / 117.3 (115.2-117.5) | 269.9 (269.6-274.3) / 188.6 (177.8-192.9) |
+| kit-preview-clip | 286 (249-287) / 264 (261-265) | 122.4 (111.8-122.5) / 122.9 (122.5-123.3) | 299.9 (296.3-300.9) / 210.7 (204.8-211.1) |
+| kit-preview-mood | 358 (300-370) / 321 (308-349) | 113 (112.6-113.5) / 113.5 (113.5-117.4) | 510.3 (507.8-511.7) / 431.6 (428.5-483.7) |
+| kit-export-glb | 220 (219-230) / 218 (217-218) | 101.4 (101.3-101.6) / 102 (101.8-102.6) | 192.3 (192.1-197.4) / 190.9 (188.9-196.6) |
+| kit-export-skin-glb | 173 (172-174) / 173 (171-186) | 87.5 (87-87.7) / 87.6 (87.5-87.8) | 133.4 (128.9-137.4) / 131.1 (128.3-133.3) |
+| fx-muzzle | 162 (162-163) / 160 (159-173) | 82.9 (82.8-82.9) / 83.4 (83.1-83.5) | 118.8 (112.9-119.4) / 115.5 (113-116.5) |
+| fp-kit | 1544 (1353-1637) / 1514 (1389-1570) | 209.3 (199.6-211.4) / 204.1 (199.8-209.2) | 1877.8 (1858.4-1893) / 1875.6 (1872.3-1891.7) |
+| rig-humanoid-animate | 171 (165-180) / 166 (165-177) | 89.5 (89.3-90.1) / 89.9 (89.2-90) | 126.2 (123-127.3) / 129.4 (121.3-132.3) |
+
+Corpus: `--check` and `--check --pow-legacy` all same, 32 of 32 (2000-canvas cases not run).
+
+## OPT12: renderer as a warm service, binary transport (branch `wp/OPT12-renderer`, 2026-11-19)
+
+Before / after, median (min-max) of 3, one case at a time, about 33 GB free. New cases `look-textured-2048` (2048 px maps with a raised decal: normal and height maps) and `look-three` (clay, colors and textured one-shot sheets in one process; after the change the run holds the renderer warm with `holdRenderer`, as a long-lived host would) were recorded in the corpus on the unchanged code.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | tree sum of peaks MB | launches | MB to page / back / page files |
+|---|---|---|---|---|---|---|
+| look-clay | 541 (529-547) / 536 (525-591) | 125.6 / 126.2 | 131.5 (131.4-186.5) / 186.6 (131.7-360.5) | 132.7 / 193.3 | 1 / 1 | 0 / 0.19 / 1.97, same |
+| look-colors | 548 (536-557) / 528 (526-544) | 127.2 / 128.4 | 186.4 (131.8-187.5) / 187.9 (186.7-349.1) | 193.6 / 194.3 | 1 / 1 | 0 / 0.25 / 1.97, same |
+| look-textured | 1801 (1793-1802) / 1754 (1745-1788) | 320.5 / 319.3 | 720.5 (719.4-833.5) / 723.9 (718.9-741.5) | 741.5 / 745.2 | 1 / 1 | 0.03 / 0.28 / 1.97, same |
+| look-textured-2048 | 4578 (4485-4634) / 4449 (4414-4562) | 687.8 / 677.7 | 950.7 (945.8-1006.5) / 921.1 (905.1-940.7) | 1343.6 / 1311.3 | 1 / 1 | 0.13 / 0.29 / 1.97, same |
+| look-three | 2547 (2541-2590) / 2087 (2076-2111) | 334.1 / 330.6 | 732.3 (731.2-752.4) / 826.2 (823.4-837.6) | 1216.5 / 861.1 | 3 / 1 | 0.03 / 0.71 / 5.92 -> 1.98 |
+
+- Bytes are counted at Playwright's client API (`C:\dev-overflow\claude-tmp\OPT12\bytes.mjs`), binary as its base64 text, because both `evaluate` and `route.fulfill` carry binary as base64 on the DevTools pipe (R12). The wire bytes do not change; what goes is the page's own base64 decode and encode loops (`atob` and `charCodeAt`, `toDataURL` text) and the base64 strings in Node.
+- Short cases: the tree monitor often misses the short-lived browser (look-clay min 131 MB is node alone), so their tree peaks spread widely.
+- look-three: one browser instead of three saves 460 ms and 355 MB of summed peaks, but the single warm browser peaks about 90 MB higher than any one of the three short-lived ones did (its GPU process keeps memory from the earlier sheets). Reloading the page between users did not lower it (819 MB, and 100 ms slower), so it is not done.
+- No textured weapon fixture exists in the harness; `look-textured-2048` is the heavy textured case. Its maps are small PNGs (0.13 MB), so transport is not where its time goes.
+
+Corpus: `--check` and `--check --pow-legacy` all same for the five look cases.

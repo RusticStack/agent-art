@@ -1,0 +1,17 @@
+{
+  "name": "kit-render-owner",
+  "fixture": "kit",
+  "tool": "art_model",
+  "args": {
+    "action": "render",
+    "name": "kit_rig",
+    "canvas": "r_own",
+    "clip": "sway",
+    "frames": 16,
+    "camera": "side",
+    "size": [
+      520,
+      480
+    ]
+  }
+}

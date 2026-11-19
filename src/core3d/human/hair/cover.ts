@@ -232,6 +232,8 @@ export async function coverHair(
 ): Promise<Hair> {
   const t0 = performance.now();
   const lib = opts.lib ?? (await loadMesh());
+  // every solid made below is freed when this call returns
+  using _scope = lib.scope();
   const fr = hair.frame;
   const clear = opts.clearance ?? 0.003;
   const shell = opts.thickness ?? 0.004;

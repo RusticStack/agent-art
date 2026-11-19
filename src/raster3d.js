@@ -63,11 +63,15 @@ function raster(groups, proj, k, cx, cy, S, view, extra) {
  * AO): per-pixel normal-mapped Lambert + Blinn-Phong specular from roughness, metals tint their
  * highlight and darken their diffuse, AO multiplies.
  */
-export function rasterCore(groups, screen, IW, IH, opts = {}) {
+export function rasterCore(groups, screen, IW, IH, opts = {}, scratch = null) {
   const bg = opts.bg === undefined ? BG : opts.bg;
   const L = opts.light || LIGHT, amb = opts.ambient ?? 0.45, lc = opts.color || null;
   const img = new Uint8ClampedArray(IW * IH * 4);
-  if (bg) for (let i = 0; i < IW * IH; i++) img.set(bg, i * 4), (img[i * 4 + 3] = 255);
+  if (bg && IW * IH) {
+    // the first pixel, then doubling copies (the same bytes as setting every pixel)
+    img.set(bg, 0); img[3] = 255;
+    for (let n = 4, all = IW * IH * 4; n < all; n *= 2) img.copyWithin(n, 0, Math.min(n, all - n));
+  }
   // mood sky: vertical gradient top -> horizon (at horizon_y of the height) -> ground (preview only)
   const sky = bg && opts.sky;
   if (sky) {
@@ -78,7 +82,9 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
       for (let x = 0; x < IW; x++) img.set(c, (y * IW + x) * 4);
     }
   }
-  const zbuf = new Float32Array(IW * IH).fill(-Infinity);
+  // scratch (renderScratch): one z-buffer reused across the frames of a render
+  let zbuf = scratch && scratch.zbuf && scratch.zbuf.length === IW * IH ? scratch.zbuf : null;
+  if (zbuf) zbuf.fill(-Infinity); else { zbuf = new Float32Array(IW * IH).fill(-Infinity); if (scratch) scratch.zbuf = zbuf; }
   let drawn = 0;
   // coloured point lights (mood previews): per-vertex RGB light, replaces the scalar Lambert term
   const PL = opts.lights && opts.lights.length ? opts.lights : null;
@@ -167,15 +173,18 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
         }
       }
       const u1a = aoT && uv1 ? uv1[a * 2] * wa : 0, v1a = aoT && uv1 ? uv1[a * 2 + 1] * wa : 0, u1b = aoT && uv1 ? uv1[b * 2] * wb : 0, v1b = aoT && uv1 ? uv1[b * 2 + 1] * wb : 0, u1c = aoT && uv1 ? uv1[c * 2] * wc : 0, v1c = aoT && uv1 ? uv1[c * 2 + 1] * wc : 0;
+      // edge terms hoisted out of the pixel loop (the same operations in the same order)
+      const sxa = sx[a], sya = sy[a], sxb = sx[b], syb = sy[b], sxc = sx[c], syc = sy[c], za = Z[a], zb = Z[b], zc = Z[c];
+      const ecb = sxc - sxb, fcb = syc - syb, eac = sxa - sxc, fac = sya - syc;
       for (let py = y0; py <= y1; py++) {
-        const qy = py + 0.5;
+        const qy = py + 0.5, gb = ecb * (qy - syb), gc = eac * (qy - syc);
         for (let px = x0; px <= x1; px++) {
           const qx = px + 0.5;
-          const l0 = ((sx[c] - sx[b]) * (qy - sy[b]) - (sy[c] - sy[b]) * (qx - sx[b])) * inv;
-          const l1 = ((sx[a] - sx[c]) * (qy - sy[c]) - (sy[a] - sy[c]) * (qx - sx[c])) * inv;
+          const l0 = (gb - fcb * (qx - sxb)) * inv;
+          const l1 = (gc - fac * (qx - sxc)) * inv;
           const l2 = 1 - l0 - l1;
           if (l0 < 0 || l1 < 0 || l2 < 0) continue;
-          const z = l0 * Z[a] + l1 * Z[b] + l2 * Z[c], o = py * IW + px;
+          const z = l0 * za + l1 * zb + l2 * zc, o = py * IW + px;
           if (z <= zbuf[o]) continue;
           const iw = l0 * wa + l1 * wb + l2 * wc;
           let u = (l0 * ua + l1 * ub + l2 * uc) / iw, v = (l0 * va + l1 * vb + l2 * vc) / iw;
@@ -198,20 +207,25 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             r = td[p] * cr; gg = td[p + 1] * cg; bb = td[p + 2] * cb;
           }
           if (lit) {
-            let n = norm([l0 * nrm[a * 3] + l1 * nrm[b * 3] + l2 * nrm[c * 3], l0 * nrm[a * 3 + 1] + l1 * nrm[b * 3 + 1] + l2 * nrm[c * 3 + 1], l0 * nrm[a * 3 + 2] + l1 * nrm[b * 3 + 2] + l2 * nrm[c * 3 + 2]]);
+            // unit normal as scalars (same arithmetic as norm([..]), no array per pixel)
+            let nX = l0 * nrm[a * 3] + l1 * nrm[b * 3] + l2 * nrm[c * 3], nY = l0 * nrm[a * 3 + 1] + l1 * nrm[b * 3 + 1] + l2 * nrm[c * 3 + 1], nZ = l0 * nrm[a * 3 + 2] + l1 * nrm[b * 3 + 2] + l2 * nrm[c * 3 + 2];
+            let nl = Math.hypot(nX, nY, nZ) || 1;
+            nX /= nl; nY /= nl; nZ /= nl;
             if (tn && TT) {
               const nx = tn[p] / 127.5 - 1, ny = tn[p + 1] / 127.5 - 1, nz = tn[p + 2] / 127.5 - 1;
-              n = norm([TT[0] * nx + BU[0] * ny + n[0] * nz, TT[1] * nx + BU[1] * ny + n[1] * nz, TT[2] * nx + BU[2] * ny + n[2] * nz]);
+              const mX = TT[0] * nx + BU[0] * ny + nX * nz, mY = TT[1] * nx + BU[1] * ny + nY * nz, mZ = TT[2] * nx + BU[2] * ny + nZ * nz;
+              nl = Math.hypot(mX, mY, mZ) || 1;
+              nX = mX / nl; nY = mY / nl; nZ = mZ / nl;
             }
             const metal = tmr ? tmr[p + 2] / 255 : pm, rough = tmr ? tmr[p + 1] / 255 : pr;
-            const ndl = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+            const ndl = Math.max(0, nX * L[0] + nY * L[1] + nZ * L[2]);
             if (MOOD) {
               const al2 = Math.max(0.03, rough * rough), shin = Math.max(0, 2 / (al2 * al2) - 2), sk = shin > 0 ? (shin + 2) / 8 : 0;
-              const ndh = Math.max(0, n[0] * Hh[0] + n[1] * Hh[1] + n[2] * Hh[2]);
+              const ndh = Math.max(0, nX * Hh[0] + nY * Hh[1] + nZ * Hh[2]);
               const ks = sk ? Math.min(1.5, sk * Math.pow(ndh, shin)) * ndl * KS : 0;
               let dr = ambC[0] + ndl * KS * KC[0], dg = ambC[1] + ndl * KS * KC[1], db = ambC[2] + ndl * KS * KC[2];
               let sr = ks * KC[0], sg = ks * KC[1], sb = ks * KC[2];
-              if (FILL) { const fl = Math.max(0, n[0] * FD[0] + n[1] * FD[1] + n[2] * FD[2]) * FILL.strength; dr += FILL.color[0] * fl; dg += FILL.color[1] * fl; db += FILL.color[2] * fl; }
+              if (FILL) { const fl = Math.max(0, nX * FD[0] + nY * FD[1] + nZ * FD[2]) * FILL.strength; dr += FILL.color[0] * fl; dg += FILL.color[1] * fl; db += FILL.color[2] * fl; }
               if (GL.length) {
                 const wx = (l0 * gp[a * 3] * wa + l1 * gp[b * 3] * wb + l2 * gp[c * 3] * wc) / iw, wy = (l0 * gp[a * 3 + 1] * wa + l1 * gp[b * 3 + 1] * wb + l2 * gp[c * 3 + 1] * wc) / iw, wz = (l0 * gp[a * 3 + 2] * wa + l1 * gp[b * 3 + 2] * wb + l2 * gp[c * 3 + 2] * wc) / iw;
                 for (const pl of GL) {
@@ -219,18 +233,18 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
                   const d = Math.hypot(lx, ly, lz) || 1;
                   if (d >= pl.range) continue;
                   lx /= d; ly /= d; lz /= d;
-                  const att = (1 - d / pl.range) ** 2 * pl.intensity, nl = n[0] * lx + n[1] * ly + n[2] * lz;
+                  const att = (1 - d / pl.range) ** 2 * pl.intensity, nl = nX * lx + nY * ly + nZ * lz;
                   const f = att * Math.max(0, nl * 0.85 + 0.15);
                   dr += pl.color[0] * f; dg += pl.color[1] * f; db += pl.color[2] * f;
                   if (sk && nl > 0) {
                     const hx = lx + V[0], hy = ly + V[1], hz = lz + V[2], hl = Math.hypot(hx, hy, hz) || 1;
-                    const sp = Math.min(1.5, sk * Math.pow(Math.max(0, (n[0] * hx + n[1] * hy + n[2] * hz) / hl), shin)) * nl * att;
+                    const sp = Math.min(1.5, sk * Math.pow(Math.max(0, (nX * hx + nY * hy + nZ * hz) / hl), shin)) * nl * att;
                     sr += pl.color[0] * sp; sg += pl.color[1] * sp; sb += pl.color[2] * sp;
                   }
                 }
               }
               if (RIM) {
-                const nv = Math.max(0, n[0] * V[0] + n[1] * V[1] + n[2] * V[2]), nr = n[0] * RD[0] + n[1] * RD[1] + n[2] * RD[2];
+                const nv = Math.max(0, nX * V[0] + nY * V[1] + nZ * V[2]), nr = nX * RD[0] + nY * RD[1] + nZ * RD[2];
                 if (nr > 0) { const rk = nr * (1 - nv) ** 2 * RIM.strength; dr += RIM.color[0] * rk; dg += RIM.color[1] * rk; db += RIM.color[2] * rk; }
               }
               let ao = 1;
@@ -247,7 +261,7 @@ export function rasterCore(groups, screen, IW, IH, opts = {}) {
             } else {
             const diff = amb + (1 - amb) * ndl;
             const al2 = Math.max(0.03, rough * rough), shin = Math.max(0, 2 / (al2 * al2) - 2);
-            const ndh = Math.max(0, n[0] * Hh[0] + n[1] * Hh[1] + n[2] * Hh[2]);
+            const ndh = Math.max(0, nX * Hh[0] + nY * Hh[1] + nZ * Hh[2]);
             const spec = shin > 0 ? Math.min(1.5, ((shin + 2) / 8) * Math.pow(ndh, shin)) * ndl : 0;
             let ao = 1;
             if (gao) ao *= l0 * gao[a] + l1 * gao[b] + l2 * gao[c];
@@ -333,6 +347,13 @@ export function makeCamera(spec, IW, IH, fit = [], opts = {}) {
         const z = Math.max(1e-3, zd);
         return [IW / 2 + (dot(q, xc) / z) * f, IH / 2 - (dot(q, yc) / z) * f, 1 / z, 1 / z, zd < near];
       },
+      // project() into r (no arrays per vertex)
+      projectTo(x, y, z0, r) {
+        const q0 = x - pos[0], q1 = y - pos[1], q2 = z0 - pos[2], zd = -(q0 * zc[0] + q1 * zc[1] + q2 * zc[2]);
+        const z = Math.max(1e-3, zd);
+        r[0] = IW / 2 + ((q0 * xc[0] + q1 * xc[1] + q2 * xc[2]) / z) * f; r[1] = IH / 2 - ((q0 * yc[0] + q1 * yc[1] + q2 * yc[2]) / z) * f; r[2] = 1 / z; r[3] = 1 / z; r[4] = zd < near;
+        return r;
+      },
     };
   };
   if (spec === 'fp' || spec === undefined || spec === null) return persp([0, 0, 0], [0, 0, 1], Number(opts.fov ?? 60), 'fp');
@@ -372,22 +393,43 @@ export function makeCamera(spec, IW, IH, fit = [], opts = {}) {
       const q = [p[0] - center[0], p[1] - center[1], p[2] - center[2]];
       return [IW / 2 + (dot(q, xc) - cx) * k, IH / 2 - (dot(q, yc) - cy) * k, dot(q, zc), 1, false];
     },
+    projectTo(x, y, z, r) {
+      const q0 = x - center[0], q1 = y - center[1], q2 = z - center[2];
+      r[0] = IW / 2 + (q0 * xc[0] + q1 * xc[1] + q2 * xc[2] - cx) * k; r[1] = IH / 2 - (q0 * yc[0] + q1 * yc[1] + q2 * yc[2] - cy) * k; r[2] = q0 * zc[0] + q1 * zc[1] + q2 * zc[2]; r[3] = 1; r[4] = false;
+      return r;
+    },
   };
 }
 
-/** Render groups (px, world) through a camera from makeCamera into a W x H image (rasterCore opts). */
-export function renderCamera(groups, cam, IW, IH, opts0 = {}) {
+/** Buffers a sequence of renderCamera calls can share (z-buffer, screen arrays); drop it after the render. */
+export function renderScratch() { return { zbuf: null, screen: [] }; }
+
+/**
+ * Render groups (px, world) through a camera from makeCamera into a W x H image (rasterCore opts).
+ * scratch (renderScratch()): reuse the z-buffer and screen arrays of the previous call.
+ */
+export function renderCamera(groups, cam, IW, IH, opts0 = {}, scratch = null) {
   const opts = cam.pos && !opts0.eye ? { ...opts0, eye: cam.pos } : opts0;
-  const screen = groups.map((g) => {
-    const n = g.pos.length / 3, sx = new Float32Array(n), sy = new Float32Array(n), Z = new Float32Array(n), W = new Float32Array(n), clip = cam.perspective ? new Uint8Array(n) : null;
+  const r = [0, 0, 0, 0, false];
+  const screen = groups.map((g, gi) => {
+    const n = g.pos.length / 3, P = g.pos;
+    let s = scratch && scratch.screen[gi];
+    if (!s || s.sx.length < n) {
+      const m = scratch ? Math.max(n, s ? s.sx.length * 2 : 0) : n;
+      s = { sx: new Float32Array(m), sy: new Float32Array(m), Z: new Float32Array(m), W: new Float32Array(m), clip: new Uint8Array(m) };
+      if (scratch) scratch.screen[gi] = s;
+    }
+    const { sx, sy, Z, W } = s, clip = cam.perspective ? s.clip : null;
+    if (clip) clip.fill(0, 0, n);
     for (let i = 0; i < n; i++) {
-      const r = cam.project([g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]]);
+      if (cam.projectTo) cam.projectTo(P[i * 3], P[i * 3 + 1], P[i * 3 + 2], r);
+      else { const q = cam.project([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]); r[0] = q[0]; r[1] = q[1]; r[2] = q[2]; r[3] = q[3]; r[4] = q[4]; }
       sx[i] = r[0]; sy[i] = r[1]; Z[i] = r[2]; W[i] = r[3];
       if (clip && r[4]) clip[i] = 1;
     }
     return { sx, sy, Z, W, clip };
   });
-  return rasterCore(groups, screen, IW, IH, cam.basis && !opts.view ? { ...opts, view: cam.basis[2] } : opts);
+  return rasterCore(groups, screen, IW, IH, cam.basis && !opts.view ? { ...opts, view: cam.basis[2] } : opts, scratch);
 }
 
 /**

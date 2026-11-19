@@ -3,6 +3,8 @@
 // faces: convex edges positive, concave negative). Seams are padded: every map is grown past the
 // chart borders by `pad` texels, so a texture filtered at a border does not pick up the backdrop.
 
+import { kernels } from "../backends/kernels.ts";
+import type { Kernels } from "../backends/kernels.ts";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
 import { Bvh } from "./bvh.ts";
 import { statedFrame } from "./normalmap.ts";
@@ -122,6 +124,126 @@ function hash(i: number, seed: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+/** Texels per kernel call: about 15 MB of frames. */
+const CHUNK = 131072;
+
+/**
+ * Writes the ray frame of texel `i` at `f[o..o+14]`: origin (lifted off the surface by `eps`),
+ * normal, tangent a, bitangent b, and the cos and sin of the texel's turn. The sines and the
+ * hypot are taken here, in JavaScript, for every kernel mode.
+ */
+function frameAt(
+  f: Float64Array,
+  o: number,
+  i: number,
+  position: Float32Array,
+  normal: Float32Array,
+  eps: number,
+  seed: number,
+): void {
+  const px = position[i * 3],
+    py = position[i * 3 + 1],
+    pz = position[i * 3 + 2];
+  const nx = normal[i * 3],
+    ny = normal[i * 3 + 1],
+    nz = normal[i * 3 + 2];
+  // tangent frame: a = normalize(h x n), h = x axis (y axis when n is near x)
+  const hx = Math.abs(nx) < 0.9 ? 1 : 0,
+    hy = 1 - hx;
+  let ax = hy * nz,
+    ay = -hx * nz,
+    az = hx * ny - hy * nx;
+  const al = Math.hypot(ax, ay, az) || 1;
+  ax /= al;
+  ay /= al;
+  az /= al;
+  const turn = hash(i, seed) * Math.PI * 2;
+  f[o] = px + nx * eps;
+  f[o + 1] = py + ny * eps;
+  f[o + 2] = pz + nz * eps;
+  f[o + 3] = nx;
+  f[o + 4] = ny;
+  f[o + 5] = nz;
+  f[o + 6] = ax;
+  f[o + 7] = ay;
+  f[o + 8] = az;
+  f[o + 9] = ny * az - nz * ay;
+  f[o + 10] = nz * ax - nx * az;
+  f[o + 11] = nx * ay - ny * ax;
+  f[o + 12] = Math.cos(turn);
+  f[o + 13] = Math.sin(turn);
+}
+
+/**
+ * The occlusion bake's rays: per texel of `list`, how many of the directions `dirs` (3 numbers a
+ * ray, in the texel's frame) hit nothing within `dist`. Runs on the kernels (native threads, or
+ * WASM) when they load, else here; every mode gives the same counts. `k` overrides the process's
+ * kernels (tests: null runs the TypeScript).
+ */
+export function occlusionOpen(
+  bvh: Bvh,
+  list: Int32Array,
+  position: Float32Array,
+  normal: Float32Array,
+  dirs: Float64Array,
+  eps: number,
+  seed: number,
+  dist: number,
+  k: Kernels | null = kernels(),
+  threads?: number,
+): Uint32Array {
+  const n = list.length;
+  const open = new Uint32Array(n);
+  const rays = dirs.length / 3;
+  const frames = new Float64Array(Math.min(n, CHUNK) * 14);
+  const tree = bvh.data();
+  for (let c0 = 0; c0 < n; c0 += CHUNK) {
+    const m = Math.min(CHUNK, n - c0);
+    for (let j = 0; j < m; j++)
+      frameAt(frames, j * 14, list[c0 + j], position, normal, eps, seed);
+    if (k) {
+      k.occlusion(
+        tree,
+        frames.subarray(0, m * 14),
+        dirs,
+        dist,
+        open.subarray(c0, c0 + m),
+        threads,
+      );
+      continue;
+    }
+    for (let j = 0; j < m; j++) {
+      const o = j * 14;
+      const ox = frames[o],
+        oy = frames[o + 1],
+        oz = frames[o + 2];
+      const nx = frames[o + 3],
+        ny = frames[o + 4],
+        nz = frames[o + 5];
+      const ax = frames[o + 6],
+        ay = frames[o + 7],
+        az = frames[o + 8];
+      const bx = frames[o + 9],
+        by = frames[o + 10],
+        bz = frames[o + 11];
+      const cs = frames[o + 12],
+        sn = frames[o + 13];
+      let opened = 0;
+      for (let r = 0; r < rays; r++) {
+        const u = dirs[r * 3] * cs - dirs[r * 3 + 1] * sn;
+        const v = dirs[r * 3] * sn + dirs[r * 3 + 1] * cs;
+        const w = dirs[r * 3 + 2];
+        const dx = ax * u + bx * v + nx * w,
+          dy = ay * u + by * v + ny * w,
+          dz = az * u + bz * v + nz * w;
+        if (!bvh.anyHit(ox, oy, oz, dx, dy, dz, dist)) opened++;
+      }
+      open[c0 + j] = opened;
+    }
+  }
+  return open;
+}
+
 export function bake(
   m: RegionMesh,
   layout: UVLayout,
@@ -212,55 +334,28 @@ export function bake(
     const eps = diag * 1e-5 + 1e-7;
     const seed = opts.seed ?? 1;
     // cosine-weighted directions on a spiral, turned per texel
-    const dirs: number[] = [];
+    const dirs = new Float64Array(rays * 3);
     for (let r = 0; r < rays; r++) {
       const u = (r + 0.5) / rays;
       const rad = Math.sqrt(u);
       const phi = r * 2.399963229728653;
-      dirs.push(rad * Math.cos(phi), rad * Math.sin(phi), Math.sqrt(1 - u));
+      dirs[r * 3] = rad * Math.cos(phi);
+      dirs[r * 3 + 1] = rad * Math.sin(phi);
+      dirs[r * 3 + 2] = Math.sqrt(1 - u);
     }
-    const sample = (i: number): number => {
-      const px = position[i * 3],
-        py = position[i * 3 + 1],
-        pz = position[i * 3 + 2];
-      const nx = normal[i * 3],
-        ny = normal[i * 3 + 1],
-        nz = normal[i * 3 + 2];
-      // tangent frame: a = normalize(h x n), h = x axis (y axis when n is near x)
-      const hx = Math.abs(nx) < 0.9 ? 1 : 0,
-        hy = 1 - hx;
-      let ax = hy * nz,
-        ay = -hx * nz,
-        az = hx * ny - hy * nx;
-      const al = Math.hypot(ax, ay, az) || 1;
-      ax /= al;
-      ay /= al;
-      az /= al;
-      const bx = ny * az - nz * ay,
-        by = nz * ax - nx * az,
-        bz = nx * ay - ny * ax;
-      const turn = hash(i, seed) * Math.PI * 2;
-      const cs = Math.cos(turn),
-        sn = Math.sin(turn);
-      const ox = px + nx * eps,
-        oy = py + ny * eps,
-        oz = pz + nz * eps;
-      let open = 0;
-      for (let r = 0; r < rays; r++) {
-        const u = dirs[r * 3] * cs - dirs[r * 3 + 1] * sn;
-        const v = dirs[r * 3] * sn + dirs[r * 3 + 1] * cs;
-        const w = dirs[r * 3 + 2];
-        const dx = ax * u + bx * v + nx * w,
-          dy = ay * u + by * v + ny * w,
-          dz = az * u + bz * v + nz * w;
-        if (!bvh.anyHit(ox, oy, oz, dx, dy, dz, dist)) open++;
-      }
-      return open / rays;
-    };
+    // the texels that get rays: every covered one, or with step > 1 one per chart in each
+    // step x step block (`from[i]`: the sample texel whose value texel i takes)
+    let list: Int32Array;
+    let from: Int32Array | null = null;
     if (step === 1) {
-      for (let i = 0; i < N; i++) if (covered[i]) occlusion[i] = sample(i);
+      let n = 0;
+      for (let i = 0; i < N; i++) if (covered[i]) n++;
+      list = new Int32Array(n);
+      n = 0;
+      for (let i = 0; i < N; i++) if (covered[i]) list[n++] = i;
     } else {
-      // one sample per chart in each step x step block, shared by the block's texels of that chart
+      from = new Int32Array(N).fill(-1);
+      const picked: number[] = [];
       for (let by0 = 0; by0 < S; by0 += step)
         for (let bx0 = 0; bx0 < S; bx0 += step) {
           const done = new Map<number, number>();
@@ -271,13 +366,31 @@ export function bake(
               const ch = layout.chartOf[tri[i]];
               let v = done.get(ch);
               if (v === undefined) {
-                v = sample(i);
+                v = i;
                 done.set(ch, v);
+                picked.push(i);
               }
-              occlusion[i] = v;
+              from[i] = v;
             }
         }
+      list = Int32Array.from(picked);
     }
+    const open = occlusionOpen(
+      bvh,
+      list,
+      position,
+      normal,
+      dirs,
+      eps,
+      seed,
+      dist,
+    );
+    const value = new Float32Array(N);
+    for (let k = 0; k < list.length; k++) value[list[k]] = open[k] / rays;
+    if (from === null) occlusion = value;
+    else
+      for (let i = 0; i < N; i++)
+        if (from[i] >= 0) occlusion[i] = value[from[i]];
   }
   // the ray noise averaged out: a weighted mean over the texels round each one on the same face and
   // chart, facing the same way (normals within about 25 degrees)
