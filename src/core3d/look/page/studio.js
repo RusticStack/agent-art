@@ -1797,6 +1797,126 @@ function largestGap(a, b, w, h) {
   return { ...best, outline: oa };
 }
 
+// ---- the CPU renderer's passes (req.measure "cpu"): the same pictures as idPass and maskPass and
+// the same numbers as outlineOf and largestGap, computed in Node by native/render through the
+// function the renderer backend exposes (window.__agentArtRaster). Geometry goes over once per
+// sheet; each pass sends matrices only.
+let cpuSent = new Set();
+// req.measure "compare" (perf scripts only): the browser's passes are used, and each is also run
+// on the CPU renderer; the differences are listed in the sheet's measureCompare.
+let measureCompare = [];
+
+/** Differences of two id (or mask) pictures: pixels, covered pixels, largest border shift. */
+function compareIds(view, pass, a, b, w, h) {
+  let ids = 0,
+    cover = 0;
+  const ma = new Uint8Array(w * h),
+    mb = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (a[i] !== b[i]) ids++;
+    ma[i] = a[i] ? 1 : 0;
+    mb[i] = b[i] ? 1 : 0;
+    if (ma[i] !== mb[i]) cover++;
+  }
+  const g = largestGap(ma, mb, w, h);
+  measureCompare.push({
+    view,
+    pass,
+    pixels: w * h,
+    idsDiffer: ids,
+    coverDiffer: cover,
+    borderShiftPx: g ? g.px : null,
+  });
+}
+
+function bytesToB64(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000)
+    s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const b64Of = (a) =>
+  bytesToB64(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+
+function cpuDraw(geo, matrix, ids) {
+  const key = geo.uuid;
+  const d = { key, matrix: Array.from(matrix.elements) };
+  if (!cpuSent.has(key)) {
+    cpuSent.add(key);
+    d.pos = b64Of(Float64Array.from(geo.attributes.position.array));
+    if (geo.index) d.tri = b64Of(Uint32Array.from(geo.index.array));
+    if (ids) d.ids = b64Of(ids);
+  }
+  return d;
+}
+
+const viewProjOf = (cam) =>
+  Array.from(
+    new THREE.Matrix4().multiplyMatrices(
+      cam.projectionMatrix,
+      cam.matrixWorldInverse,
+    ).elements,
+  );
+
+async function cpuIds(model, cam, w, h) {
+  const geo = model.regionGeo;
+  // the region id per triangle, as idPass encodes it in the colour (r | g << 8)
+  const col = geo.attributes.color.array;
+  const n = col.length / 9;
+  const ids = new Uint32Array(n);
+  for (let t = 0; t < n; t++)
+    ids[t] =
+      Math.round(col[t * 9] * 255) | (Math.round(col[t * 9 + 1] * 255) << 8);
+  const r = await window.__agentArtRaster("ids", {
+    draws: [cpuDraw(geo, model.mesh.matrixWorld, ids)],
+    viewProj: viewProjOf(cam),
+    w,
+    h,
+  });
+  const b = b64ToBytes(r);
+  return new Uint32Array(b.buffer, b.byteOffset, w * h);
+}
+
+async function cpuMask(model, cam, w, h) {
+  const draws = [];
+  model.mesh.traverse((o) => {
+    if (!o.isMesh || o.material.depthTest === false) return;
+    draws.push(cpuDraw(o.geometry, o.matrixWorld, null));
+  });
+  const r = await window.__agentArtRaster("mask", {
+    draws,
+    viewProj: viewProjOf(cam),
+    w,
+    h,
+  });
+  return b64ToBytes(r);
+}
+
+async function cpuGap(a, b, w, h) {
+  const r = await window.__agentArtRaster("gap", {
+    a: bytesToB64(a),
+    b: bytesToB64(b),
+    w,
+    h,
+  });
+  if (!r) return null;
+  return {
+    px: r.px,
+    at: r.at,
+    side: r.side,
+    outline: b64ToBytes(r.outline),
+  };
+}
+
+async function cpuOutline(mask, w, h) {
+  const r = await window.__agentArtRaster("outline", {
+    a: bytesToB64(mask),
+    w,
+    h,
+  });
+  return b64ToBytes(r);
+}
+
 // Reference mask: pixels that differ from the crop's border colour (median of the border).
 function referenceMask(ctx, x, y, w, h) {
   const d = ctx.getImageData(x, y, w, h).data;
@@ -1881,7 +2001,7 @@ function markDisc(ctx, x, y, n, colour) {
 }
 
 // Draws one view at (x, y, w, h) and its marks. Returns facts about the tile.
-function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
+async function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
   const r = renderer();
   r.setSize(w, h, false);
   const { cam, mpp } = placeCamera(model, rig, view, w, h, opt);
@@ -1893,10 +2013,27 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
   const clip = (px, py) => px >= 0 && py >= 0 && px < w && py < h;
   const marks = req.marks || {};
   let idsOnce = null;
+  // the id pass on the page (WebGL) or in the CPU renderer (req.measure "cpu", in Node)
+  const idsOf = async () => {
+    if (req.measure === "cpu") return await cpuIds(model, cam, w, h);
+    const a = idPass(model, cam, w, h);
+    if (req.measure === "compare") {
+      const b = await cpuIds(model, cam, w, h);
+      compareIds(view.name, "ids", a, b, w, h);
+      if (req.fit)
+        measureCompare.push({
+          view: view.name,
+          pass: "fit",
+          browser: fitStats(a, ctx.getImageData(x, y, w, h).data, w, h, req.fit),
+          cpu: fitStats(b, ctx.getImageData(x, y, w, h).data, w, h, req.fit),
+        });
+    }
+    return a;
+  };
   const fit =
     req.fit && model.regionGeo
       ? fitStats(
-          (idsOnce = idPass(model, cam, w, h)),
+          (idsOnce = await idsOf()),
           ctx.getImageData(x, y, w, h).data,
           w,
           h,
@@ -1905,7 +2042,7 @@ function renderView(scene, rig, model, view, ctx, x, y, w, h, req, opt) {
       : null;
   // regions: one disc per visible region, on its visible pixel nearest the visible centre
   if (model.regionGeo && marks.regions && marks.regions.length) {
-    const ids = idsOnce || idPass(model, cam, w, h);
+    const ids = idsOnce || (await idsOf());
     const want = new Map(marks.regions.map((m) => [m.region + 1, m.n]));
     const acc = new Map();
     for (let i = 0; i < ids.length; i++) {
@@ -2233,6 +2370,8 @@ function drawOutlines(ctx, ox, oy, W, H, outlines, s, flip, dropped) {
 }
 
 async function sheet(req) {
+  cpuSent = new Set();
+  measureCompare = [];
   const tile = req.tile,
     band = req.band,
     gap = req.gap,
@@ -2394,7 +2533,7 @@ async function sheet(req) {
         ]
       : null;
     const vopt = { focus, mpp: mppD, shift };
-    const t = renderView(
+    const t = await renderView(
       scene,
       rig,
       model,
@@ -2429,17 +2568,38 @@ async function sheet(req) {
         ctx.fillStyle = "rgba(0,0,0,0.35)";
         ctx.fillRect(ox, band, W, H);
       }
-      const modelMask = maskPass(model, t.cam, W, H);
+      const cpu = req.measure === "cpu";
+      const modelMask = cpu
+        ? await cpuMask(model, t.cam, W, H)
+        : maskPass(model, t.cam, W, H);
       // the gap is measured against the picture only when asked (default); a caller that draws
       // its own outlines turns it off, since lines and labels on the picture would be measured
-      const g = refRow.gap
-        ? largestGap(modelMask, referenceMask(ctx, 0, band, W, H), W, H)
-        : null;
+      const refMask = refRow.gap ? referenceMask(ctx, 0, band, W, H) : null;
+      const g = !refMask
+        ? null
+        : cpu
+          ? await cpuGap(modelMask, refMask, W, H)
+          : largestGap(modelMask, refMask, W, H);
+      if (req.measure === "compare") {
+        const m2 = await cpuMask(model, t.cam, W, H);
+        compareIds(view.name, "mask", modelMask, m2, W, H);
+        if (refMask) {
+          const g2 = largestGap(m2, refMask, W, H);
+          measureCompare.push({
+            view: view.name,
+            pass: "gap",
+            browser: g ? { px: g.px, at: g.at, side: g.side } : null,
+            cpu: g2 ? { px: g2.px, at: g2.at, side: g2.side } : null,
+          });
+        }
+      }
       const modelOutline = g
         ? g.outline
         : refRow.gap
           ? null
-          : outlineOf(modelMask, W, H);
+          : cpu
+            ? await cpuOutline(modelMask, W, H)
+            : outlineOf(modelMask, W, H);
       // feature edges of the model in the overlay
       const r = renderer();
       const lineScene = new THREE.Scene();
@@ -2581,7 +2741,7 @@ async function sheet(req) {
       }
     }
   }
-  views.forEach((view, i) => {
+  for (const [i, view] of views.entries()) {
     const c = i % cols,
       rr = Math.floor(i / cols);
     const x = c * (tile + gap),
@@ -2596,10 +2756,22 @@ async function sheet(req) {
       ctx.fillStyle = BAND;
       ctx.fillRect(x, y + band, tile, tile);
     }
-    const t = renderView(scene, rig, model, view, ctx, tx, ty, tw, th, req, {
-      focus,
-      mpp: view.camera ? null : shared,
-    });
+    const t = await renderView(
+      scene,
+      rig,
+      model,
+      view,
+      ctx,
+      tx,
+      ty,
+      tw,
+      th,
+      req,
+      {
+        focus,
+        mpp: view.camera ? null : shared,
+      },
+    );
     label(ctx, viewText(view), x, y, tile, band, t.mpp);
     tiles.push({
       name: view.name,
@@ -2613,7 +2785,7 @@ async function sheet(req) {
       marks: t.placed,
       ...(t.fit ? { fit: t.fit } : {}),
     });
-  });
+  }
   model.mesh.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
     if (o.material) {
@@ -2650,6 +2822,7 @@ async function sheet(req) {
     probe,
     overlay,
     outlineKey,
+    ...(req.measure === "compare" ? { measureCompare } : {}),
   };
 }
 

@@ -10,7 +10,8 @@ import {
 } from "../../../src/core3d/backends/renderer.ts";
 
 test("renderer backend: unset, empty and browser give the browser backend", () => {
-  assert.deepEqual([...RENDERER_BACKENDS], ["browser"]);
+  assert.deepEqual([...RENDERER_BACKENDS], ["browser", "cpu"]);
+  assert.equal(rendererBackend({ AGENT_ART_RENDERER: "CPU" }), "cpu");
   assert.equal(rendererBackend({}), "browser");
   assert.equal(rendererBackend({ AGENT_ART_RENDERER: "" }), "browser");
   assert.equal(rendererBackend({ AGENT_ART_RENDERER: " Browser " }), "browser");
@@ -19,7 +20,7 @@ test("renderer backend: unset, empty and browser give the browser backend", () =
 test("renderer backend: an unknown name throws and names the known ones", () => {
   assert.throws(
     () => rendererBackend({ AGENT_ART_RENDERER: "rust" }),
-    /unknown backend "rust" in AGENT_ART_RENDERER; known: browser/,
+    /unknown backend "rust" in AGENT_ART_RENDERER; known: browser, cpu/,
   );
 });
 

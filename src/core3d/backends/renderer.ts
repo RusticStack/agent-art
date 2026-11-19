@@ -10,6 +10,8 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { Browser, Page } from "playwright";
+import { kernels, kernelStatus } from "./kernels.ts";
+import type { RasterKernels, RasterScene } from "./kernels.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOOK_DIR = path.join(HERE, "..", "look", "page");
@@ -64,6 +66,8 @@ export type WireSheetRequest = WireMesh & {
   glb?: Bytes;
   textured?: boolean;
   views: WireView[];
+  /** Set by the cpu backend: the page takes its id and mask passes and their numbers from Node. */
+  measure?: "cpu" | "compare";
   tile: number;
   band: number;
   gap: number;
@@ -362,9 +366,11 @@ async function loadStudio(page: Page): Promise<void> {
 
 /**
  * The renderer backends by name. "browser" (the default): headless Chromium drawing with three.js.
- * The Rust CPU renderer (native/render, OPT18 plan section B) joins this list when it exists.
+ * "cpu": the Rust CPU renderer (native/render, OPT18 plan section B) as far as it goes; today the
+ * browser still draws the pictures, and the id and mask passes and the numbers measured on them
+ * (outline, distance transform, largest gap) run in Node in native/render.
  */
-export const RENDERER_BACKENDS = ["browser"] as const;
+export const RENDERER_BACKENDS = ["browser", "cpu"] as const;
 export type RendererBackend = (typeof RENDERER_BACKENDS)[number];
 
 /** The backend named by AGENT_ART_RENDERER (unset or empty: "browser"); an unknown name throws. */
@@ -381,6 +387,137 @@ export function rendererBackend(
   return known;
 }
 
+/** Browser against CPU pass differences of the sheets drawn with AGENT_ART_RASTER_COMPARE=1. */
+export const rasterCompare: unknown[] = [];
+
+/** The CPU renderer, or an error naming how to build it. */
+function rasterOrThrow(): RasterKernels {
+  const r = kernels()?.raster;
+  if (!r)
+    throw new Error(
+      `renderer: the cpu backend needs the native renderer, and ${kernelStatus().note}. Build it with: node scripts/build-native.mjs`,
+    );
+  return r;
+}
+
+type HostDraw = {
+  key: string;
+  matrix: number[];
+  pos?: string;
+  tri?: string;
+  ids?: string;
+};
+type HostGeometry = {
+  pos: Float64Array;
+  tri: Uint32Array | null;
+  ids: Uint32Array | null;
+};
+/** Per page: geometry sent during the current sheet, by the page's geometry id. */
+const HOSTS = new WeakMap<Page, { geometry: Map<string, HostGeometry> }>();
+
+const b64 = (a: ArrayBufferView) =>
+  Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString("base64");
+function view<T>(
+  s: string,
+  C: {
+    new (b: ArrayBuffer, o: number, n: number): T;
+    BYTES_PER_ELEMENT: number;
+  },
+): T {
+  const b = Buffer.from(s, "base64");
+  const copy = new ArrayBuffer(b.byteLength);
+  new Uint8Array(copy).set(b);
+  return new C(copy, 0, b.byteLength / C.BYTES_PER_ELEMENT);
+}
+
+/** One scene from the page's draws: geometry joined, triangle ids offset by vertex base. */
+export function hostScene(
+  geometry: Map<string, HostGeometry>,
+  draws: HostDraw[],
+  viewProj: number[],
+  withIds: boolean,
+): RasterScene {
+  const geos = draws.map((d) => {
+    if (d.pos)
+      geometry.set(d.key, {
+        pos: view(d.pos, Float64Array),
+        tri: d.tri ? view(d.tri, Uint32Array) : null,
+        ids: d.ids ? view(d.ids, Uint32Array) : null,
+      });
+    const g = geometry.get(d.key);
+    if (!g) throw new Error(`renderer: geometry ${d.key} was not sent`);
+    return g;
+  });
+  let nv = 0,
+    nt = 0;
+  for (const g of geos) {
+    nv += g.pos.length / 3;
+    nt += g.tri ? g.tri.length / 3 : g.pos.length / 9;
+  }
+  const pos = new Float64Array(nv * 3);
+  const tri = new Uint32Array(nt * 3);
+  const ids = withIds ? new Uint32Array(nt) : null;
+  const mats = new Float64Array(draws.length * 16);
+  const dr = new Uint32Array(draws.length * 2);
+  let v0 = 0,
+    t0 = 0;
+  geos.forEach((g, k) => {
+    pos.set(g.pos, v0 * 3);
+    const n = g.tri ? g.tri.length / 3 : g.pos.length / 9;
+    for (let i = 0; i < n * 3; i++)
+      tri[t0 * 3 + i] = v0 + (g.tri ? g.tri[i] : i);
+    if (ids) ids.set(g.ids ?? new Uint32Array(n).fill(1), t0);
+    mats.set(draws[k].matrix, k * 16);
+    dr[k * 2] = t0;
+    dr[k * 2 + 1] = n;
+    v0 += g.pos.length / 3;
+    t0 += n;
+  });
+  return {
+    pos,
+    tri,
+    ids,
+    mats,
+    draws: dr,
+    viewProj: Float64Array.from(viewProj),
+    cull: 0,
+  };
+}
+
+/** Gives the page `window.__agentArtRaster(op, payload)`: the CPU renderer's passes, once per page. */
+async function exposeRaster(page: Page): Promise<void> {
+  if (HOSTS.has(page)) return;
+  const host = { geometry: new Map<string, HostGeometry>() };
+  HOSTS.set(page, host);
+  await page.exposeFunction(
+    "__agentArtRaster",
+    (op: string, p: Record<string, any>) => {
+      const r = rasterOrThrow();
+      const { w, h } = p as { w: number; h: number };
+      if (op === "ids" || op === "mask") {
+        const s = hostScene(host.geometry, p.draws, p.viewProj, op === "ids");
+        const { ids } = r.ids(s, w, h);
+        return op === "ids"
+          ? b64(ids)
+          : b64(Uint8Array.from(ids, (v) => (v ? 1 : 0)));
+      }
+      const a = new Uint8Array(Buffer.from(p.a, "base64"));
+      if (op === "outline") return b64(r.outline(a, w, h));
+      if (op === "gap") {
+        const g = r.gap(a, new Uint8Array(Buffer.from(p.b, "base64")), w, h);
+        if (!g.gap) return null;
+        return {
+          px: g.gap.px,
+          at: [g.gap.x, g.gap.y],
+          side: g.gap.onModel ? "model" : "reference",
+          outline: b64(g.outline),
+        };
+      }
+      throw new Error(`renderer: no raster operation ${op}`);
+    },
+  );
+}
+
 export class Renderer {
   #page: Page | null = null;
   #counted = false;
@@ -390,6 +527,7 @@ export class Renderer {
   async start(): Promise<void> {
     if (this.#page) return;
     this.backend = rendererBackend();
+    if (this.backend === "cpu") rasterOrThrow();
     if (!this.#counted) {
       users++;
       this.#counted = true;
@@ -402,6 +540,7 @@ export class Renderer {
       // is byte-equal to one on a new page (test/3d/look/renderer-warm.test.ts). Reloading it
       // (loadStudio) cost about 100 ms and freed no memory in the look-three case.
       this.#page = page ?? (await openPage(b));
+      if (this.backend === "cpu") await exposeRaster(this.#page);
     } catch (e) {
       this.#counted = false;
       users--;
@@ -431,7 +570,26 @@ export class Renderer {
   }
 
   async sheet(req: WireSheetRequest): Promise<WireSheet> {
-    return await this.#call<WireSheet>("sheet", [req]);
+    if (this.backend !== "cpu")
+      return await this.#call<WireSheet>("sheet", [req]);
+    const host = HOSTS.get(this.#need())!;
+    host.geometry.clear();
+    // AGENT_ART_RASTER_COMPARE=1 (perf scripts): the browser's passes are used and each is also
+    // run on the CPU renderer; the differences are kept in rasterCompare
+    const compare = process.env.AGENT_ART_RASTER_COMPARE === "1";
+    try {
+      const s = await this.#call<WireSheet & { measureCompare?: unknown[] }>(
+        "sheet",
+        [{ ...req, measure: compare ? "compare" : "cpu" }],
+      );
+      if (s.measureCompare) {
+        rasterCompare.push(...s.measureCompare);
+        delete s.measureCompare;
+      }
+      return s;
+    } finally {
+      host.geometry.clear();
+    }
   }
 
   async loadGlb(glb: Bytes): Promise<WireMesh & { textured?: boolean }> {
