@@ -1,7 +1,7 @@
 // scripts/test3d.mjs: which files run together, in what order, within what memory budget.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collect, plan, budgetMb, CLASSES, SOLO, LOOK_CHUNK } from '../../scripts/test3d.mjs';
+import { collect, plan, budgetMb, canStart, CLASSES, SOLO, LOOK_CHUNK, LOOK_JOBS } from '../../scripts/test3d.mjs';
 
 test('the look folder runs in shared chunks; files in SOLO and other folders run alone', () => {
   const files = collect(['test/3d/look', 'test/3d/doc']);
@@ -26,4 +26,15 @@ test('one look file alone is a plain job; a single file path is kept', () => {
 test('the budget is the stated one, else a share of free memory', () => {
   assert.equal(budgetMb(3000), 3000);
   assert.ok(budgetMb() >= 1024);
+});
+
+test('at most LOOK_JOBS look chunks run at once; other jobs are not held by it', () => {
+  const look = { shared: true, mb: 500 };
+  const other = { shared: false, mb: 500 };
+  const at = { running: LOOK_JOBS, used: 0, looks: LOOK_JOBS, budget: 1e6, free: 1e6 };
+  assert.equal(canStart(look, at), false);
+  assert.equal(canStart(other, at), true);
+  assert.equal(canStart(look, { ...at, looks: LOOK_JOBS - 1 }), true);
+  assert.equal(canStart(look, { ...at, looks: 2, lookJobs: 3 }), true);
+  assert.equal(canStart(other, { running: 0, used: 0, looks: 0, budget: 1, free: 0 }), true, 'nothing runs: starts');
 });

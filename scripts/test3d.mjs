@@ -10,7 +10,8 @@
 //   the budget: --memory-mb, else TEST3D_MEMORY_MB, else 75 % of the free memory at start
 //   (os.freemem, process.availableMemory) less 1 GB. A job also waits while the machine's free
 //   memory is below its class plus 1 GB (other processes), unless nothing of ours runs.
-//   At most --jobs (default: cores - 1) at once. Output of a passing job is one line; a failing job
+//   At most --jobs (default: cores - 1) at once, and of those at most LOOK_JOBS look chunks
+//   (TEST3D_LOOK_JOBS, default 2: B7). Output of a passing job is one line; a failing job
 //   prints its whole output. Exit 1 when any job fails.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,6 +33,10 @@ export const SOLO = new Set();
  *  one process runs only when the whole process ends, so every file keeps what it holds until then:
  *  a chunk bounds that. TEST3D_LOOK_CHUNK overrides. */
 export const LOOK_CHUNK = Math.max(1, Number(process.env.TEST3D_LOOK_CHUNK) || 6);
+/** Shared look jobs at once, at most. Each one draws with the native renderer on every core
+ *  (kernelThreads), so more at once only share the cores and add a process each (about 300 to
+ *  450 MB at peak, docs/perf/baseline.md B7). TEST3D_LOOK_JOBS overrides. */
+export const LOOK_JOBS = Math.max(1, Number(process.env.TEST3D_LOOK_JOBS) || 2);
 const TEST_FILE = /\.test\.(m?js|ts)$/;
 
 const rel = (p) => path.relative(ROOT, path.resolve(ROOT, p)).split(path.sep).join('/');
@@ -91,23 +96,32 @@ function runJob(job) {
   });
 }
 
+/** Whether `job` may start now: under the look cap, and (unless nothing of ours runs) within the
+ *  budget and the machine's free memory. */
+export function canStart(job, { running, used, looks, budget, free, lookJobs = LOOK_JOBS }) {
+  if (job.shared && looks >= lookJobs) return false;
+  return running === 0 || (used + job.mb <= budget && free >= job.mb + 1024);
+}
+
 export async function run(files, { jobs: maxJobs = Math.max(1, os.availableParallelism() - 1), memoryMb, log = console.log } = {}) {
   const queue = plan(files);
   const budget = budgetMb(memoryMb);
   log(`test3d: ${files.length} file(s) in ${queue.length} job(s); budget ${budget} MB, free ${freeMb()} MB, at most ${maxJobs} at once`);
   const running = new Set();
-  let used = 0, failed = 0;
+  let used = 0, failed = 0, looks = 0;
   const results = [];
   await new Promise((done) => {
     const tick = () => {
       while (queue.length && running.size < maxJobs) {
-        const i = queue.findIndex((j) => running.size === 0 || (used + j.mb <= budget && freeMb() >= j.mb + 1024));
+        const i = queue.findIndex((j) => canStart(j, { running: running.size, used, looks, budget, free: freeMb() }));
         if (i < 0) break;
         const [job] = queue.splice(i, 1);
         used += job.mb;
+        if (job.shared) looks++;
         const p = runJob(job).then((r) => {
           running.delete(p);
           used -= job.mb;
+          if (job.shared) looks--;
           results.push(r);
           if (r.code !== 0) { failed++; log(`FAIL ${job.name} (${r.ms} ms)\n${r.out}`); } else log(`ok   ${job.name} (${r.ms} ms)`);
           if (!queue.length && !running.size) done(); else tick();
