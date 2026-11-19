@@ -262,7 +262,9 @@ function meshBySetting(
   });
   // the combined mesh, vertices welded by position
   const pos: number[] = [];
-  const at = new PointWeld(meshes.reduce((s, m) => s + m.positions.length / 3, 0));
+  const at = new PointWeld(
+    meshes.reduce((s, m) => s + m.positions.length / 3, 0),
+  );
   const vid = (x: number, y: number, z: number) => {
     const n = at.size;
     const v = at.add(x, y, z);

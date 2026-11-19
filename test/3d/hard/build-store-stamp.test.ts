@@ -79,9 +79,15 @@ test("skipped files are neither hashed nor followed; extra text counts", () => {
   w("c.ts", 'import "./d.ts";\n// edited\n');
   w("d.ts", "export const d = 2;\n");
   assert.equal(codeStamp(entry, [{ key: "libraries", text: "x" }], skip), s0);
-  assert.notEqual(codeStamp(entry, [{ key: "libraries", text: "y" }], skip), s0);
+  assert.notEqual(
+    codeStamp(entry, [{ key: "libraries", text: "y" }], skip),
+    s0,
+  );
   w("b.ts", "export const b = 2;\n");
-  assert.notEqual(codeStamp(entry, [{ key: "libraries", text: "x" }], skip), s0);
+  assert.notEqual(
+    codeStamp(entry, [{ key: "libraries", text: "x" }], skip),
+    s0,
+  );
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -91,14 +97,24 @@ test("a new version's first write prunes other versions' idle records, once", ()
   const meta = (version: string) => ({ version, id: "x", part: true });
   writeStore(at("old1.meta.bin"), meta("hard-build-4/0/old"));
   writeStore(at("old1.part.bin"), { p: new Float64Array([1, 2]) });
-  writeStore(at("old2.meta.bin"), meta("hard-build-4/0/old"), { packed: false });
+  writeStore(at("old2.meta.bin"), meta("hard-build-4/0/old"), {
+    packed: false,
+  });
   writeStore(at("recent.meta.bin"), meta("hard-build-4/0/other"));
   writeStore(at("cur.meta.bin"), meta(BUILD_STORE_VERSION));
   writeStore(at("cur.part.bin"), { p: new Float64Array([3]) });
   writeStore(at("orphan.part.bin"), { p: new Float64Array([4]) });
   fs.writeFileSync(at("bad.meta.bin"), "not a record");
   const past = new Date(Date.now() - 2 * 3600 * 1000);
-  for (const f of ["old1.meta.bin", "old1.part.bin", "old2.meta.bin", "cur.meta.bin", "cur.part.bin", "orphan.part.bin", "bad.meta.bin"])
+  for (const f of [
+    "old1.meta.bin",
+    "old1.part.bin",
+    "old2.meta.bin",
+    "cur.meta.bin",
+    "cur.part.bin",
+    "orphan.part.bin",
+    "bad.meta.bin",
+  ])
     fs.utimesSync(at(f), past, past);
   const store = new BuildStore(dir);
   store.put("new", meta(BUILD_STORE_VERSION) as unknown as StoredMeta);
@@ -114,7 +130,10 @@ test("a new version's first write prunes other versions' idle records, once", ()
   // once per version: a second store of the same version reads only the mark
   writeStore(at("old3.meta.bin"), meta("hard-build-4/0/old"));
   fs.utimesSync(at("old3.meta.bin"), past, past);
-  new BuildStore(dir).put("new2", meta(BUILD_STORE_VERSION) as unknown as StoredMeta);
+  new BuildStore(dir).put(
+    "new2",
+    meta(BUILD_STORE_VERSION) as unknown as StoredMeta,
+  );
   assert.ok(fs.existsSync(at("old3.meta.bin")));
   fs.rmSync(dir, { recursive: true, force: true });
 });

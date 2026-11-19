@@ -63,7 +63,11 @@ const STAMP_LIBRARIES = [
 /** The build's code stamp: `build.ts` and what it imports but STAMP_SKIP, and the library versions. */
 export function buildStamp(): string {
   const here = new URL("./build.ts", import.meta.url);
-  return codeStamp(here, [libraryVersions()], STAMP_SKIP.map((p) => new URL(p, here)));
+  return codeStamp(
+    here,
+    [libraryVersions()],
+    STAMP_SKIP.map((p) => new URL(p, here)),
+  );
 }
 
 /** `{ key, text }` of the library versions in `package.json` (all sections), as the stamp reads them. */
@@ -71,7 +75,10 @@ export function libraryVersions(): { key: string; text: string } {
   let pkg: Record<string, Record<string, string> | undefined> = {};
   try {
     pkg = JSON.parse(
-      fs.readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
+      fs.readFileSync(
+        new URL("../../../package.json", import.meta.url),
+        "utf8",
+      ),
     );
   } catch {
     // missing: no versions
@@ -287,7 +294,11 @@ export class BuildStore {
       drop(f);
     }
     for (const f of names)
-      if (f.endsWith(".part.bin") && !live.has(f.slice(0, -".part.bin".length)) && idle(f))
+      if (
+        f.endsWith(".part.bin") &&
+        !live.has(f.slice(0, -".part.bin".length)) &&
+        idle(f)
+      )
         drop(f);
     try {
       fs.writeFileSync(mark, version);

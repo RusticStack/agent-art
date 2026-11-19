@@ -30,7 +30,8 @@ function typedWeld(p: ArrayLike<number>, expected?: number) {
   return { ids, pos: w.coords() };
 }
 
-const bits = (a: Float64Array) => Array.from(new Uint32Array(a.buffer, a.byteOffset, a.length * 2));
+const bits = (a: Float64Array) =>
+  Array.from(new Uint32Array(a.buffer, a.byteOffset, a.length * 2));
 
 function seeded(seed: number) {
   let s = seed >>> 0;

@@ -116,9 +116,10 @@ export function decodeRecord<T>(buf: Uint8Array): T {
   const jl = dv.getUint32(8, true),
     tl = dv.getUint32(12, true);
   const json = dec.decode(buf.subarray(16, 16 + jl));
-  const table = JSON.parse(
-    dec.decode(buf.subarray(16 + jl, 16 + jl + tl)),
-  ) as [number, number][];
+  const table = JSON.parse(dec.decode(buf.subarray(16 + jl, 16 + jl + tl))) as [
+    number,
+    number,
+  ][];
   const start = 16 + jl + tl + pad8(16 + jl + tl);
   return JSON.parse(json, (_k, v) => {
     if (v && typeof v === "object" && typeof v.$ta === "string") {

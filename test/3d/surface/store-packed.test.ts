@@ -15,7 +15,8 @@ import {
   writeStore,
 } from "../../../src/core3d/surface/store.ts";
 
-const same = (a: Uint8Array, b: Uint8Array) => assert.ok(Buffer.from(a).equals(Buffer.from(b)));
+const same = (a: Uint8Array, b: Uint8Array) =>
+  assert.ok(Buffer.from(a).equals(Buffer.from(b)));
 
 test("every record of the fixture's hard build store round-trips to the same bytes", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "store-packed-"));
@@ -31,7 +32,10 @@ test("every record of the fixture's hard build store round-trips to the same byt
   }
   const dir = path.join(home, "cache", "hard-build");
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".bin"));
-  assert.ok(files.some((f) => f.endsWith(".part.bin")), "parts were stored");
+  assert.ok(
+    files.some((f) => f.endsWith(".part.bin")),
+    "parts were stored",
+  );
   for (const f of files) {
     const bytes = fs.readFileSync(path.join(dir, f));
     assert.equal(bytes.subarray(0, 8).toString("latin1"), "AASURC1\n", f);
