@@ -93,3 +93,7 @@ Corpus update (owner approval 2026-11-19, one update): the rows below changed, e
 | look-textured, look-textured-2048, look-three | the textured sheet renders a CAD-meshed part (its bake); the clay and colour sheets of look-three are unchanged |
 
 Rows with no CAD mesh (2D, audio, kits, rigs, wear, the mesh-library loop, look-weapon, look-clay and the rest) are the same. Cost: see the OPT11d handover (compact weapon mesh step about 10-14 % slower).
+
+## B6: rows re-recorded after merging B5 with OPT11d
+
+look-textured, look-textured-2048 and look-three were changed by both B5 (cpu backend) and OPT11d (canonical CAD mesh in the textured case's bake). They are recorded once on the merged code, so they carry both changes. Every other row is the one from the side that changed it. B6's moved sheet kinds (cameras, shadow length, marks, faults, fit, hard edges, seams) appear in no corpus case, so no row changed because of them.
