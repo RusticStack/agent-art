@@ -393,3 +393,7 @@ Gate (OPT18 plan B4): `look-textured-2048` renderer delta at most 300 MB native:
 | look-maps | 1226 | 1311 | 565 | 190 |
 
 CPU time is several times higher on the cpu backend (all cores shade); memory falls by 2 to 5 times (no browser process).
+
+## OPT11d: canonical CAD triangles
+
+Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/core3d` 9612ab7b. Wall ms before / after: hard-build-cold 465 (456-495) / 474 (462-485); hard-build-store 233 (223-237) / 221 (217-228); bake-1024 4188 (4183-4197) / 3989 (3988-4006); look-textured 1836 (1800-1860) / 1818 (1799-1827). Compact weapon mesh step (private runner, cold high / stored high): 6994 / 10570 ms before, 7975 / 11669 ms after the fixed rule (single run; about 14 / 10 % slower). The harness rows above were measured on the first version.

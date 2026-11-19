@@ -68,3 +68,28 @@ One approved corpus update (the owner accepted the cpu pictures in B3 and B4): t
 | look-glass | cpu backend (thin glass, clear coat, stated surround) |
 | look-weapon, look-head, look-place | cpu backend; with shadows they also take the B5 shadow changes (the mat's key shadow darkened on encoded values as the page does; cone penumbra = the softness over 2 R) |
 | look-maps, look-maps-tiled (new in B5, first recorded on the browser) | cpu backend; tiled also takes the file-tangent fix (tangents turn with the model) |
+
+## CAD mesh triangles (OPT11d)
+
+A part read back from its bytes (`cad.toBytes` / `cad.fromBytes`: the build store, later the workers) is the same shape, and the library places the same vertices for it, but its triangulation breaks near ties differently: the last digits of the geometry move in the round trip, and a diagonal flips. One round trip flips some, a second others, a third can flip them back, so meshing the read-back shape is no fix. Measured on the compact weapon: 4-sided flat faces, flat polygons with up to 44 border nodes, cylinder strips and torus faces of the cable.
+
+Decision: `cad.mesh` keeps the library's vertices and each face's border, and sets the inside edges itself (`src/core3d/backends/cad.ts`, from `flipFace`):
+
+- A flat face is flipped in space on the welded positions (the same bits after a round trip) to the Delaunay triangulation: each inside edge takes the diagonal whose two opposite angles add up to less (cotangents, no trigonometry), never a split that folds or leaves a degenerate triangle.
+- A curved face is flipped only in its own parameters (the library's (u, v) per node, scaled by the surface's stretch along u and v fitted by least squares on the face's border edges, sorted, so a seam jump does not count), before the weld, so seams stay apart. A face with nodes inside its border takes the full flips; a face whose nodes are all on its border (strips, holed faces) is changed only at ties, and never by a flip that would cut off an ear (a chord the neighbouring face could share). No flip where two corners of the quad are the same point in space (cusps).
+- A near tie (1e-6 relative for the sine of the angle sum in (u, v) and for the cotangent sums in space) takes the shorter diagonal in space, then the diagonal through the quad's first vertex (x, then y, then z): Delaunay under a fixed symbolic perturbation, unique, so the flips reach it from any start.
+- Then each face's triangles are sorted, and each triangle starts at the corner with the lowest hash of its position bits (same winding), so neither the output order nor the first corner follows the library, and the first corners carry no spatial bias (`roundFrame` samples them).
+
+History: the first version (merged and reverted 2026-11-19) flipped strips in space and broke 7 tests in `test/3d/hard` (swell, ribs, through, open check, round features): ear chords shared by two faces, a stretch fitted across a seam, a cocircular floor fanned through its centre, and first corners on the lowest x. The rules above fix each cause.
+
+Proof: `test/3d/kernel/canonical-mesh.test.ts` (in memory, after one and after two round trips, same arrays; same triangles from different starts and orders). The compact weapon's stored build equals its cold build byte for byte (private runner), and every part meshed after 0, 1, 2 and 3 round trips gives the same mesh.
+
+Corpus update (owner approval 2026-11-19, one update): the rows below changed, each because a CAD mesh in the case now has other triangles (same vertices, same triangle count). Every other row is unchanged.
+
+| row | why |
+|---|---|
+| hard-build-cold, hard-build-store | `result.json` holds the meshed build: positions equal, same triangle count, some split on the other diagonal, sorted and rotated |
+| bake-1024, bake-2048, bake-occlusion | the baked maps raster the same CAD mesh: other triangles move texels on their edges (same reply text) |
+| look-textured, look-textured-2048, look-three | the textured sheet renders a CAD-meshed part (its bake); the clay and colour sheets of look-three are unchanged |
+
+Rows with no CAD mesh (2D, audio, kits, rigs, wear, the mesh-library loop, look-weapon, look-clay and the rest) are the same. Cost: see the OPT11d handover (compact weapon mesh step about 10-14 % slower).
