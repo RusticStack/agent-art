@@ -360,3 +360,20 @@ Raster rate (`scripts/perf/raster-bench.mjs`, i7-13700KF, 24 logical, Windows, r
 Tile fixed at 64 px. Sheets do not scale past 4 threads (121 tiles of about 2 ms per view; thread start and copies dominate).
 
 Browser against cpu passes (`scripts/perf/raster-compare.mjs`, every measuring pass on, 40 rows): largest border shift 1.00 px, largest overlay gap change 0.22 px (head 178.54 / 178.32), box overlay gaps 1.00 / 1.00 and 14.00 / 14.00 sheet px, fit counts within 8 pixels of tens of thousands, means within 0.13. No number moved more than one pixel.
+
+## B4 (textures and environment on the cpu backend)
+
+Median of 3, one case at a time, about 23.8 GB free. Before: browser backend (the default, unchanged by B4). After: `AGENT_ART_RENDERER=cpu`, where these sheets now draw on the CPU (before B4 they went to the browser on both backends).
+
+| case | backend | wall ms | node peak RSS MB | tree peak WS MB | renderer delta MB |
+|---|---|---|---|---|---|
+| look-textured | browser | 2010 (1987-2084) | 286.7 | 699.3 | 449.9 (415.5-452.4) |
+| look-textured | cpu | 1959 (1949-2221) | 371.3 | 355.9 | 76.7 (64.8-88.1) |
+| look-textured-2048 | browser | 4449 (4346-4493) | 671.5 | 912 | 547.7 (537.2-553.7) |
+| look-textured-2048 | cpu | 5046 (4971-5056) | 683.8 | 677.1 | 131.4 (-143.9-136.4) |
+| look-glass | browser | 2386 (2377-2445) | 131.3 | 771.4 | 705.9 (701.1-741.5) |
+| look-glass | cpu | 1094 (1083-1111) | 247.7 | 213.7 | 150.2 (123.3-160.2) |
+| look-place | cpu | 1369 (1313-1376) | 238.2 | 202.9 | 139.4 (116-155.5) |
+| look-clay | cpu | 451 (440-501) | 178.1 | 119.2 | 51.8 (42.9-55.6) |
+
+Gate (OPT18 plan B4): `look-textured-2048` renderer delta at most 300 MB native: 131 MB. Sheet call (PERF_MARKS) 1980 ms cpu against the 3.0 s budget (browser 1218 ms). Cold prefilter, 24 threads, p50 of 5: studio 49 ms, reflect 51 ms (base cube in JS 25 to 31 ms); budget 300 ms.
