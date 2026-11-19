@@ -395,6 +395,24 @@ export async function runBroker({ home, version, root, stamp, entry = process.ar
   return { server, port, shutdown };
 }
 
+/**
+ * The CLI's batch image write, done in the broker thread against the caller's folder (a thread
+ * cannot change the process folder). Same files and the same reply and error text as in-process:
+ * fs errors name the path as the caller gave it.
+ */
+export function saveBatchImage(result, file, cwd) {
+  if (!result || !result.image || !file) return result;
+  const abs = path.resolve(cwd || process.cwd(), file);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  try {
+    fs.writeFileSync(abs, Buffer.from(result.image, 'base64'));
+  } catch (e) {
+    if (!path.isAbsolute(file) && typeof e.message === 'string') e.message = e.message.split(abs).join(file);
+    throw e;
+  }
+  return { ...result, image: `written to ${abs}` };
+}
+
 /** Worker thread side: run calls one at a time, each on a fresh Engine, as a fresh CLI process would. */
 export async function workerMain({ workerData, parentPort }) {
   const { home, writeLock } = workerData;
@@ -418,7 +436,9 @@ export async function workerMain({ workerData, parentPort }) {
       if (call.kind === 'batch') {
         const results = [];
         for (const it of call.items) {
-          try { results.push({ ok: true, result: await run(it.op, it.args) }); } catch (e) { results.push({ ok: false, error: e.message }); if (!call.keepGoing) break; }
+          // the item's image is written here, before the next item runs, so a failed write stops the
+          // batch at the same point as in-process (no later item touches the home)
+          try { results.push({ ok: true, result: saveBatchImage(await run(it.op, it.args), it.out, call.cwd) }); } catch (e) { results.push({ ok: false, error: e.message }); if (!call.keepGoing) break; }
         }
         return { ok: true, results };
       }

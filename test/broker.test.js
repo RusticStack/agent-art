@@ -63,10 +63,17 @@ function sequence(home, broker) {
     ['op', 'nope_op', '{}'],
     ['batch', '-', '--keep-going', '--out-dir', cwd],
     ['tool', 'art_list', '{}', '--profile', 'nonsense'],
+    // no --keep-going: item 1's image cannot be written (its path is a folder), so the batch stops
+    // there and item 2 never runs; the home must not get canvas b2
+    ['batch', '-', '--out-dir', cwd],
+    ['tool', 'art_list', '{}'],
   ];
+  fs.mkdirSync(path.join(cwd, 'taken.png'));
   const batch = ['{"op":"create","name":"b1","width":4,"height":4}', '{"op":"draw","canvas":"b1","commands":[{"op":"pixel","x":1,"y":1,"color":"#fff"}]}', '{"op":"undo","canvas":"b1"}', '{"op":"bogus"}', '{"op":"render","canvas":"b1","out":"b1.png"}'].join('\n');
+  const stop = ['{"op":"create","name":"b2a","width":4,"height":4}', '{"op":"render","canvas":"b2a","out":"taken.png"}', '{"op":"create","name":"b2","width":4,"height":4}'].join('\n');
+  let batches = 0;
   const outs = steps.map((s) => {
-    const r = cli(home, s, { broker, cwd, input: s[1] === '-' ? batch : undefined });
+    const r = cli(home, s, { broker, cwd, input: s[1] === '-' ? (batches++ ? stop : batch) : undefined });
     return { step: s.slice(0, 2).join(' '), code: r.code, out: clean(r.out, home, cwd), err: clean(r.err, home, cwd) };
   });
   const files = { ...treeOf(home, home, cwd), ...Object.fromEntries(Object.entries(treeOf(cwd, home, cwd)).map(([k, v]) => [`cwd/${k}`, v])) };
@@ -85,6 +92,14 @@ test('broker and in-process give the same replies, stderr, exit codes and files'
   // the sequence covers images, errors and the fresh-state undo
   assert.match(inproc.outs[2].out, /image written to/);
   assert.match(inproc.outs[4].err, /nothing to undo/);
+  // the batch without --keep-going stopped at the failed write: b2 was never made, in either mode
+  const stopped = inproc.outs[inproc.outs.length - 2];
+  assert.match(stopped.out, /\[1\] render FAILED[\s\S]*stopped at item 1 of 3/);
+  assert.equal(stopped.code, 1);
+  for (const files of [inproc.files, broker.files]) {
+    assert.ok(Object.keys(files).some((k) => k.startsWith('canvases/b2a')), 'b2a was made');
+    assert.ok(!Object.keys(files).some((k) => k.startsWith('canvases/b2.') || k.startsWith('canvases/b2/')), 'b2 was never made');
+  }
   assert.ok(inproc.outs.some((o) => o.code !== 0) && inproc.outs.some((o) => o.code === 0));
   const st = await brokerStatus(a);
   assert.ok(st.calls >= inproc.outs.length - 1, `broker served the calls (${st.calls})`);

@@ -206,15 +206,15 @@ async function main() {
       const calls = [];
       let bad = null;
       for (const it of items) {
-        try { calls.push({ op: it.op, args: it.args ?? Object.fromEntries(Object.entries(it).filter(([k]) => k !== 'op' && k !== 'out')) }); } catch (e) { bad = e; break; }
+        try { calls.push({ op: it.op, args: it.args ?? Object.fromEntries(Object.entries(it).filter(([k]) => k !== 'op' && k !== 'out')), out: batchOutPath(outDir, it.out, calls.length) }); } catch (e) { bad = e; break; }
       }
       const results = await runner.batch(calls, keepGoing);
       for (const [i, res] of results.entries()) {
         const { op } = calls[i];
         try {
           if (!res.ok) throw new Error(res.error);
-          let r = res.result;
-          if (r && r.image) r = saveImage(r, batchOutPath(outDir, items[i].out, i));
+          // the broker thread already wrote the item's image, before the next item ran
+          const r = res.result;
           const short = JSON.stringify(r);
           console.log(`[${i}] ${op} ok ${short.length > 300 ? short.slice(0, 300) + '…' : short}`);
         } catch (e) {
