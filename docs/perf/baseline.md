@@ -332,3 +332,31 @@ Shadow rays through `native/kernels/src/occl.rs` (unchanged), bench `native/benc
 | generated | | occlusion | 1768 / 482 / 141 | 6217 / 1675 / 462 | 21022 / 5748 / 1559 | 28.4 / 34.7 / 41.0 |
 
 Corpus: `--check` all same and `--check --pow-legacy` all same (43 cases each, including the four new look cases recorded on the unchanged code).
+
+## B2: raster core and measured numbers (branch `wp/B2-render`, 2026-11-19)
+
+Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/B2-render/perf`, free memory about 26,200 MB before and 28,000 MB after. Wall ms / renderer delta MB. Browser before (unchanged code) / browser after / `cpu` backend after.
+
+| case | browser before | browser after | cpu after |
+|---|---|---|---|
+| look-clay | 653 / 358.6 | 639 / 424.9 | 675 / 411.7 |
+| look-colors | 613 / 382.0 | 638 / 426.6 | 727 / 431.8 |
+| look-weapon | 757 / 481.1 | 745 / 512.3 | 846 / 621.9 |
+| look-head | 898 / 616.0 | 1008 / 590.6 | 947 / 605.3 |
+| look-place | 1361 / 550.1 | 1477 / 575.3 | 1438 / 545.5 |
+
+Head and place looked slower after, so old and new ran back to back twice (wall ms, old / new): colors 673 / 639, 656 / 643; head 934 / 972, 953 / 908; place 1416 / 1430, 1429 / 1376. The pairs overlap: the gap was machine load. Renderer delta stays bimodal on short sheets (B1). The corpus sheets run no measuring pass, so the `cpu` column draws the same bytes and only adds start-up.
+
+Raster rate (`scripts/perf/raster-bench.mjs`, i7-13700KF, 24 logical, Windows, rustc 1.100.0, x86-64 baseline, 1 sample per pixel, p50 of 5, covered samples). M samples/s, tile 32 / 64:
+
+| workload | 1 thread | 4 threads | 24 threads |
+|---|---|---|---|
+| fillrate 20000 x 8 px | 82.5 / 93.2 | 119.7 / 133.5 | 116.3 / 147.8 |
+| fillrate 4000 x 32 px | 235.5 / 244.0 | 558.2 / 585.8 | 685.4 / 770.5 |
+| fillrate 400 x 128 px | 373.3 / 357.4 | 927.6 / 1017.8 | 1462.1 / 1314.3 |
+| sheet weapon, 8 x 700 px (ms) | 12.27 / 12.46 | 10.24 / 9.02 | 11.72 / 12.45 |
+| sheet female body, 8 x 700 px (ms) | 14.47 / 12.60 | 9.57 / 8.99 | 15.85 / 13.33 |
+
+Tile fixed at 64 px. Sheets do not scale past 4 threads (121 tiles of about 2 ms per view; thread start and copies dominate).
+
+Browser against cpu passes (`scripts/perf/raster-compare.mjs`, every measuring pass on, 40 rows): largest border shift 1.00 px, largest overlay gap change 0.22 px (head 178.54 / 178.32), box overlay gaps 1.00 / 1.00 and 14.00 / 14.00 sheet px, fit counts within 8 pixels of tens of thousands, means within 0.13. No number moved more than one pixel.
