@@ -263,11 +263,15 @@ export async function brokerStatus(home) {
 /**
  * Admission queue: FIFO; a call is admitted when a thread is free and the estimates of the
  * running calls plus its own stay under the budget (a call is always admitted when nothing runs).
+ * `perThread` > 1 scales the threads in use with demand: one per `perThread` calls running or
+ * waiting, up to `threads`. Each thread holds its own copy of the program, so fewer threads than
+ * callers is where the memory is saved, and more callers get more threads so none waits long.
  */
 export class Admission {
-  constructor({ budgetMb, threads }) {
+  constructor({ budgetMb, threads, perThread = 1 }) {
     this.budgetMb = budgetMb;
     this.threads = threads;
+    this.perThread = perThread;
     this.used = 0;
     this.running = 0;
     this.queue = [];
@@ -283,7 +287,8 @@ export class Admission {
   pump() {
     while (this.queue.length) {
       const h = this.queue[0];
-      if (this.running > 0 && (this.running >= this.threads || this.used + h.mb > this.budgetMb)) return;
+      const cap = Math.min(this.threads, Math.max(1, Math.ceil((this.running + this.queue.length) / this.perThread)));
+      if (this.running > 0 && (this.running >= cap || this.used + h.mb > this.budgetMb)) return;
       this.queue.shift();
       this.used += h.mb;
       this.running++;
@@ -306,10 +311,11 @@ export async function runBroker({ home, version, root, stamp, entry = process.ar
   if (existing && existing.pid !== process.pid && (await health(existing))) { log('another broker answers; exiting'); return null; }
   const token = crypto.randomBytes(24).toString('hex');
   const budgetMb = Number(process.env.AGENT_ART_BROKER_BUDGET_MB) || Math.max(512, Math.floor(process.availableMemory() / MB / 2));
-  // threads: one per 12 logical cores (2 on 24), at most 4. Each thread holds its own copy of the program
-  // (about 50 MB), so fewer threads than callers is where the memory is saved; calls beyond them queue.
-  const threads = Number(process.env.AGENT_ART_BROKER_THREADS) || Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 12)));
-  const adm = new Admission({ budgetMb, threads });
+  // threads: one per two calls running or waiting, up to one per 3 logical cores (8 on 24) and as many
+  // render-class calls as the budget holds. AGENT_ART_BROKER_THREADS fixes the count instead.
+  const fixed = Number(process.env.AGENT_ART_BROKER_THREADS);
+  const threads = fixed || Math.max(1, Math.min(Math.floor(os.availableParallelism() / 3), Math.floor(budgetMb / CLASS_MB.render)));
+  const adm = new Admission({ budgetMb, threads, perThread: fixed ? 1 : 2 });
   // a small young generation per thread: about 50 MB less resident memory per thread, measured
   // one write phase (canvas files, the index) at a time across the threads
   const writeLock = new Int32Array(new SharedArrayBuffer(4));

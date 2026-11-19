@@ -208,5 +208,8 @@ test('memory classes and the admission budget', async () => {
   const one = new Admission({ budgetMb: 10, threads: 1 });
   await one.admit(9999); // nothing runs: always admitted
   assert.equal(one.running, 1);
+  // threads scale with demand: one per two calls running or waiting, up to the ceiling
+  const scaled = (n) => { const s = new Admission({ budgetMb: 1e6, threads: 8, perThread: 2 }); for (let i = 0; i < n; i++) s.admit(1); return s.running; };
+  assert.deepEqual([1, 2, 4, 8, 16, 32].map(scaled), [1, 1, 2, 4, 8, 8]);
   assert.deepEqual(forwardedFlags(['--import', 'x.mjs', '--no-warnings', '--import=y', '--inspect', '--max-old-space-size=99', '--stack-size=900']), ['--no-warnings', '--stack-size=900']);
 });
