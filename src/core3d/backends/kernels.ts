@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 /** The interface version both binaries must report (`ABI` in native/kernels/src/lib.rs). */
 export const KERNEL_ABI = 3;
 /** The renderer's interface version (`RENDER_ABI` in native/render/src/lib.rs). */
-export const RENDER_ABI = 1;
+export const RENDER_ABI = 2;
 
 export type KernelMode = "native" | "wasm" | "js";
 
@@ -68,6 +68,23 @@ export interface RasterScene {
   cull: 0 | 1 | 2;
 }
 
+/** One lit picture (native/render/src/shade.rs): world positions, corner normals, linear colours. */
+export interface LitScene {
+  pos: Float64Array;
+  tri: Uint32Array;
+  /** Corner normals, 9 numbers per triangle. */
+  nrm: Float64Array;
+  /** Linear base colour, 3 numbers per triangle. */
+  col: Float64Array;
+  /** Crease lines, pairs of points (6 numbers each). */
+  lines: Float64Array;
+  viewProj: Float64Array;
+  /** Settings and lights, as `shade::Lit::parse` reads them. */
+  params: Float64Array;
+  /** The shadow tree (surface/bvh.ts `data()`), or null for no shadows. */
+  tree: { box: Float64Array; node: Int32Array; tv: Float64Array } | null;
+}
+
 /** The largest outline gap of two masks (studio.js `largestGap`). */
 export interface MaskGap {
   px: number;
@@ -95,6 +112,13 @@ export interface RasterKernels {
     w: number,
     h: number,
   ): { gap: MaskGap | null; outline: Uint8Array };
+  /** The lit pass: RGBA rows top down, and the covered samples. */
+  shade(
+    s: LitScene,
+    w: number,
+    h: number,
+    opt?: { tile?: number; threads?: number },
+  ): { rgba: Uint8Array; covered: number };
 }
 
 export interface Kernels {
@@ -256,6 +280,23 @@ interface NativeAddon {
   ): number;
   maskOutline(mask: Uint8Array, w: number, h: number, out: Uint8Array): void;
   maskEdt(f: Uint8Array, w: number, h: number, out: Float64Array): void;
+  shadeLit(
+    pos: Float64Array,
+    tri: Uint32Array,
+    nrm: Float64Array,
+    col: Float64Array,
+    lines: Float64Array,
+    viewProj: Float64Array,
+    params: Float64Array,
+    box: Float64Array,
+    node: Int32Array,
+    tv: Float64Array,
+    w: number,
+    h: number,
+    tile: number,
+    threads: number,
+    out: Uint8Array,
+  ): number;
   maskGap(
     a: Uint8Array,
     b: Uint8Array,
@@ -267,6 +308,8 @@ interface NativeAddon {
 }
 
 const EMPTY_U32 = new Uint32Array(0);
+const EMPTY_F64 = new Float64Array(0);
+const EMPTY_I32 = new Int32Array(0);
 
 const gapOf = (r: Float64Array): MaskGap | null =>
   r[3] < 0 ? null : { px: r[0], x: r[1], y: r[2], onModel: r[3] === 1 };
@@ -316,6 +359,28 @@ function nativeRaster(addon: NativeAddon): RasterKernels {
       const outline = new Uint8Array(w * h);
       addon.maskGap(a, b, w, h, res, outline);
       return { gap: gapOf(res), outline };
+    },
+    shade(s, w, h, opt = {}) {
+      const rgba = new Uint8Array(w * h * 4);
+      const t = s.tree;
+      const covered = addon.shadeLit(
+        s.pos,
+        s.tri,
+        s.nrm,
+        s.col,
+        s.lines,
+        s.viewProj,
+        s.params,
+        t ? t.box : EMPTY_F64,
+        t ? t.node : EMPTY_I32,
+        t ? t.tv : EMPTY_F64,
+        w,
+        h,
+        opt.tile ?? 0,
+        opt.threads ?? kernelThreads(),
+        rgba,
+      );
+      return { rgba, covered };
     },
   };
 }
@@ -429,6 +494,7 @@ interface WasmExports {
   occlusion(...args: number[]): void;
   render_abi?(): number;
   raster_ids?(...args: number[]): number;
+  shade_lit?(...args: number[]): number;
   mask_outline?(m: number, w: number, h: number, out: number): void;
   mask_edt?(f: number, w: number, h: number, out: number): void;
   mask_gap?(
@@ -543,6 +609,59 @@ function loadWasm(): Kernels {
             x.mask_gap!(pa, pb, w, h, r, o),
           );
           return { gap: gapOf(res), outline };
+        },
+        shade(s, w, h, opt = {}) {
+          const rgba = new Uint8Array(w * h * 4);
+          const t = s.tree;
+          const box = t ? t.box : EMPTY_F64,
+            node = t ? t.node : EMPTY_I32,
+            tv = t ? t.tv : EMPTY_F64;
+          const covered = call(
+            [
+              s.pos,
+              s.tri,
+              s.nrm,
+              s.col,
+              s.lines,
+              s.viewProj,
+              s.params,
+              box,
+              node,
+              tv,
+            ],
+            [rgba],
+            ([p, tr, n, c, l, v, pa, b, nd, t2], [o]) =>
+              x.shade_lit!(
+                p,
+                s.pos.length,
+                tr,
+                s.tri.length,
+                n,
+                s.nrm.length,
+                c,
+                s.col.length,
+                l,
+                s.lines.length,
+                v,
+                pa,
+                s.params.length,
+                b,
+                box.length,
+                nd,
+                node.length,
+                t2,
+                tv.length,
+                w,
+                h,
+                opt.tile ?? 0,
+                o,
+              ),
+          );
+          if (covered < 0)
+            throw new Error(
+              "shade: the lit scene's arrays do not fit together (native/render/src/shade.rs, check)",
+            );
+          return { rgba, covered };
         },
       }
     : undefined;

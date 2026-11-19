@@ -1,7 +1,7 @@
 //! The Rust CPU renderer of the Agent Art 3D core (docs/plans/3d-replan/render-spec.md).
 //!
 //! Identity rule: the same input gives the same bytes in the native addon on any thread count
-//! and in the WASM build. Floats use only `+ - * /`, `sqrt`, `abs`, `floor`, `ceil`, `round`
+//! and in the WASM build. Floats use only `+ - * /`, `sqrt`, `abs`, `floor`, `ceil`, `round`, `libm` (`pow`, `sin`, `cos`)
 //! and casts; no `mul_add`, no std transcendental; NaN becomes 0 before any quantisation; no
 //! float bits leave the crate except the measured numbers, which are ports of the TypeScript.
 //! This crate is linked into the same addon and WASM file as `kernels`.
@@ -9,6 +9,7 @@
 pub mod edges;
 pub mod measure;
 pub mod raster;
+pub mod shade;
 
 // the kernels' exports (napi registrations and WASM functions) live in that crate; naming it
 // here links them into this library
@@ -21,7 +22,7 @@ mod node;
 mod wasm;
 
 /// Interface version of the renderer's exports. The loader refuses a binary whose version differs.
-pub const RENDER_ABI: u32 = 1;
+pub const RENDER_ABI: u32 = 2;
 
 /// Draws from (first, count) pairs.
 pub fn draws_of(d: &[u32]) -> Vec<raster::Draw> {

@@ -521,13 +521,30 @@ async function exposeRaster(page: Page): Promise<void> {
 export class Renderer {
   #page: Page | null = null;
   #counted = false;
+  /** Started on the cpu backend, the page not opened yet. */
+  #lazy = false;
   /** The backend this renderer draws with, fixed when it starts. */
   backend: RendererBackend | null = null;
 
   async start(): Promise<void> {
     if (this.#page) return;
     this.backend = rendererBackend();
-    if (this.backend === "cpu") rasterOrThrow();
+    // the cpu backend opens the browser only when a call needs it (a sheet it cannot draw)
+    if (this.backend === "cpu") {
+      rasterOrThrow();
+      this.#lazy = true;
+      return;
+    }
+    await this.#open();
+  }
+
+  /** The CPU renderer of the cpu backend (null on the browser backend). */
+  get cpu(): RasterKernels | null {
+    return this.backend === "cpu" ? rasterOrThrow() : null;
+  }
+
+  async #open(): Promise<void> {
+    if (this.#page) return;
     if (!this.#counted) {
       users++;
       this.#counted = true;
@@ -557,6 +574,7 @@ export class Renderer {
 
   /** One studio function; its binary arguments go through the route. */
   async #call<T>(name: string, args: unknown[]): Promise<T> {
+    if (this.#lazy && !this.#page) await this.#open();
     const ids: string[] = [];
     try {
       const wire = toWire(args, ids);
@@ -572,6 +590,7 @@ export class Renderer {
   async sheet(req: WireSheetRequest): Promise<WireSheet> {
     if (this.backend !== "cpu")
       return await this.#call<WireSheet>("sheet", [req]);
+    if (this.#lazy && !this.#page) await this.#open();
     const host = HOSTS.get(this.#need())!;
     host.geometry.clear();
     // AGENT_ART_RASTER_COMPARE=1 (perf scripts): the browser's passes are used and each is also
@@ -613,6 +632,7 @@ export class Renderer {
 
   /** Gives the page back warm and closes the browser when nothing else uses or holds it. */
   async close(): Promise<void> {
+    this.#lazy = false;
     const p = this.#page;
     this.#page = null;
     if (p && !p.isClosed()) idle.push(p);

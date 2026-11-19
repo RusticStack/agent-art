@@ -16,6 +16,7 @@ default = ["node"]
 node = ["kernels/node", "dep:napi", "dep:napi-derive", "dep:napi-build"]
 
 [dependencies]
+libm = "=0.2.16"
 kernels = { package = "agent-art-kernels", path = "../kernels", default-features = false }
 napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
 napi-derive = { version = "3", optional = true }

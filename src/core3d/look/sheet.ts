@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Renderer, bytesOf } from "../backends/renderer.ts";
+import { cpuSheet, cpuUnsupported } from "./compose.ts";
 import type {
   Bytes,
   TileRect,
@@ -1487,7 +1488,12 @@ export class Studio {
       fitPictures.push(await pictureStats(file, e.picture));
     }
     const r = await this.#start();
-    const out = await r.sheet(req);
+    // the cpu backend draws clay and colour sheets itself; the rest still goes to the browser
+    const cpu = r.cpu;
+    const out =
+      cpu && cpuUnsupported(req as never) === null
+        ? cpuSheet(req as never, cpu)
+        : await r.sheet(req);
     let fit: FitResult[] | null = null;
     if (fitEntries.length) {
       fit = [];

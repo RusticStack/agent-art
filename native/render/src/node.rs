@@ -96,3 +96,39 @@ pub fn mask_gap(
         None => res.copy_from_slice(&[0.0, 0.0, 0.0, -1.0]),
     }
 }
+
+/// The lit pass (shade.rs): `params` as `shade::Lit::parse` reads it; the shadow tree may be
+/// empty (no shadows). Writes `out` (w x h RGBA) and returns the covered samples.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn shade_lit(
+    pos: &[f64],
+    tri: &[u32],
+    nrm: &[f64],
+    col: &[f64],
+    lines: &[f64],
+    view_proj: &[f64],
+    params: &[f64],
+    boxes: &[f64],
+    node: &[i32],
+    tv: &[f64],
+    w: u32,
+    h: u32,
+    tile: u32,
+    threads: u32,
+    mut out: Uint8ArraySlice,
+) -> napi::Result<f64> {
+    // SAFETY: see kernels/src/node.rs.
+    let out = unsafe { out.as_mut() };
+    let err = |e: String| napi::Error::from_reason(format!("shade: {e}"));
+    let l = crate::shade::Lit::parse(params).map_err(err)?;
+    let m = crate::shade::Mesh { pos, tri, nrm, col, lines };
+    let tree = kernels::occl::Tree { boxes, node, tv };
+    let tree = if node.is_empty() { None } else { Some(&tree) };
+    crate::shade::check(&m, view_proj.len(), tree, w, h, out.len()).map_err(err)?;
+    if let Some(t) = tree {
+        kernels::occl::check(t);
+    }
+    let n = crate::shade::draw(&m, view_proj, &l, tree, w as usize, h as usize, tile as usize, threads as usize, out);
+    Ok(n as f64)
+}

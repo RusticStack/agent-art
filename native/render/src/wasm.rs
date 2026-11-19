@@ -122,3 +122,57 @@ pub unsafe extern "C" fn mask_gap(
         None => r.copy_from_slice(&[0.0, 0.0, 0.0, -1.0]),
     }
 }
+
+/// # Safety
+/// Pointers come from `alloc` with the stated element counts; `out` holds w * h * 4 bytes.
+/// The lit pass (shade.rs) on one thread. Returns the covered samples, or -1 when the arrays
+/// do not fit together.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn shade_lit(
+    pos: *const f64,
+    npos: usize,
+    tri: *const u32,
+    ntri: usize,
+    nrm: *const f64,
+    nnrm: usize,
+    col: *const f64,
+    ncol: usize,
+    lines: *const f64,
+    nlines: usize,
+    view_proj: *const f64,
+    params: *const f64,
+    nparams: usize,
+    boxes: *const f64,
+    nboxes: usize,
+    node: *const i32,
+    nnode: usize,
+    tv: *const f64,
+    ntv: usize,
+    w: u32,
+    h: u32,
+    tile: u32,
+    out: *mut u8,
+) -> f64 {
+    let m = crate::shade::Mesh {
+        pos: rd(pos, npos),
+        tri: rd(tri, ntri),
+        nrm: rd(nrm, nnrm),
+        col: rd(col, ncol),
+        lines: rd(lines, nlines),
+    };
+    let vp = rd(view_proj, 16);
+    let Ok(l) = crate::shade::Lit::parse(rd(params, nparams)) else {
+        return -1.0;
+    };
+    let tree = kernels::occl::Tree { boxes: rd(boxes, nboxes), node: rd(node, nnode), tv: rd(tv, ntv) };
+    let tree = if nnode == 0 { None } else { Some(&tree) };
+    let out = wr(out, w as usize * h as usize * 4);
+    if crate::shade::check(&m, 16, tree, w, h, out.len()).is_err() {
+        return -1.0;
+    }
+    if let Some(t) = tree {
+        kernels::occl::check(t);
+    }
+    crate::shade::draw(&m, vp, &l, tree, w as usize, h as usize, tile as usize, 1, out) as f64
+}

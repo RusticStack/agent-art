@@ -1,0 +1,892 @@
+// Lit clay and colour sheets on the CPU renderer (package B3, OPT18 plan section B): the scene of
+// the studio page (src/core3d/look/page/studio.js) worked out in Node, each tile drawn by the
+// lit pass of native/render (shade.rs), and the 2D part of the sheet (bands, labels, scale bars)
+// composed here with the vector sans of src/base/vfont.js, in capitals.
+//
+// What this draws: orthographic views of a clay or colours sheet, with or without the look's
+// light (key with ray shadows, light from above, sky and ground ambient, fill, rim, the mat that
+// catches the key's shadow), feature edges, the tone curve, exposure and the dark surround.
+// Anything else (references, marks, faults, fit, textures, materials, glass, a stated surround,
+// detail maps, seams, hard edges, cameras, the look's probes) goes to the browser:
+// `cpuUnsupported` names the first such field.
+import { vfontPixels } from "../../base/vfont.js";
+import { encodePNG } from "../../base/png.js";
+import { Bvh } from "../surface/bvh.ts";
+import type { LitScene, RasterKernels } from "../backends/kernels.ts";
+import type {
+  TileRect,
+  WireSheet,
+  WireSheetRequest,
+} from "../backends/renderer.ts";
+import { bytesOf } from "../backends/renderer.ts";
+
+// Studio constants: the same as studio.js.
+const DARK_SURROUND = "#14171b";
+const BACKDROP = "#4d6a86";
+const BAND = "#1c2127";
+const LABEL = "#e8edf2";
+const CLAY = "#b4b4b4";
+const EDGE = "#15181c";
+const EDGE_ANGLE = 20;
+const MARGIN = 0.06;
+const KEY = [-0.55, 0.75, 0.65];
+const KEY_STRENGTH = 1.9;
+const FILL_STRENGTH = 0.55;
+const BOUNCE_STRENGTH = 0.35;
+/** Shadow rays per pixel (B1's table: S = 16 for clay and colours). */
+export const SHADOW_SAMPLES = 16;
+/** Label cap height as a share of the band (40 px band: 14 px capitals). */
+const CAP_SHARE = 0.35;
+/** One constant: resolve on encoded values (the old edge weight) instead of linear light. */
+export const ENCODED_RESOLVE = false;
+
+type V3 = [number, number, number];
+type Look = {
+  shadows?: boolean;
+  ground?: string | false;
+  key?: number;
+  dir?: number[];
+  top?: number;
+  ambient?: number;
+  underside?: string;
+  fill?: number;
+  rim?: number;
+  contact?: number;
+  environment?: number;
+  exposure?: number;
+  key_colour?: string;
+  sky?: string;
+  up?: number[];
+  soft_mm?: number;
+  contact_mm?: number;
+  shadow?: number;
+  shadow_length?: number;
+  backdrop?: string;
+  check?: string[];
+  probe?: unknown;
+};
+type Req = WireSheetRequest & {
+  normals?: Uint8Array | string | null;
+  look?: Look | null;
+  tone?: number | null;
+  exposure?: number;
+  surround?: string;
+  light?: { key?: number[]; ratio?: number; world?: boolean };
+  [k: string]: unknown;
+};
+
+const empty = (v: unknown) =>
+  v === undefined ||
+  v === null ||
+  v === false ||
+  (Array.isArray(v) && v.length === 0) ||
+  (typeof v === "object" &&
+    !ArrayBuffer.isView(v) &&
+    !Array.isArray(v) &&
+    Object.keys(v as object).length === 0);
+
+/** Fields the CPU sheet reads; any other field that is set sends the sheet to the browser. */
+const KNOWN = new Set([
+  "positions",
+  "indices",
+  "faceColors",
+  "normals",
+  "useColors",
+  "clay",
+  "edges",
+  "look",
+  "scale",
+  "focus",
+  "views",
+  "tile",
+  "band",
+  "gap",
+  "columns",
+  "tone",
+  "exposure",
+  "surround",
+  "light",
+  "measure",
+  "textured",
+  "hardEdges",
+]);
+
+/** Why this sheet cannot be drawn on the CPU (the first field), or null when it can. */
+export function cpuUnsupported(req: Req): string | null {
+  for (const [k, v] of Object.entries(req)) {
+    if (KNOWN.has(k)) continue;
+    if (!empty(v)) return k;
+  }
+  if (req.textured) return "textured";
+  if (req.edges === "hard" || req.edges === "both") return "edges";
+  if (req.views.some((v) => v.camera)) return "views (camera)";
+  const L = req.look;
+  if (L) {
+    if (L.check && L.check.length) return "look.check";
+    if (L.probe) return "look.probe";
+    if (L.shadow_length !== undefined) return "look.shadow_length";
+  }
+  if (
+    req.scale &&
+    req.scale.mode !== "fit" &&
+    req.scale.mode !== "shared" &&
+    req.scale.mode !== "fixed"
+  )
+    return "scale";
+  return null;
+}
+
+// ---- colour
+const srgbToLinear = (c: number) =>
+  c < 0.04045
+    ? c * 0.0773993808
+    : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4);
+function hexRgb(h: string): V3 {
+  const s = h.replace("#", "");
+  const n = parseInt(s.length === 3 ? s.replace(/./g, (c) => c + c) : s, 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+const linHex = (h: string): V3 => hexRgb(h).map(srgbToLinear) as V3;
+
+// ---- small vector maths (f64)
+type Q = [number, number, number, number];
+const qAxis = (ax: V3, a: number): Q => {
+  const s = Math.sin(a / 2);
+  return [ax[0] * s, ax[1] * s, ax[2] * s, Math.cos(a / 2)];
+};
+const qMul = (a: Q, b: Q): Q => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+function qRot(q: Q, v: number[]): V3 {
+  const [x, y, z, w] = q;
+  const ix = w * v[0] + y * v[2] - z * v[1];
+  const iy = w * v[1] + z * v[0] - x * v[2];
+  const iz = w * v[2] + x * v[1] - y * v[0];
+  const iw = -x * v[0] - y * v[1] - z * v[2];
+  return [
+    ix * w + iw * -x + iy * -z - iz * -y,
+    iy * w + iw * -y + iz * -x - ix * -z,
+    iz * w + iw * -z + ix * -y - iy * -x,
+  ];
+}
+const qInv = (q: Q): Q => [-q[0], -q[1], -q[2], q[3]];
+/** three's setFromUnitVectors. */
+function qFromTo(a: V3, b: V3): Q {
+  let r = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + 1;
+  let q: Q;
+  if (r < 1e-8) {
+    r = 0;
+    q =
+      Math.abs(a[0]) > Math.abs(a[2])
+        ? [-a[1], a[0], 0, r]
+        : [0, -a[2], a[1], r];
+  } else
+    q = [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+      r,
+    ];
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+const unit = (v: number[]): V3 => {
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / l, v[1] / l, v[2] / l];
+};
+/** studio.js `orient`: the model turned for a view (el about x after -az about y). */
+const orient = (az: number, el: number): Q =>
+  qMul(
+    qAxis([1, 0, 0], (el * Math.PI) / 180),
+    qAxis([0, 1, 0], (-az * Math.PI) / 180),
+  );
+
+// ---- labels (studio.js `label`, in the vector sans)
+function niceLength(maxMetres: number): number {
+  const p = Math.pow(10, Math.floor(Math.log10(maxMetres)));
+  for (const k of [5, 2, 1]) if (k * p <= maxMetres) return k * p;
+  return p;
+}
+function metresText(m: number): string {
+  if (m >= 1) return `${+m.toPrecision(3)} m`;
+  if (m >= 0.01) return `${+(m * 100).toPrecision(3)} cm`;
+  return `${+(m * 1000).toPrecision(3)} mm`;
+}
+function mppText(mpp: number): string {
+  return mpp >= 0.001
+    ? `${+(mpp * 1000).toPrecision(3)} mm/px`
+    : `${+(mpp * 1e6).toPrecision(3)} µm/px`;
+}
+
+class Canvas {
+  rgba: Uint8Array;
+  w: number;
+  h: number;
+  constructor(w: number, h: number) {
+    this.w = w;
+    this.h = h;
+    this.rgba = new Uint8Array(w * h * 4);
+  }
+  rect(x: number, y: number, w: number, h: number, c: V3): void {
+    const x0 = Math.max(0, Math.round(x)),
+      y0 = Math.max(0, Math.round(y));
+    const x1 = Math.min(this.w, Math.round(x + w)),
+      y1 = Math.min(this.h, Math.round(y + h));
+    for (let j = y0; j < y1; j++)
+      for (let i = x0; i < x1; i++) {
+        const o = (j * this.w + i) * 4;
+        this.rgba[o] = Math.round(c[0] * 255);
+        this.rgba[o + 1] = Math.round(c[1] * 255);
+        this.rgba[o + 2] = Math.round(c[2] * 255);
+        this.rgba[o + 3] = 255;
+      }
+  }
+  blit(src: Uint8Array, x: number, y: number, w: number, h: number): void {
+    for (let j = 0; j < h; j++) {
+      const yy = y + j;
+      if (yy < 0 || yy >= this.h) continue;
+      this.rgba.set(
+        src.subarray(j * w * 4, (j + 1) * w * 4),
+        (yy * this.w + x) * 4,
+      );
+    }
+  }
+  /** Text at cap height `cap`, its baseline at `base`; align left from x, or right ending at x. */
+  text(
+    s: string,
+    x: number,
+    base: number,
+    cap: number,
+    c: V3,
+    align: "left" | "right",
+  ): void {
+    const p = vfontPixels(s, cap, { weight: 0.35 });
+    const left = Math.round(align === "left" ? x + p.left : x - p.width + 1);
+    const top = Math.round(base - p.baseline);
+    for (let j = 0; j < p.height; j++)
+      for (let i = 0; i < p.width; i++) {
+        const a = p.mask[j * p.width + i];
+        if (!(a > 0)) continue;
+        const X = left + i,
+          Y = top + j;
+        if (X < 0 || Y < 0 || X >= this.w || Y >= this.h) continue;
+        const o = (Y * this.w + X) * 4;
+        for (let k = 0; k < 3; k++)
+          this.rgba[o + k] = Math.round(
+            this.rgba[o + k] * (1 - a) + c[k] * 255 * a,
+          );
+      }
+  }
+}
+
+function label(
+  cv: Canvas,
+  text: string,
+  x: number,
+  y: number,
+  w: number,
+  band: number,
+  mpp: number | null,
+): void {
+  cv.rect(x, y, w, band, hexRgb(BAND));
+  const cap = Math.round(band * CAP_SHARE);
+  const base = Math.round(y + band / 2 + cap / 2);
+  const col = hexRgb(LABEL);
+  cv.text(text, x + 10, base, cap, col, "left");
+  if (mpp) {
+    const len = niceLength(mpp * w * 0.25);
+    const px = Math.round(len / mpp);
+    const right = x + w - 12;
+    const yb = y + band / 2;
+    cv.text(
+      `${metresText(len)}  (${mppText(mpp)})`,
+      right - px - 10,
+      base,
+      cap,
+      col,
+      "right",
+    );
+    cv.rect(right - px, yb - 2, px, 4, col);
+    cv.rect(right - px, yb - 9, 2, 18, col);
+    cv.rect(right - 2, yb - 9, 2, 18, col);
+  }
+}
+
+// ---- the model (studio.js `buildMesh`, clay and colours only)
+type Model = {
+  /** Corners per triangle, centred on the box centre (9 numbers each). */
+  pts: Float64Array;
+  nrm: Float64Array;
+  col: Float64Array;
+  /** Crease lines, centred (6 numbers each). */
+  lines: Float64Array;
+  center: V3;
+};
+
+function f32(b: unknown): Float32Array {
+  const u = bytesOf(b as Uint8Array);
+  const c = new Uint8Array(u.byteLength);
+  c.set(u);
+  return new Float32Array(c.buffer, 0, c.byteLength / 4);
+}
+function u32(b: unknown): Uint32Array {
+  const u = bytesOf(b as Uint8Array);
+  const c = new Uint8Array(u.byteLength);
+  c.set(u);
+  return new Uint32Array(c.buffer, 0, c.byteLength / 4);
+}
+
+/** three's EdgesGeometry: edges of facets meeting at more than `deg` degrees, and open edges. */
+export function creaseLines(pts: Float64Array, deg: number): Float64Array {
+  const PREC = 1e4;
+  const cos = Math.cos((deg * Math.PI) / 180);
+  const T = pts.length / 9;
+  const key = (t: number, k: number) =>
+    `${Math.round(pts[t * 9 + k * 3] * PREC)},${Math.round(pts[t * 9 + k * 3 + 1] * PREC)},${Math.round(pts[t * 9 + k * 3 + 2] * PREC)}`;
+  const seen = new Map<
+    string,
+    { t: number; a: number; b: number; n: V3 } | null
+  >();
+  const out: number[] = [];
+  const push = (t: number, a: number, b: number) => {
+    for (const k of [a, b])
+      out.push(
+        pts[t * 9 + k * 3],
+        pts[t * 9 + k * 3 + 1],
+        pts[t * 9 + k * 3 + 2],
+      );
+  };
+  for (let t = 0; t < T; t++) {
+    const p = (k: number): V3 => [
+      pts[t * 9 + k * 3],
+      pts[t * 9 + k * 3 + 1],
+      pts[t * 9 + k * 3 + 2],
+    ];
+    const [a, b, c] = [p(0), p(1), p(2)];
+    const cb = [c[0] - b[0], c[1] - b[1], c[2] - b[2]],
+      ab = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const n = unit([
+      cb[1] * ab[2] - cb[2] * ab[1],
+      cb[2] * ab[0] - cb[0] * ab[2],
+      cb[0] * ab[1] - cb[1] * ab[0],
+    ]);
+    const ks = [key(t, 0), key(t, 1), key(t, 2)];
+    if (ks[0] === ks[1] || ks[1] === ks[2] || ks[2] === ks[0]) continue;
+    for (let j = 0; j < 3; j++) {
+      const j1 = (j + 1) % 3;
+      const fwd = `${ks[j]}_${ks[j1]}`,
+        rev = `${ks[j1]}_${ks[j]}`;
+      const o = seen.get(rev);
+      if (o) {
+        if (o.n[0] * n[0] + o.n[1] * n[1] + o.n[2] * n[2] <= cos)
+          push(o.t, o.a, o.b);
+        seen.set(rev, null);
+      } else if (o === undefined) seen.set(fwd, { t, a: j, b: j1, n });
+    }
+  }
+  for (const v of seen.values()) if (v) push(v.t, v.a, v.b);
+  return Float64Array.from(out);
+}
+
+function buildModel(req: Req): Model {
+  const pos = f32(req.positions);
+  const idx = u32(req.indices);
+  const T = idx.length / 3;
+  const flat = new Float32Array(T * 9);
+  for (let t = 0; t < T; t++)
+    for (let k = 0; k < 3; k++)
+      for (let a = 0; a < 3; a++)
+        flat[t * 9 + k * 3 + a] = pos[idx[t * 3 + k] * 3 + a];
+  const lo = [Infinity, Infinity, Infinity],
+    hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < flat.length; i++) {
+    const a = i % 3;
+    if (flat[i] < lo[a]) lo[a] = flat[i];
+    if (flat[i] > hi[a]) hi[a] = flat[i];
+  }
+  const center: V3 = [
+    (lo[0] + hi[0]) / 2,
+    (lo[1] + hi[1]) / 2,
+    (lo[2] + hi[2]) / 2,
+  ];
+  // three moves the geometry in f32
+  const pts = new Float64Array(T * 9);
+  for (let i = 0; i < pts.length; i++)
+    pts[i] = Math.fround(flat[i] - center[i % 3]);
+  const nrm = new Float64Array(T * 9);
+  if (req.normals) {
+    const n = f32(req.normals);
+    for (let i = 0; i < nrm.length; i++) nrm[i] = n[i];
+  } else
+    for (let t = 0; t < T; t++) {
+      const o = t * 9;
+      const cb = [
+        pts[o + 6] - pts[o + 3],
+        pts[o + 7] - pts[o + 4],
+        pts[o + 8] - pts[o + 5],
+      ];
+      const ab = [
+        pts[o] - pts[o + 3],
+        pts[o + 1] - pts[o + 4],
+        pts[o + 2] - pts[o + 5],
+      ];
+      const n = unit([
+        cb[1] * ab[2] - cb[2] * ab[1],
+        cb[2] * ab[0] - cb[0] * ab[2],
+        cb[0] * ab[1] - cb[1] * ab[0],
+      ]);
+      for (let k = 0; k < 3; k++) nrm.set(n, o + k * 3);
+    }
+  const col = new Float64Array(T * 3);
+  if (req.useColors && req.faceColors) {
+    const fc = f32(req.faceColors);
+    for (let i = 0; i < col.length; i++) col[i] = srgbToLinear(fc[i]);
+  } else {
+    const c = linHex(req.clay || CLAY);
+    for (let t = 0; t < T; t++) col.set(c, t * 3);
+  }
+  const edges = req.edges || "feature";
+  const lines =
+    edges === "feature" ? creaseLines(pts, EDGE_ANGLE) : new Float64Array(0);
+  return { pts, nrm, col, lines, center };
+}
+
+// ---- the look's frame (studio.js `setupLook`, the parts the CPU sheet draws)
+type LookFrame = {
+  R: number;
+  minY: number;
+  upM: V3;
+  qUp: Q;
+  keyModel: V3;
+  soft: number;
+  /** Corners of the mat shadow's sheet, model axes (framing of views from above). */
+  framePts: Float64Array | null;
+};
+
+function lookFrame(model: Model, L: Look, keyWorld: V3 | null): LookFrame {
+  const upM = unit(L.up || [0, 1, 0]);
+  const qUp = qFromTo([0, 1, 0], upM);
+  const qi = qInv(qUp);
+  const n = model.pts.length / 3;
+  const p = new Float64Array(n * 3);
+  let R = 0,
+    minY = Infinity;
+  for (let i = 0; i < n; i++) {
+    const v = qRot(qi, [
+      model.pts[i * 3],
+      model.pts[i * 3 + 1],
+      model.pts[i * 3 + 2],
+    ]);
+    p.set(v, i * 3);
+    R = Math.max(R, Math.hypot(v[0], v[1], v[2]));
+    minY = Math.min(minY, v[1]);
+  }
+  R = Math.max(R, 1e-3);
+  const soft = Math.max(1e-4, (L.soft_mm ?? 2.5) / 1000);
+  const keyModel = keyWorld ?? unit(L.dir || [-0.45, 0.8, 0.45]);
+  let framePts: Float64Array | null = null;
+  const d = qRot(qi, keyModel);
+  if (L.ground && L.shadows !== false && d[1] > 0.02) {
+    const dn = unit(d);
+    let x0 = Infinity,
+      x1 = -Infinity,
+      z0 = Infinity,
+      z1 = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const t = (p[i * 3 + 1] - minY) / dn[1];
+      const px = p[i * 3] - dn[0] * t,
+        pz = p[i * 3 + 2] - dn[2] * t;
+      x0 = Math.min(x0, px, p[i * 3]);
+      x1 = Math.max(x1, px, p[i * 3]);
+      z0 = Math.min(z0, pz, p[i * 3 + 2]);
+      z1 = Math.max(z1, pz, p[i * 3 + 2]);
+    }
+    const m = soft * 4;
+    x0 -= m;
+    x1 += m;
+    z0 -= m;
+    z1 += m;
+    const cell = Math.max(soft / 4, Math.max(x1 - x0, z1 - z0) / 2048);
+    x1 = x0 + Math.max(8, Math.ceil((x1 - x0) / cell)) * cell;
+    z1 = z0 + Math.max(8, Math.ceil((z1 - z0) / cell)) * cell;
+    const y = minY - R * 0.0045;
+    framePts = new Float64Array(12);
+    [
+      [x0, y, z0],
+      [x1, y, z0],
+      [x0, y, z1],
+      [x1, y, z1],
+    ].forEach((c, i) => framePts!.set(qRot(qUp, c.map(Math.fround)), i * 3));
+  }
+  return { R, minY, upM, qUp, keyModel, soft, framePts };
+}
+
+// ---- framing (studio.js `turnedBounds`, `fitMpp`)
+function turnedBounds(
+  model: Model,
+  q: Q,
+  focus: Req["focus"],
+  look: LookFrame | null,
+) {
+  const b = {
+    x0: Infinity,
+    x1: -Infinity,
+    y0: Infinity,
+    y1: -Infinity,
+    z0: Infinity,
+    z1: -Infinity,
+  };
+  const p = model.pts;
+  for (let i = 0; i < p.length; i += 3) {
+    const v = qRot(q, [p[i], p[i + 1], p[i + 2]]).map(Math.fround);
+    if (v[2] < b.z0) b.z0 = v[2];
+    if (v[2] > b.z1) b.z1 = v[2];
+    if (!focus) {
+      if (v[0] < b.x0) b.x0 = v[0];
+      if (v[0] > b.x1) b.x1 = v[0];
+      if (v[1] < b.y0) b.y0 = v[1];
+      if (v[1] > b.y1) b.y1 = v[1];
+    }
+  }
+  if (!focus && look && look.framePts && qRot(q, look.upM)[2] > 0.17) {
+    const f = look.framePts;
+    for (let i = 0; i < f.length; i += 3) {
+      const v = qRot(q, [f[i], f[i + 1], f[i + 2]]);
+      if (v[0] < b.x0) b.x0 = v[0];
+      if (v[0] > b.x1) b.x1 = v[0];
+      if (v[1] < b.y0) b.y0 = v[1];
+      if (v[1] > b.y1) b.y1 = v[1];
+    }
+  }
+  if (focus) {
+    const c = model.center;
+    for (let i = 0; i < 8; i++) {
+      const v = qRot(q, [
+        (i & 1 ? focus.max[0] : focus.min[0]) - c[0],
+        (i & 2 ? focus.max[1] : focus.min[1]) - c[1],
+        (i & 4 ? focus.max[2] : focus.min[2]) - c[2],
+      ]);
+      if (v[0] < b.x0) b.x0 = v[0];
+      if (v[0] > b.x1) b.x1 = v[0];
+      if (v[1] < b.y0) b.y0 = v[1];
+      if (v[1] > b.y1) b.y1 = v[1];
+    }
+  }
+  return b;
+}
+function fitMpp(
+  model: Model,
+  q: Q,
+  w: number,
+  h: number,
+  focus: Req["focus"],
+  look: LookFrame | null,
+): number {
+  const b = turnedBounds(model, q, focus, look);
+  const ew = Math.max(b.x1 - b.x0, 1e-6),
+    eh = Math.max(b.y1 - b.y0, 1e-6);
+  const f = focus as { margin?: number } | null;
+  const m = f && f.margin !== undefined ? f.margin / 2 : MARGIN;
+  return Math.max(eh / h, ew / w) / (1 - 2 * m);
+}
+
+/** Column-major ortho projection times the view (camera at (0, 0, cz) looking down -z). */
+function orthoViewProj(
+  l: number,
+  r: number,
+  t: number,
+  b: number,
+  n: number,
+  f: number,
+  cz: number,
+): Float64Array {
+  const P = new Float64Array(16);
+  P[0] = 2 / (r - l);
+  P[5] = 2 / (t - b);
+  P[10] = -2 / (f - n);
+  P[12] = -(r + l) / (r - l);
+  P[13] = -(t + b) / (t - b);
+  P[14] = -(f + n) / (f - n);
+  P[15] = 1;
+  // times the view: translate by -cz along z
+  P[14] = P[10] * -cz + P[14];
+  return P;
+}
+
+type LightOut = { dir: V3; col: V3; shadow: boolean };
+
+/** The lit params of one view (shade.rs `Lit::parse`). */
+function paramsOf(o: {
+  bg: V3;
+  roughness: number;
+  up: V3;
+  sky: V3;
+  ground: V3;
+  tone: number;
+  samples: number;
+  tanCone: number;
+  dist: number;
+  bias: number;
+  mat: { p: V3; n: V3; op: number } | null;
+  lights: LightOut[];
+}): Float64Array {
+  const ec = hexRgb(EDGE);
+  const head = [
+    ...o.bg,
+    o.roughness,
+    0,
+    ...o.up,
+    ...o.sky,
+    ...o.ground,
+    o.tone,
+    o.lights.length,
+    o.samples,
+    o.tanCone,
+    o.dist,
+    o.bias,
+    o.mat ? 1 : 0,
+    ...(o.mat ? o.mat.p : [0, 0, 0]),
+    ...(o.mat ? o.mat.n : [0, 1, 0]),
+    o.mat ? o.mat.op : 0,
+    0.55,
+    ...ec,
+    ENCODED_RESOLVE ? 1 : 0,
+  ];
+  const ls = o.lights.flatMap((l) => [...l.dir, ...l.col, l.shadow ? 1 : 0]);
+  return Float64Array.from([...head, ...ls]);
+}
+
+const scale3 = (c: V3, k: number): V3 => [c[0] * k, c[1] * k, c[2] * k];
+
+/** One sheet on the CPU renderer. Call only when `cpuUnsupported(req)` is null. */
+export function cpuSheet(
+  req: Req,
+  raster: RasterKernels,
+  opt: { threads?: number } = {},
+): WireSheet {
+  const { tile, band, gap, columns: cols, views } = req;
+  const model = buildModel(req);
+  const L = req.look ?? null;
+  const light = req.light ?? null;
+  const k0 = light && light.key ? light.key : KEY;
+  const keyDir = unit(k0);
+  const keyWorld = light && light.world ? keyDir : null;
+  const look = L ? lookFrame(model, L, keyWorld) : null;
+  const ex = req.exposure ?? 1;
+  const fillStrength =
+    light && light.ratio ? KEY_STRENGTH / light.ratio : FILL_STRENGTH;
+  const rest = light && light.ratio ? FILL_STRENGTH / fillStrength : 1;
+  let bg = BACKDROP;
+  if (L) bg = L.backdrop || L.ground || "#8d9196";
+  if (req.surround === "dark") bg = DARK_SURROUND;
+  const bgLin = linHex(bg);
+  const rows = Math.ceil(views.length / cols);
+  const width = cols * tile + (cols - 1) * gap;
+  const height = rows * (tile + band) + (rows - 1) * gap;
+  const cv = new Canvas(width, height);
+  cv.rect(0, 0, width, height, hexRgb(BAND));
+  let shared: number | null = null;
+  if (req.scale && req.scale.mode === "fixed") shared = req.scale.mpp ?? null;
+  else if (req.scale && req.scale.mode === "shared") {
+    shared = 0;
+    for (const v of views)
+      shared = Math.max(
+        shared,
+        fitMpp(
+          model,
+          orient(v.az ?? 0, v.el ?? 0),
+          tile,
+          tile,
+          req.focus,
+          look,
+        ),
+      );
+    if (!shared) shared = null;
+  }
+  const tiles: TileRect[] = [];
+  const T = model.pts.length / 9;
+  const tri = new Uint32Array(T * 3);
+  for (let i = 0; i < tri.length; i++) tri[i] = i;
+  const fillDir: V3 = unit([k0[0] <= 0 ? 0.8 : -0.8, -0.1, 0.45]);
+  const rimDir: V3 = unit([0.2, 0.5, -0.8]);
+  for (const [i, view] of views.entries()) {
+    const c = i % cols,
+      rr = Math.floor(i / cols);
+    const x = c * (tile + gap),
+      y = rr * (tile + band + gap);
+    const q = orient(view.az ?? 0, view.el ?? 0);
+    // the model turned (camera space is world space in orthographic views)
+    const pos = new Float64Array(model.pts.length);
+    const nrm = new Float64Array(model.nrm.length);
+    for (let j = 0; j < pos.length; j += 3) {
+      pos.set(qRot(q, [model.pts[j], model.pts[j + 1], model.pts[j + 2]]), j);
+      nrm.set(qRot(q, [model.nrm[j], model.nrm[j + 1], model.nrm[j + 2]]), j);
+    }
+    const lines = new Float64Array(model.lines.length);
+    for (let j = 0; j < lines.length; j += 3)
+      lines.set(
+        qRot(q, [model.lines[j], model.lines[j + 1], model.lines[j + 2]]),
+        j,
+      );
+    const b = turnedBounds(model, q, req.focus, look);
+    const mpp = shared || fitMpp(model, q, tile, tile, req.focus, look);
+    const halfW = (mpp * tile) / 2,
+      halfH = (mpp * tile) / 2;
+    const cx = (b.x0 + b.x1) / 2,
+      cy = (b.y0 + b.y1) / 2;
+    const depth = Math.max(b.z1 - b.z0, 1e-3);
+    const vp = orthoViewProj(
+      cx - halfW,
+      cx + halfW,
+      cy + halfH,
+      cy - halfH,
+      0.01,
+      depth * 4 + 1,
+      b.z1 + depth + 0.5,
+    );
+    const lights: LightOut[] = [];
+    let up: V3 = [0, 1, 0],
+      sky: V3 = [1, 1, 1],
+      ground: V3 = linHex("#9aa0a8"),
+      hemi = 0.55 / rest;
+    let mat: { p: V3; n: V3; op: number } | null = null;
+    let tree: LitScene["tree"] = null;
+    let tanCone = 0,
+      dist = 0,
+      bias = 0;
+    if (!L) {
+      const kd = keyWorld ? qRot(q, keyWorld) : keyDir;
+      lights.push({
+        dir: kd,
+        col: [KEY_STRENGTH, KEY_STRENGTH, KEY_STRENGTH],
+        shadow: false,
+      });
+      lights.push({
+        dir: fillDir,
+        col: scale3([1, 1, 1], FILL_STRENGTH / rest),
+        shadow: false,
+      });
+      lights.push({
+        dir: rimDir,
+        col: scale3([1, 1, 1], 0.35 / rest),
+        shadow: false,
+      });
+      lights.push({
+        dir: qRot(q, [0, -1, 0]),
+        col: scale3([1, 1, 1], BOUNCE_STRENGTH / rest),
+        shadow: false,
+      });
+    } else {
+      const lx = L.exposure ?? 1;
+      const lf = look!;
+      const shadows = L.shadows !== false;
+      const kd = unit(qRot(q, lf.keyModel));
+      const ks = (L.key ?? KEY_STRENGTH) * lx;
+      lights.push({
+        dir: kd,
+        col: scale3(linHex(L.key_colour ?? "#ffffff"), ks),
+        shadow: shadows,
+      });
+      if ((L.top ?? 0) > 0)
+        lights.push({
+          dir: unit(qRot(q, lf.upM)),
+          col: scale3([1, 1, 1], L.top! * lx),
+          shadow: false,
+        });
+      lights.push({
+        dir: fillDir,
+        col: scale3([1, 1, 1], (L.fill ?? 0.25) * lx),
+        shadow: false,
+      });
+      lights.push({
+        dir: rimDir,
+        col: scale3([1, 1, 1], (L.rim ?? 0.2) * lx),
+        shadow: false,
+      });
+      up = unit(qRot(q, lf.upM));
+      sky = linHex(L.sky ?? "#ffffff");
+      ground = linHex(L.underside ?? "#2a2e34");
+      hemi = (L.ambient ?? 0.55) * lx;
+      if (shadows) {
+        const bvh = new Bvh(pos, tri);
+        const d = bvh.data();
+        tree = { box: d.box, node: d.node, tv: d.tv };
+        // the cone: the stated softness reached a quarter of R from the caster
+        tanCone = Math.min(0.2, Math.max(0.002, lf.soft / (0.25 * lf.R)));
+        dist = 4 * lf.R;
+        bias = Math.max(lf.R * 5e-4, 1e-5);
+        if (L.ground) {
+          const p0 = qRot(lf.qUp, [0, lf.minY - lf.R * 0.0045, 0]);
+          mat = {
+            p: qRot(q, p0),
+            n: unit(qRot(q, lf.upM)),
+            op: L.shadow ?? 0.35,
+          };
+        }
+      }
+    }
+    for (const l of lights) l.col = scale3(l.col, ex);
+    hemi *= ex;
+    const params = paramsOf({
+      bg: bgLin,
+      roughness: 0.85,
+      up,
+      sky: scale3(sky, hemi),
+      ground: scale3(ground, hemi),
+      tone: req.tone != null ? req.tone : -1,
+      samples: tree ? SHADOW_SAMPLES : 0,
+      tanCone,
+      dist,
+      bias,
+      mat,
+      lights,
+    });
+    const s: LitScene = {
+      pos,
+      tri,
+      nrm,
+      col: model.col,
+      lines,
+      viewProj: vp,
+      params,
+      tree,
+    };
+    const { rgba } = raster.shade(s, tile, tile, { threads: opt.threads });
+    cv.blit(rgba, x, y + band, tile, tile);
+    label(
+      cv,
+      `${view.name}  (az ${view.az}, el ${view.el})`,
+      x,
+      y,
+      tile,
+      band,
+      mpp,
+    );
+    tiles.push({
+      name: view.name,
+      az: view.az,
+      el: view.el,
+      x,
+      y: y + band,
+      w: tile,
+      h: tile,
+      mpp,
+      marks: [],
+    });
+  }
+  const backdrop = L || req.surround === "dark" ? bg.toLowerCase() : BACKDROP;
+  return {
+    png: encodePNG(width, height, cv.rgba),
+    width,
+    height,
+    tiles,
+    backdrop,
+    values: null,
+    probe: null,
+    overlay: null,
+    outlineKey: [],
+  } as WireSheet;
+}
