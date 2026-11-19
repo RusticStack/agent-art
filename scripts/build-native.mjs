@@ -1,4 +1,5 @@
-// Builds the kernel library (native/kernels, Rust) into dist/native/:
+// Builds the native library (the native/ workspace: kernels and the renderer, Rust; the render
+// crate links both) into dist/native/:
 //   kernels.<platform>.node   the Node addon for this machine (napi-rs, built with cargo)
 //   kernels.wasm              the WebAssembly fallback for every platform
 // Use: node scripts/build-native.mjs [--native] [--wasm] [--target <rust triple>] [--zig] [--out <dir>]
@@ -22,7 +23,7 @@ const wantWasm = args.includes('--wasm') || !args.includes('--native');
 const target = opt('--target');
 const zig = args.includes('--zig');
 const out = path.resolve(opt('--out') ?? path.join(ROOT, 'dist', 'native'));
-const crate = path.join(ROOT, 'native', 'kernels');
+const crate = path.join(ROOT, 'native', 'render');
 const targetDir = process.env.CARGO_TARGET_DIR ?? (process.platform === 'win32' && fs.existsSync('C:/dev-overflow') ? 'C:/dev-overflow/cargo-target/agent-art-kernels' : path.join(os.tmpdir(), 'agent-art-kernels-target'));
 const env = { ...process.env, CARGO_TARGET_DIR: targetDir };
 
@@ -60,7 +61,7 @@ if (wantNative) {
   if (target) argv.push('--target', target);
   cargo(argv);
   const dir = path.join(targetDir, ...(target ? [target.split('.')[0]] : []), 'release');
-  const lib = triple.includes('windows') ? 'kernels.dll' : triple.includes('apple') ? 'libkernels.dylib' : 'libkernels.so';
+  const lib = triple.includes('windows') ? 'render.dll' : triple.includes('apple') ? 'librender.dylib' : 'librender.so';
   const dest = path.join(out, `kernels.${tagOf(triple)}.node`);
   fs.copyFileSync(path.join(dir, lib), dest);
   report(dest);
@@ -69,7 +70,7 @@ if (wantNative) {
 if (wantWasm) {
   cargo(['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--no-default-features']);
   const dest = path.join(out, 'kernels.wasm');
-  fs.copyFileSync(path.join(targetDir, 'wasm32-unknown-unknown', 'release', 'kernels.wasm'), dest);
+  fs.copyFileSync(path.join(targetDir, 'wasm32-unknown-unknown', 'release', 'render.wasm'), dest);
   report(dest);
 }
 

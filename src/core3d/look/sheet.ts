@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Renderer, bytesOf } from "../backends/renderer.ts";
+import { cpuSheet, cpuUnsupported, referencePixels } from "./compose.ts";
 import type {
   Bytes,
   TileRect,
@@ -717,26 +718,6 @@ function toWire(m: Mesh): WireMesh {
   };
 }
 
-function fromWire(w: WireMesh): Mesh {
-  const f = (s: Bytes) => {
-    const b = bytesOf(s);
-    return new Float32Array(
-      b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
-    );
-  };
-  const u = (s: Bytes) => {
-    const b = bytesOf(s);
-    return new Uint32Array(
-      b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
-    );
-  };
-  return {
-    positions: f(w.positions),
-    indices: u(w.indices),
-    faceColors: w.faceColors ? f(w.faceColors) : null,
-  };
-}
-
 const PICTURE_MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -892,7 +873,7 @@ function shadingOf(
   return { mesh: { ...mesh, normals }, text: shadingText(counts) };
 }
 
-/** A studio: one browser kept open for many sheets. Close it when done. */
+/** A studio: the CPU renderer started once for many sheets. Close it when done. */
 export class Studio {
   #r = new Renderer();
   #started = false;
@@ -905,17 +886,19 @@ export class Studio {
     return this.#r;
   }
 
-  /** Reads a mesh file; `.glb` is decoded in the browser and keeps its bytes for the textured mode. */
+  /** Reads a mesh file; `.glb` is read in Node and keeps its bytes for the textured mode. */
   async readMesh(file: string): Promise<Mesh> {
     if (!fs.existsSync(file)) throw new Error(`look: no file at ${file}`);
     if (meshKind(file) === "glb") {
-      const r = await this.#start();
       const bytes = fs.readFileSync(file);
-      const w = await r.loadGlb(bytes);
+      const { glbLookMesh } = await import("../backends/gltf.ts");
+      const g = glbLookMesh(new Uint8Array(bytes));
       return {
-        ...fromWire(w),
+        positions: g.positions,
+        indices: g.indices,
+        faceColors: g.faceColors,
         glb: new Uint8Array(bytes),
-        textured: !!w.textured,
+        textured: g.textured,
       };
     }
     return readMeshFile(file);
@@ -1487,7 +1470,33 @@ export class Studio {
       fitPictures.push(await pictureStats(file, e.picture));
     }
     const r = await this.#start();
-    const out = await r.sheet(req);
+    // every sheet is drawn by the CPU renderer (compose.ts)
+    const cpu = r.cpu;
+    // a .glb's own images (any format the file holds), decoded in Node for the cpu renderer
+    const wr = req as {
+      glb?: Uint8Array;
+      textured?: boolean;
+      texture?: unknown;
+      glbImages?: unknown;
+    };
+    if (wr.glb && wr.textured && !wr.texture) {
+      const { glbLookMesh } = await import("../backends/gltf.ts");
+      const { decodeRgba } = await import("../backends/picture.ts");
+      const gs = glbLookMesh(wr.glb).surface;
+      const used = new Set(gs.textures);
+      const ims = gs.images;
+      wr.glbImages = await Promise.all(
+        ims.map((im, i) => (im && used.has(i) ? decodeRgba(im.data) : null)),
+      );
+    }
+    // the reference crop, decoded and scaled in Node for the cpu renderer
+    if (req.reference)
+      (req as { referencePixels?: unknown }).referencePixels =
+        await referencePixels(req);
+    const why = cpuUnsupported(req as never);
+    if (why !== null)
+      throw new Error(`look: the sheet cannot be drawn: ${why}`);
+    const out = cpuSheet(req as never, cpu);
     let fit: FitResult[] | null = null;
     if (fitEntries.length) {
       fit = [];
@@ -1571,13 +1580,8 @@ export class Studio {
   async decode(
     png: Uint8Array,
   ): Promise<{ width: number; height: number; rgba: Uint8Array }> {
-    const r = await this.#start();
-    const d = await r.decode(png);
-    return {
-      width: d.width,
-      height: d.height,
-      rgba: bytesOf(d.rgba),
-    };
+    const { decodeRgba } = await import("../backends/picture.ts");
+    return await decodeRgba(png);
   }
 
   /** Encodes RGBA to PNG (for tests that make their own pictures). */
@@ -1586,8 +1590,8 @@ export class Studio {
     height: number,
     rgba: Uint8Array,
   ): Promise<Uint8Array> {
-    const r = await this.#start();
-    return bytesOf(await r.encode(width, height, rgba));
+    const { encodeRgba } = await import("../backends/picture.ts");
+    return encodeRgba(width, height, rgba);
   }
 
   async close(): Promise<void> {
@@ -1596,7 +1600,7 @@ export class Studio {
   }
 }
 
-/** One sheet in one call (starts and closes the browser). For many sheets keep a Studio. */
+/** One sheet in one call. For many sheets keep a Studio. */
 export async function lookSheet(
   mesh: Mesh,
   opts: SheetOptions = {},

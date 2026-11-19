@@ -2,6 +2,10 @@
 // Decode to a pixel buffer, encode PNG, crop, scale, draw an SVG layer on top.
 import sharp from "sharp";
 
+// libvips keeps up to 50 MB of finished operations for reuse by default. Every call here is a
+// one-shot decode or encode of new bytes, so the cache only holds memory: it is off.
+sharp.cache(false);
+
 /** Interleaved 8-bit pixels, row by row. */
 export type Raster = {
   width: number;
@@ -47,6 +51,31 @@ export async function encodePng(r: Raster, out?: string): Promise<Uint8Array> {
   }).png();
   if (out) await img.toFile(out);
   return new Uint8Array(await img.toBuffer());
+}
+
+/**
+ * Decode a picture to RGBA rows in sRGB (the look service's `decode`, package B5: in Node instead
+ * of the studio page's canvas). Alpha is kept (255 where the file has none).
+ */
+export async function decodeRgba(
+  input: Uint8Array,
+): Promise<{ width: number; height: number; rgba: Uint8Array }> {
+  const { data, info } = await sharp(input)
+    .toColourspace("srgb")
+    .ensureAlpha()
+    .raw({ depth: "uchar" })
+    .toBuffer({ resolveWithObject: true });
+  return { width: info.width, height: info.height, rgba: new Uint8Array(data) };
+}
+
+/** RGBA rows as PNG bytes (the look service's `encode`, package B5: `src/base/png.js`, no page). */
+export async function encodeRgba(
+  width: number,
+  height: number,
+  rgba: Uint8Array,
+): Promise<Uint8Array> {
+  const { encodePNG } = await import("../../base/png.js");
+  return encodePNG(width, height, rgba) as Uint8Array;
 }
 
 /**

@@ -11,7 +11,7 @@ Every decision for the renderer in one page. Written by package B0 of `OPT18-pla
 
 | item | decision | source |
 |---|---|---|
-| Coverage | 8 fractional bits; samples at pixel centres; integer edge functions in `i64`; top-left rule by a one-unit bias. Tiles binned by plane tests; a tile is taken by an atomic counter and runs its triangles in submission order, so output does not depend on thread count. Tile size 64 px provisional: B2 measures 32 against 64 and fixes one here | Q2.5 (llvmpipe) |
+| Coverage | 8 fractional bits; samples at pixel centres; integer edge functions in `i64`; top-left rule by a one-unit bias. Tiles binned by plane tests; a tile is taken by an atomic counter and runs its triangles in submission order, so output does not depend on thread count. Tile size **64 px**, fixed by B2: faster than 32 px at p50 in 8 of 10 rows on 4 and 24 threads and 3 of 5 rows on one thread (`docs/perf/baseline.md`, B2). Implemented in `native/render/src/raster.rs` | Q2.5 (llvmpipe); B2 measure |
 | SIMD | none at first. Later only integer lanes through `std::arch`, with the scalar path as oracle. Never relaxed SIMD (`*_relaxed_*`, non-deterministic by the proposal), never `std::simd` | Q2.5, Q2.3 |
 | Floats allowed | `+ - * /`, `sqrt`, `abs`, `neg`, `copysign`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, comparisons, `as` casts; `%` on finite inputs only. Measured bit-equal native x86-64 against wasm32 on 20,784 rows including specials | Q2.3 section 3 |
 | Floats banned | `mul_add`, `fmuladd`, `*_fast`, `*_algebraic`, `powi`, every std transcendental (`sin cos tan exp ln log powf atan2 cbrt hypot`): std documents them as non-deterministic and they differed in 22 to 6,135 of 20,784 rows. rustc never sets `contract`, so `a*b+c` is not fused (measured, also with `target-cpu=x86-64-v3`) | Q2.3; `std/src/num/f64.rs:301-303, 706` |
@@ -70,3 +70,12 @@ Reading: for sin, cos, atan2, exp and ln, `alice-det-math` is a line-by-line por
 Choice: `libm` 0.2.16. The plan's literal rule ("alice if its largest relative difference from libm is at most 1e-12 and the bits agree") is met by `alice-det-math` (1.94e-15, bits equal), but that rule measures agreement with `libm`, not accuracy; against the reference `alice-det-math` is never better and is 20 times worse in `pow`. Q2.3's argument for alice (no explicit `fma` to trust) is weak here: `libm`'s `fma` appears only in `cbrt` and in runtime-dispatched x86 paths, both exact, and the renderer does not call `cbrt`. Bit identity was measured on x86-64 and wasm32 only; aarch64 rests on the assembly scan of Q2.3 until the arm64 differential test runs.
 
 `THIRD-PARTY.md` gets the `libm` row (MIT) in B6.
+
+## B5 changes
+
+- Backend: cpu, the only one since B6c (the browser page was removed; `AGENT_ART_RENDERER=browser` is refused).
+- Probes: the value check and the light probe are drawn by the renderer on a square facing +z with the lights and surround turned into its frame (n = v = (0,0,1)); reference `src/core3d/look/probe.ts`, proven byte-equal in `test/3d/look/probe-identity.test.ts`.
+- Cone shadow rule: `tan = clamp(soft / (4 R), 0.0005, 0.2)` (was reached at R / 4, eight times too wide).
+- Mat: one-sided; the key shadow scales the encoded backdrop (`srgb(linear_to_srgb(bg) * f)`), as the page's ShadowMaterial blends.
+- File tangents turn with the model; the back-side bitangent comes from the unturned tangent.
+- Cut-outs that cast shadows go to the page.

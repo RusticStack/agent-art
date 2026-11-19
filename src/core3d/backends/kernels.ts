@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 
 /** The interface version both binaries must report (`ABI` in native/kernels/src/lib.rs). */
 export const KERNEL_ABI = 3;
+/** The renderer's interface version (`RENDER_ABI` in native/render/src/lib.rs). */
+export const RENDER_ABI = 3;
 
 export type KernelMode = "native" | "wasm" | "js";
 
@@ -48,8 +50,107 @@ export interface SkinArgs {
   verts: Uint32Array | null;
 }
 
+/** One raster pass (native/render/src/raster.rs): triangles under per-draw model matrices. */
+export interface RasterScene {
+  /** Vertex positions, x y z, in each draw's own coordinates. */
+  pos: Float64Array;
+  /** Three vertex indices per triangle. */
+  tri: Uint32Array;
+  /** One id per triangle; null: every triangle writes 1 (a mask pass). */
+  ids: Uint32Array | null;
+  /** Model matrices, 16 numbers each (column-major), one per draw. */
+  mats: Float64Array;
+  /** (first triangle, triangle count) per draw. */
+  draws: Uint32Array;
+  /** Projection times view, 16 numbers, column-major. */
+  viewProj: Float64Array;
+  /** 0 both sides, 1 front faces only, 2 back faces only. */
+  cull: 0 | 1 | 2;
+}
+
+/** One lit picture (native/render/src/shade.rs): world positions, corner normals, linear colours. */
+export interface LitScene {
+  pos: Float64Array;
+  tri: Uint32Array;
+  /** Corner normals, 9 numbers per triangle. */
+  nrm: Float64Array;
+  /** Linear base colour, 3 numbers per triangle. */
+  col: Float64Array;
+  /** Crease lines, pairs of points (6 numbers each). */
+  lines: Float64Array;
+  viewProj: Float64Array;
+  /** Settings and lights, as `shade::Lit::parse` reads them. */
+  params: Float64Array;
+  /** The shadow tree (surface/bvh.ts `data()`), or null for no shadows. */
+  tree: { box: Float64Array; node: Int32Array; tv: Float64Array } | null;
+  /** Textures, materials, environment and the mat's contact shadow (native/render/src/pbr.rs). */
+  surface?: SurfaceScene | null;
+}
+
+/** The surface of a lit picture (pbr.rs `SurfaceIn`); empty arrays mean none. */
+export interface SurfaceScene {
+  /** 6 numbers per triangle. */
+  uv: Float64Array;
+  /** File tangents, 12 numbers per triangle (x, y, z, w per corner). */
+  tan: Float64Array;
+  /** Material per triangle (empty: material 0 everywhere). */
+  matOf: Uint32Array;
+  /** `pbr::PER_MAT` numbers per material. */
+  mats: Float64Array;
+  /** `pbr::EXTRA` numbers, as `pbr::Extra::parse` reads them. */
+  extra: Float64Array;
+  /** RGBA rows of base colour, metallic-roughness, emissive and normal maps (borrowed). */
+  maps: [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  /** A prefiltered environment (`prefilter`), or empty. */
+  env: Float32Array;
+  /** The contact grid, or empty. */
+  contact: Float32Array;
+  /** The triangle of each shadow tree item, for a cut-out's shadow test (empty: whole triangles). */
+  shadowOf?: Int32Array;
+}
+
+/** The largest outline gap of two masks (studio.js `largestGap`). */
+export interface MaskGap {
+  px: number;
+  x: number;
+  y: number;
+  /** true: a first-mask outline pixel away from the second's outline. */
+  onModel: boolean;
+}
+
+/** The renderer's passes and mask numbers (native/render). */
+export interface RasterKernels {
+  /** Id per pixel (0: nothing), rows top down, and the covered samples. */
+  ids(
+    s: RasterScene,
+    w: number,
+    h: number,
+    opt?: { tile?: number; threads?: number },
+  ): { ids: Uint32Array; covered: number };
+  outline(mask: Uint8Array, w: number, h: number): Uint8Array;
+  /** Squared distance to the nearest set pixel. */
+  edt(feature: Uint8Array, w: number, h: number): Float64Array;
+  gap(
+    a: Uint8Array,
+    b: Uint8Array,
+    w: number,
+    h: number,
+  ): { gap: MaskGap | null; outline: Uint8Array };
+  /** The lit pass: RGBA rows top down, and the covered samples. */
+  shade(
+    s: LitScene,
+    w: number,
+    h: number,
+    opt?: { tile?: number; threads?: number },
+  ): { rgba: Uint8Array; covered: number };
+  /** The environment prefilter: a base cube (6 x 256 x 256 rgb, linear) to levels, irradiance, DFG. */
+  prefilter(base: Float32Array, opt?: { threads?: number }): Float32Array;
+}
+
 export interface Kernels {
   mode: "native" | "wasm";
+  /** The renderer, when the file carries it (an older file has none). */
+  raster?: RasterKernels;
   /** Self-intersections of one mesh (checkMesh's pass); welds itself when `weld` is omitted. */
   crossings(P: Float64Array, T: Uint32Array, weld?: Uint32Array): CrossHits;
   /** Self-intersections of A and B joined (A first, B's indices after A's vertices). */
@@ -188,9 +289,165 @@ interface NativeAddon {
     threads: number,
     open: Uint32Array,
   ): void;
+  renderAbi?(): number;
+  rasterIds(
+    pos: Float64Array,
+    tri: Uint32Array,
+    ids: Uint32Array,
+    mats: Float64Array,
+    draws: Uint32Array,
+    viewProj: Float64Array,
+    w: number,
+    h: number,
+    cull: number,
+    tile: number,
+    threads: number,
+    out: Uint32Array,
+  ): number;
+  maskOutline(mask: Uint8Array, w: number, h: number, out: Uint8Array): void;
+  maskEdt(f: Uint8Array, w: number, h: number, out: Float64Array): void;
+  shadeLit(
+    pos: Float64Array,
+    tri: Uint32Array,
+    nrm: Float64Array,
+    col: Float64Array,
+    lines: Float64Array,
+    viewProj: Float64Array,
+    params: Float64Array,
+    box: Float64Array,
+    node: Int32Array,
+    tv: Float64Array,
+    w: number,
+    h: number,
+    tile: number,
+    threads: number,
+    out: Uint8Array,
+  ): number;
+  maskGap(
+    a: Uint8Array,
+    b: Uint8Array,
+    w: number,
+    h: number,
+    res: Float64Array,
+    outline: Uint8Array,
+  ): void;
+  shadeSurface(...a: unknown[]): number;
+  envPrefilter(base: Float32Array, threads: number, out: Float32Array): void;
+  envLength(): number;
 }
 
 const EMPTY_U32 = new Uint32Array(0);
+const EMPTY_F64 = new Float64Array(0);
+const EMPTY_I32 = new Int32Array(0);
+
+const gapOf = (r: Float64Array): MaskGap | null =>
+  r[3] < 0 ? null : { px: r[0], x: r[1], y: r[2], onModel: r[3] === 1 };
+
+/** Whether a file reporting renderer interface `abi` carries the renderer; throws on a mismatch. */
+function rasterCheck(file: string, abi: number | undefined): boolean {
+  if (abi === undefined) return false;
+  if (abi !== RENDER_ABI)
+    throw new Error(
+      `native file ${file} has renderer interface ${abi}, expected ${RENDER_ABI}`,
+    );
+  return true;
+}
+
+function nativeRaster(addon: NativeAddon): RasterKernels {
+  return {
+    ids(s, w, h, opt = {}) {
+      const ids = new Uint32Array(w * h);
+      const covered = addon.rasterIds(
+        s.pos,
+        s.tri,
+        s.ids ?? EMPTY_U32,
+        s.mats,
+        s.draws,
+        s.viewProj,
+        w,
+        h,
+        s.cull,
+        opt.tile ?? 0,
+        opt.threads ?? kernelThreads(),
+        ids,
+      );
+      return { ids, covered };
+    },
+    outline(mask, w, h) {
+      const out = new Uint8Array(w * h);
+      addon.maskOutline(mask, w, h, out);
+      return out;
+    },
+    edt(f, w, h) {
+      const out = new Float64Array(w * h);
+      addon.maskEdt(f, w, h, out);
+      return out;
+    },
+    gap(a, b, w, h) {
+      const res = new Float64Array(4);
+      const outline = new Uint8Array(w * h);
+      addon.maskGap(a, b, w, h, res, outline);
+      return { gap: gapOf(res), outline };
+    },
+    prefilter(base, opt = {}) {
+      const out = new Float32Array(addon.envLength());
+      addon.envPrefilter(base, opt.threads ?? kernelThreads(), out);
+      return out;
+    },
+    shade(s, w, h, opt = {}) {
+      const rgba = new Uint8Array(w * h * 4);
+      const t = s.tree;
+      const f = s.surface;
+      if (f) {
+        const covered = addon.shadeSurface(
+          s.pos,
+          s.tri,
+          s.nrm,
+          s.col,
+          s.lines,
+          s.viewProj,
+          s.params,
+          t ? t.box : EMPTY_F64,
+          t ? t.node : EMPTY_I32,
+          t ? t.tv : EMPTY_F64,
+          f.uv,
+          f.tan,
+          f.matOf,
+          f.mats,
+          f.extra,
+          ...f.maps,
+          f.env,
+          f.contact,
+          f.shadowOf ?? EMPTY_I32,
+          w,
+          h,
+          opt.tile ?? 0,
+          opt.threads ?? kernelThreads(),
+          rgba,
+        );
+        return { rgba, covered };
+      }
+      const covered = addon.shadeLit(
+        s.pos,
+        s.tri,
+        s.nrm,
+        s.col,
+        s.lines,
+        s.viewProj,
+        s.params,
+        t ? t.box : EMPTY_F64,
+        t ? t.node : EMPTY_I32,
+        t ? t.tv : EMPTY_F64,
+        w,
+        h,
+        opt.tile ?? 0,
+        opt.threads ?? kernelThreads(),
+        rgba,
+      );
+      return { rgba, covered };
+    },
+  };
+}
 
 function loadNative(): Kernels {
   const file = find(`kernels.${platformTag()}.node`);
@@ -204,8 +461,12 @@ function loadNative(): Kernels {
     throw new Error(
       `native kernel file ${file} has interface ${abi}, expected ${KERNEL_ABI}`,
     );
+  const raster = rasterCheck(file, addon.renderAbi?.())
+    ? nativeRaster(addon)
+    : undefined;
   return {
     mode: "native",
+    raster,
     crossings(P, T, weld) {
       const h = hits(T.length / 3);
       const n = addon.crossings(
@@ -295,9 +556,37 @@ interface WasmExports {
   skin(...args: number[]): void;
   grip_cost(s: number, ns: number): number;
   occlusion(...args: number[]): void;
+  render_abi?(): number;
+  raster_ids?(...args: number[]): number;
+  shade_lit?(...args: number[]): number;
+  shade_surface?(
+    tab: number,
+    w: number,
+    h: number,
+    tile: number,
+    out: number,
+  ): number;
+  env_prefilter?(base: number, out: number): void;
+  env_length?(): number;
+  mask_outline?(m: number, w: number, h: number, out: number): void;
+  mask_edt?(f: number, w: number, h: number, out: number): void;
+  mask_gap?(
+    a: number,
+    b: number,
+    w: number,
+    h: number,
+    res: number,
+    outline: number,
+  ): void;
 }
 
-type Typed = Float64Array | Uint32Array | Uint8Array | Int16Array | Int32Array;
+type Typed =
+  | Float64Array
+  | Float32Array
+  | Uint32Array
+  | Uint8Array
+  | Int16Array
+  | Int32Array;
 type TypedCtor = {
   new (b: ArrayBufferLike, o: number, n: number): Typed;
   BYTES_PER_ELEMENT: number;
@@ -348,8 +637,161 @@ function loadWasm(): Kernels {
     }
   };
 
+  const raster: RasterKernels | undefined = rasterCheck(file, x.render_abi?.())
+    ? {
+        ids(s, w, h, opt = {}) {
+          const ids = new Uint32Array(w * h);
+          const sid = s.ids ?? EMPTY_U32;
+          const covered = call(
+            [s.pos, s.tri, sid, s.mats, s.draws, s.viewProj],
+            [ids],
+            ([p, t, i, m, d, v], [o]) =>
+              x.raster_ids!(
+                p,
+                s.pos.length,
+                t,
+                s.tri.length,
+                i,
+                sid.length,
+                m,
+                s.mats.length,
+                d,
+                s.draws.length,
+                v,
+                w,
+                h,
+                s.cull,
+                opt.tile ?? 0,
+                o,
+              ),
+          );
+          if (covered < 0)
+            throw new Error(
+              "raster: the scene's arrays do not fit together (native/render/src/lib.rs, check_scene)",
+            );
+          return { ids, covered };
+        },
+        outline(mask, w, h) {
+          const out = new Uint8Array(w * h);
+          call([mask], [out], ([m], [o]) => x.mask_outline!(m, w, h, o));
+          return out;
+        },
+        edt(f, w, h) {
+          const out = new Float64Array(w * h);
+          call([f], [out], ([m], [o]) => x.mask_edt!(m, w, h, o));
+          return out;
+        },
+        gap(a, b, w, h) {
+          const res = new Float64Array(4);
+          const outline = new Uint8Array(w * h);
+          call([a, b], [res, outline], ([pa, pb], [r, o]) =>
+            x.mask_gap!(pa, pb, w, h, r, o),
+          );
+          return { gap: gapOf(res), outline };
+        },
+        prefilter(base) {
+          const out = new Float32Array(x.env_length!());
+          call([base], [out], ([b], [o]) => x.env_prefilter!(b, o));
+          return out;
+        },
+        shade(s, w, h, opt = {}) {
+          const rgba = new Uint8Array(w * h * 4);
+          const t = s.tree;
+          const box = t ? t.box : EMPTY_F64,
+            node = t ? t.node : EMPTY_I32,
+            tv = t ? t.tv : EMPTY_F64;
+          const f = s.surface;
+          if (f) {
+            const ins: Typed[] = [
+              s.pos,
+              s.tri,
+              s.nrm,
+              s.col,
+              s.lines,
+              s.viewProj,
+              s.params,
+              box,
+              node,
+              tv,
+              f.uv,
+              f.tan,
+              f.matOf,
+              f.mats,
+              f.extra,
+              ...f.maps,
+              f.env,
+              f.contact,
+              f.shadowOf ?? EMPTY_I32,
+            ];
+            const covered = call(ins, [rgba], (ptrs, [o]) => {
+              // the (pointer, count) table, itself in the module's memory
+              const tab = new Float64Array(44);
+              ptrs.forEach((p, i) => {
+                tab[i * 2] = p;
+                tab[i * 2 + 1] = ins[i].length;
+              });
+              return call([tab], [], ([tp]) =>
+                x.shade_surface!(tp, w, h, opt.tile ?? 0, o),
+              );
+            });
+            if (covered < 0)
+              throw new Error(
+                "shade: the surface's arrays do not fit together (native/render/src/pbr.rs, Surface::build)",
+              );
+            return { rgba, covered };
+          }
+          const covered = call(
+            [
+              s.pos,
+              s.tri,
+              s.nrm,
+              s.col,
+              s.lines,
+              s.viewProj,
+              s.params,
+              box,
+              node,
+              tv,
+            ],
+            [rgba],
+            ([p, tr, n, c, l, v, pa, b, nd, t2], [o]) =>
+              x.shade_lit!(
+                p,
+                s.pos.length,
+                tr,
+                s.tri.length,
+                n,
+                s.nrm.length,
+                c,
+                s.col.length,
+                l,
+                s.lines.length,
+                v,
+                pa,
+                s.params.length,
+                b,
+                box.length,
+                nd,
+                node.length,
+                t2,
+                tv.length,
+                w,
+                h,
+                opt.tile ?? 0,
+                o,
+              ),
+          );
+          if (covered < 0)
+            throw new Error(
+              "shade: the lit scene's arrays do not fit together (native/render/src/shade.rs, check)",
+            );
+          return { rgba, covered };
+        },
+      }
+    : undefined;
   return {
     mode: "wasm",
+    raster,
     crossings(P, T, weld) {
       const h = hits(T.length / 3);
       const w = weld ?? EMPTY_U32;

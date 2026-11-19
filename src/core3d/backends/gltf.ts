@@ -2905,3 +2905,322 @@ export function compareGlbFacts(a: GlbFacts, b: GlbFacts): string[] {
   eq("rig", a.rig, b.rig);
   return out;
 }
+
+// ---------------------------------------------------------------- the look's mesh from a .glb
+
+/** A .glb's triangles for the look (positions in the scene's frame), as the page's loader read them. */
+export interface GlbLookMesh {
+  positions: Float32Array;
+  indices: Uint32Array;
+  /** sRGB 0..1 per triangle: vertex colour (the first corner's) or material colour; null when all white. */
+  faceColors: Float32Array | null;
+  /** A material has a base colour texture. */
+  textured: boolean;
+  /** What the cpu renderer draws the textured mode from: per triangle corner, in triangle order. */
+  surface: GlbLookSurface;
+}
+
+/** The surface of a .glb as the look draws it (glTF 2.0 core material, first UV set). */
+export interface GlbLookSurface {
+  /** 6 per triangle (TEXCOORD_0), zeros where a primitive has none. */
+  uv: Float32Array;
+  /** 9 per triangle, world frame, or null when a primitive has no NORMAL. */
+  normals: Float32Array | null;
+  /** 12 per triangle (TANGENT, xyz turned, w kept), or null when a primitive has none. */
+  tangents: Float32Array | null;
+  /** Material per triangle: index + 1, 0 for none. */
+  matOf: Uint32Array;
+  /** The file's materials, as JSON. */
+  materials: any[];
+  /** Texture index to image index. */
+  textures: number[];
+  /** Per texture: its sampler magnifies by nearest texel (magFilter 9728). */
+  nearest: boolean[];
+  /** Image bytes and MIME type by image index (null when not in the binary chunk). */
+  images: ({ data: Uint8Array; mime: string } | null)[];
+}
+
+const NORM: Record<number, number> = {
+  5120: 127,
+  5121: 255,
+  5122: 32767,
+  5123: 65535,
+};
+
+/**
+ * Reads a .glb's triangle meshes for the look service in Node (package B5; the studio page's
+ * GLTFLoader did this before): the default scene's nodes depth first, each node's primitives
+ * before its children, positions through the node's world matrix (matrix or TRS, three.js's
+ * compose and multiply order) and stored as f32, the first corner's COLOR_0 or else the
+ * material's base colour (linear to sRGB) per triangle. Triangles only (mode 4); compressed or
+ * sparse geometry is refused by name.
+ */
+export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const fail = (m: string): never => {
+    throw new Error(`glb: ${m}`);
+  };
+  if (bytes.byteLength < 20 || dv.getUint32(0, true) !== 0x46546c67)
+    fail("not a .glb file (no glTF magic)");
+  const jsLen = dv.getUint32(12, true);
+  const json = JSON.parse(
+    new TextDecoder().decode(bytes.subarray(20, 20 + jsLen)),
+  ) as Record<string, any>;
+  for (const ext of json.extensionsRequired ?? [])
+    if (
+      ext === "KHR_draco_mesh_compression" ||
+      ext === "EXT_meshopt_compression"
+    )
+      fail(`${ext} is not read; export the file without mesh compression`);
+  let bin: Uint8Array = new Uint8Array(0);
+  const o = 20 + jsLen;
+  if (o + 8 <= bytes.byteLength)
+    bin = bytes.subarray(o + 8, o + 8 + dv.getUint32(o, true));
+  const bdv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
+  const views: any[] = json.bufferViews ?? [];
+  const accessors: any[] = json.accessors ?? [];
+  const read = (i: number): { v: number[]; w: number; count: number } => {
+    const a = accessors[i];
+    const c = a && COMPONENT[a.componentType];
+    const w = a && WIDTH[a.type];
+    if (!a || !c || !w) return fail(`accessor ${i} is missing or bad`);
+    if (a.sparse)
+      fail(`accessor ${i} is sparse; sparse accessors are not read`);
+    const v = new Array<number>(a.count * w).fill(0);
+    if (a.bufferView !== undefined) {
+      const bv = views[a.bufferView];
+      const stride = bv.byteStride ?? c.size * w;
+      const start = (bv.byteOffset ?? 0) + (a.byteOffset ?? 0);
+      const rd = (bdv as any)[c.read].bind(bdv) as (
+        o: number,
+        le: boolean,
+      ) => number;
+      for (let e = 0; e < a.count; e++)
+        for (let k = 0; k < w; k++)
+          v[e * w + k] = rd(start + e * stride + k * c.size, true);
+    }
+    if (a.normalized && NORM[a.componentType]) {
+      const n = NORM[a.componentType];
+      for (let k = 0; k < v.length; k++) v[k] = Math.max(v[k] / n, -1);
+    }
+    return { v, w, count: a.count };
+  };
+  type M = number[]; // column-major 4 x 4, as three.js
+  const compose = (t: number[], q: number[], s: number[]): M => {
+    const [x, y, z, w] = q;
+    const x2 = x + x,
+      y2 = y + y,
+      z2 = z + z;
+    const xx = x * x2,
+      xy = x * y2,
+      xz = x * z2;
+    const yy = y * y2,
+      yz = y * z2,
+      zz = z * z2;
+    const wx = w * x2,
+      wy = w * y2,
+      wz = w * z2;
+    const [sx, sy, sz] = s;
+    return [
+      (1 - (yy + zz)) * sx,
+      (xy + wz) * sx,
+      (xz - wy) * sx,
+      0,
+      (xy - wz) * sy,
+      (1 - (xx + zz)) * sy,
+      (yz + wx) * sy,
+      0,
+      (xz + wy) * sz,
+      (yz - wx) * sz,
+      (1 - (xx + yy)) * sz,
+      0,
+      t[0],
+      t[1],
+      t[2],
+      1,
+    ];
+  };
+  const mul = (a: M, b: M): M => {
+    const r = new Array<number>(16);
+    for (let col = 0; col < 4; col++)
+      for (let row = 0; row < 4; row++)
+        r[col * 4 + row] =
+          a[row] * b[col * 4] +
+          a[4 + row] * b[col * 4 + 1] +
+          a[8 + row] * b[col * 4 + 2] +
+          a[12 + row] * b[col * 4 + 3];
+    return r;
+  };
+  const toSrgb = (c: number) =>
+    c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055;
+  const nodes: any[] = json.nodes ?? [];
+  const meshes: any[] = json.meshes ?? [];
+  const materials: any[] = json.materials ?? [];
+  const pos: number[] = [],
+    idx: number[] = [],
+    cols: number[] = [];
+  const uvs: number[] = [],
+    nrms: number[] = [],
+    tans: number[] = [],
+    matOf: number[] = [];
+  let allNormals = true,
+    allTangents = true;
+  let hasColor = false,
+    hasTexture = false;
+  const visit = (ni: number, parent: M) => {
+    const n = nodes[ni];
+    if (!n) fail(`node ${ni} is missing`);
+    const local: M = n.matrix
+      ? n.matrix.slice()
+      : compose(
+          n.translation ?? [0, 0, 0],
+          n.rotation ?? [0, 0, 0, 1],
+          n.scale ?? [1, 1, 1],
+        );
+    const e = mul(parent, local);
+    if (n.mesh !== undefined)
+      for (const p of meshes[n.mesh]?.primitives ?? []) {
+        if ((p.mode ?? 4) !== 4) continue;
+        if (p.attributes?.POSITION === undefined) continue;
+        if (p.extensions?.KHR_draco_mesh_compression)
+          fail(
+            "KHR_draco_mesh_compression is not read; export without mesh compression",
+          );
+        const P = read(p.attributes.POSITION);
+        const base = pos.length / 3;
+        for (let i = 0; i < P.count; i++) {
+          const x = P.v[i * 3],
+            y = P.v[i * 3 + 1],
+            z = P.v[i * 3 + 2];
+          const w = 1 / (e[3] * x + e[7] * y + e[11] * z + e[15]);
+          pos.push(
+            (e[0] * x + e[4] * y + e[8] * z + e[12]) * w,
+            (e[1] * x + e[5] * y + e[9] * z + e[13]) * w,
+            (e[2] * x + e[6] * y + e[10] * z + e[14]) * w,
+          );
+        }
+        const ind =
+          p.indices !== undefined
+            ? read(p.indices).v
+            : Array.from({ length: P.count }, (_, i) => i);
+        const UV =
+          p.attributes.TEXCOORD_0 !== undefined
+            ? read(p.attributes.TEXCOORD_0)
+            : null;
+        const N =
+          p.attributes.NORMAL !== undefined ? read(p.attributes.NORMAL) : null;
+        const TG =
+          p.attributes.TANGENT !== undefined
+            ? read(p.attributes.TANGENT)
+            : null;
+        if (!N) allNormals = false;
+        if (!TG) allTangents = false;
+        // the normal matrix: the inverse transpose of the upper 3 x 3
+        const [a0, a1, a2, b0, b1, b2, c0, c1, c2] = [
+          e[0],
+          e[1],
+          e[2],
+          e[4],
+          e[5],
+          e[6],
+          e[8],
+          e[9],
+          e[10],
+        ];
+        const det =
+          a0 * (b1 * c2 - b2 * c1) -
+          b0 * (a1 * c2 - a2 * c1) +
+          c0 * (a1 * b2 - a2 * b1);
+        const id = det === 0 ? 0 : 1 / det;
+        const nm = [
+          (b1 * c2 - b2 * c1) * id,
+          (b2 * c0 - b0 * c2) * id,
+          (b0 * c1 - b1 * c0) * id,
+          (a2 * c1 - a1 * c2) * id,
+          (a0 * c2 - a2 * c0) * id,
+          (a1 * c0 - a0 * c1) * id,
+          (a1 * b2 - a2 * b1) * id,
+          (a2 * b0 - a0 * b2) * id,
+          (a0 * b1 - a1 * b0) * id,
+        ];
+        const corner = (vi: number) => {
+          if (UV) uvs.push(UV.v[vi * 2], UV.v[vi * 2 + 1]);
+          else uvs.push(0, 0);
+          if (N) {
+            const x = N.v[vi * 3],
+              y = N.v[vi * 3 + 1],
+              z = N.v[vi * 3 + 2];
+            const q = [
+              nm[0] * x + nm[1] * y + nm[2] * z,
+              nm[3] * x + nm[4] * y + nm[5] * z,
+              nm[6] * x + nm[7] * y + nm[8] * z,
+            ];
+            const l = Math.hypot(q[0], q[1], q[2]) || 1;
+            nrms.push(q[0] / l, q[1] / l, q[2] / l);
+          } else nrms.push(0, 0, 1);
+          if (TG) {
+            const x = TG.v[vi * 4],
+              y = TG.v[vi * 4 + 1],
+              z = TG.v[vi * 4 + 2];
+            tans.push(
+              e[0] * x + e[4] * y + e[8] * z,
+              e[1] * x + e[5] * y + e[9] * z,
+              e[2] * x + e[6] * y + e[10] * z,
+              TG.v[vi * 4 + 3],
+            );
+          } else tans.push(1, 0, 0, 1);
+        };
+        const mat = p.material !== undefined ? materials[p.material] : null;
+        if (mat?.pbrMetallicRoughness?.baseColorTexture) hasTexture = true;
+        const f = mat?.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1];
+        const mc = [toSrgb(f[0]), toSrgb(f[1]), toSrgb(f[2])];
+        const C =
+          p.attributes.COLOR_0 !== undefined
+            ? read(p.attributes.COLOR_0)
+            : null;
+        for (let t = 0; t + 2 < ind.length; t += 3) {
+          idx.push(base + ind[t], base + ind[t + 1], base + ind[t + 2]);
+          for (let k = 0; k < 3; k++) corner(ind[t + k]);
+          matOf.push(p.material !== undefined ? p.material + 1 : 0);
+          if (C) {
+            hasColor = true;
+            const k = ind[t] * C.w;
+            cols.push(C.v[k], C.v[k + 1], C.v[k + 2]);
+          } else {
+            cols.push(mc[0], mc[1], mc[2]);
+            if (mc[0] < 0.99 || mc[1] < 0.99 || mc[2] < 0.99) hasColor = true;
+          }
+        }
+      }
+    for (const c of n.children ?? []) visit(c, e);
+  };
+  const I: M = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const scene = (json.scenes ?? [])[json.scene ?? 0];
+  for (const ni of scene?.nodes ?? []) visit(ni, I);
+  return {
+    positions: Float32Array.from(pos),
+    indices: Uint32Array.from(idx),
+    faceColors: hasColor ? Float32Array.from(cols) : null,
+    textured: hasTexture,
+    surface: {
+      uv: Float32Array.from(uvs),
+      normals: allNormals && idx.length ? Float32Array.from(nrms) : null,
+      tangents: allTangents && idx.length ? Float32Array.from(tans) : null,
+      matOf: Uint32Array.from(matOf),
+      materials,
+      textures: (json.textures ?? []).map((t: any) => t.source ?? -1),
+      nearest: (json.textures ?? []).map(
+        (t: any) => (json.samplers ?? [])[t.sampler]?.magFilter === 9728,
+      ),
+      images: (json.images ?? []).map((im: any) => {
+        if (im.bufferView === undefined) return null;
+        const bv = views[im.bufferView];
+        const at = bv.byteOffset ?? 0;
+        return {
+          data: bin.subarray(at, at + bv.byteLength),
+          mime: im.mimeType ?? "image/png",
+        };
+      }),
+    },
+  };
+}
