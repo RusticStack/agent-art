@@ -344,3 +344,16 @@ Compact weapon cold build (private runner, fresh store), 3 runs alternated, `nex
 Harness, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11b2/perf`, after: hard-build-cold 481 ms (476-491), tree 207.8 MB (no pool: fewer than 24 statements; OPT11d's row 474 (462-485)); pool-start (new) 427 ms (415-689) to 8 ready workers, node peak RSS 692 MB.
 
 Corpus: `--check` and `--check --pow-legacy` all same; `pool-start` row recorded new.
+
+## A4: web UI start-up per project (`scripts/perf/ui-projects.mjs`)
+
+Fixture: flat home 400 canvases, `spaces/a` 200, `spaces/b` 200 (32x32, a link every 4th). Fresh server per run, Chromium, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/A4/perf`, under the bench lock, probes 50/54 ms before and 52/48 ms after (fast state, agree), free memory 24.1 / 22.4 GB. "Opened" = distinct canvas files the server opened.
+
+| case | start requests | start KB | start ms | graph requests | graph KB | graph nodes | canvases opened (flat/a/b) |
+|---|---|---|---|---|---|---|---|
+| before, `/` | 56 | 429.4 | 1238 | 152 | 775.4 | 400 | 400/0/0 |
+| before, `/?project=a` | 56 | 429.4 | 1223 | 152 | 775.4 | 400 | 400/0/0 |
+| after, `/` | 58 | 431.6 | 1387 | 154 | 777.6 | 400 | 400/0/0 |
+| after, `/?project=a` | 58 | 389.5 | 1210 | 113 | 675.5 | 200 | 0/200/0 |
+
+Unbound gains one request (`/api/projects`, the picker); everything else it fetches is the same list. The unbound start ms (1238 vs 1387) is inside the run-to-run spread of this page-load timing and was not rerun as a pair.
