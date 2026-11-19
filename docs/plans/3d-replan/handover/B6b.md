@@ -34,3 +34,12 @@ Six of the seven remaining kinds now draw on the cpu, plus the two fixes B6 drew
 ## Identity
 
 `test/3d/look/surface-identity.test.ts` (new cases: pane, pane in colours, detail on clay, detail on materials, bump, cut-out, surround backdrop with a perspective view) and the new `test/3d/look/glb-surface-identity.test.ts`: native 1, 4 and 24 threads equal WASM in every case. Corpus: see the report and `docs/architecture/identity.md`.
+
+## Memory, `npm run t3d -- test/3d/look` (treepeak, 3 runs each, alternated, about 30.9 GB free)
+
+| run | wall s | tree peak MB | failures |
+|---|---|---|---|
+| before (wp/B6-render) | 32.7, 32.1, 31.8 | 5,587, 5,449, 5,666 | the 2 known (renderer-backend refusal; light-marks speed) |
+| after | 31.6, 31.1, 31.0 | 6,129, 6,044, 5,991 | the 2 known, plus 2 fixed after these runs (glb nearest sampler, surround backdrop text) |
+
+The peak rose by about 480 MB (median 5,587 to 6,044): the kinds now drawn on the cpu add native work while the browser is still opened by the reference sheets. Not separated further.
