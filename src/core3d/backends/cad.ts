@@ -299,10 +299,63 @@ export function loadCad(
   options: { importer?: Importer; fresh?: boolean } = {},
 ): Promise<Cad> {
   if (options.importer) return open(options.importer);
+  stopIdleTimer();
   // a new library instance with its own memory (after one stopped); it becomes the cached one
   if (options.fresh) return (loaded = open(defaultImporter));
   loaded ??= open(defaultImporter);
   return loaded;
+}
+
+/**
+ * Drops the cached library instance and replicad's pointer to it, so its memory (which grows and
+ * never shrinks) is freed once nothing made in it is held. A `Cad` still held keeps working; the
+ * next `loadCad()` loads a new instance (about 70 ms: the compiled module is kept by the engine).
+ */
+export function releaseCad(): void {
+  stopIdleTimer();
+  loaded = null;
+  if (!replicadLib || replicadOn === null) return;
+  // replicad also keeps the last instance in its table of shape kinds, rebuilt whenever the
+  // pointer changes: point it at a stand-in, let one kind lookup rebuild the table on it (the
+  // stand-in shape has no kind, so the lookup throws), then clear the pointer
+  replicadLib.setOC({ TopAbs_ShapeEnum: {} });
+  try {
+    replicadLib.downcast({ IsNull: () => false, ShapeType: () => -1 });
+  } catch {
+    // expected: no kind
+  }
+  replicadLib.setOC(null);
+  replicadOn = null;
+}
+
+/** How long the cached instance is kept after a build before `cadBuilt` releases it, ms. */
+export const CAD_IDLE_MS = 5000;
+/** A cached instance whose memory has reached this is released as soon as its build ends. */
+export const CAD_RELEASE_BYTES = 512 * 1024 * 1024;
+
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
+}
+
+/**
+ * Says a build on `cad` has ended. When `cad` is the cached instance it is released at once if
+ * its memory has reached `CAD_RELEASE_BYTES`, otherwise after `idleMs` with no `loadCad()` call,
+ * so consecutive builds keep the warm instance and an idle process gives the memory back. The
+ * timer does not keep the process alive.
+ */
+export async function cadBuilt(cad: Cad, idleMs = CAD_IDLE_MS): Promise<void> {
+  const p = loaded;
+  if (!p || (await p.catch(() => null)) !== cad || loaded !== p) return;
+  if (cad.memoryBytes() >= CAD_RELEASE_BYTES || idleMs <= 0) {
+    releaseCad();
+    return;
+  }
+  stopIdleTimer();
+  idleTimer = setTimeout(releaseCad, idleMs);
+  idleTimer.unref?.();
 }
 
 const missing = (cause: unknown): Error =>
@@ -330,9 +383,12 @@ async function open(importer: Importer): Promise<Cad> {
 // replicad keeps one library instance for the whole process (setOC): an instance points it at
 // itself before each replicad call, so two instances can live side by side
 let replicadOn: unknown = null;
+// the replicad module last pointed at an instance (releaseCad clears its pointer)
+let replicadLib: any = null;
 
 function makeCad(OC: any, R0: any, importer: Importer): Cad {
   const S = MM_PER_M;
+  replicadLib = R0;
   const useR = (): any => {
     if (replicadOn !== OC) {
       R0.setOC(OC);

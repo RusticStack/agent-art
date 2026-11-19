@@ -6,7 +6,7 @@
 // the moveOp call that puts the finish last. `place` yields placed parts, not a solid, and is
 // added unwrapped.
 
-import { loadCad } from "../backends/cad.ts";
+import { cadBuilt, loadCad } from "../backends/cad.ts";
 import type { Cad } from "../backends/cad.ts";
 import type {
   EvalArgs,
@@ -202,7 +202,9 @@ export async function rebuildHard(
   const lost = build.refusals.find(
     (x) => x.code === "library.lost" || LOST.test(x.cause),
   );
-  if (!lost)
+  if (!lost) {
+    // the cached instance is kept warm for the next build, then given back when idle
+    void cadBuilt(cad);
     return {
       report: asRebuildReport(build),
       build,
@@ -211,6 +213,7 @@ export async function rebuildHard(
       builder,
       restarted: null,
     };
+  }
   try {
     builder.dispose();
   } catch {
@@ -220,6 +223,7 @@ export async function rebuildHard(
   builder = new HardBuilder(next, opts);
   build = await builder.build(doc, how);
   const report = asRebuildReport(build);
+  void cadBuilt(next);
   return {
     report,
     build,
