@@ -1,7 +1,7 @@
 // The generated test solids of the surface tests: a chamfered block with pockets and a boss, a
 // round body with rings (both exact, meshed with one region per named face), and a faceted soft
 // body with creases (mesh kernel). Built once per process and cached.
-import { loadCad } from "../../../src/core3d/backends/cad.ts";
+import { cadBuilt, loadCad } from "../../../src/core3d/backends/cad.ts";
 import { loadMesh } from "../../../src/core3d/backends/mesh.ts";
 import { addOps, createDoc, Rebuilder } from "../../../src/core3d/doc/index.ts";
 import type { AssetDoc, JsonObject } from "../../../src/core3d/doc/index.ts";
@@ -131,6 +131,8 @@ async function buildHard(name: string, steps: Step[], last: string) {
   if (!r.ok) throw new Error(`${name}: ${r.error?.message}`);
   const mesh = partMesh(cad, r.results.get(last) as Part, 0.0002);
   rb.dispose();
+  // the mesh is plain arrays: the library's memory is given back before the surface work
+  await cadBuilt(cad, 0);
   return { mesh, doc };
 }
 
