@@ -13,23 +13,29 @@
 // Package B4 adds the textured mode (surface maps: base colour, metallic-roughness with its
 // occlusion, emissive, normal map in file or screen tangents, alpha test), materials (clear coat,
 // thin glass), the three surrounds prefiltered (envmap.ts) and the mat's contact shadow.
-import { vfontPixels } from "../../base/vfont.js";
+import { vfontPixels, vfontWidth } from "../../base/vfont.js";
 import { decodePNG, encodePNG } from "../../base/png.js";
 import { Bvh } from "../surface/bvh.ts";
 import {
   FAULT,
+  drawOutlines,
   fillTriangles,
+  fontSafe,
   fitStats,
   hexRgb as overlayRgb,
   idsOf,
   lines as drawLines,
   markDisc,
+  overBackground,
+  referenceMask,
+  resampleCrop,
   regionSpots,
+  ring,
   stroke,
   surfaceDepth,
   toPixel,
 } from "./overlay.ts";
-import type { FitNumbers, Tile } from "./overlay.ts";
+import type { FitNumbers, RefOutline, Tile } from "./overlay.ts";
 import type {
   LitScene,
   RasterKernels,
@@ -45,6 +51,7 @@ import type {
   TileRect,
   WireSheet,
   WireSheetRequest,
+  WireView,
 } from "../backends/renderer.ts";
 import { bytesOf } from "../backends/renderer.ts";
 import { glbLookMesh } from "../backends/gltf.ts";
@@ -180,6 +187,9 @@ const KNOWN = new Set([
   "detail",
   "glb",
   "glbImages",
+  "reference",
+  "referenceExtra",
+  "referencePixels",
 ]);
 
 /** Textured mode's own surround strength (studio.js ENV_INTENSITY). */
@@ -192,6 +202,8 @@ export function cpuUnsupported(req: Req): string | null {
     if (!empty(v)) return k;
   }
   if (req.textured && !req.texture && !req.glb) return "textured (a .glb file)";
+  if (req.reference && !req.referencePixels)
+    return "reference (its picture not decoded: referencePixels)";
 
   if (
     req.scale &&
@@ -321,6 +333,19 @@ class Canvas {
       );
     }
   }
+  /** The rows of a rectangle (inside the canvas), as a tile's RGBA. */
+  extract(x: number, y: number, w: number, h: number): Uint8Array {
+    const o = new Uint8Array(w * h * 4);
+    for (let j = 0; j < h; j++)
+      o.set(
+        this.rgba.subarray(
+          ((y + j) * this.w + x) * 4,
+          ((y + j) * this.w + x + w) * 4,
+        ),
+        j * w * 4,
+      );
+    return o;
+  }
   /** Text at cap height `cap`, its baseline at `base`; align left from x, or right ending at x. */
   text(
     s: string,
@@ -329,8 +354,9 @@ class Canvas {
     cap: number,
     c: V3,
     align: "left" | "right",
+    weight = 0.35,
   ): void {
-    const p = vfontPixels(s, cap, { weight: 0.35 });
+    const p = vfontPixels(s, cap, { weight });
     const left = Math.round(align === "left" ? x + p.left : x - p.width + 1);
     const top = Math.round(base - p.baseline);
     for (let j = 0; j < p.height; j++)
@@ -362,7 +388,7 @@ function label(
   const cap = Math.round(band * CAP_SHARE);
   const base = Math.round(y + band / 2 + cap / 2);
   const col = hexRgb(LABEL);
-  cv.text(text, x + 10, base, cap, col, "left");
+  cv.text(fontSafe(text), x + 10, base, cap, col, "left");
   if (mpp) {
     const len = niceLength(mpp * w * 0.25);
     const px = Math.round(len / mpp);
@@ -1560,6 +1586,283 @@ function viewText(v: Req["views"][number]): string {
   return `${v.name}  (az ${v.az}, el ${v.el})`;
 }
 
+// ---- references and overlay (studio.js `sheet`, package B6c)
+type WireRef = NonNullable<WireSheetRequest["reference"]>;
+type RefExtra = {
+  outlines?: RefOutline[];
+  gap?: boolean;
+  overlay?: boolean;
+  hidden?: "faint" | "off" | "full";
+  opacity?: number;
+};
+/** The reference crop, scaled to the row and mirrored when asked (`referencePixels`). */
+export type RefPixels = { rgba: Uint8Array; w: number; h: number };
+
+/** Where the reference crop sits and how big the row is (studio.js `sheet`, `refRow`). */
+function refGeometry(ref: WireRef, imgW: number, imgH: number, tile: number) {
+  let [cx, cy, cw, ch] = ref.crop || [0, 0, imgW, imgH];
+  cx = Math.max(0, Math.min(imgW - 1, cx));
+  cy = Math.max(0, Math.min(imgH - 1, cy));
+  cw = Math.max(1, Math.min(imgW - cx, cw));
+  ch = Math.max(1, Math.min(imgH - cy, ch));
+  const H = ref.height || tile;
+  const free = Math.min(Math.max((H * cw) / ch, H * 0.5), H * 2.5);
+  // at a known scale the crop keeps its own aspect, so pixels map to metres exactly
+  const W = Math.round(ref.mpp || ref.view.camera ? (H * cw) / ch : free);
+  return { crop: [cx, cy, cw, ch], W, H };
+}
+
+/**
+ * The reference crop at the row's size, in Node: the picture decoded by sharp and turned by its
+ * EXIF orientation (as the page's createImageBitmap), the crop (fractions kept, as drawImage)
+ * scaled to W x H by `resampleCrop` (a Mitchell-Netravali cubic, B = C = 1/3, widened on a
+ * downscale, on premultiplied alpha), laid over the band colour where it is see-through and
+ * mirrored for `flip`. The page drew it with canvas high-quality smoothing (see the B6c handover
+ * for how far the two differ).
+ */
+export async function referencePixels(req: {
+  reference?: WireSheetRequest["reference"];
+  tile: number;
+}): Promise<RefPixels & { imgW: number; imgH: number }> {
+  const ref = req.reference!;
+  const { default: sharp } = await import("sharp");
+  const src = await sharp(bytesOf(ref.data))
+    .rotate()
+    .toColourspace("srgb")
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const imgW = src.info.width,
+    imgH = src.info.height;
+  const { crop, W, H } = refGeometry(ref, imgW, imgH, req.tile);
+  const pm = resampleCrop(new Uint8Array(src.data), imgW, imgH, crop, W, H);
+  const band = hexRgb(BAND).map((c) => c * 255) as V3;
+  const rgba = overBackground(pm, W, H, band, !!ref.flip);
+  return { rgba, w: W, h: H, imgW, imgH };
+}
+
+type RefRow = {
+  pixels: Uint8Array;
+  crop: number[];
+  W: number;
+  H: number;
+  view: WireView;
+  flip: boolean;
+  mpp: number | null;
+  at: number[] | null;
+  overlay: boolean;
+  gap: boolean;
+  hidden: "faint" | "off" | "full";
+  opacity: number | null;
+  outlines: RefOutline[];
+};
+
+function referenceRow(req: Req): RefRow {
+  const ref = req.reference!;
+  const px = req.referencePixels as
+    (RefPixels & { imgW: number; imgH: number }) | undefined;
+  if (!px) throw new Error("look: the reference picture was not decoded");
+  const extra = (req.referenceExtra as RefExtra | null | undefined) ?? null;
+  const { crop, W, H } = refGeometry(ref, px.imgW, px.imgH, req.tile);
+  return {
+    pixels: px.rgba,
+    crop,
+    W,
+    H,
+    view: ref.view,
+    flip: !!ref.flip,
+    mpp: ref.mpp || null,
+    at: ref.at || null,
+    overlay:
+      !!(ref.mpp || ref.view.camera) && !(extra && extra.overlay === false),
+    gap: !(extra && extra.gap === false),
+    hidden: (extra && extra.hidden) || "faint",
+    opacity: extra && typeof extra.opacity === "number" ? extra.opacity : null,
+    outlines: (extra && extra.outlines) || [],
+  };
+}
+
+type DrawnView = {
+  t: Tile;
+  mpp: number | null;
+  placed: { n: number; x: number; y: number }[];
+  fitOut: FitNumbers[] | null;
+  pos: Float64Array;
+  tri: Uint32Array;
+  lines: Float64Array;
+};
+
+const OVERLAY_EDGE: V3 = [255, 216, 74];
+const OVERLAY_OUTLINE = [255, 140, 26];
+
+/** The reference row drawn into the sheet: picture, model at its scale, overlay, outlines. */
+function referenceRowDraw(
+  cv: Canvas,
+  row: RefRow,
+  req: Req,
+  raster: RasterKernels,
+  opt: { threads?: number },
+  drawView: (
+    v: WireView,
+    w: number,
+    h: number,
+    o: { mpp?: number | null; shift?: number[] | null },
+  ) => DrawnView,
+  tiles: TileRect[],
+): { overlay: WireSheet["overlay"]; outlineKey: string[] } {
+  const { band, gap } = req;
+  const { crop, H, W, view, flip } = row;
+  const s = H / crop[3]; // sheet pixels per crop pixel
+  const mppD = row.mpp ? row.mpp / s : null;
+  label(cv, flip ? "reference (mirrored)" : "reference", 0, 0, W, band, mppD);
+  cv.blit(row.pixels, 0, band, W, H);
+  tiles.push({ name: "reference", x: 0, y: band, w: W, h: H, mpp: mppD });
+  // model at the reference's scale, its centre where the reference says (default: crop centre);
+  // a mirrored crop is drawn right to left, so the picture pixel is mirrored too
+  const shift = row.at
+    ? [
+        (flip ? W - row.at[0] * s : row.at[0] * s) - W / 2,
+        row.at[1] * s - H / 2,
+      ]
+    : null;
+  const v = drawView(view, W, H, { mpp: mppD, shift });
+  cv.blit(v.t.rgba, W + gap, band, W, H);
+  label(cv, viewText(view), W + gap, 0, W, band, v.mpp);
+  tiles.push({
+    name: view.name,
+    az: view.az,
+    el: view.el,
+    x: W + gap,
+    y: band,
+    w: W,
+    h: H,
+    mpp: v.mpp,
+    marks: v.placed,
+    ...(v.fitOut ? { fit: v.fitOut } : {}),
+  } as TileRect);
+  let overlay: WireSheet["overlay"] = null;
+  if (row.overlay) {
+    // overlay: the reference crop, dimmed, with the model's outline and edges drawn over it
+    const ox = 2 * (W + gap);
+    const od = row.pixels.slice();
+    const over = row.opacity;
+    if (over === null)
+      for (let i = 0; i < W * H; i++)
+        for (let c = 0; c < 3; c++)
+          od[i * 4 + c] = Math.round(od[i * 4 + c] * 0.65);
+    const triIds = idsOf(raster, v.t, v.pos, v.tri, null, opt.threads);
+    const modelMask = Uint8Array.from(triIds, (id) => (id ? 1 : 0));
+    // the gap is measured against the picture only when asked (default)
+    const refMask = row.gap ? referenceMask(row.pixels, W, H) : null;
+    const gr = refMask ? raster.gap(modelMask, refMask, W, H) : null;
+    const g = gr && gr.gap ? gr.gap : null;
+    const modelOutline = g
+      ? gr!.outline
+      : row.gap
+        ? null
+        : raster.outline(modelMask, W, H);
+    // feature edges: 1 px lines (as WebGL line segments); near ones in front of the surface
+    const edgeTile = (depth: Float64Array | null) => {
+      const lt: Tile = {
+        rgba: new Uint8Array(W * H * 4),
+        w: W,
+        h: H,
+        vp: v.t.vp,
+      };
+      drawLines(lt, v.lines, [255, 255, 255], 1, depth);
+      return lt.rgba;
+    };
+    const lp = edgeTile(null);
+    const vis =
+      row.hidden !== "full"
+        ? edgeTile(surfaceDepth(v.t, v.pos, v.tri, triIds))
+        : null;
+    if (over !== null) {
+      const ours = v.t.rgba;
+      for (let i = 0; i < W * H; i++)
+        if (modelMask[i])
+          for (let c = 0; c < 3; c++)
+            od[i * 4 + c] = Math.round(
+              od[i * 4 + c] * (1 - over) + ours[i * 4 + c] * over,
+            );
+    } else
+      for (let i = 0; i < W * H; i++) {
+        if (!lp[i * 4]) continue;
+        const near = !vis || vis[i * 4] > 0;
+        if (!near && row.hidden === "off") continue;
+        // far side: faint (a third of the line colour over the picture)
+        const k = near ? 1 : 0.3;
+        for (let c = 0; c < 3; c++)
+          od[i * 4 + c] = Math.round(
+            od[i * 4 + c] * (1 - k) + OVERLAY_EDGE[c] * k,
+          );
+      }
+    if (modelOutline)
+      for (let i = 0; i < W * H; i++)
+        if (modelOutline[i])
+          for (let c = 0; c < 3; c++) od[i * 4 + c] = OVERLAY_OUTLINE[c];
+    cv.blit(od, ox, band, W, H);
+    if (g) {
+      const whole: Tile = { rgba: cv.rgba, w: cv.w, h: cv.h, vp: v.t.vp };
+      ring(whole, ox + g.x, band + g.y, 16, 3, FAULT);
+      overlay = {
+        gapPx: g.px / s,
+        at: [crop[0] + (flip ? W - g.x : g.x) / s, crop[1] + g.y / s],
+        on: g.onModel ? "model" : "reference",
+      };
+    }
+    label(
+      cv,
+      g
+        ? `overlay${over !== null ? ` (ours at ${Math.round(over * 100)} %)` : ""}: largest gap ${(g.px / s).toFixed(1)} px`
+        : row.gap
+          ? "overlay: no outline found"
+          : "overlay: model outline (orange) over the picture",
+      ox,
+      0,
+      W,
+      band,
+      mppD,
+    );
+    tiles.push({ name: "overlay", x: ox, y: band, w: W, h: H, mpp: mppD });
+  }
+  let outlineKey: string[] = [];
+  if (row.outlines.length) {
+    const n = row.overlay ? 3 : 2;
+    const dropped = new Map<number, string>();
+    for (let i = 0; i < n; i++) {
+      const x = i * (W + gap);
+      const t: Tile = {
+        rgba: cv.extract(x, band, W, H),
+        w: W,
+        h: H,
+        vp: v.t.vp,
+      };
+      drawOutlines(t, row.outlines, s, flip, dropped);
+      cv.blit(t.rgba, x, band, W, H);
+    }
+    outlineKey = [...dropped].map(([k, val]) => `${k} ${val}`);
+    if (outlineKey.length) {
+      const keyH = band;
+      const cap = Math.round(band * CAP_SHARE);
+      let text = fontSafe(`labels: ${outlineKey.join(",  ")}`);
+      const maxW = n * W + (n - 1) * gap - 20;
+      const width = (x: string) => vfontWidth(x, { weight: 0.35 }) * cap;
+      while (text.length > 10 && width(text) > maxW)
+        text = `${text.slice(0, -4)}...`;
+      cv.text(
+        text,
+        10,
+        Math.round(band + H + keyH / 2 + cap / 2),
+        cap,
+        hexRgb(LABEL),
+        "left",
+      );
+    }
+  }
+  return { overlay, outlineKey };
+}
+
 /** One sheet on the CPU renderer. Call only when `cpuUnsupported(req)` is null. */
 export function cpuSheet(
   req: Req,
@@ -1582,8 +1885,15 @@ export function cpuSheet(
   if (L) bg = L.backdrop || L.ground || "#8d9196";
   if (req.surround === "dark") bg = DARK_SURROUND;
   const rows = Math.ceil(views.length / cols);
-  const width = cols * tile + (cols - 1) * gap;
-  const height = rows * (tile + band) + (rows - 1) * gap;
+  const refRow = req.reference ? referenceRow(req) : null;
+  // a strip under the reference row for outline labels that found no room beside their outline
+  const keyH = refRow && refRow.outlines.length ? band : 0;
+  const refW = refRow
+    ? refRow.W * (refRow.overlay ? 3 : 2) + gap * (refRow.overlay ? 2 : 1)
+    : 0;
+  const refH = refRow ? refRow.H + band + gap + keyH : 0;
+  const width = Math.max(cols * tile + (cols - 1) * gap, refW);
+  const height = refH + rows * (tile + band) + (rows - 1) * gap;
   const cv = new Canvas(width, height);
   cv.rect(0, 0, width, height, hexRgb(BAND));
   let shared: number | null = null;
@@ -1749,19 +2059,15 @@ export function cpuSheet(
     }
     return o;
   };
-  for (const [i, view] of views.entries()) {
-    const c = i % cols,
-      rr = Math.floor(i / cols);
-    const x = c * (tile + gap),
-      y = rr * (tile + band + gap);
-    // a picture camera keeps the picture's shape, centred in its tile
+  // one view drawn at tw x th: `mpp` fixes the orthographic scale, `shift` moves the model's
+  // box centre by (dx, dy) pixels in the tile (studio.js `placeCamera`)
+  const drawView = (
+    view: WireView,
+    tw: number,
+    th: number,
+    vopt: { mpp?: number | null; shift?: number[] | null },
+  ) => {
     const cam3 = view.camera ?? null;
-    const a3 = cam3 ? (cam3 as { aspect?: number }).aspect : undefined;
-    const asp = a3 && a3 > 0 ? a3 : 1;
-    const tw = asp >= 1 ? tile : Math.round(tile * asp);
-    const th = asp >= 1 ? Math.round(tile / asp) : tile;
-    const tx = x + (tile - tw) / 2,
-      ty = y + band + (tile - th) / 2;
     let q: Q, tr: V3, vp: Float64Array, mpp: number | null;
     if (cam3) {
       ({ q, tr, vp } = pictureCamera(model, cam3, tw, th));
@@ -1770,11 +2076,13 @@ export function cpuSheet(
       q = orient(view.az ?? 0, view.el ?? 0);
       tr = [0, 0, 0];
       const b = turnedBounds(model, q, req.focus, look);
-      mpp = shared || fitMpp(model, q, tile, tile, req.focus, look);
-      const halfW = (mpp * tile) / 2,
-        halfH = (mpp * tile) / 2;
-      const cx = (b.x0 + b.x1) / 2,
-        cy = (b.y0 + b.y1) / 2;
+      mpp = vopt.mpp || fitMpp(model, q, tw, th, req.focus, look);
+      const halfW = (mpp * tw) / 2,
+        halfH = (mpp * th) / 2;
+      const sx = vopt.shift ? vopt.shift[0] : 0,
+        sy = vopt.shift ? vopt.shift[1] : 0;
+      const cx = (b.x0 + b.x1) / 2 - sx * mpp,
+        cy = (b.y0 + b.y1) / 2 + sy * mpp;
       const depth = Math.max(b.z1 - b.z0, 1e-3);
       vp = orthoViewProj(
         cx - halfW,
@@ -1970,6 +2278,33 @@ export function cpuSheet(
       markDisc(t, px + 18, py - 18, f.n, FAULT);
       placed.push({ n: f.n, x: px, y: py });
     }
+    return { t, mpp, placed, fitOut, pos, tri, lines, q, tr };
+  };
+  // the reference row (studio.js `sheet`): picture, model at its scale, overlay
+  let overlayOut: WireSheet["overlay"] = null;
+  let outlineKey: string[] = [];
+  if (refRow) {
+    const r = referenceRowDraw(cv, refRow, req, raster, opt, drawView, tiles);
+    overlayOut = r.overlay;
+    outlineKey = r.outlineKey;
+  }
+  for (const [i, view] of views.entries()) {
+    const c = i % cols,
+      rr = Math.floor(i / cols);
+    const x = c * (tile + gap),
+      y = refH + rr * (tile + band + gap);
+    // a picture camera keeps the picture's shape, centred in its tile
+    const cam3 = view.camera ?? null;
+    const a3 = cam3 ? (cam3 as { aspect?: number }).aspect : undefined;
+    const asp = a3 && a3 > 0 ? a3 : 1;
+    const tw = asp >= 1 ? tile : Math.round(tile * asp);
+    const th = asp >= 1 ? Math.round(tile / asp) : tile;
+    const tx = x + (tile - tw) / 2,
+      ty = y + band + (tile - th) / 2;
+    const { t, mpp, placed, fitOut } = drawView(view, tw, th, {
+      mpp: cam3 ? null : shared,
+    });
+    const rgba = t.rgba;
     if (asp !== 1) cv.rect(x, y + band, tile, tile, hexRgb(BAND));
     cv.blit(rgba, Math.round(tx), Math.round(ty), tw, th);
     label(
@@ -2082,7 +2417,7 @@ export function cpuSheet(
     backdrop,
     values,
     probe,
-    overlay: null,
-    outlineKey: [],
+    overlay: overlayOut,
+    outlineKey,
   } as WireSheet;
 }

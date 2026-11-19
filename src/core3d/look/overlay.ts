@@ -1,7 +1,7 @@
 // What the page drew over or into a shaded tile, on the CPU (studio.js `buildMesh` hard edges,
 // seams and fault triangles; `renderView` marks and fit numbers): plain 2D drawing on the tile's
 // RGBA rows, with a depth picture of the visible surface for lines that hide behind the model.
-import { vfontPixels } from "../../base/vfont.js";
+import { VFONT_CHARS, vfontPixels, vfontWidth } from "../../base/vfont.js";
 import type { RasterKernels } from "../backends/kernels.ts";
 
 type V3 = [number, number, number];
@@ -437,5 +437,462 @@ export function regionSpots(
     if (a.n < 30) continue;
     out.push({ n: want.get(id)!, x: a.best % w, y: (a.best / w) | 0 });
   }
+  return out;
+}
+
+// ---- references and overlay (studio.js `sheet`, `referenceMask`, `drawOutlines`), package B6c
+
+/** Picture pixels that differ from the crop's border colour (median of the border), as studio.js
+ *  `referenceMask`: the sum of the three channel differences above 60. */
+export function referenceMask(
+  rgba: Uint8Array,
+  w: number,
+  h: number,
+): Uint8Array {
+  const border: number[][] = [[], [], []];
+  const take = (k: number) => {
+    for (let c = 0; c < 3; c++) border[c].push(rgba[k + c]);
+  };
+  for (let i = 0; i < w; i++) for (const j of [0, h - 1]) take((j * w + i) * 4);
+  for (let j = 0; j < h; j++) for (const i of [0, w - 1]) take((j * w + i) * 4);
+  const med = border.map((a) => a.sort((p, q) => p - q)[a.length >> 1]);
+  const mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const s =
+      Math.abs(rgba[i * 4] - med[0]) +
+      Math.abs(rgba[i * 4 + 1] - med[1]) +
+      Math.abs(rgba[i * 4 + 2] - med[2]);
+    mask[i] = s > 60 ? 1 : 0;
+  }
+  return mask;
+}
+
+/**
+ * A polyline of width `lw` px (pixels, y down) over the tile at `alpha`: each pixel takes the
+ * largest coverage of its segments (a join is not blended twice), with round joins and ends;
+ * `dash` [on, off] in px along the line, as canvas `setLineDash`, with butt dash ends.
+ */
+export function polyline(
+  t: Tile,
+  pts: number[][],
+  lw: number,
+  colour: V3,
+  alpha: number,
+  closed: boolean,
+  dash: [number, number] | null = null,
+): void {
+  const P = closed && pts.length > 2 ? [...pts, pts[0]] : pts;
+  const r = lw / 2;
+  const cov = new Map<number, number>();
+  let along = 0;
+  for (let s = 0; s + 1 < P.length; s++) {
+    const [ax, ay] = P[s],
+      [bx, by] = P[s + 1];
+    const dx = bx - ax,
+      dy = by - ay;
+    const L2 = dx * dx + dy * dy,
+      L = Math.sqrt(L2);
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - r - 1));
+    const x1 = Math.min(t.w - 1, Math.ceil(Math.max(ax, bx) + r + 1));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by) - r - 1));
+    const y1 = Math.min(t.h - 1, Math.ceil(Math.max(ay, by) + r + 1));
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const px = x + 0.5 - ax,
+          py = y + 0.5 - ay;
+        const u = L2 ? (px * dx + py * dy) / L2 : 0;
+        if (dash) {
+          if (u < 0 || u > 1) continue;
+          if ((along + u * L) % (dash[0] + dash[1]) >= dash[0]) continue;
+        }
+        const f = Math.min(1, Math.max(0, u));
+        const ex = px - dx * f,
+          ey = py - dy * f;
+        const c = Math.min(
+          1,
+          Math.max(0, r + 0.5 - Math.sqrt(ex * ex + ey * ey)),
+        );
+        if (c <= 0) continue;
+        const k = y * t.w + x;
+        if (c > (cov.get(k) ?? 0)) cov.set(k, c);
+      }
+    along += L;
+  }
+  for (const [k, c] of cov)
+    blend(t, k % t.w, Math.floor(k / t.w), colour, alpha * c);
+}
+
+/** A circle of radius R and line width lw (canvas `arc` and `stroke`), antialiased. */
+export function ring(
+  t: Tile,
+  cx: number,
+  cy: number,
+  R: number,
+  lw: number,
+  colour: V3,
+): void {
+  const r = lw / 2;
+  for (let y = Math.floor(cy - R - r - 1); y <= cy + R + r + 1; y++)
+    for (let x = Math.floor(cx - R - r - 1); x <= cx + R + r + 1; x++) {
+      const dx = x + 0.5 - cx,
+        dy = y + 0.5 - cy;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      blend(
+        t,
+        x,
+        y,
+        colour,
+        Math.min(1, Math.max(0, r + 0.5 - Math.abs(d - R))),
+      );
+    }
+}
+
+/** A filled rectangle at `alpha` (canvas fillRect: area coverage at the edges). */
+export function fillRect(
+  t: Tile,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  colour: V3,
+  alpha: number,
+): void {
+  for (let j = Math.floor(y); j < Math.ceil(y + h); j++)
+    for (let i = Math.floor(x); i < Math.ceil(x + w); i++) {
+      const cx = Math.min(i + 1, x + w) - Math.max(i, x);
+      const cy = Math.min(j + 1, y + h) - Math.max(j, y);
+      if (cx > 0 && cy > 0) blend(t, i, j, colour, alpha * cx * cy);
+    }
+}
+
+/** Text in vector capitals (cap height `cap`, `weight`), its pen at x and baseline at `base`. */
+export function textAt(
+  t: Tile,
+  s: string,
+  x: number,
+  base: number,
+  cap: number,
+  colour: V3,
+  weight: number,
+): void {
+  const p = vfontPixels(s, cap, { weight });
+  const left = Math.round(x + p.left);
+  const top = Math.round(base - p.baseline);
+  for (let j = 0; j < p.height; j++)
+    for (let i = 0; i < p.width; i++)
+      blend(t, left + i, top + j, colour, p.mask[j * p.width + i]);
+}
+
+/** A string the vector font can draw: capitals, a space for a character it has no glyph for. */
+export function fontSafe(s: string): string {
+  let o = "";
+  for (const ch of String(s).toUpperCase())
+    o += ch === " " || VFONT_CHARS.includes(ch) ? ch : " ";
+  return o;
+}
+
+/** One outline over the reference row (picture pixels relative to the crop). */
+export type RefOutline = {
+  name: string;
+  label: string;
+  points: number[][];
+  closed: boolean;
+  colour: string;
+  dashed: boolean;
+};
+
+/** The page's bold 14 px sans has capitals about 10 px high. */
+const LABEL_CAP = 10;
+const LABEL_WEIGHT = 0.55;
+
+/** Width in px of an outline label at the labels' size. */
+export const outlineTextWidth = (s: string) =>
+  vfontWidth(s, { weight: LABEL_WEIGHT }) * LABEL_CAP;
+
+/**
+ * Given outlines over one tile of the reference row (studio.js `drawOutlines`, the tile's own
+ * pixels, so it is clipped to the tile): lines first, then labels inside their outline when it
+ * has room, else beside it with a leader; a label with no free place leaves its number at the
+ * outline's centre and its name in `dropped` (the key under the row).
+ */
+export function drawOutlines(
+  t: Tile,
+  outlines: RefOutline[],
+  s: number,
+  flip: boolean,
+  dropped: Map<number, string>,
+): void {
+  const { w: W, h: H } = t;
+  const tx = (p: number[]) => [flip ? W - p[0] * s : p[0] * s, p[1] * s];
+  const th = 14 + 6;
+  const placed: number[][] = [];
+  const free = (r: number[]) =>
+    r[0] >= 2 &&
+    r[1] >= 2 &&
+    r[2] <= W - 2 &&
+    r[3] <= H - 2 &&
+    !placed.some(
+      (q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1],
+    );
+  const polys = outlines.map((o) => o.points.map(tx));
+  // lines first, so no line is drawn over a label
+  outlines.forEach((o, i) => {
+    const dash: [number, number] | null = o.dashed ? [9, 6] : null;
+    polyline(t, polys[i], 4, [0, 0, 0], 0.5, o.closed, dash);
+    polyline(t, polys[i], 2, hexRgb(o.colour), 1, o.closed, dash);
+  });
+  // small outlines first: they have the fewest places
+  const order = outlines
+    .map((o, i) => {
+      const xs = polys[i].map((p) => p[0]),
+        ys = polys[i].map((p) => p[1]);
+      const b = [
+        Math.min(...xs),
+        Math.min(...ys),
+        Math.max(...xs),
+        Math.max(...ys),
+      ];
+      return { o, i, b, area: (b[2] - b[0]) * (b[3] - b[1]) };
+    })
+    .filter((e) => e.o.label !== "")
+    .sort((a, b) => a.area - b.area || a.i - b.i);
+  // numbers count labelled outlines only, in the given order
+  const numOf = new Map<number, number>();
+  outlines.forEach((o, i) => {
+    if (o.label !== "") numOf.set(i, numOf.size + 1);
+  });
+  // the page's middle baseline one pixel down: the capitals centred there
+  const ink = (x: number, mid: number, text: string, c: V3) =>
+    textAt(
+      t,
+      text,
+      x,
+      Math.round(mid + 1 + LABEL_CAP / 2),
+      LABEL_CAP,
+      c,
+      LABEL_WEIGHT,
+    );
+  for (const { o, i, b } of order) {
+    const num = numOf.get(i)!;
+    const colour = hexRgb(o.colour);
+    const text = fontSafe(`${num} ${o.label}`);
+    const tw = outlineTextWidth(text) + 8;
+    const cx = (b[0] + b[2]) / 2,
+      cy = (b[1] + b[3]) / 2;
+    let rect: number[] | null = null,
+      leader: number[] | null = null;
+    if (
+      o.closed &&
+      b[2] - b[0] >= tw + 6 &&
+      b[3] - b[1] >= th + 4 &&
+      insidePoly([cx, cy], polys[i])
+    ) {
+      const r = [cx - tw / 2, cy - th / 2, cx + tw / 2, cy + th / 2];
+      if (free(r)) rect = r;
+    }
+    if (!rect)
+      for (const d of [12, 40, 80])
+        for (const [dx, dy] of [
+          [1, 0],
+          [-1, 0],
+          [0, -1],
+          [0, 1],
+          [1, -1],
+          [-1, -1],
+          [1, 1],
+          [-1, 1],
+        ]) {
+          if (rect) break;
+          const x = dx > 0 ? b[2] + d : dx < 0 ? b[0] - d - tw : cx - tw / 2;
+          const y = dy > 0 ? b[3] + d : dy < 0 ? b[1] - d - th : cy - th / 2;
+          const r = [x, y, x + tw, y + th];
+          if (free(r)) {
+            rect = r;
+            // leader from the label's nearest corner or side to the outline's box
+            const lx = Math.max(r[0], Math.min(cx, r[2])),
+              ly = Math.max(r[1], Math.min(cy, r[3]));
+            leader = [
+              lx,
+              ly,
+              Math.max(b[0], Math.min(lx, b[2])),
+              Math.max(b[1], Math.min(ly, b[3])),
+            ];
+          }
+        }
+    if (!rect) {
+      // no room: the number alone at the outline's centre, the name in the key under the row
+      dropped.set(num, o.label);
+      const n = String(num);
+      const w = outlineTextWidth(n) + 8;
+      fillRect(t, cx - w / 2, cy - th / 2, w, th, [0, 0, 0], 0.7);
+      ink(cx - w / 2 + 4, cy, n, colour);
+      continue;
+    }
+    placed.push(rect);
+    if (leader)
+      polyline(
+        t,
+        [
+          [leader[0], leader[1]],
+          [leader[2], leader[3]],
+        ],
+        1.5,
+        colour,
+        1,
+        false,
+      );
+    fillRect(t, rect[0], rect[1], tw, th, [0, 0, 0], 0.7);
+    ink(rect[0] + 4, (rect[1] + rect[3]) / 2, text, colour);
+  }
+}
+
+function insidePoly(p: number[], poly: number[][]): boolean {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i],
+      b = poly[j];
+    if (
+      a[1] > p[1] !== b[1] > p[1] &&
+      p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]
+    )
+      c = !c;
+  }
+  return c;
+}
+
+/** Mitchell-Netravali cubic (B = C = 1/3). */
+function mitchell(x: number): number {
+  const a = Math.abs(x);
+  if (a < 1) return (7 * a * a * a - 12 * a * a + 16 / 3) / 6;
+  if (a < 2) return ((-7 / 3) * a * a * a + 12 * a * a - 20 * a + 32 / 3) / 6;
+  return 0;
+}
+
+/** Weights of one axis: for each output pixel, the first source pixel and its weights. */
+function axisWeights(
+  n: number,
+  start: number,
+  len: number,
+): { first: Int32Array; taps: number; w: Float64Array } {
+  const scale = n / len; // output pixels per source pixel
+  const stretch = scale < 1 ? 1 / scale : 1; // a downscale widens the filter
+  const support = 2 * stretch;
+  const taps = Math.ceil(support * 2) + 1;
+  const first = new Int32Array(n);
+  const w = new Float64Array(n * taps);
+  for (let i = 0; i < n; i++) {
+    // the output pixel's centre in source pixels, source centres at k + 0.5
+    const c = start + ((i + 0.5) * len) / n - 0.5;
+    const f = Math.floor(c - support) + 1;
+    first[i] = f;
+    let sum = 0;
+    for (let k = 0; k < taps; k++) {
+      const v = mitchell((f + k - c) / stretch);
+      w[i * taps + k] = v;
+      sum += v;
+    }
+    for (let k = 0; k < taps; k++) w[i * taps + k] /= sum;
+  }
+  return { first, taps, w };
+}
+
+/**
+ * The crop [x, y, w, h] (source pixels, fractions allowed) of RGBA rows scaled to W x H with a
+ * separable Mitchell-Netravali cubic (B = C = 1/3; on a downscale widened by the scale, so every
+ * source pixel counts), on premultiplied alpha, source pixels clamped at the picture's edges.
+ * Plain TypeScript in f64: the same bytes on every machine.
+ */
+export function resampleCrop(
+  rgba: Uint8Array,
+  sw: number,
+  sh: number,
+  crop: number[],
+  W: number,
+  H: number,
+): Float64Array {
+  const ax = axisWeights(W, crop[0], crop[2]);
+  const ay = axisWeights(H, crop[1], crop[3]);
+  const clampX = (x: number) => Math.min(sw - 1, Math.max(0, x));
+  const clampY = (y: number) => Math.min(sh - 1, Math.max(0, y));
+  // rows the vertical pass reads
+  const y0 = clampY(ay.first[0]);
+  const y1 = clampY(ay.first[H - 1] + ay.taps - 1);
+  const rows = y1 - y0 + 1;
+  // horizontal pass: premultiplied, 4 channels
+  const mid = new Float64Array(rows * W * 4);
+  for (let y = 0; y < rows; y++) {
+    const ro = (y0 + y) * sw * 4;
+    for (let i = 0; i < W; i++) {
+      let r = 0,
+        g = 0,
+        b = 0,
+        a = 0;
+      const f = ax.first[i];
+      for (let k = 0; k < ax.taps; k++) {
+        const wt = ax.w[i * ax.taps + k];
+        if (!wt) continue;
+        const o = ro + clampX(f + k) * 4;
+        const al = rgba[o + 3] / 255;
+        r += wt * rgba[o] * al;
+        g += wt * rgba[o + 1] * al;
+        b += wt * rgba[o + 2] * al;
+        a += wt * al;
+      }
+      const m = (y * W + i) * 4;
+      mid[m] = r;
+      mid[m + 1] = g;
+      mid[m + 2] = b;
+      mid[m + 3] = a;
+    }
+  }
+  const out = new Float64Array(W * H * 4);
+  for (let j = 0; j < H; j++) {
+    const f = ay.first[j];
+    for (let i = 0; i < W; i++) {
+      let r = 0,
+        g = 0,
+        b = 0,
+        a = 0;
+      for (let k = 0; k < ay.taps; k++) {
+        const wt = ay.w[j * ay.taps + k];
+        if (!wt) continue;
+        const m = ((clampY(f + k) - y0) * W + i) * 4;
+        r += wt * mid[m];
+        g += wt * mid[m + 1];
+        b += wt * mid[m + 2];
+        a += wt * mid[m + 3];
+      }
+      const o = (j * W + i) * 4;
+      out[o] = r;
+      out[o + 1] = g;
+      out[o + 2] = b;
+      out[o + 3] = Math.min(1, Math.max(0, a));
+    }
+  }
+  return out;
+}
+
+/** Premultiplied pixels (`resampleCrop`) laid over a background colour (0 to 255), mirrored
+ *  left to right when asked: opaque RGBA rows. */
+export function overBackground(
+  pm: Float64Array,
+  W: number,
+  H: number,
+  bg: V3,
+  flip: boolean,
+): Uint8Array {
+  const out = new Uint8Array(W * H * 4);
+  for (let j = 0; j < H; j++)
+    for (let i = 0; i < W; i++) {
+      const s = (j * W + i) * 4;
+      const o = (j * W + (flip ? W - 1 - i : i)) * 4;
+      const a = pm[s + 3];
+      for (let c = 0; c < 3; c++)
+        out[o + c] = Math.min(
+          255,
+          Math.max(0, Math.round(pm[s + c] + bg[c] * (1 - a))),
+        );
+      out[o + 3] = 255;
+    }
   return out;
 }

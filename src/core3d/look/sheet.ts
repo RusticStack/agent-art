@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Renderer, bytesOf, rendererBackend } from "../backends/renderer.ts";
-import { cpuSheet, cpuUnsupported } from "./compose.ts";
+import { cpuSheet, cpuUnsupported, referencePixels } from "./compose.ts";
 import type {
   Bytes,
   TileRect,
@@ -1519,6 +1519,10 @@ export class Studio {
         ims.map((im, i) => (im && used.has(i) ? decodeRgba(im.data) : null)),
       );
     }
+    // the reference crop, decoded and scaled in Node for the cpu renderer
+    if (cpu && req.reference)
+      (req as { referencePixels?: unknown }).referencePixels =
+        await referencePixels(req);
     const out =
       cpu && cpuUnsupported(req as never) === null
         ? cpuSheet(req as never, cpu)
