@@ -165,7 +165,11 @@ pub unsafe extern "C" fn shade_lit(
     let Ok(l) = crate::shade::Lit::parse(rd(params, nparams)) else {
         return -1.0;
     };
-    let tree = kernels::occl::Tree { boxes: rd(boxes, nboxes), node: rd(node, nnode), tv: rd(tv, ntv) };
+    let tree = kernels::occl::Tree {
+        boxes: rd(boxes, nboxes),
+        node: rd(node, nnode),
+        tv: rd(tv, ntv),
+    };
     let tree = if nnode == 0 { None } else { Some(&tree) };
     let out = wr(out, w as usize * h as usize * 4);
     if crate::shade::check(&m, 16, tree, w, h, out.len()).is_err() {
@@ -174,5 +178,115 @@ pub unsafe extern "C" fn shade_lit(
     if let Some(t) = tree {
         kernels::occl::check(t);
     }
-    crate::shade::draw(&m, vp, &l, tree, w as usize, h as usize, tile as usize, 1, out) as f64
+    crate::shade::draw(
+        &m,
+        vp,
+        &l,
+        tree,
+        w as usize,
+        h as usize,
+        tile as usize,
+        1,
+        None,
+        out,
+    ) as f64
+}
+
+/// # Safety
+/// `a` holds 42 (pointer, count) pairs as numbers in the order of the native `shade_surface`
+/// inputs before w: pos, tri, nrm, col, lines, view_proj, params, boxes, node, tv, uv, tan,
+/// mat_of, mats, extra, four maps, env, contact; `out` holds w * h * 4 bytes. Returns the
+/// covered samples, or -1 when the arrays do not fit together.
+#[no_mangle]
+pub unsafe extern "C" fn shade_surface(
+    a: *const f64,
+    w: u32,
+    h: u32,
+    tile: u32,
+    out: *mut u8,
+) -> f64 {
+    let a = rd(a, 42);
+    let p = |i: usize| (a[i * 2] as usize, a[i * 2 + 1] as usize);
+    let f64s = |i: usize| {
+        let (ptr, n) = p(i);
+        rd(ptr as *const f64, n)
+    };
+    let u32s = |i: usize| {
+        let (ptr, n) = p(i);
+        rd(ptr as *const u32, n)
+    };
+    let u8s = |i: usize| {
+        let (ptr, n) = p(i);
+        rd(ptr as *const u8, n)
+    };
+    let f32s = |i: usize| {
+        let (ptr, n) = p(i);
+        rd(ptr as *const f32, n)
+    };
+    let (np, nn) = p(8);
+    let node = rd(np as *const i32, nn);
+    let m = crate::shade::Mesh {
+        pos: f64s(0),
+        tri: u32s(1),
+        nrm: f64s(2),
+        col: f64s(3),
+        lines: f64s(4),
+    };
+    let vp = f64s(5);
+    let Ok(l) = crate::shade::Lit::parse(f64s(6)) else {
+        return -1.0;
+    };
+    let tree = kernels::occl::Tree {
+        boxes: f64s(7),
+        node,
+        tv: f64s(9),
+    };
+    let tree = if node.is_empty() { None } else { Some(&tree) };
+    let out = wr(out, w as usize * h as usize * 4);
+    if crate::shade::check(&m, vp.len(), tree, w, h, out.len()).is_err() {
+        return -1.0;
+    }
+    if let Some(t) = tree {
+        kernels::occl::check(t);
+    }
+    let Ok(s) = crate::pbr::Surface::build(
+        crate::pbr::SurfaceIn {
+            uv: f64s(10),
+            tan: f64s(11),
+            mat_of: u32s(12),
+            mats: f64s(13),
+            extra: f64s(14),
+            maps: [u8s(15), u8s(16), u8s(17), u8s(18)],
+            env: f32s(19),
+            contact: f32s(20),
+        },
+        m.tri.len() / 3,
+    ) else {
+        return -1.0;
+    };
+    crate::shade::draw(
+        &m,
+        vp,
+        &l,
+        tree,
+        w as usize,
+        h as usize,
+        tile as usize,
+        1,
+        Some(&s),
+        out,
+    ) as f64
+}
+
+/// # Safety
+/// `base` holds 6 x 256 x 256 x 3 floats, `out` `env_length()` floats.
+#[no_mangle]
+pub unsafe extern "C" fn env_prefilter(base: *const f32, out: *mut f32) {
+    let s = crate::pbr::ENV_SIZE;
+    crate::pbr::prefilter(rd(base, 6 * s * s * 3), 1, wr(out, crate::pbr::env_len()));
+}
+
+#[no_mangle]
+pub extern "C" fn env_length() -> u32 {
+    crate::pbr::env_len() as u32
 }

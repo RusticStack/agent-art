@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 /** The interface version both binaries must report (`ABI` in native/kernels/src/lib.rs). */
 export const KERNEL_ABI = 3;
 /** The renderer's interface version (`RENDER_ABI` in native/render/src/lib.rs). */
-export const RENDER_ABI = 2;
+export const RENDER_ABI = 3;
 
 export type KernelMode = "native" | "wasm" | "js";
 
@@ -83,6 +83,28 @@ export interface LitScene {
   params: Float64Array;
   /** The shadow tree (surface/bvh.ts `data()`), or null for no shadows. */
   tree: { box: Float64Array; node: Int32Array; tv: Float64Array } | null;
+  /** Textures, materials, environment and the mat's contact shadow (native/render/src/pbr.rs). */
+  surface?: SurfaceScene | null;
+}
+
+/** The surface of a lit picture (pbr.rs `SurfaceIn`); empty arrays mean none. */
+export interface SurfaceScene {
+  /** 6 numbers per triangle. */
+  uv: Float64Array;
+  /** File tangents, 12 numbers per triangle (x, y, z, w per corner). */
+  tan: Float64Array;
+  /** Material per triangle (empty: material 0 everywhere). */
+  matOf: Uint32Array;
+  /** `pbr::PER_MAT` numbers per material. */
+  mats: Float64Array;
+  /** `pbr::EXTRA` numbers, as `pbr::Extra::parse` reads them. */
+  extra: Float64Array;
+  /** RGBA rows of base colour, metallic-roughness, emissive and normal maps (borrowed). */
+  maps: [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  /** A prefiltered environment (`prefilter`), or empty. */
+  env: Float32Array;
+  /** The contact grid, or empty. */
+  contact: Float32Array;
 }
 
 /** The largest outline gap of two masks (studio.js `largestGap`). */
@@ -119,6 +141,8 @@ export interface RasterKernels {
     h: number,
     opt?: { tile?: number; threads?: number },
   ): { rgba: Uint8Array; covered: number };
+  /** The environment prefilter: a base cube (6 x 256 x 256 rgb, linear) to levels, irradiance, DFG. */
+  prefilter(base: Float32Array, opt?: { threads?: number }): Float32Array;
 }
 
 export interface Kernels {
@@ -305,6 +329,9 @@ interface NativeAddon {
     res: Float64Array,
     outline: Uint8Array,
   ): void;
+  shadeSurface(...a: unknown[]): number;
+  envPrefilter(base: Float32Array, threads: number, out: Float32Array): void;
+  envLength(): number;
 }
 
 const EMPTY_U32 = new Uint32Array(0);
@@ -360,9 +387,43 @@ function nativeRaster(addon: NativeAddon): RasterKernels {
       addon.maskGap(a, b, w, h, res, outline);
       return { gap: gapOf(res), outline };
     },
+    prefilter(base, opt = {}) {
+      const out = new Float32Array(addon.envLength());
+      addon.envPrefilter(base, opt.threads ?? kernelThreads(), out);
+      return out;
+    },
     shade(s, w, h, opt = {}) {
       const rgba = new Uint8Array(w * h * 4);
       const t = s.tree;
+      const f = s.surface;
+      if (f) {
+        const covered = addon.shadeSurface(
+          s.pos,
+          s.tri,
+          s.nrm,
+          s.col,
+          s.lines,
+          s.viewProj,
+          s.params,
+          t ? t.box : EMPTY_F64,
+          t ? t.node : EMPTY_I32,
+          t ? t.tv : EMPTY_F64,
+          f.uv,
+          f.tan,
+          f.matOf,
+          f.mats,
+          f.extra,
+          ...f.maps,
+          f.env,
+          f.contact,
+          w,
+          h,
+          opt.tile ?? 0,
+          opt.threads ?? kernelThreads(),
+          rgba,
+        );
+        return { rgba, covered };
+      }
       const covered = addon.shadeLit(
         s.pos,
         s.tri,
@@ -495,6 +556,15 @@ interface WasmExports {
   render_abi?(): number;
   raster_ids?(...args: number[]): number;
   shade_lit?(...args: number[]): number;
+  shade_surface?(
+    tab: number,
+    w: number,
+    h: number,
+    tile: number,
+    out: number,
+  ): number;
+  env_prefilter?(base: number, out: number): void;
+  env_length?(): number;
   mask_outline?(m: number, w: number, h: number, out: number): void;
   mask_edt?(f: number, w: number, h: number, out: number): void;
   mask_gap?(
@@ -507,7 +577,13 @@ interface WasmExports {
   ): void;
 }
 
-type Typed = Float64Array | Uint32Array | Uint8Array | Int16Array | Int32Array;
+type Typed =
+  | Float64Array
+  | Float32Array
+  | Uint32Array
+  | Uint8Array
+  | Int16Array
+  | Int32Array;
 type TypedCtor = {
   new (b: ArrayBufferLike, o: number, n: number): Typed;
   BYTES_PER_ELEMENT: number;
@@ -610,12 +686,56 @@ function loadWasm(): Kernels {
           );
           return { gap: gapOf(res), outline };
         },
+        prefilter(base) {
+          const out = new Float32Array(x.env_length!());
+          call([base], [out], ([b], [o]) => x.env_prefilter!(b, o));
+          return out;
+        },
         shade(s, w, h, opt = {}) {
           const rgba = new Uint8Array(w * h * 4);
           const t = s.tree;
           const box = t ? t.box : EMPTY_F64,
             node = t ? t.node : EMPTY_I32,
             tv = t ? t.tv : EMPTY_F64;
+          const f = s.surface;
+          if (f) {
+            const ins: Typed[] = [
+              s.pos,
+              s.tri,
+              s.nrm,
+              s.col,
+              s.lines,
+              s.viewProj,
+              s.params,
+              box,
+              node,
+              tv,
+              f.uv,
+              f.tan,
+              f.matOf,
+              f.mats,
+              f.extra,
+              ...f.maps,
+              f.env,
+              f.contact,
+            ];
+            const covered = call(ins, [rgba], (ptrs, [o]) => {
+              // the (pointer, count) table, itself in the module's memory
+              const tab = new Float64Array(42);
+              ptrs.forEach((p, i) => {
+                tab[i * 2] = p;
+                tab[i * 2 + 1] = ins[i].length;
+              });
+              return call([tab], [], ([tp]) =>
+                x.shade_surface!(tp, w, h, opt.tile ?? 0, o),
+              );
+            });
+            if (covered < 0)
+              throw new Error(
+                "shade: the surface's arrays do not fit together (native/render/src/pbr.rs, Surface::build)",
+              );
+            return { rgba, covered };
+          }
           const covered = call(
             [
               s.pos,

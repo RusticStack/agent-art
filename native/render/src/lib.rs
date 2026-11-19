@@ -8,6 +8,7 @@
 
 pub mod edges;
 pub mod measure;
+pub mod pbr;
 pub mod raster;
 pub mod shade;
 
@@ -22,7 +23,7 @@ mod node;
 mod wasm;
 
 /// Interface version of the renderer's exports. The loader refuses a binary whose version differs.
-pub const RENDER_ABI: u32 = 2;
+pub const RENDER_ABI: u32 = 3;
 
 /// Draws from (first, count) pairs.
 pub fn draws_of(d: &[u32]) -> Vec<raster::Draw> {

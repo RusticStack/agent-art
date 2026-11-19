@@ -9,10 +9,22 @@
 // Anything else (references, marks, faults, fit, textures, materials, glass, a stated surround,
 // detail maps, seams, hard edges, cameras, the look's probes) goes to the browser:
 // `cpuUnsupported` names the first such field.
+//
+// Package B4 adds the textured mode (surface maps: base colour, metallic-roughness with its
+// occlusion, emissive, normal map in file or screen tangents, alpha test), materials (clear coat,
+// thin glass), the three surrounds prefiltered (envmap.ts) and the mat's contact shadow.
 import { vfontPixels } from "../../base/vfont.js";
-import { encodePNG } from "../../base/png.js";
+import { decodePNG, encodePNG } from "../../base/png.js";
 import { Bvh } from "../surface/bvh.ts";
-import type { LitScene, RasterKernels } from "../backends/kernels.ts";
+import type {
+  LitScene,
+  RasterKernels,
+  SurfaceScene,
+} from "../backends/kernels.ts";
+import { prefiltered } from "./envmap.ts";
+import type { EnvKind } from "./envmap.ts";
+import type { WireEnvironment } from "./environment.ts";
+import type { WireMaterial } from "./materials.ts";
 import type {
   TileRect,
   WireSheet,
@@ -65,8 +77,25 @@ type Look = {
   check?: string[];
   probe?: unknown;
 };
+type WireTexture = {
+  uv: unknown;
+  baseColor: Uint8Array;
+  metallicRoughness: Uint8Array | null;
+  emissive: Uint8Array | null;
+  occlusion: number;
+  environment: boolean;
+  height?: Uint8Array;
+  heightRange?: number;
+  normal?: Uint8Array;
+  repeat?: boolean;
+  alphaTest?: number;
+};
 type Req = WireSheetRequest & {
   normals?: Uint8Array | string | null;
+  tangents?: Uint8Array | null;
+  texture?: WireTexture | null;
+  materials?: { list: WireMaterial[]; of: unknown; reflect: number } | null;
+  environment?: WireEnvironment;
   look?: Look | null;
   tone?: number | null;
   exposure?: number;
@@ -109,7 +138,14 @@ const KNOWN = new Set([
   "measure",
   "textured",
   "hardEdges",
+  "texture",
+  "tangents",
+  "materials",
+  "environment",
 ]);
+
+/** Textured mode's own surround strength (studio.js ENV_INTENSITY). */
+const ENV_INTENSITY = 0.9;
 
 /** Why this sheet cannot be drawn on the CPU (the first field), or null when it can. */
 export function cpuUnsupported(req: Req): string | null {
@@ -117,7 +153,15 @@ export function cpuUnsupported(req: Req): string | null {
     if (KNOWN.has(k)) continue;
     if (!empty(v)) return k;
   }
-  if (req.textured) return "textured";
+  if (req.textured && !req.texture) return "textured (a .glb file)";
+  if (req.texture && req.texture.height && !req.texture.normal)
+    return "texture.height (a bump without a normal map)";
+  if (
+    req.environment &&
+    req.environment.backdrop &&
+    "blur" in req.environment.backdrop
+  )
+    return "environment.backdrop (the surround blurred)";
   if (req.edges === "hard" || req.edges === "both") return "edges";
   if (req.views.some((v) => v.camera)) return "views (camera)";
   const L = req.look;
@@ -324,6 +368,12 @@ type Model = {
   /** Crease lines, centred (6 numbers each). */
   lines: Float64Array;
   center: V3;
+  /** 6 per triangle (texture), else empty. */
+  uv: Float64Array;
+  /** File tangents, 12 per triangle, else empty. */
+  tan: Float64Array;
+  /** Material per triangle (0: the sheet's own), else empty. */
+  matOf: Uint32Array;
 };
 
 function f32(b: unknown): Float32Array {
@@ -451,7 +501,111 @@ function buildModel(req: Req): Model {
   const edges = req.edges || "feature";
   const lines =
     edges === "feature" ? creaseLines(pts, EDGE_ANGLE) : new Float64Array(0);
-  return { pts, nrm, col, lines, center };
+  const uv = req.texture
+    ? Float64Array.from(f32(req.texture.uv))
+    : new Float64Array(0);
+  const tan =
+    req.texture && req.tangents && req.normals
+      ? Float64Array.from(f32(req.tangents))
+      : new Float64Array(0);
+  // materials: triangles of material i wear entry i (0: the sheet's own)
+  const matOf = req.materials ? u32(req.materials.of) : new Uint32Array(0);
+  return { pts, nrm, col, lines, center, uv, tan, matOf };
+}
+
+// ---- the contact shadow (studio.js `contactShadow`): the model seen from below, each point
+// weighted by how close it is to the mat, blurred to the softness, as opacities on the mat
+type ContactGrid = {
+  n: number;
+  cell: number;
+  S: number;
+  y: number;
+  a: Float32Array;
+};
+function contactGrid(
+  p: Float64Array,
+  R: number,
+  minY: number,
+  strength: number,
+  soft: number,
+  contactMm: number | undefined,
+): ContactGrid {
+  const S = 3.2 * R;
+  const N = Math.min(1024, Math.max(256, Math.ceil(S / (soft / 2))));
+  const cell = S / N;
+  const near = new Float32Array(N * N);
+  const reach = Math.min(R * 0.25, (contactMm ?? 3) / 1000);
+  const close = (y: number) => Math.max(0, 1 - (y - minY) / reach);
+  for (let t = 0; t < p.length; t += 9) {
+    const ys = [p[t + 1], p[t + 4], p[t + 7]];
+    if (Math.min(ys[0], ys[1], ys[2]) - minY > reach) continue;
+    const P = [0, 1, 2].map((k) => [
+      (p[t + k * 3] + S / 2) / cell,
+      (S / 2 - p[t + k * 3 + 2]) / cell,
+      close(ys[k]),
+    ]);
+    const x0 = Math.max(0, Math.floor(Math.min(P[0][0], P[1][0], P[2][0]))),
+      x1 = Math.min(N - 1, Math.ceil(Math.max(P[0][0], P[1][0], P[2][0])));
+    const y0 = Math.max(0, Math.floor(Math.min(P[0][1], P[1][1], P[2][1]))),
+      y1 = Math.min(N - 1, Math.ceil(Math.max(P[0][1], P[1][1], P[2][1])));
+    const det =
+      (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) -
+      (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]);
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        let v: number;
+        if (Math.abs(det) < 1e-9) v = Math.max(P[0][2], P[1][2], P[2][2]);
+        else {
+          const px = x + 0.5,
+            py = y + 0.5;
+          const a =
+            ((P[1][0] - px) * (P[2][1] - py) -
+              (P[2][0] - px) * (P[1][1] - py)) /
+            det;
+          const b =
+            ((P[2][0] - px) * (P[0][1] - py) -
+              (P[0][0] - px) * (P[2][1] - py)) /
+            det;
+          const c = 1 - a - b;
+          if (a < -0.05 || b < -0.05 || c < -0.05) continue;
+          v = a * P[0][2] + b * P[1][2] + c * P[2][2];
+        }
+        if (v > near[y * N + x]) near[y * N + x] = v;
+      }
+  }
+  const blur = (a: Float32Array, r: number) => {
+    const out = new Float32Array(N * N);
+    for (let pass = 0; pass < 2; pass++) {
+      const src = pass ? out.slice() : a;
+      for (let y = 0; y < N; y++) {
+        let s = 0;
+        for (let k = -r; k <= r; k++) {
+          const i = pass
+            ? Math.min(N - 1, Math.max(0, k)) * N + y
+            : y * N + Math.min(N - 1, Math.max(0, k));
+          s += src[i];
+        }
+        for (let x = 0; x < N; x++) {
+          const at = pass ? x * N + y : y * N + x;
+          out[at] = s / (2 * r + 1);
+          const add = Math.min(N - 1, x + r + 1),
+            sub = Math.max(0, x - r);
+          s += pass
+            ? src[add * N + y] - src[sub * N + y]
+            : src[y * N + add] - src[y * N + sub];
+        }
+      }
+    }
+    return out;
+  };
+  let b = near;
+  const br = Math.max(1, Math.round(soft / cell / 2));
+  for (let k = 0; k < 3; k++) b = blur(b, br);
+  // as the page's texture holds it: a byte of opacity
+  const a = new Float32Array(N * N);
+  for (let i = 0; i < N * N; i++)
+    a[i] = Math.round(255 * Math.min(1, b[i] * 1.6) * strength) / 255;
+  return { n: N, cell, S, y: minY - R * 0.003, a };
 }
 
 // ---- the look's frame (studio.js `setupLook`, the parts the CPU sheet draws)
@@ -464,6 +618,8 @@ type LookFrame = {
   soft: number;
   /** Corners of the mat shadow's sheet, model axes (framing of views from above). */
   framePts: Float64Array | null;
+  /** The contact shadow under the model, in the up frame. */
+  contact: ContactGrid | null;
 };
 
 function lookFrame(model: Model, L: Look, keyWorld: V3 | null): LookFrame {
@@ -521,7 +677,11 @@ function lookFrame(model: Model, L: Look, keyWorld: V3 | null): LookFrame {
       [x1, y, z1],
     ].forEach((c, i) => framePts!.set(qRot(qUp, c.map(Math.fround)), i * 3));
   }
-  return { R, minY, upM, qUp, keyModel, soft, framePts };
+  const contact =
+    L.ground && L.shadows !== false && (L.contact ?? 0.6) > 0
+      ? contactGrid(p, R, minY, L.contact ?? 0.6, soft, L.contact_mm)
+      : null;
+  return { R, minY, upM, qUp, keyModel, soft, framePts, contact };
 }
 
 // ---- framing (studio.js `turnedBounds`, `fitMpp`)
@@ -660,6 +820,196 @@ function paramsOf(o: {
 }
 
 const scale3 = (c: V3, k: number): V3 => [c[0] * k, c[1] * k, c[2] * k];
+const linRgb = (c: number[]): V3 => [
+  srgbToLinear(c[0]),
+  srgbToLinear(c[1]),
+  srgbToLinear(c[2]),
+];
+
+/** pbr.rs `EXTRA` (and 17 numbers per material, `PER_MAT`). */
+const EXTRA = 35;
+const EMPTY_U8 = new Uint8Array(0);
+
+type SurfacePlan = {
+  /** Material indices that are see-through. */
+  glass: Set<number>;
+  /** A stated surround keeps only the key light. */
+  keyOnly: boolean;
+  scene(model: Model, q: Q, look: LookFrame | null): SurfaceScene;
+};
+
+/** A map as RGBA rows (decoded once per sheet). */
+function rgbaOf(
+  png: Uint8Array,
+  what: string,
+): { w: number; h: number; d: Uint8Array } {
+  const p = decodePNG(png) as unknown as {
+    width: number;
+    height: number;
+    data: Uint8Array;
+  };
+  const d = new Uint8Array(p.data.buffer, p.data.byteOffset, p.data.byteLength);
+  if (d.length !== p.width * p.height * 4)
+    throw new Error(
+      `look: the ${what} map did not decode to RGBA (${p.width} x ${p.height})`,
+    );
+  return { w: p.width, h: p.height, d };
+}
+
+/**
+ * What the sheet needs beyond B3's lit pass: maps, materials, a surround, the contact shadow.
+ * Null when it needs none of them (the lit pass as before).
+ */
+function surfaceOf(
+  req: Req,
+  L: Look | null,
+  ex: number,
+  raster: RasterKernels,
+  opt: { threads?: number },
+): SurfacePlan | null {
+  const tex = req.texture ?? null;
+  const ml = req.materials ?? null;
+  const stated = req.environment ?? null;
+  const wantsContact =
+    !!L && !!L.ground && L.shadows !== false && (L.contact ?? 0.6) > 0;
+  if (!tex && !ml && !stated && !wantsContact) return null;
+  const reflectEx = ex * (stated && L ? (L.exposure ?? 1) : 1);
+  const sceneEnv = L ? (L.environment ?? 1) * (L.exposure ?? 1) : 1;
+  // the materials table: 0 the sheet's own (textured, clay or colours), then the list
+  const mats: number[] = [];
+  const maps: [Uint8Array, Uint8Array, Uint8Array, Uint8Array] = [
+    EMPTY_U8,
+    EMPTY_U8,
+    EMPTY_U8,
+    EMPTY_U8,
+  ];
+  const sizes = [0, 0, 0, 0, 0, 0, 0, 0];
+  let env: EnvKind | null = null;
+  if (tex) {
+    const keys = [
+      tex.baseColor,
+      tex.metallicRoughness,
+      tex.emissive,
+      tex.normal ?? null,
+    ];
+    const names = ["base colour", "metallic-roughness", "emissive", "normal"];
+    keys.forEach((b, k) => {
+      if (!b) return;
+      const m = rgbaOf(bytesOf(b), names[k]);
+      maps[k] = m.d;
+      sizes[k * 2] = m.w;
+      sizes[k * 2 + 1] = m.h;
+    });
+    const own = stated
+      ? ENV_INTENSITY * reflectEx
+      : tex.environment !== false
+        ? ENV_INTENSITY * sceneEnv * ex
+        : 0;
+    env = stated
+      ? { kind: "stated", spec: stated }
+      : own > 0
+        ? { kind: "studio" }
+        : null;
+    const mr = !!tex.metallicRoughness;
+    const em = tex.emissive ? 1 : 0;
+    mats.push(1, 1, 1, 1, 1, mr ? 1 : 0, 0, 0, 0, 0, 0, 0, em, em, em, own, 1);
+  } else {
+    // clay or colours: the triangle's colour; a stated surround reaches it at strength 1
+    mats.push(
+      0,
+      0,
+      0,
+      0,
+      0.85,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      stated ? reflectEx : 0,
+      0,
+    );
+    if (stated) env = { kind: "stated", spec: stated };
+  }
+  const glass = new Set<number>();
+  if (ml) {
+    if (!env) env = { kind: "reflect" };
+    ml.list.forEach((w, i) => {
+      const see = w.transmission > 0;
+      if (see) glass.add(i + 1);
+      const tint = see ? linRgb(w.tint ?? w.colour) : ([0, 0, 0] as V3);
+      const colour = see ? scale3(tint, w.transmission) : linRgb(w.colour);
+      const e = w.emissive
+        ? scale3(linRgb(w.emissive), w.emissiveStrength)
+        : [0, 0, 0];
+      mats.push(
+        2,
+        ...colour,
+        w.roughness,
+        w.metallic,
+        w.clearcoat,
+        w.clearcoatRoughness,
+        see ? w.transmission : 0,
+        ...tint,
+        ...e,
+        (see ? ml.reflect * 0.5 : ml.reflect) * reflectEx,
+        0,
+      );
+    });
+  }
+  const envData = env
+    ? prefiltered(env, raster, { threads: opt.threads }).env
+    : new Float32Array(0);
+  const modelSpace = !!stated && stated.space === "model";
+  const ownTangents = !!(tex && req.tangents && req.normals);
+  return {
+    glass,
+    keyOnly: !!stated && stated.lights === "key",
+    scene(model, q, look) {
+      const extra = new Float64Array(EXTRA);
+      extra[0] = tex && tex.metallicRoughness ? tex.occlusion || 0 : 0;
+      extra[1] = ownTangents ? 1 : -1;
+      extra[2] = ownTangents ? 1 : 0;
+      extra[3] = tex && tex.repeat ? 1 : 0;
+      extra[4] = tex && tex.alphaTest !== undefined ? tex.alphaTest : -1;
+      // world to the surround's own space (rows): the model's turn undone in model space
+      const qi = modelSpace ? qInv(q) : ([0, 0, 0, 1] as Q);
+      for (let j = 0; j < 3; j++) {
+        const c = qRot(qi, [j === 0 ? 1 : 0, j === 1 ? 1 : 0, j === 2 ? 1 : 0]);
+        for (let i = 0; i < 3; i++) extra[5 + i * 3 + j] = c[i];
+      }
+      extra[14] = env ? 1 : 0;
+      let contact: Float32Array = new Float32Array(0);
+      const cg = look && look.contact;
+      if (cg) {
+        const toWorld = (v: number[]) => qRot(q, qRot(look.qUp, v));
+        extra[15] = 1;
+        extra[16] = cg.n;
+        extra.set(toWorld([-cg.S / 2, cg.y, cg.S / 2]), 17);
+        extra.set(toWorld([1, 0, 0]), 20);
+        extra.set(toWorld([0, 0, -1]), 23);
+        extra[26] = cg.cell;
+        contact = cg.a;
+      }
+      extra.set(sizes, 27);
+      return {
+        uv: model.uv,
+        tan: model.tan,
+        matOf: model.matOf,
+        mats: Float64Array.from(mats),
+        extra,
+        maps,
+        env: envData,
+        contact,
+      };
+    },
+  };
+}
 
 /** One sheet on the CPU renderer. Call only when `cpuUnsupported(req)` is null. */
 export function cpuSheet(
@@ -682,7 +1032,6 @@ export function cpuSheet(
   let bg = BACKDROP;
   if (L) bg = L.backdrop || L.ground || "#8d9196";
   if (req.surround === "dark") bg = DARK_SURROUND;
-  const bgLin = linHex(bg);
   const rows = Math.ceil(views.length / cols);
   const width = cols * tile + (cols - 1) * gap;
   const height = rows * (tile + band) + (rows - 1) * gap;
@@ -710,6 +1059,23 @@ export function cpuSheet(
   const T = model.pts.length / 9;
   const tri = new Uint32Array(T * 3);
   for (let i = 0; i < tri.length; i++) tri[i] = i;
+  const surf = surfaceOf(req, L, ex, raster, opt);
+  if (
+    req.environment &&
+    req.environment.backdrop &&
+    "colour" in req.environment.backdrop
+  )
+    bg = req.environment.backdrop.colour;
+  const bgLinNow = linHex(bg);
+  // see-through triangles cast no shadow
+  let solidTri = tri;
+  if (surf && surf.glass.size) {
+    const keep: number[] = [];
+    for (let t = 0; t < T; t++)
+      if (!surf.glass.has(model.matOf[t] ?? 0))
+        keep.push(t * 3, t * 3 + 1, t * 3 + 2);
+    solidTri = Uint32Array.from(keep);
+  }
   const fillDir: V3 = unit([k0[0] <= 0 ? 0.8 : -0.8, -0.1, 0.45]);
   const rimDir: V3 = unit([0.2, 0.5, -0.8]);
   for (const [i, view] of views.entries()) {
@@ -811,7 +1177,7 @@ export function cpuSheet(
       ground = linHex(L.underside ?? "#2a2e34");
       hemi = (L.ambient ?? 0.55) * lx;
       if (shadows) {
-        const bvh = new Bvh(pos, tri);
+        const bvh = new Bvh(pos, solidTri);
         const d = bvh.data();
         tree = { box: d.box, node: d.node, tv: d.tv };
         // the cone: the stated softness reached a quarter of R from the caster
@@ -828,10 +1194,15 @@ export function cpuSheet(
         }
       }
     }
+    // a stated surround is the soft light: only the key stays
+    if (surf && surf.keyOnly) {
+      lights.splice(1);
+      hemi = 0;
+    }
     for (const l of lights) l.col = scale3(l.col, ex);
     hemi *= ex;
     const params = paramsOf({
-      bg: bgLin,
+      bg: bgLinNow,
       roughness: 0.85,
       up,
       sky: scale3(sky, hemi),
@@ -853,6 +1224,7 @@ export function cpuSheet(
       viewProj: vp,
       params,
       tree,
+      surface: surf ? surf.scene(model, q, look) : null,
     };
     const { rgba } = raster.shade(s, tile, tile, { threads: opt.threads });
     cv.blit(rgba, x, y + band, tile, tile);
@@ -877,7 +1249,9 @@ export function cpuSheet(
       marks: [],
     });
   }
-  const backdrop = L || req.surround === "dark" ? bg.toLowerCase() : BACKDROP;
+  const statedBg = !!(req.environment && req.environment.backdrop);
+  const backdrop =
+    L || req.surround === "dark" || statedBg ? bg.toLowerCase() : BACKDROP;
   return {
     png: encodePNG(width, height, cv.rgba),
     width,
