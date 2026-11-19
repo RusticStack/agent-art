@@ -714,7 +714,8 @@ fn hit_of(
     let v = [-d[0], -d[1], -d[2]];
     let none = Hit {
         kind: 0,
-        p: [0.0; 3],
+        // the ray's start, for a backdrop drawn from the surround
+        p: o,
         n: [0.0; 3],
         v,
         tri: 0,
@@ -804,6 +805,25 @@ fn hit_of(
         }
     }
     none
+}
+
+/// The surround behind the model (three's background cube, blurred): the direction from the camera
+/// to a unit box round it. In perspective that is the ray; in an orthographic view the ray starts
+/// beside the camera's axis, so the direction is that offset plus half a metre along the ray.
+/// `axis`: a point on the orthographic camera's axis (None in perspective).
+fn backdrop_of(env: &pbr::Env, axis: Option<[f64; 3]>, o: [f64; 3], v: [f64; 3], blur: f64) -> [f64; 3] {
+    let d = [-v[0], -v[1], -v[2]];
+    let Some(c) = axis else {
+        return env.radiance(d, blur);
+    };
+    let r = sub(o, c);
+    let along = dot(r, d);
+    let dir = [
+        r[0] - d[0] * along + d[0] * 0.5,
+        r[1] - d[1] * along + d[1] * 0.5,
+        r[2] - d[2] * along + d[2] * 0.5,
+    ];
+    env.radiance(norm(dir), blur)
 }
 
 /// Draws one lit picture into `out` (w x h RGBA, rows top down). Returns the covered samples.
@@ -920,6 +940,12 @@ pub fn draw(
         })
         .collect();
     let bg = l.background;
+    // an orthographic view's axis (the near plane's centre), for a backdrop from the surround
+    let axis = if view_proj[3] == 0.0 && view_proj[7] == 0.0 && view_proj[11] == 0.0 {
+        Some(unproject(&inv, 0.0, 0.0, -1.0))
+    } else {
+        None
+    };
     let mat_op = l.mat.map(|m| m.2).unwrap_or(0.0);
     let first_shadow = l.lights.iter().position(|x| x.shadow);
     let steps = byte_steps();
@@ -1060,7 +1086,10 @@ pub fn draw(
                         }
                         c
                     }
-                    _ => bg,
+                    _ => match surf.and_then(|sf| sf.env.as_ref().zip(sf.extra.backdrop_blur)) {
+                        Some((env, blur)) => backdrop_of(env, axis, hit.p, hit.v, blur),
+                        None => bg,
+                    },
                 };
                 // a see-through surface in front: the light through it (tinted, less what it
                 // reflects) plus its own reflections; it takes no shadow

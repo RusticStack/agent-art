@@ -181,6 +181,14 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
     ["glass", glass()],
     ["pane", pane(false)],
     ["pane in colours", pane(true)],
+    [
+      "surround backdrop",
+      {
+        ...(glass() as object),
+        environment: { ...wireEnvironment("shop"), backdrop: { blur: 0.3 } },
+        views: [...views, { name: "persp", camera: { fov: 50, az: 30, el: 20, distance: 0.4 } }],
+      } as never,
+    ],
   ] as const) {
     assert.equal(cpuUnsupported(req), null, name);
     const hash = (r: RasterKernels, threads: number): string => {

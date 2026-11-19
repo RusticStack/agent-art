@@ -182,12 +182,7 @@ export function cpuUnsupported(req: Req): string | null {
   if (req.textured && !req.texture) return "textured (a .glb file)";
   if (req.texture && req.texture.height && !req.texture.normal)
     return "texture.height (a bump without a normal map)";
-  if (
-    req.environment &&
-    req.environment.backdrop &&
-    "blur" in req.environment.backdrop
-  )
-    return "environment.backdrop (the surround blurred)";
+
   // the shadow rays (kernels occl.rs) see whole triangles: a cut-out would cast from its cut half
   if (
     req.texture &&
@@ -1101,7 +1096,7 @@ const linRgb = (c: number[]): V3 => [
 ];
 
 /** pbr.rs `EXTRA` (and 17 numbers per material, `PER_MAT`). */
-const EXTRA = 35;
+const EXTRA = 36;
 const EMPTY_U8 = new Uint8Array(0);
 
 type SurfacePlan = {
@@ -1297,6 +1292,9 @@ function surfaceOf(
         contact = cg.a;
       }
       extra.set(sizes, 27);
+      // a stated backdrop "surround": the surround itself behind the model, blurred
+      const bd = stated && stated.backdrop;
+      if (bd && "blur" in bd) extra[35] = 1 + bd.blur;
       // the file tangents turn with the model, as the positions and normals do (w kept)
       const tan = new Float64Array(model.tan.length);
       for (let j = 0; j < tan.length; j += 4) {

@@ -725,7 +725,7 @@ pub fn parse_mats(p: &[f64]) -> Result<Vec<Mat>, String> {
 }
 
 /// Numbers in `extra` (layout in [`Extra::parse`]).
-pub const EXTRA: usize = 35;
+pub const EXTRA: usize = 36;
 
 /// Settings of the surface beside the lit params.
 #[derive(Clone, Debug)]
@@ -740,6 +740,8 @@ pub struct Extra {
     pub contact: Option<Contact>,
     /// (w, h) per map: base colour, metallic-roughness, emissive, normal (0 none).
     pub sizes: [(usize, usize); 4],
+    /// The surround itself behind the model at this blur (0 sharp, 1 most), else the colour.
+    pub backdrop_blur: Option<f64>,
 }
 
 /// The contact shadow under the model: a grid of opacities on the mat's plane.
@@ -757,7 +759,7 @@ impl Extra {
     /// 4 (below 0: none), environment turn (world to its space, rows) 5..14, environment on 14,
     /// contact on 15, contact grid size 16, grid corner 17..20, grid x axis 20..23, grid y axis
     /// 23..26, cell 26 (metres), then (w, h) of four maps 27..35 (base colour, metallic-roughness,
-    /// emissive, normal).
+    /// emissive, normal), backdrop 35 (0: the colour; else 1 + the surround's blur).
     pub fn parse(p: &[f64]) -> Result<Extra, String> {
         if p.len() != EXTRA {
             return Err(format!("extra has {} numbers, not {EXTRA}", p.len()));
@@ -789,6 +791,7 @@ impl Extra {
                 None
             },
             sizes,
+            backdrop_blur: if p[35] > 0.0 { Some(p[35] - 1.0) } else { None },
         })
     }
 }
