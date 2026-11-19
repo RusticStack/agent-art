@@ -1,0 +1,15 @@
+[package]
+name = "shadow-bench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Not shipped. Package B1 of the OPT18 plan: any-hit shadow and occlusion ray cost through native/kernels' occl.rs, run by scripts/perf/shadow-bench.mjs."
+
+[dependencies]
+agent-art-kernels = { path = "../kernels", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
