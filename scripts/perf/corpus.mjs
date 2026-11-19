@@ -38,12 +38,14 @@ export function diffOutputs(want, got) {
   return d;
 }
 
-export async function corpus(mode, names = [], log = console.error, { powLegacy = false } = {}) {
+export async function corpus(mode, names = [], log = console.error, { powLegacy = false, broker = false } = {}) {
   if (powLegacy && mode !== 'check') throw new Error('--pow-legacy works with --check only');
   const cases = loadCases(names);
   const stored = fs.existsSync(CORPUS) ? JSON.parse(fs.readFileSync(CORPUS, 'utf8')) : { cases: {} };
   if (mode === 'check') { const n = runtimeNote(stored.runtime); if (n) log(n); }
   const env = powLegacy ? { NODE_OPTIONS: `${process.env.NODE_OPTIONS ? process.env.NODE_OPTIONS + ' ' : ''}--import=${POW_LEGACY}` } : {};
+  // --broker: every call goes through the home's broker (started by the call, stopped after it)
+  if (broker) env.AGENT_ART_NO_BROKER = '';
   let bad = 0;
   for (const c of cases) {
     const r = await runOnce(c, 0, { env });
@@ -66,10 +68,12 @@ export async function corpus(mode, names = [], log = console.error, { powLegacy 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const a = process.argv.slice(2);
   const mode = a.includes('--write') ? 'write' : a.includes('--check') ? 'check' : null;
-  if (!mode) { console.error('usage: node scripts/perf/corpus.mjs --check [--pow-legacy]|--write [case ...]'); process.exit(2); }
+  if (!mode) { console.error('usage: node scripts/perf/corpus.mjs --check [--pow-legacy] [--broker]|--write [case ...]'); process.exit(2); }
   const powLegacy = a.includes('--pow-legacy');
   if (powLegacy && mode !== 'check') { console.error('usage: --pow-legacy works with --check only'); process.exit(2); }
-  const bad = await corpus(mode, a.filter((x) => !x.startsWith('--')), console.error, { powLegacy });
+  const broker = a.includes('--broker');
+  if (broker && mode !== 'check') { console.error('usage: --broker works with --check only'); process.exit(2); }
+  const bad = await corpus(mode, a.filter((x) => !x.startsWith('--')), console.error, { powLegacy, broker });
   console.log(bad ? `${bad} case(s) differ or failed` : 'corpus: all cases same');
   if (bad) process.exitCode = 1;
 }
