@@ -188,18 +188,18 @@ Corpus: `--check` and `--check --pow-legacy` all same (2000-canvas cases not run
 
 `node scripts/perf/pipelines.mjs --mode in-process|broker [--pipelines 4]`, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT6/perf`. Four (or eight) pipelines of 20 `art_model render` calls each (`kit_rig`, clip `sway`, 16 frames, 160x120) run at the same time on one home: `canvases-200` plus the kit models. Each call is a fresh `agent-art tool` process. "Total" is the sum over pipelines of each pipeline's largest client peak RSS (the clients alive at one time) plus the broker's own peak RSS (`process.resourceUsage().maxRSS`, all its threads). Before = `next/core3d` 7f4b9a53 in a side worktree; after = this branch with its defaults (2 threads on 24 logical cores, young generation 8 MB per thread). Runs alternated before / after, back to back, 31 to 33 GB free.
 
+Rerun on the merge with `next/core3d` 16416c3e (OPT12 and OPT4 in), after the demand-scaled threads (one thread per two calls running or waiting, up to one per 3 logical cores and the budget: at most 8 on 24 cores). Before = 16416c3e in a side worktree. Median of 3 (range), before and after alternated back to back, 10.6 to 11.4 GB free (other agents running).
+
 | pipelines | wall ms before | after | total peak MB before | after | client peak MB before | after | broker peak MB |
 |---|---|---|---|---|---|---|---|
-| 4 x 20 | 7928 (7833-7985) | 7300 (7233-7383) | 539 (538-540) | 504 (497-508) | 131 | 66 | 240 (233-243) |
-| 8 x 20 (one run each) | 11723 | 14332 | 1092 | 775 | 132 | 66 | 246 |
+| 4 x 20 | 7399 (7346-7566) | 4939 (4889-5034) | 542 (539-543) | 520 (506-520) | 131.6 | 64.6 | 260 (246-260) |
+| 8 x 20 | 11893 (11757-11913) | 8750 (8687-8757) | 1090 (1089-1093) | 915 (908-953) | 132.1 | 64.7 | 395 (389-433) |
 
 Replies (paths normalised) and every file of the home are the same bytes in both modes, in every run (`replies_sha`, `files_sha`).
 
-Other broker settings on 4 x 20 (one run each, same session): 1 thread 10761 ms / 493 MB; 2 threads with the default young generation 7368 ms / 587 MB; 4 threads 6878 to 7599 ms / 857 to 901 MB (8 MB young: 7834 ms / 678 MB). Each thread holds its own copy of the program, so the memory is saved only while there are fewer threads than callers; with 8 callers on 2 threads the calls queue and the wall time is 22 % longer. `AGENT_ART_BROKER_THREADS` sets the count.
+Thread scan on 8 x 20 (one run each, fixed count through `AGENT_ART_BROKER_THREADS`): 4 threads 8380 ms / 919 MB; 5 threads 7826 ms / 1015 MB; 6 threads 8203 ms / 1093 MB (before 11693 ms / 1088 MB). The first measure (fixed 2 threads, on 7f4b9a53) had 4 x 20 at 7300 ms / 504 MB but 8 x 20 at 14332 ms against 11723 ms before, 22 % slower: the calls queued behind 2 threads. Each thread holds its own copy of the program, so a fixed high count costs memory with few callers (4 threads on 4 x 20: 678 MB against 539 MB); scaling with demand keeps both rows below before.
 
-The in-process path of this branch (`AGENT_ART_NO_BROKER=1`), 4 x 20: 7554 ms, 537 MB, client 132 MB (same as before).
-
-Corpus: `--check`, `--check --pow-legacy` and `--check --broker` (every tool case through a broker started by the call) all same, 34 of 34 cases.
+Corpus: `--check`, `--check --pow-legacy` and `--check --broker` (every tool case through a broker started by the call) all same, 38 of 38 cases on the merge with OPT12.
 
 ## OPT9: occlusion bake kernel
 
