@@ -333,6 +333,67 @@ Shadow rays through `native/kernels/src/occl.rs` (unchanged), bench `native/benc
 
 Corpus: `--check` all same and `--check --pow-legacy` all same (43 cases each, including the four new look cases recorded on the unchanged code).
 
+## B2: raster core and measured numbers (branch `wp/B2-render`, 2026-11-19)
+
+Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/B2-render/perf`, free memory about 26,200 MB before and 28,000 MB after. Wall ms / renderer delta MB. Browser before (unchanged code) / browser after / `cpu` backend after.
+
+| case | browser before | browser after | cpu after |
+|---|---|---|---|
+| look-clay | 653 / 358.6 | 639 / 424.9 | 675 / 411.7 |
+| look-colors | 613 / 382.0 | 638 / 426.6 | 727 / 431.8 |
+| look-weapon | 757 / 481.1 | 745 / 512.3 | 846 / 621.9 |
+| look-head | 898 / 616.0 | 1008 / 590.6 | 947 / 605.3 |
+| look-place | 1361 / 550.1 | 1477 / 575.3 | 1438 / 545.5 |
+
+Head and place looked slower after, so old and new ran back to back twice (wall ms, old / new): colors 673 / 639, 656 / 643; head 934 / 972, 953 / 908; place 1416 / 1430, 1429 / 1376. The pairs overlap: the gap was machine load. Renderer delta stays bimodal on short sheets (B1). The corpus sheets run no measuring pass, so the `cpu` column draws the same bytes and only adds start-up.
+
+Raster rate (`scripts/perf/raster-bench.mjs`, i7-13700KF, 24 logical, Windows, rustc 1.100.0, x86-64 baseline, 1 sample per pixel, p50 of 5, covered samples). M samples/s, tile 32 / 64:
+
+| workload | 1 thread | 4 threads | 24 threads |
+|---|---|---|---|
+| fillrate 20000 x 8 px | 82.5 / 93.2 | 119.7 / 133.5 | 116.3 / 147.8 |
+| fillrate 4000 x 32 px | 235.5 / 244.0 | 558.2 / 585.8 | 685.4 / 770.5 |
+| fillrate 400 x 128 px | 373.3 / 357.4 | 927.6 / 1017.8 | 1462.1 / 1314.3 |
+| sheet weapon, 8 x 700 px (ms) | 12.27 / 12.46 | 10.24 / 9.02 | 11.72 / 12.45 |
+| sheet female body, 8 x 700 px (ms) | 14.47 / 12.60 | 9.57 / 8.99 | 15.85 / 13.33 |
+
+Tile fixed at 64 px. Sheets do not scale past 4 threads (121 tiles of about 2 ms per view; thread start and copies dominate).
+
+Browser against cpu passes (`scripts/perf/raster-compare.mjs`, every measuring pass on, 40 rows): largest border shift 1.00 px, largest overlay gap change 0.22 px (head 178.54 / 178.32), box overlay gaps 1.00 / 1.00 and 14.00 / 14.00 sheet px, fit counts within 8 pixels of tens of thousands, means within 0.13. No number moved more than one pixel.
+
+## B4 (textures and environment on the cpu backend)
+
+Median of 3, one case at a time, about 23.8 GB free. Before: browser backend (the default, unchanged by B4). After: `AGENT_ART_RENDERER=cpu`, where these sheets now draw on the CPU (before B4 they went to the browser on both backends).
+
+| case | backend | wall ms | node peak RSS MB | tree peak WS MB | renderer delta MB |
+|---|---|---|---|---|---|
+| look-textured | browser | 2010 (1987-2084) | 286.7 | 699.3 | 449.9 (415.5-452.4) |
+| look-textured | cpu | 1959 (1949-2221) | 371.3 | 355.9 | 76.7 (64.8-88.1) |
+| look-textured-2048 | browser | 4449 (4346-4493) | 671.5 | 912 | 547.7 (537.2-553.7) |
+| look-textured-2048 | cpu | 5046 (4971-5056) | 683.8 | 677.1 | 131.4 (-143.9-136.4) |
+| look-glass | browser | 2386 (2377-2445) | 131.3 | 771.4 | 705.9 (701.1-741.5) |
+| look-glass | cpu | 1094 (1083-1111) | 247.7 | 213.7 | 150.2 (123.3-160.2) |
+| look-place | cpu | 1369 (1313-1376) | 238.2 | 202.9 | 139.4 (116-155.5) |
+| look-clay | cpu | 451 (440-501) | 178.1 | 119.2 | 51.8 (42.9-55.6) |
+
+Gate (OPT18 plan B4): `look-textured-2048` renderer delta at most 300 MB native: 131 MB. Sheet call (PERF_MARKS) 1980 ms cpu against the 3.0 s budget (browser 1218 ms). Cold prefilter, 24 threads, p50 of 5: studio 49 ms, reflect 51 ms (base cube in JS 25 to 31 ms); budget 300 ms.
+
+## B5: cpu renderer as default (median of 3, one case at a time)
+
+| case | browser wall ms | cpu wall ms | browser tree peak MB | cpu tree peak MB |
+|---|---|---|---|---|
+| look-clay | 614 | 476 | 473 | 120 |
+| look-colors | 607 | 502 | 481 | 115 |
+| look-textured | 1970 | 1911 | 730 | 367 |
+| look-textured-2048 | 4191 | 5006 | 905 | 670 |
+| look-glass | 2317 | 1143 | 784 | 216 |
+| look-weapon | 709 | 783 | 616 | 130 |
+| look-head | 873 | 941 | 742 | 214 |
+| look-place | 1301 | 1279 | 639 | 220 |
+| look-maps | 1226 | 1311 | 565 | 190 |
+
+CPU time is several times higher on the cpu backend (all cores shade); memory falls by 2 to 5 times (no browser process).
+
 ## OPT11d: canonical CAD triangles
 
 Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/core3d` 9612ab7b. Wall ms before / after: hard-build-cold 465 (456-495) / 474 (462-485); hard-build-store 233 (223-237) / 221 (217-228); bake-1024 4188 (4183-4197) / 3989 (3988-4006); look-textured 1836 (1800-1860) / 1818 (1799-1827). Compact weapon mesh step (private runner, cold high / stored high): 6994 / 10570 ms before, 7975 / 11669 ms after the fixed rule (single run; about 14 / 10 % slower). The harness rows above were measured on the first version.
@@ -344,3 +405,42 @@ Compact weapon cold build (private runner, fresh store), 3 runs alternated, `nex
 Harness, median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11b2/perf`, after: hard-build-cold 481 ms (476-491), tree 207.8 MB (no pool: fewer than 24 statements; OPT11d's row 474 (462-485)); pool-start (new) 427 ms (415-689) to 8 ready workers, node peak RSS 692 MB.
 
 Corpus: `--check` and `--check --pow-legacy` all same; `pool-start` row recorded new.
+
+## B6: look folder test run (`npm run t3d -- test/3d/look`, scripts/perf/treepeak.mjs, one run each)
+
+| run | wall s | tree peak WS MB | free MB at start |
+|---|---|---|---|
+| before (B5 with next/core3d merged) | 36.0 | 7,368 | 29,684 |
+| after (cameras, shadow length, marks, faults, fit, hard edges, seams on the cpu) | 34.5 | 5,686 | 29,519 |
+
+These are single runs, and the scheduler's parallelism makes the peak noisy. The browser is still started for the kinds left on the page (chrome-headless-shell sum of process peaks 10.4 GB after).
+
+## B7: look folder test run under 1 GB (branch `wp/B7-render`, 2026-11-19)
+
+`npm run t3d -- test/3d/look` under scripts/perf/treepeak.mjs, 3 runs each, alternated, about 29.6 GB free. Before: `wp/B6c-render`. Breakdown and method: `docs/plans/3d-replan/handover/B7.md`.
+
+| run | wall s | tree peak WS MB | sum of own peaks MB |
+|---|---|---|---|
+| before | 31.5 (31.4-31.5) | 2,124 (2,052-2,135) | 3,419 (3,388-3,565) |
+| before, runner cap only (`--jobs 2`) | 33.8 (33.7-33.9) | 1,016 (1,011-1,070) | 3,485 (3,416-3,603) |
+| after (per-process cuts, at most 2 look chunks at once) | 28.5 (28.4-28.5) | 808 (806-829) | 2,916 (2,874-2,919) |
+
+Single sheet processes, median of 3, one case at a time (before / after):
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | renderer delta MB |
+|---|---|---|---|---|
+| look-glass | 1567 / 1096 | 306.3 / 169.4 | 222.2 / 164.8 | 167.9 / 110.4 |
+| look-textured-2048 | 4794 / 4747 | 675.0 / 676.9 | 667.3 / 668.1 | 140.8 / 104.5 |
+
+## NB: textured build memory (branch `wp/NB-surface`, 2026-11-19)
+
+Median of 3, alternated before / after, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/NB/perf`. Before: `wp/B7-render`. Breakdown: `docs/plans/3d-replan/handover/NB.md`.
+
+| case | wall ms before / after | node peak RSS MB before / after | tree peak WS MB before / after |
+|---|---|---|---|
+| look-textured | 1818 (1774-1949) / 1802 (1777-1805) | 313.0 / 312.4 | 319.5 / 315.9 |
+| look-textured-2048 | 4659 (4633-4726) / 4537 (4507-4584) | 681.6 / 583.1 | 673.4 / 584.8 |
+| bake-1024 | 935 (933-951) / 946 (943-950) | 269.9 / 266.6 | 276.4 / 269.9 |
+| bake-2048 | 2339 (2315-2405) / 2375 (2350-2453) | 466.1 / 423.3 | 468.9 / 421.9 |
+
+`npm run t3d -- test/3d/look` tree peak median 829.7 / 822.6 MB, wall 28.4 / 28.3 s.

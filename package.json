@@ -10,7 +10,6 @@
     "dist/ui/",
     "dist/agent-art.js",
     "dist/main.js",
-    "dist/look/",
     "dist/samples/",
     "dist/elevenlabs-request.js",
     "README.md",

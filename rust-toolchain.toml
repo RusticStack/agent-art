@@ -1,0 +1,5 @@
+# The toolchain the renderer's float check ran on (docs/plans/3d-replan/render-spec.md, B0).
+# Rerun that check before changing it.
+[toolchain]
+channel = "1.100.0"
+targets = ["wasm32-unknown-unknown"]

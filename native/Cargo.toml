@@ -1,0 +1,14 @@
+# One workspace: the kernels and the renderer, linked into one Node addon and one WASM file
+# (the `render` library; scripts/build-native.mjs). The shadow bench (native/bench) is not in it.
+[workspace]
+resolver = "2"
+members = ["kernels", "render"]
+exclude = ["bench"]
+
+[profile.release]
+# Stable Rust has no fast-math; these settings only shrink the file. Panics unwind, so napi-rs
+# turns one into a JavaScript error instead of ending the process.
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

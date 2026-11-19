@@ -1,0 +1,25 @@
+[package]
+name = "agent-art-render"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The CPU renderer of the Agent Art 3D core, linked with the kernels into one addon and one WASM file."
+
+[lib]
+# scripts/build-native.mjs copies this library under the kernels' file names
+name = "render"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["node"]
+node = ["kernels/node", "dep:napi", "dep:napi-derive", "dep:napi-build"]
+
+[dependencies]
+libm = "=0.2.16"
+kernels = { package = "agent-art-kernels", path = "../kernels", default-features = false }
+napi = { version = "3", default-features = false, features = ["napi4"], optional = true }
+napi-derive = { version = "3", optional = true }
+
+[build-dependencies]
+napi-build = { version = "2", optional = true }

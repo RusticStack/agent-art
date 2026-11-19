@@ -55,6 +55,20 @@ Rules every kernel keeps, so the three modes give the same bits:
 
 Proof: `test/3d/kernel/native-kernels.test.ts` runs TypeScript, WASM and native on seeded inputs and compares every number by its bits (weld map, crossing pairs with flags and points, `checkMesh` and `selfCrossings` reports, two-set crossings, subset and whole-mesh skinning); `test/3d/surface/occlusion-kernels.test.ts` compares the ray tree with the one it replaced (`bvh-reference.ts`) and the occlusion counts and every baked map in TypeScript, WASM and native on 1, 4 and 24 threads. A mode whose file is not built is skipped with its reason; `AGENT_ART_KERNELS_REQUIRE=1` makes that a failure (the native workflow sets it). The corpus passes in the default mode (native when built).
 
+## The cpu renderer of record (B5)
+
+From package B5 the look sheets are drawn by the Rust CPU renderer (`native/render`), and from B6c only by it: the browser backend and its studio page are gone (`AGENT_ART_RENDERER=browser` is refused). References and the overlay (B6c) are composed in `src/core3d/look/compose.ts` and `overlay.ts`; the reference crop is scaled by a Mitchell-Netravali cubic in TypeScript, so its bytes are the same on every machine. Native, WASM and 1, 4, 24 threads give the same RGBA (`test/3d/look/lit-identity.test.ts`, `surface-identity.test.ts`, `probe-identity.test.ts`, `overlay-identity.test.ts`).
+
+One approved corpus update (the owner accepted the cpu pictures in B3 and B4): the eleven lit-sheet rows below changed; every other row is the same, also with `--pow-legacy`. Replies did not change, only the sheet PNGs.
+
+| row | reason |
+|---|---|
+| look-clay, look-colors, look-three (its three sheets) | drawn by the cpu backend (B3 lighting, linear resolve, vector labels) |
+| look-textured, look-textured-2048 | cpu backend (B4 maps, prefilter, split sum) |
+| look-glass | cpu backend (thin glass, clear coat, stated surround) |
+| look-weapon, look-head, look-place | cpu backend; with shadows they also take the B5 shadow changes (the mat's key shadow darkened on encoded values as the page does; cone penumbra = the softness over 2 R) |
+| look-maps, look-maps-tiled (new in B5, first recorded on the browser) | cpu backend; tiled also takes the file-tangent fix (tangents turn with the model) |
+
 ## CAD mesh triangles (OPT11d)
 
 A part read back from its bytes (`cad.toBytes` / `cad.fromBytes`: the build store, later the workers) is the same shape, and the library places the same vertices for it, but its triangulation breaks near ties differently: the last digits of the geometry move in the round trip, and a diagonal flips. One round trip flips some, a second others, a third can flip them back, so meshing the read-back shape is no fix. Measured on the compact weapon: 4-sided flat faces, flat polygons with up to 44 border nodes, cylinder strips and torus faces of the cable.
@@ -79,3 +93,15 @@ Corpus update (owner approval 2026-11-19, one update): the rows below changed, e
 | look-textured, look-textured-2048, look-three | the textured sheet renders a CAD-meshed part (its bake); the clay and colour sheets of look-three are unchanged |
 
 Rows with no CAD mesh (2D, audio, kits, rigs, wear, the mesh-library loop, look-weapon, look-clay and the rest) are the same. Cost: see the OPT11d handover (compact weapon mesh step about 10-14 % slower).
+
+## B6: rows re-recorded after merging B5 with OPT11d
+
+look-textured, look-textured-2048 and look-three were changed by both B5 (cpu backend) and OPT11d (canonical CAD mesh in the textured case's bake). They are recorded once on the merged code, so they carry both changes. Every other row is the one from the side that changed it. B6's moved sheet kinds (cameras, shadow length, marks, faults, fit, hard edges, seams) appear in no corpus case, so no row changed because of them.
+
+## B6b: rows changed by the moved kinds
+
+| row | why |
+|---|---|
+| look-glass | the see-through material is drawn in two layers (back faces, then front faces), as the page's double-sided transmission is; the pane is darker and bluer, closer to the page |
+
+Every other row is the same on `--check` and `--check --pow-legacy` (all cases, including the two 2000 cases). No other corpus case uses glass regions, a blurred surround backdrop, detail maps, a bump, a cut-out with shadows or a .glb's own textures.

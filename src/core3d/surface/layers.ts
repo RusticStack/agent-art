@@ -8,7 +8,7 @@
 
 import { parseColor } from "../../base/color.js";
 import { readImage } from "../../base/image.js";
-import { compositeLayers, Layer } from "../../base/layers.js";
+import { LayerFold, scratchLayers } from "./fold.ts";
 import { BLEND_MODES } from "../../base/numeric.js";
 import fs from "node:fs";
 import type { RegionMesh } from "../kernel/mesh/types.ts";
@@ -512,8 +512,10 @@ export function compose(
     for (let i = 0; i < N; i++) if (h[i]) height[i] += h[i] * k;
   };
   /** A normal layer of per-texel colours with per-texel cover. */
+  // every layer below is pushed into its stack before the next is made: they share one picture
+  const newLayer = scratchLayers(N);
   const colourLayer = (id: string, cv: Float32Array, rgb: Float32Array) => {
-    const l = new Layer(id, S, S);
+    const l = newLayer(id);
     for (let i = 0; i < N; i++) {
       if (!(cv[i] > 0)) continue;
       l.data[i * 4] = rgb[i * 3];
@@ -1195,29 +1197,17 @@ export function compose(
     return out;
   };
 
-  // channel stacks for the base engine (bottom layer first)
-  const full = (rgb: number[]) => {
-    const d = new Uint8ClampedArray(N * 4);
-    for (let i = 0; i < N; i++) d.set([rgb[0], rgb[1], rgb[2], 255], i * 4);
-    return d;
-  };
-  const baseStack: Layer[] = [];
-  const roughStack: Layer[] = [];
-  const metalStack: Layer[] = [];
-  const emitStack: Layer[] = [];
-  const bottom = (name: string, rgb: number[]) => {
-    const l = new Layer(name, S, S);
-    l.data = full(rgb);
-    return l;
-  };
-  baseStack.push(
-    bottom("base", rgbOf(defaults.colour ?? "#9a9a9a", "defaults")),
+  // channel stacks for the base engine (bottom layer first), each composited as it is built: a
+  // pushed layer is laid over the stack's picture at once and dropped (src/core3d/surface/fold.ts)
+  const baseStack = new LayerFold(
+    N,
+    rgbOf(defaults.colour ?? "#9a9a9a", "defaults"),
   );
   const r0 = Math.round((defaults.roughness ?? 0.7) * 255);
   const m0 = Math.round((defaults.metallic ?? 0) * 255);
-  roughStack.push(bottom("base", [r0, r0, r0]));
-  metalStack.push(bottom("base", [m0, m0, m0]));
-  emitStack.push(bottom("base", [0, 0, 0]));
+  const roughStack = new LayerFold(N, [r0, r0, r0]);
+  const metalStack = new LayerFold(N, [m0, m0, m0]);
+  const emitStack = new LayerFold(N, [0, 0, 0]);
 
   // materials, under the layers: each assignment a full-strength fill of its material
   const materials: AppliedMaterial[] = [];
@@ -1259,8 +1249,8 @@ export function compose(
         cover[i] = 1;
         texels++;
       }
-    const fill = (stack: Layer[], rgb: number[]) => {
-      const l = new Layer(id, S, S);
+    const fill = (stack: LayerFold, rgb: number[]) => {
+      const l = newLayer(id);
       for (let i = 0; i < N; i++)
         if (cover[i]) l.data.set([rgb[0], rgb[1], rgb[2], 255], i * 4);
       stack.push(l);
@@ -1535,7 +1525,7 @@ export function compose(
       if (v === undefined) continue;
       if (!(v >= 0 && v <= 1))
         throw new Error(`${what}: ${key} ${v} must be 0 to 1`);
-      const l = new Layer(L.id, S, S);
+      const l = newLayer(L.id);
       for (let i = 0; i < N; i++)
         if (cv[i] > 0)
           l.data.set(
@@ -1623,9 +1613,9 @@ export function compose(
           b,
           texel,
           cover,
-          under: compositeLayers(baseStack, N * 4),
-          rough: compositeLayers(roughStack, N * 4),
-          metal: compositeLayers(metalStack, N * 4),
+          under: baseStack.copy(),
+          rough: roughStack.copy(),
+          metal: metalStack.copy(),
           mask: (t, w) => termsMask(t as MaskTerm | MaskTerm[], w)!,
           edges: (reach, want) => {
             const fe = edgesOf(EDGE_DEFAULTS.angle, true);
@@ -1650,9 +1640,9 @@ export function compose(
         const out = fn(host, spec, L, what);
         const toLayer = (
           v: (i: number) => [number, number, number],
-          stack: Layer[],
+          stack: LayerFold,
         ) => {
-          const l = new Layer(L.id, S, S);
+          const l = newLayer(L.id);
           for (let i = 0; i < N; i++) {
             const a = out.alpha[i];
             if (!(a > 0)) continue;
@@ -1694,7 +1684,7 @@ export function compose(
         continue;
       }
       if (L.kind === "edges" || L.kind === "wear" || L.kind === "pattern") {
-        const under = compositeLayers(baseStack, N * 4);
+        const under = baseStack.copy();
         const line = surfaceEffect(L, what, cover, onSet, under);
         effects.push(line);
         applied.push(L.id);
@@ -1746,7 +1736,7 @@ export function compose(
             if (a[i] > 0.004) any[i] = 1;
           }
           const layerOf = (rgb: number[] | null, blend = "normal") => {
-            const l = new Layer(L.id, S, S);
+            const l = newLayer(L.id);
             for (let i = 0; i < N; i++) {
               if (!(a[i] > 0)) continue;
               if (rgb) l.data.set([rgb[0], rgb[1], rgb[2]], i * 4);
@@ -1768,7 +1758,7 @@ export function compose(
             // the face; where no darkening reaches the least contrast (a dark face), the cut is
             // filled with a paint that does
             const c = engravedContrast(
-              compositeLayers(baseStack, N * 4),
+              baseStack.copy(),
               a,
               col,
               L.decal.contrast ?? CONTRAST_DEFAULT,
@@ -1786,7 +1776,7 @@ export function compose(
             (ink.effect === "paint" || ink.effect === "raised")
           ) {
             const c = inkContrast(
-              compositeLayers(baseStack, N * 4),
+              baseStack.copy(),
               a,
               col,
               L.decal.contrast ?? CONTRAST_DEFAULT,
@@ -1957,8 +1947,12 @@ export function compose(
       for (let i = 0; i < N; i++) if (cover[i] > 0.004) count++;
       touched[L.id] = count;
       // to the channel stacks
-      const push = (stack: Layer[], rgb: number[] | null, blend = "normal") => {
-        const l = new Layer(L.id, S, S);
+      const push = (
+        stack: LayerFold,
+        rgb: number[] | null,
+        blend = "normal",
+      ) => {
+        const l = newLayer(L.id);
         const d = l.data;
         for (let i = 0; i < N; i++) {
           const a = cover[i];
@@ -2015,10 +2009,10 @@ export function compose(
       else throw e;
     }
   }
-  const baseColor = compositeLayers(baseStack, N * 4);
-  const rough = compositeLayers(roughStack, N * 4);
-  const metal = compositeLayers(metalStack, N * 4);
-  const emissive = compositeLayers(emitStack, N * 4);
+  const baseColor = baseStack.out;
+  const rough = roughStack.out;
+  const metal = metalStack.out;
+  const emissive = emitStack.out;
   const mr = new Uint8ClampedArray(N * 4);
   for (let i = 0; i < N; i++) {
     mr[i * 4] = b.occlusion.length ? Math.round(b.occlusion[i] * 255) : 255;
