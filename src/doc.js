@@ -1,5 +1,6 @@
 // Canvas document: layers, palette, undo history, frames, and all drawing commands.
 import { parseColor, toHex, colorsEqual, blendOver, adjustColor, rgbToHsl, hslToRgb } from './color.js';
+import crypto from 'node:crypto';
 import { encodePNG, decodePNG } from './png.js';
 import { mulberry32, hash3, smooth, BAYER4, int, BLEND_MODES, blendChannel, regionRect } from './util.js';
 import { EFFECTS } from './effects.js';
@@ -26,9 +27,9 @@ export { Layer, compositeLayers };
 const PENDING = new WeakMap();
 export const eagerPixels = () => process.env.AGENT_ART_EAGER === '1';
 
-function lazyLayer(name, png, canonical) {
+function lazyLayer(name, png, canonical, width, height) {
   const l = new Layer(name, 0, 0);
-  PENDING.set(l, { png, canonical });
+  PENDING.set(l, { png, canonical, width, height });
   const settle = (data) => {
     PENDING.delete(l);
     Object.defineProperty(l, 'data', { value: data, writable: true, configurable: true, enumerable: true });
@@ -37,21 +38,108 @@ function lazyLayer(name, png, canonical) {
   Object.defineProperty(l, 'data', {
     configurable: true,
     enumerable: true,
-    get() { return settle(new Uint8ClampedArray(decodePNG(Buffer.from(PENDING.get(l).png, 'base64')).data)); },
+    get() {
+      const p = PENDING.get(l);
+      const data = settle(new Uint8ClampedArray(decodePNG(Buffer.from(p.png, 'base64')).data));
+      // the stored bytes are what encoding these pixels gives: a save can reuse them while they stay the same
+      if (p.canonical) ENCODED.set(l, { width: p.width, height: p.height, hash: pixelHash(data), png: p.png });
+      return data;
+    },
     set(v) { settle(v); },
   });
   return l;
 }
 
+// Saves without re-encoding: layer -> { width, height, hash, png } where png is the base64 PNG of
+// pixels whose sha1 is hash. Encoding is deterministic, so while a layer's pixels still hash to
+// that, its PNG is those same bytes and a save writes them instead of deflating again.
+const ENCODED = new WeakMap();
+const pixelHash = (data) => crypto.createHash('sha1').update(data).digest('base64');
+
+/** Base64 PNG of a layer at width x height: the stored or last written bytes when its pixels have not changed. */
+function layerPNG(l, width, height) {
+  const p = PENDING.get(l);
+  if (p && p.canonical) return p.png;
+  const data = l.data;
+  const hash = pixelHash(data);
+  const e = ENCODED.get(l);
+  if (e && e.width === width && e.height === height && e.hash === hash) return e.png;
+  const png = encodePNG(width, height, data).toString('base64');
+  ENCODED.set(l, { width, height, hash, png });
+  return png;
+}
+
+// Undo without cloning untouched layers: snapshots are never written to (restore copies out of
+// them), so snapshots share one frozen pixel array per unchanged layer. live layer -> WeakRef to
+// the array its last snapshot holds; a layer whose pixels still equal it shares it again.
+const SHARED = new WeakMap();
+const sameBytes = (a, b) => a.length === b.length && Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(Buffer.from(b.buffer, b.byteOffset, b.byteLength));
+
+/** A snapshot copy of a layer that shares pixels (or a pending PNG) with earlier snapshots when unchanged. */
+function snapLayer(l) {
+  const p = PENDING.get(l);
+  let s;
+  if (p) s = lazyLayer(l.name, p.png, p.canonical, p.width, p.height);
+  else {
+    const data = l.data;
+    let frozen = SHARED.get(l)?.deref();
+    if (!frozen || !sameBytes(frozen, data)) {
+      frozen = new Uint8ClampedArray(data);
+      SHARED.set(l, new WeakRef(frozen));
+    }
+    s = new Layer(l.name, 0, 0);
+    s.data = frozen;
+    const e = ENCODED.get(l);
+    if (e) ENCODED.set(s, e);
+  }
+  s.visible = l.visible;
+  s.opacity = l.opacity;
+  s.blend = l.blend;
+  return s;
+}
+
+/** A live layer restored from a snapshot layer: its own pixels, remembered as equal to the snapshot's. */
+function liveLayer(s) {
+  const p = PENDING.get(s);
+  let l;
+  if (p) l = lazyLayer(s.name, p.png, p.canonical, p.width, p.height);
+  else {
+    l = s.clone();
+    SHARED.set(l, new WeakRef(s.data));
+    const e = ENCODED.get(s);
+    if (e) ENCODED.set(l, e);
+  }
+  l.visible = s.visible;
+  l.opacity = s.opacity;
+  l.blend = s.blend;
+  return l;
+}
+
+/** Pixel bytes of a layer of a w x h document, without decoding a pending one. */
+const layerBytes = (l, w, h) => (PENDING.has(l) ? w * h * 4 : l.data.length);
+
 /** Whether a layer still holds only its stored PNG (its pixels were never read). */
 export const layerPending = (l) => PENDING.has(l);
 
-/** Bytes a document holds in memory: decoded pixels, stored PNGs not yet decoded, undo snapshots. */
+/**
+ * Bytes a document holds in memory: decoded pixels, stored PNGs not yet decoded, undo snapshots.
+ * A pixel array or PNG shared by several snapshots counts once.
+ */
 export function heldBytes(d) {
-  const of = (ls) => ls.reduce((n, l) => n + (PENDING.has(l) ? PENDING.get(l).png.length : l.data.length), 0);
-  let n = of(d.layers);
-  for (const s of d.undoStack) n += of(s.layers);
-  for (const s of d.redoStack) n += of(s.layers);
+  const seen = new Set();
+  let n = 0;
+  const of = (ls) => {
+    for (const l of ls) {
+      const p = PENDING.get(l);
+      const v = p ? p.png : l.data;
+      if (seen.has(v)) continue;
+      seen.add(v);
+      n += v.length;
+    }
+  };
+  of(d.layers);
+  for (const s of d.undoStack) of(s.layers);
+  for (const s of d.redoStack) of(s.layers);
   return n;
 }
 
@@ -107,7 +195,7 @@ export class Doc {
       active: this.active,
       palette: { ...this.palette },
       animations: JSON.parse(JSON.stringify(this.animations)),
-      layers: this.layers.map((l) => l.clone()),
+      layers: this.layers.map(snapLayer),
       // crop / rotate {expand} move rig anchors, so undo and failed batches must restore them
       anchors: this.meta?.anchors ? JSON.parse(JSON.stringify(this.meta.anchors)) : undefined,
     };
@@ -120,14 +208,14 @@ export class Doc {
     this.active = s.active;
     this.palette = { ...s.palette };
     this.animations = JSON.parse(JSON.stringify(s.animations || {}));
-    this.layers = s.layers.map((l) => l.clone());
+    this.layers = s.layers.map(liveLayer);
   }
   checkpoint(label) {
     const snap = this.snapshot();
     snap.label = label;
     this.undoStack.push(snap);
     this.redoStack = [];
-    const bytes = (s) => s.layers.reduce((n, l) => n + l.data.length, 0);
+    const bytes = (s) => s.layers.reduce((n, l) => n + layerBytes(l, s.width, s.height), 0);
     let total = this.undoStack.reduce((n, s) => n + bytes(s), 0);
     while (this.undoStack.length > HISTORY_LIMIT || (total > HISTORY_BYTES && this.undoStack.length > 1)) {
       total -= bytes(this.undoStack.shift());
@@ -689,7 +777,7 @@ export class Doc {
         visible: l.visible,
         opacity: l.opacity,
         blend: l.blend,
-        png: PENDING.has(l) && PENDING.get(l).canonical ? PENDING.get(l).png : encodePNG(this.width, this.height, l.data).toString('base64'),
+        png: layerPNG(l, this.width, this.height),
       })),
     };
   }
@@ -703,7 +791,7 @@ export class Doc {
       d.animations = j.animations || {};
       d.layers = j.layers.map((lj) => {
         if (typeof lj.png !== 'string') throw new Error('layer without png');
-        const l = lazyLayer(lj.name, lj.png, canonical);
+        const l = lazyLayer(lj.name, lj.png, canonical, j.width, j.height);
         l.visible = lj.visible !== false;
         l.opacity = lj.opacity ?? 1;
         l.blend = lj.blend || 'normal';
@@ -719,6 +807,7 @@ export class Doc {
     d.layers = j.layers.map((lj) => {
       const img = decodePNG(Buffer.from(lj.png, 'base64'));
       const l = new Layer(lj.name, j.width, j.height, img.data);
+      if (canonical) ENCODED.set(l, { width: j.width, height: j.height, hash: pixelHash(l.data), png: lj.png });
       l.visible = lj.visible !== false;
       l.opacity = lj.opacity ?? 1;
       l.blend = lj.blend || 'normal';

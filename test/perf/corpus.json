@@ -267,6 +267,13 @@
    },
    "removed": []
   },
+  "layer-edits-50": {
+   "reply": "812522d25fe75131d7469703d62ce2d73da238064e048808084b5bf05bf76c03",
+   "files": {
+    "canvases/stack.json": "77117126563acac582915099d238b1ef3884ffb81d952c81a9b864f457ef6bb4"
+   },
+   "removed": []
+  },
   "look-clay": {
    "reply": "dbe521c33705de1b7cd7804f8f7af05b588a080de6fc9b44ddacb7112f022b8b",
    "files": {
