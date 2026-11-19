@@ -1037,10 +1037,15 @@ impl<'a> Surface<'a> {
                         self.tan[q + 2] * w[0] + self.tan[q + 6] * w[1] + self.tan[q + 10] * w[2],
                     ];
                     let sw = self.tan[q + 3];
+                    // glTF: B = cross(N, T) w with the surface normal; seen from behind, T, B
+                    // and N all turn (three's faceDirection). `n` is already turned, so the
+                    // bitangent comes from the unturned tangent.
                     let tg = norm(tg);
-                    let tg = [tg[0] * face, tg[1] * face, tg[2] * face];
                     let bt = cross(n, tg);
-                    (tg, [bt[0] * sw, bt[1] * sw, bt[2] * sw])
+                    (
+                        [tg[0] * face, tg[1] * face, tg[2] * face],
+                        [bt[0] * sw, bt[1] * sw, bt[2] * sw],
+                    )
                 } else {
                     // three's perturbNormal2Arb: the cotangent frame from screen derivatives
                     let q1p = cross(d.dpdy, n);

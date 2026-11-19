@@ -997,9 +997,15 @@ function surfaceOf(
         contact = cg.a;
       }
       extra.set(sizes, 27);
+      // the file tangents turn with the model, as the positions and normals do (w kept)
+      const tan = new Float64Array(model.tan.length);
+      for (let j = 0; j < tan.length; j += 4) {
+        tan.set(qRot(q, [model.tan[j], model.tan[j + 1], model.tan[j + 2]]), j);
+        tan[j + 3] = model.tan[j + 3];
+      }
       return {
         uv: model.uv,
-        tan: model.tan,
+        tan,
         matOf: model.matOf,
         mats: Float64Array.from(mats),
         extra,
