@@ -154,12 +154,12 @@ test("lit sheets: marks, faults, fit, hard edges, seams, a picture camera and a 
   );
 });
 
-test("lit sheets: unsupported fields go to the browser", () => {
+test("lit sheets: a reference without its decoded picture is named", () => {
   assert.equal(
     cpuUnsupported({
       ...(request(false) as object),
       reference: { data: new Uint8Array(4) },
     } as never),
-    "reference",
+    "reference (its picture not decoded: referencePixels)",
   );
 });
