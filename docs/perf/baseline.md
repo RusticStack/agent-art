@@ -184,6 +184,16 @@ The pistol's wall-time row is worse: that run was under the heavier load. In the
 
 Corpus: `--check` and `--check --pow-legacy` all same (2000-canvas cases not run).
 
+## OPT9: occlusion bake kernel
+
+Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT9/perf`, about 31 GB free. "before" is next/core3d with the new cases only. After: default (native, 24 threads), then `AGENT_ART_KERNELS=wasm` and `=js`, run back to back.
+
+| case | before ms | native ms | wasm ms | js ms | allocated MB before / native / wasm / js | node peak RSS MB before / native |
+|---|---|---|---|---|---|---|
+| bake-1024 | 5922 (5746-5936) | 932 (930-938) | 3532 (3524-3581) | 5801 (5657-5856) | 972 / 566 / 566 / 994 | 274.0 / 273.0 |
+| bake-2048 | 25730 (25639-26631) | 2395 (2357-2445) | 16493 (16378-16516) | 25644 (25191-25689) | 2657 / 963 / 971 / 2656 | 466.4 / 471.9 |
+| bake-occlusion | 1220 (1210-1246) | 848 (844-852) | 1064 (1050-1070) | 1171 (1167-1178) | 713 / 537 / 536 / 705 | 304.3 / 325.0 |
+| look-textured | 1848 (1829-2082) | 1775 (1774-1856) | 1787 (1763-1788) | 1763 (1762-1828) | 647 / 657 / 650 / 639 | 306.5 / 318.6 |
 ## OPT5b contact-sheet packer (branch `wp/OPT5b-sheet`, 2026-11-19)
 
 `packImages` in `src/sheet.js` on typed arrays, no array per pixel, same bytes. PNG encode unchanged. Median of 3, one case at a time, about 31.9 GB free. Before / after.

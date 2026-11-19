@@ -84,3 +84,22 @@ pub fn grip_cost(mut s: Float64ArraySlice) -> f64 {
     // SAFETY: see the file header.
     crate::grip::grip_cost(unsafe { s.as_mut() })
 }
+
+/// Open rays per texel of the occlusion bake (occl.rs header layout), on `threads` threads.
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn occlusion(
+    boxes: &[f64],
+    node: &[i32],
+    tv: &[f64],
+    frames: &[f64],
+    dirs: &[f64],
+    dist: f64,
+    threads: u32,
+    mut open: Uint32ArraySlice,
+) {
+    let t = crate::occl::Tree { boxes, node, tv };
+    // SAFETY: see the file header.
+    let open = unsafe { open.as_mut() };
+    crate::occl::occlusion_threads(&t, frames, dirs, dist, open, threads as usize);
+}
