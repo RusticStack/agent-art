@@ -158,6 +158,22 @@ function pane(colours: boolean) {
   } as never;
 }
 
+/** Detail maps (the normal map and its occlusion) on a sheet without a texture. */
+function withDetail(r: Record<string, unknown>) {
+  const n = new Uint32Array((r.indices as Uint8Array).buffer).length / 3;
+  const uv: number[] = [];
+  for (let t = 0; t < n; t++) uv.push(0, 0, 1, 0, 0, 1);
+  return {
+    ...r,
+    detail: {
+      uv: f32(uv),
+      normal: map((x) => [128 + Math.round(70 * Math.sin(x / 3)), 128, 220, 255]),
+      metallicRoughness: map((x, y) => [y < 20 ? 60 : 255, 128, 0, 255]),
+      occlusion: 0.8,
+    },
+  } as never;
+}
+
 function kernels(t: { skip(m: string): void }) {
   const nat = loadKernels("native");
   const wasm = loadKernels("wasm");
@@ -181,6 +197,8 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
     ["glass", glass()],
     ["pane", pane(false)],
     ["pane in colours", pane(true)],
+    ["detail on clay", withDetail(pane(false))],
+    ["detail on materials", withDetail(glass())],
     [
       "surround backdrop",
       {

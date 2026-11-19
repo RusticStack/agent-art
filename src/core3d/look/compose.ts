@@ -115,6 +115,13 @@ type Req = WireSheetRequest & {
   tangents?: Uint8Array | null;
   texture?: WireTexture | null;
   materials?: { list: WireMaterial[]; of: unknown; reflect: number } | null;
+  /** The surface's normal map (and its occlusion in R) on a clay, colours or materials sheet. */
+  detail?: {
+    uv: unknown;
+    normal: Uint8Array;
+    metallicRoughness: Uint8Array | null;
+    occlusion: number;
+  } | null;
   environment?: WireEnvironment;
   look?: Look | null;
   tone?: number | null;
@@ -168,6 +175,7 @@ const KNOWN = new Set([
   "faults",
   "fit",
   "glass",
+  "detail",
 ]);
 
 /** Textured mode's own surround strength (studio.js ENV_INTENSITY). */
@@ -522,11 +530,10 @@ function buildModel(req: Req): Model {
   const edges = req.edges || "feature";
   const lines =
     edges === "feature" ? creaseLines(pts, EDGE_ANGLE) : new Float64Array(0);
-  const uv = req.texture
-    ? Float64Array.from(f32(req.texture.uv))
-    : new Float64Array(0);
+  const uvFrom = req.texture ? req.texture.uv : req.detail ? req.detail.uv : null;
+  const uv = uvFrom ? Float64Array.from(f32(uvFrom)) : new Float64Array(0);
   const tan =
-    req.texture && req.tangents && req.normals
+    (req.texture || req.detail) && req.tangents && req.normals
       ? Float64Array.from(f32(req.tangents))
       : new Float64Array(0);
   // materials: triangles of material i wear entry i (0: the sheet's own); glass regions without
@@ -1151,7 +1158,9 @@ function surfaceOf(
   const wantsContact =
     !!L && !!L.ground && L.shadows !== false && (L.contact ?? 0.6) > 0;
   const pane = !ml && !empty(req.glass);
-  if (!tex && !ml && !stated && !wantsContact && !pane) return null;
+  // detail maps (studio.js withDetail): the normal map, and the occlusion only from the R channel
+  const det = !tex && req.detail ? req.detail : null;
+  if (!tex && !ml && !stated && !wantsContact && !pane && !det) return null;
   const reflectEx = ex * (stated && L ? (L.exposure ?? 1) : 1);
   const sceneEnv = L ? (L.environment ?? 1) * (L.exposure ?? 1) : 1;
   // the materials table: 0 the sheet's own (textured, clay or colours), then the list
@@ -1193,6 +1202,21 @@ function surfaceOf(
     const em = tex.emissive ? 1 : 0;
     mats.push(1, 1, 1, 1, 1, mr ? 1 : 0, 0, 0, 0, 0, 0, 0, em, em, em, own, 1);
   } else {
+    if (det) {
+      const n = rgbaOf(bytesOf(det.normal), "normal");
+      maps[3] = n.d;
+      sizes[6] = n.w;
+      sizes[7] = n.h;
+      if (det.metallicRoughness && det.occlusion > 0) {
+        // the map read only for its occlusion: roughness and metalness left as they are
+        const m = rgbaOf(bytesOf(det.metallicRoughness), "metallic-roughness");
+        const d = Uint8Array.from(m.d);
+        for (let i = 0; i < d.length; i += 4) d[i + 1] = d[i + 2] = 255;
+        maps[1] = d;
+        sizes[2] = m.w;
+        sizes[3] = m.h;
+      }
+    }
     // clay or colours: the triangle's colour; a stated surround reaches it at strength 1
     mats.push(
       0,
@@ -1211,7 +1235,7 @@ function surfaceOf(
       0,
       0,
       stated ? reflectEx : 0,
-      0,
+      det ? 1 : 0,
     );
     if (stated) env = { kind: "stated", spec: stated };
   }
@@ -1237,7 +1261,7 @@ function surfaceOf(
         ...tint,
         ...e,
         (see ? ml.reflect * 0.5 : ml.reflect) * reflectEx,
-        0,
+        det ? 1 : 0,
       );
     });
   }
@@ -1257,7 +1281,7 @@ function surfaceOf(
     ? prefiltered(env, raster, { threads: opt.threads }).env
     : new Float32Array(0);
   const modelSpace = !!stated && stated.space === "model";
-  const ownTangents = !!(tex && req.tangents && req.normals);
+  const ownTangents = !!((tex || det) && req.tangents && req.normals);
   return {
     glass,
     keyOnly: !!stated && stated.lights === "key",
@@ -1266,7 +1290,11 @@ function surfaceOf(
       tex && !stated && tex.environment !== false && env ? sceneEnv * ex : 0,
     scene(model, q, look, tr = [0, 0, 0]) {
       const extra = new Float64Array(EXTRA);
-      extra[0] = tex && tex.metallicRoughness ? tex.occlusion || 0 : 0;
+      extra[0] = tex && tex.metallicRoughness
+        ? tex.occlusion || 0
+        : det && maps[1].length
+          ? det.occlusion
+          : 0;
       extra[1] = ownTangents ? 1 : -1;
       extra[2] = ownTangents ? 1 : 0;
       extra[3] = tex && tex.repeat ? 1 : 0;
