@@ -2881,6 +2881,8 @@ export interface GlbLookSurface {
   materials: any[];
   /** Texture index to image index. */
   textures: number[];
+  /** Per texture: its sampler magnifies by nearest texel (magFilter 9728). */
+  nearest: boolean[];
   /** Image bytes and MIME type by image index (null when not in the binary chunk). */
   images: ({ data: Uint8Array; mime: string } | null)[];
 }
@@ -3154,6 +3156,9 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
       matOf: Uint32Array.from(matOf),
       materials,
       textures: (json.textures ?? []).map((t: any) => t.source ?? -1),
+      nearest: (json.textures ?? []).map(
+        (t: any) => (json.samplers ?? [])[t.sampler]?.magFilter === 9728,
+      ),
       images: (json.images ?? []).map((im: any) => {
         if (im.bufferView === undefined) return null;
         const bv = views[im.bufferView];

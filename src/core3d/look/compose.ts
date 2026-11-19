@@ -483,7 +483,7 @@ function glbImage(
   const im = s.textures[tex];
   if (im === undefined || im < 0) return null;
   const given = (req.glbImages as (GlbImage | null)[] | undefined)?.[im];
-  if (given) return given;
+  if (given) return nearestUp(given, s.nearest[tex]);
   const src = s.images[im];
   if (!src)
     throw new Error(`look: glb image ${im} is not in the file's binary chunk`);
@@ -492,7 +492,31 @@ function glbImage(
       `look: glb image ${im} (${src.mime}) needs decoding first (glbImages)`,
     );
   const p = rgbaOf(src.data, `glb image ${im}`);
-  return { width: p.w, height: p.h, rgba: p.d };
+  return nearestUp({ width: p.w, height: p.h, rgba: p.d }, s.nearest[tex]);
+}
+/**
+ * A sampler that magnifies by nearest texel: the image repeated per texel to at least 256 px a
+ * side (at most 2048), so the renderer's linear filter blurs only the texel borders.
+ */
+function nearestUp(im: GlbImage, nearest: boolean | undefined): GlbImage {
+  if (!nearest) return im;
+  const k = Math.max(
+    1,
+    Math.min(
+      Math.ceil(256 / Math.min(im.width, im.height)),
+      Math.floor(2048 / Math.max(im.width, im.height)),
+    ),
+  );
+  if (k === 1) return im;
+  const w = im.width * k,
+    h = im.height * k;
+  const d = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const o = (Math.floor(y / k) * im.width + Math.floor(x / k)) * 4;
+      d.set(im.rgba.subarray(o, o + 4), (y * w + x) * 4);
+    }
+  return { width: w, height: h, rgba: d };
 }
 
 function buildModel(req: Req): Model {
@@ -1971,8 +1995,13 @@ export function cpuSheet(
     } as TileRect);
   }
   const statedBg = !!(req.environment && req.environment.backdrop);
+  const sb = req.environment && req.environment.backdrop;
   const backdrop =
-    L || req.surround === "dark" || statedBg ? bg.toLowerCase() : BACKDROP;
+    sb && "blur" in sb
+      ? `the surround, blurred ${sb.blur}`
+      : L || req.surround === "dark" || statedBg
+        ? bg.toLowerCase()
+        : BACKDROP;
   // the look's probes: the model unturned (studio.js resets the model and the rig)
   let values: unknown[] | null = null;
   let probe: V3[] | null = null;
