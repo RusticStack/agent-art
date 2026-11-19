@@ -98,10 +98,40 @@ export const addRefLine = (p: Part, line: string): void => {
   lines.set(p, [...(lines.get(p) ?? []), line]);
 };
 
+/** The parts an evaluator's refs know, as the build sees them (see `refContext`). */
+export interface RefContext {
+  /** Records `v` as step `id`'s latest part, as the step itself does when it runs here. */
+  keep(id: string, v: unknown): void;
+  /** Lookups past a step's own input so far. */
+  readonly outer: number;
+  /** Forgets every part (a worker between tasks). */
+  clear(): void;
+}
+
+const contexts = new WeakMap<object, Ctx>();
+
+/** The ref context of kinds wrapped by `withRefs` (undefined for other kinds). */
+export function refContext(kinds: object): RefContext | undefined {
+  const c = contexts.get(kinds);
+  if (!c) return undefined;
+  return {
+    keep: (id, v) => c.keep(id, v),
+    get outer() {
+      return c.outer;
+    },
+    clear: () => c.parts.clear(),
+  };
+}
+
 class Ctx {
   readonly opts: RefOptions;
   /** The latest part each step built in this evaluator (latest last), for picture points and joins. */
   readonly parts = new Map<string, Part>();
+  /**
+   * Lookups that went past the step's own input (a face or body of another step): a result
+   * computed apart from this evaluator (a worker's) is not used when it made any.
+   */
+  outer = 0;
   constructor(opts: RefOptions) {
     this.opts = opts;
   }
@@ -123,8 +153,14 @@ class Ctx {
       }
     };
     if (host && has(host)) return host;
+    this.outer++;
     for (const p of [...this.parts.values()].reverse()) if (has(p)) return p;
     return undefined;
+  }
+  /** The latest part of step `id` (a lookup past the step's input). */
+  other(id: string): Part | undefined {
+    this.outer++;
+    return this.parts.get(id);
   }
   get active(): boolean {
     return !!this.opts.refs || !!this.opts.states;
@@ -1208,6 +1244,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
 ): K {
   const ctx = new Ctx(opts);
   const out: Record<string, AnyKind> = {};
+  contexts.set(out, ctx);
   for (const [name, fn] of Object.entries(kinds)) {
     out[name] = (a) => {
       const p = (a.params ?? {}) as Params;
@@ -1259,7 +1296,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
             return faceToward(cad, host, sel, `step "${a.op.id}"`)?.name;
           },
           partWithFace: (n) => ctx.withFace(n, host),
-          partOf: (s) => ctx.parts.get(s),
+          partOf: (s) => ctx.other(s),
         },
         notes,
       );
@@ -1289,7 +1326,7 @@ export function withRefs<K extends Record<string, AnyKind>>(
       const joinAfter = (r: EvalOutput<unknown>) => {
         if (joins && r.value instanceof Part)
           for (const j of joins) {
-            const other = ctx.parts.get(j.to);
+            const other = ctx.other(j.to);
             notes.push(joinBody(cad, a.op.id, r.value, other, j));
           }
         return r;
@@ -1426,7 +1463,7 @@ function withFaceNames(e: unknown, ctx: Ctx, host: Part | undefined): unknown {
   const asked = m[1]!;
   const owner = ownerOf(asked) || asked.split(":")[0]!;
   const pool = new Set<string>();
-  for (const p of [host, ctx.parts.get(owner), ...ctx.parts.values()]) {
+  for (const p of [host, ctx.other(owner), ...ctx.parts.values()]) {
     if (!p) continue;
     try {
       for (const n of p.names()) pool.add(n);
