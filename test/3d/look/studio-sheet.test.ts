@@ -44,21 +44,19 @@ test("backend: a mesh goes in, a PNG comes out", async () => {
   assert.equal(s.tiles[0].w, 700);
 });
 
-test("backend: a missing browser says how to install it", () => {
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "look-nobrowser-"));
+test("backend: the removed browser backend is refused with the way on", () => {
   const code = `import { Renderer } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "src/core3d/backends/renderer.ts")).href)};
 const r = new Renderer(); try { await r.start(); console.log('started'); } catch (e) { console.log(e.message); } await r.close();`;
   const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 60000,
-    env: {
-      ...process.env,
-      PLAYWRIGHT_BROWSERS_PATH: empty,
-      AGENT_ART_RENDERER: "browser",
-    },
+    env: { ...process.env, AGENT_ART_RENDERER: "browser" },
   });
-  assert.match(run.stdout, /not installed.*agent-art setup 3d/);
+  assert.match(
+    run.stdout,
+    /browser backend was removed.*unset AGENT_ART_RENDERER/,
+  );
 });
 
 test("bad input is refused with a reason", async () => {

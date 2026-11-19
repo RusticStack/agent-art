@@ -81,18 +81,11 @@ async function lookTexturedBig() {
   return `look sheet textured 2048: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
 }
 
-/** Three one-shot sheets in one process (clay, colors, textured), each through lookSheet, the browser
- * held warm between them as a long-lived host would (when the renderer offers a hold). */
+/** Three one-shot sheets in one process (clay, colors, textured), each through lookSheet. */
 async function lookThree() {
-  const r = await import('../../src/core3d/backends/renderer.ts');
-  const hold = r.holdRenderer ? r.holdRenderer() : null;
-  try {
-    const lines = [];
-    for (const m of ['clay', 'colors', 'textured']) lines.push(await look(m));
-    return lines.join(' | ');
-  } finally {
-    await hold?.release();
-  }
+  const lines = [];
+  for (const m of ['clay', 'colors', 'textured']) lines.push(await look(m));
+  return lines.join(' | ');
 }
 
 async function look(mode) {

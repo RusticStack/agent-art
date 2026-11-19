@@ -1,24 +1,16 @@
 // What left the studio page in package B5: a .glb's triangles (backends/gltf.ts `glbLookMesh`)
-// and picture decode and encode (backends/picture.ts) in Node, against the page's own loader,
-// decoder and encoder on the browser backend.
-import { test, after } from "node:test";
+// and picture decode and encode (backends/picture.ts) in Node. B5 checked them against the page's
+// own loader, decoder and encoder; the page is gone (B6c), so the glb's numbers are pinned to the
+// values that matched it, and decode is checked against the PNG decoder of src/base/png.js.
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Renderer, bytesOf } from "../../../src/core3d/backends/renderer.ts";
+import { createHash } from "node:crypto";
 import { glbLookMesh } from "../../../src/core3d/backends/gltf.ts";
 import {
   decodeRgba,
   encodeRgba,
 } from "../../../src/core3d/backends/picture.ts";
 import { decodePNG, encodePNG } from "../../../src/base/png.js";
-
-const before = process.env.AGENT_ART_RENDERER;
-process.env.AGENT_ART_RENDERER = "browser";
-const r = new Renderer();
-after(async () => {
-  await r.close();
-  if (before === undefined) delete process.env.AGENT_ART_RENDERER;
-  else process.env.AGENT_ART_RENDERER = before;
-});
 
 /** A small .glb: a coloured cube under a turned, scaled parent, a matrix node, a red material. */
 function glb(): Uint8Array {
@@ -115,50 +107,41 @@ function glb(): Uint8Array {
   return out;
 }
 
-const f32 = (b: unknown) => {
-  const u = bytesOf(b as never);
-  return new Float32Array(
-    u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength),
-  );
-};
+const sha = (a: ArrayBufferView) =>
+  createHash("sha256")
+    .update(new Uint8Array(a.buffer, a.byteOffset, a.byteLength))
+    .digest("hex");
 
-test("glb in Node: the page's loader's triangles, positions and face colours", async () => {
-  const g = glb();
-  await r.start();
-  const page = await r.loadGlb(g);
-  const node = glbLookMesh(g);
-  const pp = f32(page.positions);
-  assert.equal(node.positions.length, pp.length);
-  let worst = 0;
-  for (let i = 0; i < pp.length; i++)
-    worst = Math.max(worst, Math.abs(pp[i] - node.positions[i]));
-  assert.ok(worst <= 1e-6, `positions differ by ${worst}`);
-  const pi = bytesOf(page.indices as never);
-  assert.deepEqual(
-    new Uint8Array(node.indices.buffer),
-    new Uint8Array(pi.buffer, pi.byteOffset, pi.byteLength),
-  );
-  assert.ok(page.faceColors && node.faceColors);
-  const pc = f32(page.faceColors);
-  let cw = 0;
-  for (let i = 0; i < pc.length; i++)
-    cw = Math.max(cw, Math.abs(pc[i] - node.faceColors![i]));
-  assert.ok(cw <= 1e-6, `face colours differ by ${cw}`);
-  assert.equal(node.textured, !!page.textured);
+test("glb in Node: the triangles, positions and face colours the page's loader gave (B5)", () => {
+  const node = glbLookMesh(glb());
+  const got = {
+    triangles: node.indices.length / 3,
+    positions: sha(node.positions),
+    indices: sha(node.indices),
+    faceColors: node.faceColors ? sha(node.faceColors) : null,
+    textured: node.textured,
+  };
+  assert.deepEqual(got, {
+    triangles: 12,
+    positions:
+      "cff0f5ad9f25fc1010e62ec1e2d63341111c861a9de5021a4a9985f47a6c917f",
+    indices: "4c29db7c8bd257726d5ba653b253986643553d0729f41bf80027e11d32d1d234",
+    faceColors:
+      "3a6a85063b7021b5f04a9041b9b7ea0477b4fc9b277e8ff9afcc150c142c7d2d",
+    textured: false,
+  });
 });
 
-test("pictures in Node: decode equals the page's canvas, encode is lossless", async () => {
+test("pictures in Node: decode equals the PNG's own pixels, encode is lossless", async () => {
   const w = 37,
     h = 23;
   const rgba = new Uint8Array(w * h * 4);
   for (let i = 0; i < rgba.length; i++) rgba[i] = (i * 37 + (i >> 5)) & 255;
   for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
   const png = encodePNG(w, h, rgba) as Uint8Array;
-  await r.start();
-  const page = await r.decode(png);
   const node = await decodeRgba(png);
   assert.equal(node.width, w);
-  assert.deepEqual(node.rgba, bytesOf(page.rgba as never));
+  assert.deepEqual(node.rgba, rgba);
   const back = decodePNG(Buffer.from(await encodeRgba(w, h, rgba)));
   assert.deepEqual(new Uint8Array(back.data), rgba);
 });

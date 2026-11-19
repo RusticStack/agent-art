@@ -2,10 +2,9 @@
 // Use: node scripts/test3d.mjs [file|folder ...] [--jobs N] [--memory-mb M] [--list]
 //      npm run t3d -- test/3d/look test/3d/hard/border.test.ts
 //   No path = test/3d. Every file runs in its own test process (node --test with the test preload),
-//   except the look folder: its files run together in one process with --test-isolation=none and
-//   one renderer held for the whole run (scripts/test3d-hold.mjs, a silent reporter), so one browser serves them all
-//   instead of one per file. The files in SOLO stay in their own process (they test the browser's
-//   own launch and close).
+//   except the look folder: its files run together in one process with --test-isolation=none in
+//   chunks of LOOK_CHUNK files, one process start per chunk instead of per file. The files in SOLO stay
+//   in their own process (none since the browser backend left, OPT18 B6c).
 //   Memory: each job is given the memory class of its folder (CLASSES, measured peak of the whole
 //   process tree, docs/perf/test-memory.md). Jobs start, heaviest first, while their classes fit in
 //   the budget: --memory-mb, else TEST3D_MEMORY_MB, else 75 % of the free memory at start
@@ -28,10 +27,10 @@ export const CLASSES = {
   'look-shared': 2700, look: 900, compare: 900, surface: 700, hard: 500, kernel: 500, soft: 500, human: 500,
   fit: 500, place: 500, rig: 500, ref: 500, fixed: 400, export: 400, doc: 300, default: 500,
 };
-export const SOLO = new Set(['test/3d/look/renderer-warm.test.ts']);
+export const SOLO = new Set();
 /** Look files per shared process. The look tests close their Studio in a top-level after(), which in
- *  one process runs only when the whole process ends, so every file keeps its page (a renderer
- *  process of the browser) until then: a chunk bounds that. TEST3D_LOOK_CHUNK overrides. */
+ *  one process runs only when the whole process ends, so every file keeps what it holds until then:
+ *  a chunk bounds that. TEST3D_LOOK_CHUNK overrides. */
 export const LOOK_CHUNK = Math.max(1, Number(process.env.TEST3D_LOOK_CHUNK) || 6);
 const TEST_FILE = /\.test\.(m?js|ts)$/;
 
@@ -80,7 +79,7 @@ export function budgetMb(opt) {
 
 function runJob(job) {
   const args = ['--import', pathToFileURL(path.join(ROOT, 'scripts', 'preload.mjs')).href, '--test', '--test-reporter=spec', '--test-reporter-destination=stdout'];
-  if (job.shared) args.push('--test-isolation=none', `--test-reporter=${pathToFileURL(path.join(ROOT, 'scripts', 'test3d-hold.mjs')).href}`, '--test-reporter-destination=stdout');
+  if (job.shared) args.push('--test-isolation=none');
   args.push(...job.files);
   const t0 = performance.now();
   return new Promise((resolve) => {

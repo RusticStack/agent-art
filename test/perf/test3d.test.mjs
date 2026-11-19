@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { collect, plan, budgetMb, CLASSES, SOLO, LOOK_CHUNK } from '../../scripts/test3d.mjs';
 
-test('the look folder runs in shared chunks; renderer-warm and other folders run alone', () => {
+test('the look folder runs in shared chunks; files in SOLO and other folders run alone', () => {
   const files = collect(['test/3d/look', 'test/3d/doc']);
   const jobs = plan(files);
   const shared = jobs.filter((j) => j.shared);

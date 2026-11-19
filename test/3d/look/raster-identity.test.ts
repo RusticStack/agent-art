@@ -1,22 +1,18 @@
 // The CPU renderer's id and mask passes and mask numbers (native/render): native on 1, 4 and 24
 // threads with 32 and 64 px tiles against WASM, byte for byte; outline, distance transform and
-// largest gap against the page's own JavaScript (studio.js), number for number. A mode whose file
+// largest gap against the studio page's JavaScript (kept in page-measures.js), number for number. A mode whose file
 // is not built (node scripts/build-native.mjs) is skipped with its reason;
 // AGENT_ART_KERNELS_REQUIRE=1 turns a skip into a failure.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { loadKernels } from "../../../src/core3d/backends/kernels.ts";
 import type {
   RasterKernels,
   RasterScene,
 } from "../../../src/core3d/backends/kernels.ts";
-import { hostScene } from "../../../src/core3d/backends/renderer.ts";
+import * as pageJs from "./page-measures.js";
 
 const require = process.env.AGENT_ART_KERNELS_REQUIRE === "1";
-const here = path.dirname(fileURLToPath(import.meta.url));
 
 function rasterOf(mode: "native" | "wasm"): RasterKernels | string {
   const k = loadKernels(mode);
@@ -162,7 +158,7 @@ test(
   },
 );
 
-/** outlineOf, edt and largestGap as studio.js defines them, taken from its source. */
+/** outlineOf, edt and largestGap as the studio page defined them (kept in page-measures.js). */
 function pageMeasures(): {
   outlineOf: (m: Uint8Array, w: number, h: number) => Uint8Array;
   edt: (f: Uint8Array, w: number, h: number) => Float64Array;
@@ -173,26 +169,7 @@ function pageMeasures(): {
     h: number,
   ) => { px: number; at: number[]; side: string; outline: Uint8Array } | null;
 } {
-  const src = fs.readFileSync(
-    path.join(
-      here,
-      "..",
-      "..",
-      "..",
-      "src",
-      "core3d",
-      "look",
-      "page",
-      "studio.js",
-    ),
-    "utf8",
-  );
-  const from = src.indexOf("function outlineOf(");
-  const to = src.indexOf("// ---- the CPU renderer's passes");
-  assert.ok(from > 0 && to > from, "studio.js: measure functions not found");
-  return new Function(
-    `${src.slice(from, to)}; return { outlineOf, edt, largestGap };`,
-  )();
+  return pageJs as never;
 }
 
 function blob(seed: number, w: number, h: number): Uint8Array {
@@ -245,31 +222,3 @@ for (const [mode, r] of [
       assert.equal(R.gap(new Uint8Array(w * h), blob(1, w, h), w, h).gap, null);
     },
   );
-
-test("raster host: page draws join into one scene with offset indices", () => {
-  const b = (a: ArrayBufferView) =>
-    Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString("base64");
-  const g = new Map();
-  const tri = Float64Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]);
-  const s = hostScene(
-    g,
-    [
-      { key: "a", matrix: I16, pos: b(tri), ids: b(Uint32Array.from([5])) },
-      {
-        key: "b",
-        matrix: I16,
-        pos: b(Float64Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0])),
-        tri: b(Uint32Array.from([0, 1, 2, 1, 3, 2])),
-      },
-    ],
-    I16,
-    true,
-  );
-  assert.deepEqual([...s.tri], [0, 1, 2, 3, 4, 5, 4, 6, 5]);
-  assert.deepEqual([...s.ids!], [5, 1, 1]);
-  assert.deepEqual([...s.draws], [0, 1, 1, 2]);
-  // geometry is kept for the sheet: a later pass sends matrices only
-  const again = hostScene(g, [{ key: "a", matrix: I16 }], I16, false);
-  assert.equal(again.pos.length, 9);
-  assert.equal(again.ids, null);
-});

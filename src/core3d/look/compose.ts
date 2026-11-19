@@ -6,9 +6,8 @@
 // What this draws: orthographic views of a clay or colours sheet, with or without the look's
 // light (key with ray shadows, light from above, sky and ground ambient, fill, rim, the mat that
 // catches the key's shadow), feature edges, the tone curve, exposure and the dark surround.
-// Anything else (references, marks, faults, fit, textures, materials, glass, a stated surround,
-// detail maps, seams, hard edges, cameras, the look's probes) goes to the browser:
-// `cpuUnsupported` names the first such field.
+// Later packages (B4 to B6c) added the rest; since B6c (references and the overlay) there is no
+// browser to fall back on, and `cpuUnsupported` names a field no package draws (the sheet is refused).
 //
 // Package B4 adds the textured mode (surface maps: base colour, metallic-roughness with its
 // occlusion, emissive, normal map in file or screen tangents, alpha test), materials (clear coat,
