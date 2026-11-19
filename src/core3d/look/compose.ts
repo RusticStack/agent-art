@@ -188,8 +188,6 @@ export function cpuUnsupported(req: Req): string | null {
     if (!empty(v)) return k;
   }
   if (req.textured && !req.texture) return "textured (a .glb file)";
-  if (req.texture && req.texture.height && !req.texture.normal)
-    return "texture.height (a bump without a normal map)";
 
   // the shadow rays (kernels occl.rs) see whole triangles: a cut-out would cast from its cut half
   if (
@@ -1103,7 +1101,7 @@ const linRgb = (c: number[]): V3 => [
 ];
 
 /** pbr.rs `EXTRA` (and 17 numbers per material, `PER_MAT`). */
-const EXTRA = 36;
+const EXTRA = 37;
 const EMPTY_U8 = new Uint8Array(0);
 
 type SurfacePlan = {
@@ -1178,7 +1176,8 @@ function surfaceOf(
       tex.baseColor,
       tex.metallicRoughness,
       tex.emissive,
-      tex.normal ?? null,
+      // without a normal map, the height map in its place (a bump, studio.js bumpMap)
+      tex.normal ?? tex.height ?? null,
     ];
     const names = ["base colour", "metallic-roughness", "emissive", "normal"];
     keys.forEach((b, k) => {
@@ -1323,6 +1322,8 @@ function surfaceOf(
       // a stated backdrop "surround": the surround itself behind the model, blurred
       const bd = stated && stated.backdrop;
       if (bd && "blur" in bd) extra[35] = 1 + bd.blur;
+      // studio.js: bumpScale 1.5 over the height map when there is no normal map
+      if (tex && !tex.normal && tex.height) extra[36] = 1.5;
       // the file tangents turn with the model, as the positions and normals do (w kept)
       const tan = new Float64Array(model.tan.length);
       for (let j = 0; j < tan.length; j += 4) {

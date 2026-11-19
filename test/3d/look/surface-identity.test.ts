@@ -194,6 +194,21 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
   if (!k) return;
   for (const [name, req] of [
     ["textured", textured()],
+    [
+      "bump without a normal map",
+      (() => {
+        const r = textured() as { texture: Record<string, unknown> };
+        r.texture = {
+          ...r.texture,
+          normal: undefined,
+          height: map((x, y) => {
+            const v = (Math.floor(x / 8) + Math.floor(y / 8)) % 2 ? 200 : 60;
+            return [v, v, v, 255];
+          }),
+        };
+        return r as never;
+      })(),
+    ],
     ["glass", glass()],
     ["pane", pane(false)],
     ["pane in colours", pane(true)],
@@ -241,16 +256,9 @@ test("prefilter: native threads and WASM give equal floats; a flat surround stay
 
 test("surface sheets: what the CPU does not draw goes to the browser", () => {
   const r = textured() as Record<string, unknown>;
-  const tx = r.texture as Record<string, unknown>;
   assert.equal(
     cpuUnsupported({ ...r, texture: null, glb: new Uint8Array(4) } as never),
     "glb",
   );
-  assert.equal(
-    cpuUnsupported({
-      ...r,
-      texture: { ...tx, normal: undefined, height: new Uint8Array(4) },
-    } as never),
-    "texture.height (a bump without a normal map)",
-  );
+
 });

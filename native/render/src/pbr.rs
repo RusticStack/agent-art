@@ -725,7 +725,7 @@ pub fn parse_mats(p: &[f64]) -> Result<Vec<Mat>, String> {
 }
 
 /// Numbers in `extra` (layout in [`Extra::parse`]).
-pub const EXTRA: usize = 36;
+pub const EXTRA: usize = 37;
 
 /// Settings of the surface beside the lit params.
 #[derive(Clone, Debug)]
@@ -742,6 +742,8 @@ pub struct Extra {
     pub sizes: [(usize, usize); 4],
     /// The surround itself behind the model at this blur (0 sharp, 1 most), else the colour.
     pub backdrop_blur: Option<f64>,
+    /// Above 0: the normal map slot holds a height map (R), drawn as three's bump at this scale.
+    pub bump: f64,
 }
 
 /// The contact shadow under the model: a grid of opacities on the mat's plane.
@@ -759,7 +761,8 @@ impl Extra {
     /// 4 (below 0: none), environment turn (world to its space, rows) 5..14, environment on 14,
     /// contact on 15, contact grid size 16, grid corner 17..20, grid x axis 20..23, grid y axis
     /// 23..26, cell 26 (metres), then (w, h) of four maps 27..35 (base colour, metallic-roughness,
-    /// emissive, normal), backdrop 35 (0: the colour; else 1 + the surround's blur).
+    /// emissive, normal), backdrop 35 (0: the colour; else 1 + the surround's blur), bump scale 36 (0: the
+    /// fourth map is a normal map; above 0 it is a height map).
     pub fn parse(p: &[f64]) -> Result<Extra, String> {
         if p.len() != EXTRA {
             return Err(format!("extra has {} numbers, not {EXTRA}", p.len()));
@@ -792,6 +795,7 @@ impl Extra {
             },
             sizes,
             backdrop_blur: if p[35] > 0.0 { Some(p[35] - 1.0) } else { None },
+            bump: p[36],
         })
     }
 }
@@ -1029,7 +1033,36 @@ impl<'a> Surface<'a> {
                 let s = e.sample(&self.lut, u, v, fx, fy);
                 emissive = [s[0] * emissive[0], s[1] * emissive[1], s[2] * emissive[2]];
             }
-            if let Some(nm) = &self.normal {
+            if let (Some(hm), true) = (&self.normal, self.extra.bump > 0.0) {
+                // three's bump map (Mikkelsen's surface gradient, forward differences over one
+                // pixel along x and up, the sigma vectors normalised)
+                let k = self.extra.bump;
+                let h0 = k * hm.sample(&self.lut, u, v, fx, fy)[0];
+                let hx = k * hm.sample(&self.lut, u + fx[0], v + fx[1], fx, fy)[0] - h0;
+                let hy = k * hm.sample(&self.lut, u + fy[0], v + fy[1], fx, fy)[0] - h0;
+                let face = if front { 1.0 } else { -1.0 };
+                let sx = norm(d.dpdx);
+                let sy = norm(d.dpdy);
+                let r1 = cross(sy, n);
+                let r2 = cross(n, sx);
+                let det = dot(sx, r1) * face;
+                let sg = if det > 0.0 {
+                    1.0
+                } else if det < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                };
+                let ad = det.abs();
+                let g = [
+                    ad * n[0] - sg * (hx * r1[0] + hy * r2[0]),
+                    ad * n[1] - sg * (hx * r1[1] + hy * r2[1]),
+                    ad * n[2] - sg * (hx * r1[2] + hy * r2[2]),
+                ];
+                if dot(g, g) > 0.0 {
+                    nn = norm(g);
+                }
+            } else if let Some(nm) = &self.normal {
                 let s = nm.sample(&self.lut, u, v, fx, fy);
                 let mut tn = [
                     s[0] * 2.0 - 1.0,
