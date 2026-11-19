@@ -150,3 +150,26 @@ pub unsafe extern "C" fn skin(
 pub unsafe extern "C" fn grip_cost(s: *mut f64, ns: usize) -> f64 {
     crate::grip::grip_cost(wr(s, ns))
 }
+
+/// # Safety
+/// Pointers come from `alloc` with the stated element counts; `open` holds `nframes / 14` values.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn occlusion(
+    boxes: *const f64,
+    nboxes: usize,
+    node: *const i32,
+    nnode: usize,
+    tv: *const f64,
+    ntv: usize,
+    frames: *const f64,
+    nframes: usize,
+    dirs: *const f64,
+    ndirs: usize,
+    dist: f64,
+    open: *mut u32,
+) {
+    let t = crate::occl::Tree { boxes: rd(boxes, nboxes), node: rd(node, nnode), tv: rd(tv, ntv) };
+    let open = wr(open, nframes / 14);
+    crate::occl::occlusion_into(&t, rd(frames, nframes), rd(dirs, ndirs), dist, open);
+}
