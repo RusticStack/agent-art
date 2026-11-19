@@ -70,9 +70,13 @@ function msysArgs(args) {
 }
 
 export class Engine extends EventEmitter {
-  constructor({ home, cwd }) {
+  constructor({ home, sharedHome, cwd }) {
     super();
+    // home: this Engine's store (the flat workspace, or <top home>/spaces/<project>); sharedHome:
+    // the top home, read for what every store shares (vanilla, library, setup3d, debug, broker).
+    // Without a project both are the same folder.
     this.home = path.resolve(home);
+    this.sharedHome = path.resolve(sharedHome ?? home);
     // "./x" and "../x" export paths resolve against this directory (the MCP server's working
     // directory: the user's project), bare relative paths against the workspace exports folder
     this.cwd = path.resolve(cwd ?? process.cwd());
@@ -80,7 +84,7 @@ export class Engine extends EventEmitter {
     this.exportDir = path.join(this.home, 'exports');
     this.packDir = path.join(this.home, 'packs');
     this.projectDir = path.join(this.home, 'projects');
-    this.vanillaDir = path.join(this.home, 'vanilla');
+    this.vanillaDir = path.join(this.sharedHome, 'vanilla');
     for (const d of [this.canvasDir, this.exportDir, this.packDir, this.projectDir]) fs.mkdirSync(d, { recursive: true });
     // canvases are read on first use (AGENT_ART_EAGER=1: all of them, decoded, at start)
     this.lazy = !eagerPixels();
