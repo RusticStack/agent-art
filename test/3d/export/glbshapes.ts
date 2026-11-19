@@ -87,11 +87,17 @@ export const LAYERS: LayerSpec[] = [
   } as LayerSpec,
 ];
 
-/** The asset unwrapped at `size`, baked without occlusion and composed. */
-export function texturedAsset(size = 256, list = ASSET, openTopOf?: string) {
+/** The asset unwrapped at `size`, baked (without occlusion unless asked) and composed. */
+export function texturedAsset(
+  size = 256,
+  list = ASSET,
+  openTopOf?: string,
+  assign: Assignment[] = ASSIGN,
+  occlusion: false | { rays?: number } = false,
+) {
   const mesh = boxes(list, openTopOf);
   const layout = unwrap(mesh, { size });
-  const b = bake(mesh, layout, { occlusion: false });
-  const maps = compose(mesh, layout, b, LAYERS, {}, {}, { assign: ASSIGN });
+  const b = bake(mesh, layout, { occlusion });
+  const maps = compose(mesh, layout, b, LAYERS, {}, {}, { assign });
   return { mesh, layout, maps };
 }

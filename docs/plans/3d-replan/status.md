@@ -1,4 +1,9 @@
-| | | merged | full corpus check 1507 s to 411 s cold, 158 s warm; canvases-2000 build 16 min to 155 s; fixtures keyed on all of src and bin; look folder via npm run t3d 10.2 to 6.2 GB peak (37.6 s against 29.5 s; npm run t unchanged). |
+| | | merged | alice-det-math 20x worse in pow; plan rule corrected. |
+| OPT11d | Canonical CAD mesh triangles: stored build equals cold build | merged | `e945c385` | | first merge reverted (97ba8bb4, 7 hard tests); fixed: 512 hard and kernel tests pass; one owner-approved corpus update of 8 explained rows (identity.md); weapon mesh step 10 to 14 % slower. |
+| OPT18-A1 | Project per folder: store seam, binding chain | merged | `9612ab7b` | | no behaviour change. |
+| OPT18-A2 | Project per folder: CLI and broker | running | | | |
+| OPT18-B2..B5 | Rust renderer: raster core, lit, textured, cpu default with re-derived thresholds | owner accepted | | | branches wp/B2..B5-render; merge after the OPT15 tarball. Memory 2 to 5x lower; four sheets 7 to 19 % slower; 11 lit rows change at B5. |
+| OPT18-B6 | Remove the browser from the tools | running | | | |
 | OPT11a | CAD: packed store records (zstd 3), typed weld, narrower store key, stale pruning, last three leaks | merged | `ca43a846` | | weapon store 2156 to 284 MB; two-edit leftovers 443 to 28 KB; graph width 2.51 (pool ceiling 2.1x on 8 workers); 494 weapon records round-trip. |
 | OPT11b | CAD worker pool (compute ahead, taken like a store hit) | running | | | |
 | OPT-N3 | Split bundle and lazy tool families | skipped | | | first attempt 12 to 19 % (rule 20 %); target needs server.js, graph.js and modelops.js split; after the beta. |

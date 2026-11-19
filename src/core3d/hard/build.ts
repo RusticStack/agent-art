@@ -32,11 +32,14 @@
 
 import { createHash } from "node:crypto";
 import type { Cad } from "../backends/cad.ts";
+import { CadPool, poolSize, serveCadWorker } from "../backends/host.ts";
 import type { AssetDoc, Operation } from "../doc/types.ts";
 import { refOwner } from "../doc/validate.ts";
 import { KernelError } from "../kernel/exact/errors.ts";
 import { Part } from "../kernel/exact/part.ts";
+import type { PackedPart } from "../kernel/exact/part.ts";
 import { nearestNames } from "../place/index.ts";
+import { decodeRecord, encodeRecord } from "../surface/store.ts";
 import {
   BUILD_STORE_VERSION,
   BuildStore,
@@ -50,7 +53,7 @@ import {
   withChecking,
   withoutChecking,
 } from "./check-mode.ts";
-import { fmtMm } from "./features.ts";
+import { featureReply, fmtMm, setFeatureReply } from "./features.ts";
 import { facesLine } from "./face-names.ts";
 import { buildEvaluator } from "./evaluator.ts";
 import type { HardValue, RefOptions } from "./evaluator.ts";
@@ -65,7 +68,7 @@ import type { FinishReport } from "./finish.ts";
 import { apartByBox, setHiddenStore } from "./forms.ts";
 import type { UnionSpec } from "./forms.ts";
 import { addRefLine, isRef, refLines } from "./refs.ts";
-import type { RefSpec } from "./refs.ts";
+import type { RefContext, RefSpec } from "./refs.ts";
 import { isPicturePoint, isPictureSpan } from "./picture-points.ts";
 import { referencesOf } from "../ref/placed.ts";
 import { turnedAxis } from "./turned.ts";
@@ -142,6 +145,50 @@ export interface BuildOptions extends RefOptions {
     bytes: number;
     live: number;
   }) => void;
+  /**
+   * Worker threads that compute statements ahead of the build's own loop (default: the
+   * `AGENT_ART_CAD_WORKERS` setting, else chosen from the machine; 0 or 1: every statement runs
+   * in this thread). A worker's result is used only when its key is the statement's key, the way
+   * a stored record is, so the reply and the parts are the same.
+   */
+  workers?: number;
+  /** "each": a new worker for every statement (a test switch). */
+  recycle?: "each";
+  /** Statements a build must have to compute before workers start (default AHEAD_MIN). */
+  aheadMin?: number;
+}
+
+/** A build computes statements ahead in workers only when it has this many to compute. */
+export const AHEAD_MIN = 24;
+
+/** A statement sent to a worker: its inputs as plain records, with their reply lines. */
+interface AheadTask {
+  op: Operation;
+  parts: string[];
+  inputs: { id: string; buf: Uint8Array; lines: string[] }[];
+}
+
+/** A worker's answer: the part as a plain record and the entry's fields, or why it has none. */
+type AheadAnswer =
+  | {
+      ok: true;
+      buf: Uint8Array;
+      names: string[];
+      partNames: string[];
+      notes: string[];
+      ms: number;
+      lines: string[];
+      reply?: string;
+    }
+  | { ok: false; why: string };
+
+/** What the workers did in the last build (not in the reply: the reply is the same without them). */
+export interface AheadStats {
+  workers: number;
+  sent: number;
+  used: number;
+  /** Results not used: refused, read other steps, a worker failed, or a key that changed. */
+  unused: number;
 }
 
 export interface BuildReport {
@@ -481,11 +528,20 @@ export class HardBuilder {
   private readonly gapCache = new Map<string, number>();
   private readonly store: BuildStore | null;
   private count = 0;
+  /** The parts the evaluator's refs know (a worker's result is recorded there when taken). */
+  private readonly refs: RefContext | undefined;
+  private pool: Promise<CadPool | null> | null = null;
+  /** What the workers did in the last build (null: none ran). */
+  ahead: AheadStats | null = null;
+  /** The time each statement took when it last ran on this builder, ms (worker order). */
+  private readonly lastMs = new Map<string, number>();
 
   constructor(cad: Cad, opts: BuildOptions = {}) {
     this.cad = cad;
     this.opts = opts;
-    this.kinds = buildEvaluator(cad, opts).kinds;
+    const ev = buildEvaluator(cad, opts);
+    this.kinds = ev.kinds;
+    this.refs = ev.refs;
     const d = opts.disk;
     this.store =
       d && !opts.lean
@@ -837,7 +893,14 @@ export class HardBuilder {
       );
     };
 
+    // statements computed ahead in workers (not in check mode)
+    const ahead = check
+      ? null
+      : await this.planAhead(doc, parts, perPartOf, meta, keys, results);
+    this.ahead = ahead?.stats ?? null;
+
     for (const op0 of doc.ops) {
+      ahead?.pump();
       let op = op0;
       const skip = (why: string, waits: string, cls: RefusalClass) => {
         dead.set(op.id, dead.get(waits) ?? waits);
@@ -993,13 +1056,19 @@ export class HardBuilder {
       let entry0 = lookup(key);
       if (entry0) reused.push(op.id);
       else {
-        for (const r of op.inputs) if (!parts.has(r)) await ensure(refOwner(r));
-        if (usedDisk) await this.makeAxes(op, opById, results, parts);
-        if (check) dropPrint(op.id);
-        entry0 = await this.runOne(op, results, parts, check);
+        // computed ahead in a worker with this key: taken as a stored record is
+        entry0 = (await ahead?.take(op.id, key)) ?? undefined;
+        if (!entry0) {
+          for (const r of op.inputs)
+            if (!parts.has(r)) await ensure(refOwner(r));
+          if (usedDisk) await this.makeAxes(op, opById, results, parts);
+          if (check) dropPrint(op.id);
+          entry0 = await this.runOne(op, results, parts, check);
+        }
         entry0.key = key;
         this.cache.set(key, entry0);
         ran.push({ id: op.id, ms: entry0.ms });
+        this.lastMs.set(op.id, entry0.ms);
         this.opts.trace?.({
           id: op.id,
           kind: op.kind,
@@ -1108,6 +1177,7 @@ export class HardBuilder {
         uncut.add(op.id);
     }
 
+    ahead?.end();
     if (realRuns)
       notes.push(
         `check mode built ${realRuns} statement(s) for real, to check the statements that stand on faces or next to changes it does not cut as the build checks them`,
@@ -1577,6 +1647,304 @@ export class HardBuilder {
     return { parts, keys: pk, welds, apart };
   }
 
+  /** The worker pool, started once per builder (null: no pool on this machine or library). */
+  private poolFor(size: number): Promise<CadPool | null> {
+    this.pool ??= CadPool.start(this.cad, {
+      entry: new URL(import.meta.url),
+      role: "hard-build",
+      size,
+      ...(this.opts.recycle ? { recycle: this.opts.recycle } : {}),
+    }).then(
+      (p) => {
+        const o = this.opts;
+        p?.init({
+          refs: o.refs,
+          states: o.states,
+          origin_px: o.origin_px,
+          weld: o.weld,
+        } satisfies RefOptions);
+        return p;
+      },
+      () => null,
+    );
+    return this.pool;
+  }
+
+  /** The pool's workers, ready (null: no pool). For the `pool-start` measure and tests. */
+  async startPool(
+    size = this.opts.workers ?? poolSize(),
+  ): Promise<CadPool | null> {
+    if (size < 2) return null;
+    const p = await this.poolFor(size);
+    await p?.ready();
+    return p;
+  }
+
+  /**
+   * Statements to compute ahead in workers while the loop runs in order. Each statement is keyed
+   * as if nothing before it is refused; one is sent once its inputs are parts (built here with
+   * that key, or by a worker). Not sent: unions, finishes, turned statements and what stands on
+   * them (they keep state in this library instance), statements naming faces of steps that are
+   * not their inputs, and statements already in the cache or the store. `take` gives the entry
+   * when the worker's key is the statement's key and its part has no refusal, else null (the
+   * statement then runs here).
+   */
+  private async planAhead(
+    doc: AssetDoc,
+    parts: Set<string>,
+    perPartOf: Map<string, string>,
+    meta: Map<string, Entry>,
+    keys: Map<string, string>,
+    results: Map<string, HardValue>,
+  ) {
+    const size = this.opts.workers ?? poolSize();
+    if (size < 2) return null;
+    const spec = new Map<string, string>();
+    const specEarlier: { id: string; key: string }[] = [];
+    const blocked = new Set<string>();
+    const sent: Operation[] = [];
+    for (const op of doc.ops) {
+      const inputKeys = op.inputs.map((r) =>
+        parts.has(r)
+          ? `part:${r}:${JSON.stringify(doc.parts.find((p) => p.name === r))}`
+          : (spec.get(refOwner(r)) ?? ""),
+      );
+      const reads = readsOf(op, this.opts, specEarlier);
+      const key = opKey(op, inputKeys, false, reads);
+      spec.set(op.id, key);
+      specEarlier.push({ id: op.id, key });
+      if (
+        op.kind === "turned" ||
+        isFinish(op) ||
+        op.stage === "finish" ||
+        op.inputs.some((r) => !parts.has(r) && blocked.has(refOwner(r)))
+      ) {
+        blocked.add(op.id);
+        continue;
+      }
+      if (
+        COMBINE.has(op.kind) ||
+        op.kind === "place" ||
+        perPartOf.has(op.id) ||
+        !this.kinds[op.kind] ||
+        (reads as unknown[]).some(
+          (x) => Array.isArray(x) && x[0] === "faces-of",
+        )
+      )
+        continue;
+      if (this.cache.has(key) || this.store?.has(key)) continue;
+      sent.push(op);
+    }
+    if (!sent.length || sent.length < (this.opts.aheadMin ?? AHEAD_MIN))
+      return null;
+    const pool = await this.poolFor(size);
+    if (!pool) return null;
+    const stats: AheadStats = {
+      workers: pool.size,
+      sent: 0,
+      used: 0,
+      unused: 0,
+    };
+    type St = {
+      op: Operation;
+      key: string;
+      state: "wait" | "run" | "done" | "off";
+      p?: Promise<void>;
+      r?: AheadAnswer;
+    };
+    const st = new Map<string, St>(
+      sent.map((op) => [op.id, { op, key: spec.get(op.id)!, state: "wait" }]),
+    );
+    /** Inputs built here, as plain records (null: not a part a worker can take). */
+    const packed = new Map<
+      string,
+      { buf: Uint8Array; lines: string[] } | null
+    >();
+    let open = true;
+    /** Statement `w`'s part for a worker: undefined while not made yet, null when never. */
+    const inputOf = (
+      w: string,
+    ): { buf: Uint8Array; lines: string[] } | null | undefined => {
+      const s = st.get(w);
+      if (s?.state === "done" && s.r?.ok)
+        return { buf: s.r.buf, lines: s.r.lines };
+      if (!meta.has(w)) return undefined;
+      if (keys.get(w) !== spec.get(w)) return null;
+      if (packed.has(w)) return packed.get(w)!;
+      const e = meta.get(w)!;
+      const v = results.get(w);
+      let x: { buf: Uint8Array; lines: string[] } | null = null;
+      if (
+        v instanceof Part &&
+        e.hasValue &&
+        !e.pass &&
+        !e.refusals.some((r) => r.class === "refused")
+      )
+        try {
+          x = { buf: encodeRecord(v.pack()), lines: refLines(v) };
+        } catch {
+          x = null;
+        }
+      packed.set(w, x);
+      return x;
+    };
+    /**
+     * Expected cost, for the workers' order (largest first): the time it last took on this
+     * builder, else the size of its statement (a longer outline or pattern is more work).
+     */
+    const costOf = (op: Operation): number =>
+      this.lastMs.get(op.id) ?? JSON.stringify(op.params ?? {}).length / 100;
+    const pump = (): void => {
+      if (!open) return;
+      for (const s of st.values()) {
+        if (s.state !== "wait") continue;
+        const ins: AheadTask["inputs"] = [];
+        let ready = true;
+        for (const r of s.op.inputs) {
+          if (parts.has(r)) continue;
+          const w = refOwner(r);
+          if (ins.some((x) => x.id === w)) continue;
+          const x = inputOf(w);
+          if (x === undefined) {
+            ready = false;
+            break;
+          }
+          if (x === null) {
+            s.state = "off";
+            ready = false;
+            break;
+          }
+          ins.push({ id: w, buf: x.buf.slice(), lines: x.lines });
+        }
+        if (!ready) continue;
+        s.state = "run";
+        stats.sent++;
+        const task: AheadTask = { op: s.op, parts: [...parts], inputs: ins };
+        s.p = pool
+          .run<AheadAnswer>(
+            task,
+            ins.map((x) => x.buf.buffer as ArrayBuffer),
+            costOf(s.op),
+          )
+          .then(
+            (r) => {
+              s.r = r;
+            },
+            (e: unknown) => {
+              s.r = { ok: false, why: String((e as Error)?.message ?? e) };
+            },
+          )
+          .then(() => {
+            s.state = "done";
+            pump();
+          });
+      }
+    };
+    const take = async (id: string, key: string): Promise<Entry | null> => {
+      const s = st.get(id);
+      if (!s || s.state === "off") return null;
+      if (s.state === "wait" || s.key !== key) {
+        if (s.state === "wait") s.state = "off";
+        else stats.unused++;
+        return null;
+      }
+      if (s.state === "run") await s.p;
+      const r = s.r;
+      if (!r?.ok) {
+        stats.unused++;
+        return null;
+      }
+      let p: Part;
+      try {
+        p = Part.unpack(this.cad, decodeRecord<PackedPart>(r.buf));
+      } catch {
+        stats.unused++;
+        return null;
+      }
+      for (const l of r.lines) addRefLine(p, l);
+      if (r.reply !== undefined) setFeatureReply(p, r.reply);
+      this.refs?.keep(id, p);
+      stats.used++;
+      return {
+        key,
+        value: p,
+        hasValue: true,
+        pass: false,
+        names: r.names,
+        partNames: r.partNames,
+        lines: [],
+        owned: true,
+        refusals: [],
+        notes: r.notes,
+        ms: r.ms,
+        used: 0,
+        kind: s.op.kind,
+      };
+    };
+    const end = () => {
+      open = false;
+    };
+    return { pump, take, end, stats };
+  }
+
+  /**
+   * On a worker: statement `t.op` on its inputs (plain records), as `runOne` runs it here. Its
+   * part comes back as a plain record (transferred), or why there is none: refused, no part of
+   * its own, or a lookup past its inputs (a face or body of another step, which this worker
+   * does not have). The worker keeps nothing between statements.
+   */
+  async runAhead(
+    t: AheadTask,
+  ): Promise<{ result: AheadAnswer; transfer?: ArrayBuffer[] }> {
+    const results = new Map<string, HardValue>();
+    const made: Part[] = [];
+    try {
+      for (const x of t.inputs) {
+        const p = Part.unpack(this.cad, decodeRecord<PackedPart>(x.buf));
+        for (const l of x.lines) addRefLine(p, l);
+        made.push(p);
+        results.set(x.id, p);
+      }
+      this.refs?.clear();
+      const outer = this.refs?.outer ?? 0;
+      const e = await this.runOne(t.op, results, new Set(t.parts), false);
+      const v = e.value;
+      if (v instanceof Part && !made.includes(v)) made.push(v);
+      const why = e.refusals.length
+        ? "refused"
+        : !e.hasValue || e.pass || !e.owned || !(v instanceof Part)
+          ? "no part of its own"
+          : (this.refs?.outer ?? 0) !== outer
+            ? "reads other steps"
+            : "";
+      if (why) return { result: { ok: false, why } };
+      const part = v as Part;
+      const buf = encodeRecord(part.pack());
+      const reply = featureReply(part);
+      return {
+        result: {
+          ok: true,
+          buf,
+          names: e.names,
+          partNames: e.partNames,
+          notes: e.notes,
+          ms: e.ms,
+          lines: refLines(part),
+          ...(reply !== undefined ? { reply } : {}),
+        },
+        transfer: [buf.buffer as ArrayBuffer],
+      };
+    } finally {
+      for (const p of made)
+        try {
+          p.dispose();
+        } catch {
+          // a part of a library instance that stopped
+        }
+      this.refs?.clear();
+    }
+  }
+
   /** A disk record as an entry (no part loaded yet), or undefined. */
   private diskEntry(key: string): Entry | undefined {
     const s = this.store?.meta(key);
@@ -1961,8 +2329,11 @@ export class HardBuilder {
       if (this.gapCache.size > 16 * max) this.gapCache.delete(k);
   }
 
-  /** Frees every cached result. */
+  /** Frees every cached result and stops the workers. */
   dispose(): void {
+    const pool = this.pool;
+    this.pool = null;
+    void pool?.then((p) => p?.close());
     const seen = new Set<Part>();
     for (const e of this.cache.values())
       if (e.owned && e.value instanceof Part && !seen.has(e.value)) {
@@ -2032,3 +2403,9 @@ export function buildReply(
   }
   return lines;
 }
+
+// a pool worker of the hard build: statements computed ahead (see `HardBuilder.runAhead`)
+serveCadWorker("hard-build", (cad, init) => {
+  const b = new HardBuilder(cad, (init as RefOptions | undefined) ?? {});
+  return (data) => b.runAhead(data as AheadTask);
+});
