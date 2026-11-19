@@ -15,10 +15,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 /** The interface version both binaries must report (`ABI` in native/kernels/src/lib.rs). */
-export const KERNEL_ABI = 2;
+export const KERNEL_ABI = 3;
 
 export type KernelMode = "native" | "wasm" | "js";
 
@@ -67,6 +68,33 @@ export interface Kernels {
    * writes the finger's over term to `s[0]`.
    */
   gripCost(s: Float64Array): number;
+  /**
+   * The occlusion bake's rays (layout: native/kernels/src/occl.rs): per texel of `frames`
+   * (14 numbers each), the rays of `dirs` that hit nothing in the tree within `dist`, into
+   * `open`. Native runs on `threads` threads (default `kernelThreads()`); WASM on one.
+   */
+  occlusion(
+    bvh: OcclusionTree,
+    frames: Float64Array,
+    dirs: Float64Array,
+    dist: number,
+    open: Uint32Array,
+    threads?: number,
+  ): void;
+}
+
+/** The ray tree as `surface/bvh.ts` hands it over (`Bvh.data()`). */
+export interface OcclusionTree {
+  box: Float64Array;
+  node: Int32Array;
+  tv: Float64Array;
+}
+
+/** Threads for native kernels: AGENT_ART_THREADS, else the machine's parallelism. */
+export function kernelThreads(): number {
+  const env = Number(process.env.AGENT_ART_THREADS);
+  if (Number.isInteger(env) && env >= 1) return env;
+  return Math.max(1, os.availableParallelism());
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -150,6 +178,16 @@ interface NativeAddon {
     out: Float64Array,
   ): void;
   gripCost(s: Float64Array): number;
+  occlusion(
+    box: Float64Array,
+    node: Int32Array,
+    tv: Float64Array,
+    frames: Float64Array,
+    dirs: Float64Array,
+    dist: number,
+    threads: number,
+    open: Uint32Array,
+  ): void;
 }
 
 const EMPTY_U32 = new Uint32Array(0);
@@ -205,6 +243,22 @@ function loadNative(): Kernels {
       );
     },
     gripCost: (s) => addon.gripCost(s),
+    occlusion(t, frames, dirs, dist, open, threads) {
+      if (open.length * 14 !== frames.length)
+        throw new Error(
+          `occlusion: ${frames.length} frame numbers for ${open.length} texels`,
+        );
+      addon.occlusion(
+        t.box,
+        t.node,
+        t.tv,
+        frames,
+        dirs,
+        dist,
+        threads ?? kernelThreads(),
+        open,
+      );
+    },
   };
 }
 
@@ -240,9 +294,10 @@ interface WasmExports {
   ): number;
   skin(...args: number[]): void;
   grip_cost(s: number, ns: number): number;
+  occlusion(...args: number[]): void;
 }
 
-type Typed = Float64Array | Uint32Array | Uint8Array | Int16Array;
+type Typed = Float64Array | Uint32Array | Uint8Array | Int16Array | Int32Array;
 type TypedCtor = {
   new (b: ArrayBufferLike, o: number, n: number): Typed;
   BYTES_PER_ELEMENT: number;
@@ -382,6 +437,31 @@ function loadWasm(): Kernels {
       const c = x.grip_cost(gripPtr, s.length);
       s[0] = new Float64Array(x.memory.buffer, gripPtr, 1)[0];
       return c;
+    },
+    occlusion(t, frames, dirs, dist, open) {
+      if (open.length * 14 !== frames.length)
+        throw new Error(
+          `occlusion: ${frames.length} frame numbers for ${open.length} texels`,
+        );
+      call(
+        [t.box, t.node, t.tv, frames, dirs],
+        [open],
+        ([b, n, v, f, d], [o]) =>
+          x.occlusion(
+            b,
+            t.box.length,
+            n,
+            t.node.length,
+            v,
+            t.tv.length,
+            f,
+            frames.length,
+            d,
+            dirs.length,
+            dist,
+            o,
+          ),
+      );
     },
   };
 }

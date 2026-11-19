@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -89,6 +89,24 @@ async function bakeOp() {
   process.stderr.write(`[run3d] bake ${Math.round(performance.now() - t0)} ms\n`);
   writeJson('result.json', { size: b.size, covered: b.covered, occlusion: r6(b.occlusion ?? []), curvature: r6(b.curvature ?? []) });
   return `bake: ${b.size} px a side, occlusion 24 rays`;
+}
+
+/** Occlusion bake at `size` texels a side, 16 rays, on the grooved rod; every map hashed by its bytes. */
+async function bakeSize(size) {
+  const { createHash } = await import('node:crypto');
+  const { round } = await import('../../test/3d/surface/solids.ts');
+  const { unwrap } = await import('../../src/core3d/surface/unwrap.ts');
+  const { bake } = await import('../../src/core3d/surface/bake.ts');
+  const { mesh } = await round();
+  const l = unwrap(mesh, { size });
+  const t0 = performance.now();
+  const b = bake(mesh, l, { occlusion: { rays: 16 } });
+  process.stderr.write(`[run3d] bake ${Math.round(performance.now() - t0)} ms (${Object.entries(b.ms).map(([k, v]) => `${k} ${Math.round(v)}`).join(', ')})\n`);
+  const h = (a) => createHash('sha256').update(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)).digest('hex');
+  const maps = {};
+  for (const k of ['covered', 'filled', 'tri', 'face', 'region', 'position', 'normal', 'occlusion', 'curvature']) maps[k] = h(b[k]);
+  writeJson('result.json', { size: b.size, triangles: mesh.triangles.length / 3, settings: b.settings, thin: b.thin, overlaps: b.overlaps, maps });
+  return `bake: ${b.size} px a side, ${mesh.triangles.length / 3} triangles, occlusion 16 rays`;
 }
 
 async function wearFit() {
@@ -183,6 +201,8 @@ export async function run3d(op) {
   if (op.startsWith('look-')) return look(op.slice(5));
   if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
   if (op === 'bake') return bakeOp();
+  if (op === 'bake-1024') return bakeSize(1024);
+  if (op === 'bake-2048') return bakeSize(2048);
   if (op === 'wear-fit') return wearFit();
   if (op === 'grip') return grip();
   if (op === 'grip-male') return grip('male');

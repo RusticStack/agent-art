@@ -10,6 +10,7 @@
 pub mod cross;
 pub mod grip;
 pub mod jsmath;
+pub mod occl;
 pub mod skin;
 
 #[cfg(all(feature = "node", not(target_arch = "wasm32")))]
@@ -19,4 +20,4 @@ mod node;
 mod wasm;
 
 /// Interface version. The loader refuses a binary whose version differs.
-pub const ABI: u32 = 2;
+pub const ABI: u32 = 3;
