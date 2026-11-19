@@ -13,6 +13,13 @@
 // map in, so every viewer reads the map as baked (the file's TANGENT is used, MikkTSpace is not
 // assumed). A map baked for other normals is named in a warning: rebake before export.
 //
+// Engines: the maps follow glTF 2.0 as written. Occlusion is the R channel of the ORM map (G
+// roughness, B metal), the channel glTFast (every URP graph), UnityGLTF's PBRGraph and Godot read;
+// it is never repacked for URP Lit's G. A clear coat is KHR_materials_clearcoat on the material of
+// its triangles (opaque triangles get one material per coat). Checked against glTFast 6.9.1 on
+// URP 17: the coat's factor and roughness are read, KHR_materials_emissive_strength is not (the
+// reply says so), sRGB base and emissive, linear ORM and normal, no COLOR_0, no texture transform.
+//
 // Frame: metres; by default Y up, front +Z, left +X (the toolset's axes, glTF's own: nothing is
 // turned). `axes` turns the asset so its front looks along a stated axis (a game's -Z forward, +Y
 // up) and `origin` moves a stated point (or a named anchor: an empty, a node's pivot, a body's box
@@ -211,6 +218,8 @@ export interface GlbFacts {
     emissiveStrength?: number;
     /** Glass with its own map (an emissive mark on it stays lit): the map's size. */
     ownMap?: string;
+    /** KHR_materials_clearcoat: the coat's factor (absent without a coat). */
+    clearcoat?: number;
   }[];
   textures: { name: string; width: number; height: number; bytes: number }[];
   nodes: {
@@ -351,7 +360,23 @@ type Prim = {
   kind: MaterialKind;
   /** Index into maps.materials for glass and emissive; -1 for opaque. */
   mat: number;
+  /** Opaque: the clear coat its triangles share (`coatKey`), "" for none. */
+  coat: string;
   tris: number[];
+};
+
+/** KHR_materials_clearcoat of a material; undefined when it has no coat. */
+const clearcoatExt = (m: Material) =>
+  m.clearcoat
+    ? {
+        clearcoatFactor: m.clearcoat.factor,
+        // the look sheet's default coat roughness (look/materials.ts)
+        clearcoatRoughnessFactor: m.clearcoat.roughness ?? 0.05,
+      }
+    : undefined;
+const coatKey = (m: Material | undefined) => {
+  const c = m && clearcoatExt(m);
+  return c ? `${c.clearcoatFactor}/${c.clearcoatRoughnessFactor}` : "";
 };
 
 type SetData = {
@@ -823,10 +848,13 @@ export function writeGlb(
       const node = nodeOfBody.get(s.bodyOfTri[t])!;
       const k = maps.materialOfRegion[mesh.region[t]];
       const kind = kindOf(s, k);
-      const key = `${node}|${si}|${kind}|${kind === "opaque" ? -1 : k}`;
+      // opaque triangles share one material per clear coat (none for most models)
+      const coat =
+        kind === "opaque" && k >= 0 ? coatKey(maps.materials[k].material) : "";
+      const key = `${node}|${si}|${kind}|${kind === "opaque" ? -1 : k}|${coat}`;
       let p = primOf.get(key);
       if (!p) {
-        p = { set: si, kind, mat: kind === "opaque" ? -1 : k, tris: [] };
+        p = { set: si, kind, mat: kind === "opaque" ? -1 : k, coat, tris: [] };
         primOf.set(key, p);
         nodePrims[node].push(p);
       }
@@ -1056,7 +1084,7 @@ export function writeGlb(
     return s;
   };
   const extensionsUsed = new Set<string>();
-  const clearcoatSkipped: string[] = [];
+  const clearcoatWritten: string[] = [];
   const pbrBase = (si: number) => ({
     baseColorTexture: { index: texOf(si, "base") },
     metallicRoughnessTexture: { index: texOf(si, "orm") },
@@ -1075,7 +1103,7 @@ export function writeGlb(
     opts.doubleSided ??
     sets[si].input.mesh.regions.some((r) => /:sheet\./.test(r.name));
   const materialFor = (p: Prim): number => {
-    const key = `${p.set}|${p.kind}|${p.mat}`;
+    const key = `${p.set}|${p.kind}|${p.mat}|${p.coat}`;
     if (matIndex.has(key)) return matIndex.get(key)!;
     const s = sets[p.set];
     const maps = s.input.maps;
@@ -1086,7 +1114,9 @@ export function writeGlb(
       const emit = texOf(si, "emissive");
       json = {
         name: uniq(
-          sets[si].input.material ?? `${opts.material ?? name}${setSuffix(si)}`,
+          (sets[si].input.material ??
+            `${opts.material ?? name}${setSuffix(si)}`) +
+            (p.coat ? "_coat" : ""),
         ),
         pbrMetallicRoughness: pbrBase(si),
         ...common(si),
@@ -1097,12 +1127,16 @@ export function writeGlb(
           : {}),
       };
       fact = { name: json.name as string, kind: "opaque", triangles: 0 };
-      for (const am of maps.materials)
-        if (
-          am.material.clearcoat &&
-          kindOf(s, maps.materials.indexOf(am)) === "opaque"
-        )
-          clearcoatSkipped.push(am.name);
+      if (p.coat) {
+        const coated = maps.materials.filter(
+          (am, k) =>
+            kindOf(s, k) === "opaque" && coatKey(am.material) === p.coat,
+        );
+        const cc = clearcoatExt(coated[0].material)!;
+        json.extensions = { KHR_materials_clearcoat: cc };
+        fact.clearcoat = cc.clearcoatFactor;
+        clearcoatWritten.push(...coated.map((am) => am.name));
+      }
     } else {
       const am = maps.materials[p.mat];
       const m: Material = am.material;
@@ -1208,8 +1242,18 @@ export function writeGlb(
           emissiveStrength: emit >= 0 ? strength : 0,
         };
       }
-      if (m.clearcoat) clearcoatSkipped.push(am.name);
+      const cc = clearcoatExt(m);
+      if (cc) {
+        json.extensions = {
+          ...((json.extensions as object) ?? {}),
+          KHR_materials_clearcoat: cc,
+        };
+        fact.clearcoat = cc.clearcoatFactor;
+        clearcoatWritten.push(am.name);
+      }
     }
+    if (fact.clearcoat !== undefined)
+      extensionsUsed.add("KHR_materials_clearcoat");
     json.extras = { ...((json.extras as object) ?? {}), kind: fact.kind };
     materials.push(json);
     matFacts.push(fact);
@@ -1217,9 +1261,13 @@ export function writeGlb(
     return materials.length - 1;
   };
   for (const ps of nodePrims) for (const p of ps) materialFor(p);
-  if (clearcoatSkipped.length)
+  if (clearcoatWritten.length)
     notes.push(
-      `clear coat not written for ${[...new Set(clearcoatSkipped)].join(", ")} (one material per kind; the coat is not in the maps)`,
+      `clear coat written as KHR_materials_clearcoat for ${[...new Set(clearcoatWritten.map((n) => n.replace(/\*$/, "")))].join(", ")}: glTFast on URP reads its factor and roughness (no coat normal), UnityGLTF reads it on PBRGraph, Godot 4 does not import it`,
+    );
+  if (extensionsUsed.has("KHR_materials_emissive_strength"))
+    notes.push(
+      "emissive strength is KHR_materials_emissive_strength: Godot and UnityGLTF read it, glTFast does not (its glow shows at strength 1)",
     );
 
   if (images.some((im) => im.mime === "image/jpeg")) {
@@ -1949,6 +1997,9 @@ function frameLine(f: GlbFacts, turned: boolean): string {
   return `${base}${f.origin ? `; origin at ${f.origin}` : ""}`;
 }
 
+const coatOf = (m: GlbFacts["materials"][number]) =>
+  m.clearcoat !== undefined ? `, clear coat ${m.clearcoat}` : "";
+
 function glbReply(
   f: GlbFacts,
   warnings: string[],
@@ -1960,10 +2011,10 @@ function glbReply(
   const mats = f.materials
     .map((m) =>
       m.kind === "glass"
-        ? `${m.name} (glass: alpha blend ${m.alpha}, tint ${m.tint}, transmission ${m.transmission}${m.ownMap ? `, its own ${m.ownMap} map with the lit mark opaque` : ""}; ${fmtInt(m.triangles)} triangles)`
+        ? `${m.name} (glass: alpha blend ${m.alpha}, tint ${m.tint}, transmission ${m.transmission}${m.ownMap ? `, its own ${m.ownMap} map with the lit mark opaque` : ""}${coatOf(m)}; ${fmtInt(m.triangles)} triangles)`
         : m.kind === "emissive"
-          ? `${m.name} (emissive: map at strength ${m.emissiveStrength}; ${fmtInt(m.triangles)} triangles)`
-          : `${m.name} (opaque; ${fmtInt(m.triangles)} triangles)`,
+          ? `${m.name} (emissive: map at strength ${m.emissiveStrength}${coatOf(m)}; ${fmtInt(m.triangles)} triangles)`
+          : `${m.name} (opaque${coatOf(m)}; ${fmtInt(m.triangles)} triangles)`,
     )
     .join(", ");
   const tex = f.textures
@@ -2647,6 +2698,8 @@ export function readGlb(bytes: Uint8Array): GlbRead {
       f.emissiveStrength = m.emissiveTexture
         ? (m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1)
         : 0;
+    const cc = m.extensions?.KHR_materials_clearcoat;
+    if (cc) f.clearcoat = cc.clearcoatFactor ?? 0;
     return f;
   });
   const samplers = ((json.samplers ?? []) as any[]).map((s) => ({
