@@ -79,13 +79,88 @@ test("lit sheets: native threads and WASM give equal RGBA", (t) => {
   }
 });
 
+test("lit sheets: marks, faults, fit, hard edges, seams, a picture camera and a shadow length are equal in native threads and WASM", (t) => {
+  const nat = loadKernels("native");
+  const wasm = loadKernels("wasm");
+  if (
+    typeof nat === "string" ||
+    typeof wasm === "string" ||
+    !nat.raster ||
+    !wasm.raster
+  ) {
+    t.skip("native renderer not built");
+    return;
+  }
+  const base = request(true) as unknown as Record<string, unknown> & {
+    look: Record<string, unknown>;
+  };
+  const n = (base.indices as Uint8Array).byteLength / 12;
+  const req = {
+    ...base,
+    edges: "both",
+    hardEdges: u32([0, 1, 1, 2, 2, 3]),
+    seams: f32([-0.5, 0.25, 0, 0.5, 0.25, 0]),
+    regions: u32(Array.from({ length: n }, (_, i) => (i < n / 2 ? 0 : 1))),
+    marks: {
+      regions: [
+        { n: 1, region: 0 },
+        { n: 2, region: 1 },
+      ],
+      landmarks: [{ n: 3, at: [0.5, 0.25, 0.125] }],
+      edges: [
+        {
+          n: 4,
+          points: [
+            [-0.5, 0.25, 0.125],
+            [0.5, 0.25, 0.125],
+          ],
+        },
+      ],
+    },
+    faults: [{ n: 5, tris: [0, 1] }],
+    fit: [{ ids: [0] }],
+    look: { ...base.look, shadow_length: 1.5 },
+    views: [
+      ...views,
+      { name: "camera", camera: { fov: 35, az: 30, el: 25, distance: 2.2 } },
+    ],
+  } as never;
+  assert.equal(cpuUnsupported(req), null);
+  const out = (r: RasterKernels | undefined, threads: number) =>
+    cpuSheet(req, r!, { threads });
+  const hash = (o: ReturnType<typeof out>) =>
+    createHash("sha256")
+      .update(decodePNG(Buffer.from(o.png)).data)
+      .digest("hex");
+  const w = out(wasm.raster, 1);
+  const want = hash(w);
+  for (const th of [1, 4, 24]) {
+    const o = out(nat.raster, th);
+    assert.equal(hash(o), want, `${th} threads`);
+    assert.deepEqual(o.tiles, w.tiles, `${th} threads: tiles, marks and fit`);
+  }
+  const tiles = w.tiles as {
+    name: string;
+    marks: unknown[];
+    fit?: unknown[];
+  }[];
+  assert.ok(
+    tiles.every((x) => x.fit && x.fit.length === 1),
+    "fit numbers per tile",
+  );
+  assert.ok(
+    tiles.some((x) => x.marks.length >= 3),
+    "marks placed",
+  );
+});
+
 test("lit sheets: unsupported fields go to the browser", () => {
   assert.equal(
     cpuUnsupported({
       ...(request(false) as object),
-      marks: { regions: [{ n: 1, region: 0 }] },
+      reference: { data: new Uint8Array(4) },
     } as never),
-    "marks",
+    "reference",
   );
   assert.equal(
     cpuUnsupported({

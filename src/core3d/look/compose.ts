@@ -16,6 +16,20 @@
 import { vfontPixels } from "../../base/vfont.js";
 import { decodePNG, encodePNG } from "../../base/png.js";
 import { Bvh } from "../surface/bvh.ts";
+import {
+  FAULT,
+  fillTriangles,
+  fitStats,
+  hexRgb as overlayRgb,
+  idsOf,
+  lines as drawLines,
+  markDisc,
+  regionSpots,
+  stroke,
+  surfaceDepth,
+  toPixel,
+} from "./overlay.ts";
+import type { FitNumbers, Tile } from "./overlay.ts";
 import type {
   LitScene,
   RasterKernels,
@@ -41,6 +55,9 @@ const BAND = "#1c2127";
 const LABEL = "#e8edf2";
 const CLAY = "#b4b4b4";
 const EDGE = "#15181c";
+const HARD = "#f2b134"; // hard edges, when asked for
+const SEAM = "#0b0d10"; // lines drawn on the panels (seams), not built
+const MARK_EDGE = overlayRgb("#ff4fd8"); // named edges and landmarks
 const EDGE_ANGLE = 20;
 const MARGIN = 0.06;
 const KEY = [-0.55, 0.75, 0.65];
@@ -144,6 +161,11 @@ const KNOWN = new Set([
   "tangents",
   "materials",
   "environment",
+  "seams",
+  "regions",
+  "marks",
+  "faults",
+  "fit",
 ]);
 
 /** Textured mode's own surround strength (studio.js ENV_INTENSITY). */
@@ -172,12 +194,6 @@ export function cpuUnsupported(req: Req): string | null {
     req.look.shadows !== false
   )
     return "texture.alphaTest (a cut-out casting shadows)";
-  if (req.edges === "hard" || req.edges === "both") return "edges";
-  if (req.views.some((v) => v.camera)) return "views (camera)";
-  const L = req.look;
-  if (L) {
-    if (L.shadow_length !== undefined) return "look.shadow_length";
-  }
   if (
     req.scale &&
     req.scale.mode !== "fit" &&
@@ -628,6 +644,9 @@ type LookFrame = {
   framePts: Float64Array | null;
   /** The contact shadow under the model, in the up frame. */
   contact: ContactGrid | null;
+  /** The direction the mat's shadow is cast along (model axes): the key's, or the stated
+   *  shadow length's (the key's side kept, its elevation for the mat only); null: no shadow. */
+  matDir: V3 | null;
 };
 
 function lookFrame(model: Model, L: Look, keyWorld: V3 | null): LookFrame {
@@ -652,7 +671,22 @@ function lookFrame(model: Model, L: Look, keyWorld: V3 | null): LookFrame {
   const soft = Math.max(1e-4, (L.soft_mm ?? 2.5) / 1000);
   const keyModel = keyWorld ?? unit(L.dir || [-0.45, 0.8, 0.45]);
   let framePts: Float64Array | null = null;
-  const d = qRot(qi, keyModel);
+  let d = qRot(qi, keyModel);
+  if (L.shadow_length !== undefined) {
+    let hx = d[0],
+      hz = d[2];
+    const hl = Math.sqrt(hx * hx + hz * hz);
+    if (hl * hl < 1e-9) {
+      hx = 1;
+      hz = 0;
+    } else {
+      hx /= hl;
+      hz /= hl;
+    }
+    const el = Math.atan2(1, Math.max(1e-3, L.shadow_length));
+    d = [hx * Math.cos(el), Math.sin(el), hz * Math.cos(el)];
+  }
+  const matDir = d[1] > 0.02 ? qRot(qUp, unit(d)) : null;
   if (L.ground && L.shadows !== false && d[1] > 0.02) {
     const dn = unit(d);
     let x0 = Infinity,
@@ -689,7 +723,7 @@ function lookFrame(model: Model, L: Look, keyWorld: V3 | null): LookFrame {
     L.ground && L.shadows !== false && (L.contact ?? 0.6) > 0
       ? contactGrid(p, R, minY, L.contact ?? 0.6, soft, L.contact_mm)
       : null;
-  return { R, minY, upM, qUp, keyModel, soft, framePts, contact };
+  return { R, minY, upM, qUp, keyModel, soft, framePts, contact, matDir };
 }
 
 // ---- framing (studio.js `turnedBounds`, `fitMpp`)
@@ -782,6 +816,110 @@ function orthoViewProj(
   // times the view: translate by -cz along z
   P[14] = P[10] * -cz + P[14];
   return P;
+}
+
+/** A rotation matrix (columns x, y, z) as a quaternion (three's `setFromRotationMatrix`). */
+function quatOfBasis(x: V3, y: V3, z: V3): Q {
+  const [m11, m21, m31] = x,
+    [m12, m22, m32] = y,
+    [m13, m23, m33] = z;
+  const tr = m11 + m22 + m33;
+  if (tr > 0) {
+    const s = 0.5 / Math.sqrt(tr + 1);
+    return [(m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25 / s];
+  }
+  if (m11 > m22 && m11 > m33) {
+    const s = 2 * Math.sqrt(1 + m11 - m22 - m33);
+    return [0.25 * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s];
+  }
+  if (m22 > m33) {
+    const s = 2 * Math.sqrt(1 + m22 - m11 - m33);
+    return [(m12 + m21) / s, 0.25 * s, (m23 + m32) / s, (m13 - m31) / s];
+  }
+  const s = 2 * Math.sqrt(1 + m33 - m11 - m22);
+  return [(m13 + m31) / s, (m23 + m32) / s, 0.25 * s, (m21 - m12) / s];
+}
+const cross3 = (a: V3, b: V3): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+
+/** A picture camera (studio.js `placeCamera`, `view.camera`): the turn and shift that take the
+ *  centred model into camera space, and the perspective projection (column-major). */
+function pictureCamera(
+  model: Model,
+  cam3: NonNullable<Req["views"][number]["camera"]>,
+  w: number,
+  h: number,
+): { q: Q; tr: V3; vp: Float64Array } {
+  const c = model.center;
+  let eye: V3, qc: Q;
+  if (cam3.matrix) {
+    const m = cam3.matrix;
+    eye = [m[12], m[13], m[14]];
+    qc = quatOfBasis(
+      unit([m[0], m[1], m[2]]),
+      unit([m[4], m[5], m[6]]),
+      unit([m[8], m[9], m[10]]),
+    );
+  } else {
+    const target: V3 = cam3.target ? (cam3.target.slice(0, 3) as V3) : c;
+    if (cam3.position) eye = cam3.position.slice(0, 3) as V3;
+    else {
+      const az = ((cam3.az || 0) * Math.PI) / 180,
+        el = ((cam3.el || 0) * Math.PI) / 180;
+      const d = cam3.distance ?? 1;
+      eye = [
+        target[0] + Math.sin(az) * Math.cos(el) * d,
+        target[1] + Math.sin(el) * d,
+        target[2] + Math.cos(az) * Math.cos(el) * d,
+      ];
+    }
+    let z: V3 = [eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]];
+    z = dot3(z, z) === 0 ? [0, 0, 1] : unit(z);
+    const up: V3 = Math.abs(z[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0];
+    let x = cross3(up, z);
+    if (dot3(x, x) === 0) {
+      z = unit([z[0] + 1e-4, z[1], z[2]]);
+      x = cross3(up, z);
+    }
+    x = unit(x);
+    const y = cross3(z, x);
+    qc = quatOfBasis(x, y, z);
+    const roll = (cam3 as { roll?: number }).roll;
+    if (roll) qc = qMul(qc, qAxis([0, 0, 1], (roll * Math.PI) / 180));
+  }
+  const q = qInv(qc);
+  const tr = qRot(q, [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]);
+  // near and far from the model's reach
+  let far = 0;
+  const p = model.pts;
+  for (let i = 0; i < p.length; i += 3)
+    far = Math.max(
+      far,
+      Math.hypot(
+        p[i] + c[0] - eye[0],
+        p[i + 1] + c[1] - eye[1],
+        p[i + 2] + c[2] - eye[2],
+      ),
+    );
+  far = far * 1.5 + 0.01;
+  const near = Math.max(far / 20000, 1e-4);
+  let P: Float64Array;
+  if (cam3.projection) P = Float64Array.from(cam3.projection);
+  else {
+    const top = near * Math.tan(((cam3.fov ?? 40) * Math.PI) / 360);
+    const height = 2 * top,
+      width = (w / h) * height;
+    P = new Float64Array(16);
+    P[0] = (2 * near) / width;
+    P[5] = (2 * near) / height;
+    P[10] = -(far + near) / (far - near);
+    P[11] = -1;
+    P[14] = (-2 * far * near) / (far - near);
+  }
+  return { q, tr, vp: P };
 }
 
 type LightOut = { dir: V3; col: V3; shadow: boolean };
@@ -968,7 +1106,8 @@ type SurfacePlan = {
    * material's; 0 without it.
    */
   sceneEnv: number;
-  scene(model: Model, q: Q, look: LookFrame | null): SurfaceScene;
+  /** `tr`: the shift after the turn (a picture camera), else none. */
+  scene(model: Model, q: Q, look: LookFrame | null, tr?: V3): SurfaceScene;
 };
 
 /** A map as RGBA rows (decoded once per sheet). */
@@ -1106,7 +1245,7 @@ function surfaceOf(
     envData,
     sceneEnv:
       tex && !stated && tex.environment !== false && env ? sceneEnv * ex : 0,
-    scene(model, q, look) {
+    scene(model, q, look, tr = [0, 0, 0]) {
       const extra = new Float64Array(EXTRA);
       extra[0] = tex && tex.metallicRoughness ? tex.occlusion || 0 : 0;
       extra[1] = ownTangents ? 1 : -1;
@@ -1126,7 +1265,8 @@ function surfaceOf(
         const toWorld = (v: number[]) => qRot(q, qRot(look.qUp, v));
         extra[15] = 1;
         extra[16] = cg.n;
-        extra.set(toWorld([-cg.S / 2, cg.y, cg.S / 2]), 17);
+        const o = toWorld([-cg.S / 2, cg.y, cg.S / 2]);
+        extra.set([o[0] + tr[0], o[1] + tr[1], o[2] + tr[2]], 17);
         extra.set(toWorld([1, 0, 0]), 20);
         extra.set(toWorld([0, 0, -1]), 23);
         extra[26] = cg.cell;
@@ -1151,6 +1291,12 @@ function surfaceOf(
       };
     },
   };
+}
+
+/** A tile's label: its name and turn, or its perspective (studio.js `viewText`). */
+function viewText(v: Req["views"][number]): string {
+  if (v.camera) return `${v.name}  (perspective ${v.camera.fov || 40} deg)`;
+  return `${v.name}  (az ${v.az}, el ${v.el})`;
 }
 
 /** One sheet on the CPU renderer. Call only when `cpuUnsupported(req)` is null. */
@@ -1184,17 +1330,18 @@ export function cpuSheet(
   else if (req.scale && req.scale.mode === "shared") {
     shared = 0;
     for (const v of views)
-      shared = Math.max(
-        shared,
-        fitMpp(
-          model,
-          orient(v.az ?? 0, v.el ?? 0),
-          tile,
-          tile,
-          req.focus,
-          look,
-        ),
-      );
+      if (!v.camera)
+        shared = Math.max(
+          shared,
+          fitMpp(
+            model,
+            orient(v.az ?? 0, v.el ?? 0),
+            tile,
+            tile,
+            req.focus,
+            look,
+          ),
+        );
     if (!shared) shared = null;
   }
   const tiles: TileRect[] = [];
@@ -1221,7 +1368,7 @@ export function cpuSheet(
   const fillDir: V3 = unit([k0[0] <= 0 ? 0.8 : -0.8, -0.1, 0.45]);
   const rimDir: V3 = unit([0.2, 0.5, -0.8]);
   // the lights of one view (the model turned by q): the studio's or the look's, exposure applied
-  const lightsAt = (q: Q): ViewLights => {
+  const lightsAt = (q: Q, picture = false): ViewLights => {
     const lights: LightOut[] = [];
     let up: V3 = [0, 1, 0],
       sky: V3 = [1, 1, 1],
@@ -1245,7 +1392,8 @@ export function cpuSheet(
         shadow: false,
       });
       lights.push({
-        dir: qRot(q, [0, -1, 0]),
+        // a picture camera holds the bounce below the camera (studio.js `placeCamera`)
+        dir: picture ? [0, -1, 0] : qRot(q, [0, -1, 0]),
         col: scale3([1, 1, 1], BOUNCE_STRENGTH / rest),
         shadow: false,
       });
@@ -1289,42 +1437,101 @@ export function cpuSheet(
     hemi *= ex;
     return { lights, up, sky: scale3(sky, hemi), ground: scale3(ground, hemi) };
   };
+  const regionOf = req.regions ? u32(req.regions) : null;
+  const marks = req.marks ?? {};
+  const faults = req.faults ?? [];
+  const fitIn = (req as { fit?: { ids: number[] }[] }).fit ?? null;
+  // lines the page draws into the picture: hard edges and seams (model coordinates, centred)
+  let hardSegs: Float64Array | null = null;
+  if ((req.edges === "hard" || req.edges === "both") && req.hardEdges) {
+    const he = u32(req.hardEdges);
+    const p = f32(req.positions);
+    hardSegs = new Float64Array(he.length * 3);
+    for (let i = 0; i < he.length; i++)
+      for (let k = 0; k < 3; k++)
+        hardSegs[i * 3 + k] = Math.fround(p[he[i] * 3 + k] - model.center[k]);
+  }
+  let seamSegs: Float64Array | null = null;
+  if (req.seams) {
+    const sp = f32(req.seams);
+    seamSegs = new Float64Array(sp.length);
+    for (let i = 0; i < sp.length; i++)
+      seamSegs[i] = Math.fround(sp[i] - model.center[i % 3]);
+  }
+  // fault triangles, their edges (every edge: EdgesGeometry at 0 degrees) and centres
+  const faultTris: number[] = [];
+  const faultCentres: { n: number; at: V3 }[] = [];
+  for (const f of faults) {
+    const c: V3 = [0, 0, 0];
+    for (const t of f.tris) {
+      faultTris.push(t);
+      for (let k = 0; k < 9; k++) c[k % 3] += model.pts[t * 9 + k];
+    }
+    const k = 1 / Math.max(1, f.tris.length * 3);
+    faultCentres.push({ n: f.n, at: [c[0] * k, c[1] * k, c[2] * k] });
+  }
+  let faultEdges: Float64Array | null = null;
+  if (faultTris.length) {
+    const fp = new Float64Array(faultTris.length * 9);
+    faultTris.forEach((t, i) =>
+      fp.set(model.pts.subarray(t * 9, t * 9 + 9), i * 9),
+    );
+    faultEdges = creaseLines(fp, 0);
+  }
+  const turn = (q: Q, tr: V3, a: ArrayLike<number>) => {
+    const o = new Float64Array(a.length);
+    for (let j = 0; j < a.length; j += 3) {
+      const v = qRot(q, [a[j], a[j + 1], a[j + 2]]);
+      o[j] = v[0] + tr[0];
+      o[j + 1] = v[1] + tr[1];
+      o[j + 2] = v[2] + tr[2];
+    }
+    return o;
+  };
   for (const [i, view] of views.entries()) {
     const c = i % cols,
       rr = Math.floor(i / cols);
     const x = c * (tile + gap),
       y = rr * (tile + band + gap);
-    const q = orient(view.az ?? 0, view.el ?? 0);
-    // the model turned (camera space is world space in orthographic views)
-    const pos = new Float64Array(model.pts.length);
-    const nrm = new Float64Array(model.nrm.length);
-    for (let j = 0; j < pos.length; j += 3) {
-      pos.set(qRot(q, [model.pts[j], model.pts[j + 1], model.pts[j + 2]]), j);
-      nrm.set(qRot(q, [model.nrm[j], model.nrm[j + 1], model.nrm[j + 2]]), j);
-    }
-    const lines = new Float64Array(model.lines.length);
-    for (let j = 0; j < lines.length; j += 3)
-      lines.set(
-        qRot(q, [model.lines[j], model.lines[j + 1], model.lines[j + 2]]),
-        j,
+    // a picture camera keeps the picture's shape, centred in its tile
+    const cam3 = view.camera ?? null;
+    const a3 = cam3 ? (cam3 as { aspect?: number }).aspect : undefined;
+    const asp = a3 && a3 > 0 ? a3 : 1;
+    const tw = asp >= 1 ? tile : Math.round(tile * asp);
+    const th = asp >= 1 ? Math.round(tile / asp) : tile;
+    const tx = x + (tile - tw) / 2,
+      ty = y + band + (tile - th) / 2;
+    let q: Q, tr: V3, vp: Float64Array, mpp: number | null;
+    if (cam3) {
+      ({ q, tr, vp } = pictureCamera(model, cam3, tw, th));
+      mpp = null;
+    } else {
+      q = orient(view.az ?? 0, view.el ?? 0);
+      tr = [0, 0, 0];
+      const b = turnedBounds(model, q, req.focus, look);
+      mpp = shared || fitMpp(model, q, tile, tile, req.focus, look);
+      const halfW = (mpp * tile) / 2,
+        halfH = (mpp * tile) / 2;
+      const cx = (b.x0 + b.x1) / 2,
+        cy = (b.y0 + b.y1) / 2;
+      const depth = Math.max(b.z1 - b.z0, 1e-3);
+      vp = orthoViewProj(
+        cx - halfW,
+        cx + halfW,
+        cy + halfH,
+        cy - halfH,
+        0.01,
+        depth * 4 + 1,
+        b.z1 + depth + 0.5,
       );
-    const b = turnedBounds(model, q, req.focus, look);
-    const mpp = shared || fitMpp(model, q, tile, tile, req.focus, look);
-    const halfW = (mpp * tile) / 2,
-      halfH = (mpp * tile) / 2;
-    const cx = (b.x0 + b.x1) / 2,
-      cy = (b.y0 + b.y1) / 2;
-    const depth = Math.max(b.z1 - b.z0, 1e-3);
-    const vp = orthoViewProj(
-      cx - halfW,
-      cx + halfW,
-      cy + halfH,
-      cy - halfH,
-      0.01,
-      depth * 4 + 1,
-      b.z1 + depth + 0.5,
-    );
-    const lt = lightsAt(q);
+    }
+    // the model turned (and, for a picture camera, moved) into camera space
+    const pos = turn(q, tr, model.pts);
+    const nrm = new Float64Array(model.nrm.length);
+    for (let j = 0; j < nrm.length; j += 3)
+      nrm.set(qRot(q, [model.nrm[j], model.nrm[j + 1], model.nrm[j + 2]]), j);
+    const lines = turn(q, tr, model.lines);
+    const lt = lightsAt(q, !!cam3);
     const lights = lt.lights;
     let mat: { p: V3; n: V3; op: number } | null = null;
     let tree: LitScene["tree"] = null;
@@ -1343,12 +1550,20 @@ export function cpuSheet(
       dist = 4 * lf.R;
       bias = Math.max(lf.R * 5e-4, 1e-5);
       if (L.ground) {
-        const p0 = qRot(lf.qUp, [0, lf.minY - lf.R * 0.0045, 0]);
+        const p0 = qRot(q, qRot(lf.qUp, [0, lf.minY - lf.R * 0.0045, 0]));
         mat = {
-          p: qRot(q, p0),
+          p: [p0[0] + tr[0], p0[1] + tr[1], p0[2] + tr[2]],
           n: unit(qRot(q, lf.upM)),
-          op: L.shadow ?? 0.35,
+          op: lf.matDir ? (L.shadow ?? 0.35) : 0,
         };
+        // a stated shadow length: the mat reads the shadow of its own direction (the first
+        // shadowed light, lit by nothing); the key still shadows the model
+        if (L.shadow_length !== undefined && lf.matDir)
+          lights.unshift({
+            dir: unit(qRot(q, lf.matDir)),
+            col: [0, 0, 0],
+            shadow: true,
+          });
       }
     }
     const params = paramsOf({
@@ -1374,13 +1589,111 @@ export function cpuSheet(
       viewProj: vp,
       params,
       tree,
-      surface: surf ? surf.scene(model, q, look) : null,
+      surface: surf ? surf.scene(model, q, look, tr) : null,
     };
-    const { rgba } = raster.shade(s, tile, tile, { threads: opt.threads });
-    cv.blit(rgba, x, y + band, tile, tile);
+    const { rgba } = raster.shade(s, tw, th, { threads: opt.threads });
+    const t: Tile = { rgba, w: tw, h: th, vp };
+    // hard edges and seams: hidden behind nearer faces (depth plus the faces' polygon offset)
+    if (hardSegs || seamSegs) {
+      const depth = surfaceDepth(
+        t,
+        pos,
+        tri,
+        idsOf(raster, t, pos, tri, null, opt.threads),
+      );
+      if (hardSegs)
+        drawLines(t, turn(q, tr, hardSegs), overlayRgb(HARD), 1, depth);
+      if (seamSegs)
+        drawLines(t, turn(q, tr, seamSegs), overlayRgb(SEAM), 0.95, depth);
+    }
+    // fault triangles: red over the model, seen through it
+    if (faultTris.length) {
+      fillTriangles(t, pos, tri, faultTris, FAULT, 0.75);
+      drawLines(t, turn(q, tr, faultEdges!), FAULT, 1, null);
+    }
+    const placed: { n: number; x: number; y: number }[] = [];
+    let fitOut: FitNumbers[] | null = null;
+    if (regionOf && (fitIn || (marks.regions && marks.regions.length))) {
+      const rid = Uint32Array.from(regionOf, (r) => r + 1);
+      const ids = idsOf(raster, t, pos, tri, rid, opt.threads);
+      if (fitIn) fitOut = fitStats(ids, rgba, tw, th, fitIn);
+      if (marks.regions && marks.regions.length) {
+        const want = new Map(marks.regions.map((m) => [m.region + 1, m.n]));
+        for (const sp of regionSpots(ids, tw, want)) {
+          markDisc(t, sp.x, sp.y, sp.n);
+          placed.push(sp);
+        }
+      }
+    }
+    const inTile = (px: number, py: number) =>
+      px >= 0 && py >= 0 && px < tw && py < th;
+    const at = (p: number[]) =>
+      toPixel(
+        t,
+        Array.from(
+          turn(q, tr, [
+            p[0] - model.center[0],
+            p[1] - model.center[1],
+            p[2] - model.center[2],
+          ]),
+        ),
+      );
+    // named edges: polylines in the model's coordinates
+    for (const e of marks.edges ?? []) {
+      const pts = e.points.map(at);
+      stroke(
+        t,
+        pts.map((p) => [p[0], p[1]] as [number, number]),
+        3,
+        MARK_EDGE,
+      );
+      const k = Math.floor((pts.length - 1) / 2);
+      const mid = pts[k],
+        nxt = pts[Math.min(pts.length - 1, k + 1)];
+      const mx = (mid[0] + nxt[0]) / 2,
+        my = (mid[1] + nxt[1]) / 2;
+      if (inTile(mx, my)) {
+        markDisc(t, mx, my - 18, e.n);
+        placed.push({ n: e.n, x: mx, y: my });
+      }
+    }
+    // landmarks: a cross and a disc
+    for (const l of marks.landmarks ?? []) {
+      const [px, py] = at(l.at);
+      if (!inTile(px, py)) continue;
+      stroke(
+        t,
+        [
+          [px - 7, py],
+          [px + 7, py],
+        ],
+        2,
+        MARK_EDGE,
+      );
+      stroke(
+        t,
+        [
+          [px, py - 7],
+          [px, py + 7],
+        ],
+        2,
+        MARK_EDGE,
+      );
+      markDisc(t, px + 16, py - 16, l.n);
+      placed.push({ n: l.n, x: px, y: py });
+    }
+    // faults: numbered red discs beside the red triangles
+    for (const f of faultCentres) {
+      const [px, py] = toPixel(t, Array.from(turn(q, tr, f.at)));
+      if (!inTile(px, py)) continue;
+      markDisc(t, px + 18, py - 18, f.n, FAULT);
+      placed.push({ n: f.n, x: px, y: py });
+    }
+    if (asp !== 1) cv.rect(x, y + band, tile, tile, hexRgb(BAND));
+    cv.blit(rgba, Math.round(tx), Math.round(ty), tw, th);
     label(
       cv,
-      `${view.name}  (az ${view.az}, el ${view.el})`,
+      cam3 ? viewText(view) : `${view.name}  (az ${view.az}, el ${view.el})`,
       x,
       y,
       tile,
@@ -1391,13 +1704,14 @@ export function cpuSheet(
       name: view.name,
       az: view.az,
       el: view.el,
-      x,
-      y: y + band,
-      w: tile,
-      h: tile,
+      x: tx,
+      y: ty,
+      w: tw,
+      h: th,
       mpp,
-      marks: [],
-    });
+      marks: placed,
+      ...(fitOut ? { fit: fitOut } : {}),
+    } as TileRect);
   }
   const statedBg = !!(req.environment && req.environment.backdrop);
   const backdrop =
