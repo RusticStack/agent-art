@@ -289,7 +289,8 @@ export class Cleanup {
     const real = realOr(abs);
     if (!real) return 'unresolvable';
     const home = realOr(this.e.home) || this.e.home, exp = realOr(this.e.exportDir) || this.e.exportDir;
-    if (inside(real, home) && !inside(real, exp)) return 'workspace internals (only workspace/exports is allowed)';
+    const top = realOr(this.e.sharedHome ?? this.e.home) || this.e.sharedHome || this.e.home;
+    if ((inside(real, home) || inside(real, top)) && !inside(real, exp)) return 'workspace internals (only workspace/exports is allowed)';
     for (const r of this.allowRoots()) {
       const rr = realOr(r);
       if (rr && inside(abs, r) && inside(real, rr)) return null;

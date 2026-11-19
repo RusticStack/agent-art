@@ -205,7 +205,7 @@ export function assembleSkinned(ctx, def, built, { scale, up, file, args = {} })
 }
 
 // ---------- library ----------
-const libFile = (engine, ...p) => path.join(engine.home, 'library', ...p);
+const libFile = (engine, ...p) => path.join(engine.sharedHome, 'library', ...p);
 function loadLib(engine, kind, ...names) {
   const f = libFile(engine, kind, ...names.slice(0, -1), `${names[names.length - 1]}.json`);
   if (!fs.existsSync(f)) return null;

@@ -351,8 +351,8 @@ export const AUDIO_OPS = {
     if (!a.force && old?.voice?.request_hash === reqHash && old.source && fs.existsSync(old.source)) {
       return { name: a.name, reused: true, ...old.stats, voice: old.voice.voice_name || old.voice.voice_id, note: 'same text, voice and settings: reused the saved take (no ElevenLabs credits used); force:true makes a new take' };
     }
-    const found = findApiKey({ cwd, home: this.home });
-    if (!found) throw missingKeyError({ cwd, home: this.home });
+    const found = findApiKey({ cwd, home: this.sharedHome });
+    if (!found) throw missingKeyError({ cwd, home: this.sharedHome });
     const dir = path.join(s.d.root, 'voices');
     const out = path.join(dir, `${a.name}.wav`), tmp = path.join(dir, `.${a.name}.${process.pid}.tmp`); // a dot name: no asset name maps to it
     let r;
@@ -367,8 +367,8 @@ export const AUDIO_OPS = {
   /** ElevenLabs voices visible to the API key (search by name / label). */
   audio_voices(a = {}) {
     const cwd = this.cwd || process.cwd();
-    const found = findApiKey({ cwd, home: this.home });
-    if (!found) throw missingKeyError({ cwd, home: this.home });
+    const found = findApiKey({ cwd, home: this.sharedHome });
+    if (!found) throw missingKeyError({ cwd, home: this.sharedHome });
     const voices = listVoices(found.key, { search: a.search, category: a.category, limit: a.limit || 50 });
     return { count: voices.length, voices: voices.map((v) => ({ name: v.name, voice_id: v.voice_id, category: v.category, ...(Object.keys(v.labels).length ? { labels: Object.values(v.labels).filter(Boolean).join(', ') } : {}) })), use: 'art_audio {action:"voice", name, text, voice:"<name or voice_id>"}' };
   },
