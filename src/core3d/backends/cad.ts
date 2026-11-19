@@ -5,6 +5,7 @@
 // (MM_PER_M = 1000) because its fixed tolerances (1e-7) suit part sizes of millimetres
 // to metres. Every value crosses this file's boundary converted exactly once.
 
+import { PointWeld } from "./mesh.ts";
 import { ScopeStack, type Scope as DisposeScope } from "./scope.ts";
 
 export const MM_PER_M = 1000;
@@ -750,7 +751,7 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
       const byHash = new Map<number, number[]>();
       faces.forEach((f, i) => {
         const h = cad.hash(f);
-        byHash.set(h, [...(byHash.get(h) ?? []), i]);
+        byHash.getOrInsertComputed(h, () => []).push(i);
       });
       const triCount = m.triangles.length / 3;
       const faceOfTriangle = new Int32Array(triCount).fill(-1);
@@ -762,27 +763,21 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
       }
       // weld: the library meshes every face on its own but shares the edge polygons,
       // so border vertices coincide exactly
-      const keyIndex = new Map<string, number>();
-      const remap = new Uint32Array(m.vertices.length / 3);
-      const pos: number[] = [];
-      for (let i = 0; i < m.vertices.length / 3; i++) {
-        const key = `${m.vertices[i * 3]}|${m.vertices[i * 3 + 1]}|${m.vertices[i * 3 + 2]}`;
-        let k = keyIndex.get(key);
-        if (k === undefined) {
-          k = pos.length / 3;
-          keyIndex.set(key, k);
-          pos.push(
-            m.vertices[i * 3] / S,
-            m.vertices[i * 3 + 1] / S,
-            m.vertices[i * 3 + 2] / S,
-          );
-        }
-        remap[i] = k;
-      }
+      const nv = m.vertices.length / 3;
+      const weld = new PointWeld(nv);
+      const remap = new Uint32Array(nv);
+      for (let i = 0; i < nv; i++)
+        remap[i] = weld.add(
+          m.vertices[i * 3],
+          m.vertices[i * 3 + 1],
+          m.vertices[i * 3 + 2],
+        );
+      const positions = weld.coords();
+      for (let i = 0; i < positions.length; i++) positions[i] /= S;
       const triangles = new Uint32Array(m.triangles.length);
       for (let i = 0; i < triangles.length; i++)
         triangles[i] = remap[m.triangles[i]];
-      return { positions: Float64Array.from(pos), triangles, faceOfTriangle };
+      return { positions, triangles, faceOfTriangle };
     },
     wire(edges) {
       const builder = T(new OC.BRepBuilderAPI_MakeWire());
@@ -1388,7 +1383,7 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         for (const e of explore(b, "edge")) {
           const p = T(raw(e).Located(plain, false));
           const h = OC.ReplicadShapeHasher.HashCode(p, HASH_MAX);
-          bucket.set(h, [...(bucket.get(h) ?? []), p]);
+          bucket.getOrInsertComputed(h, () => []).push(p);
         }
         let n = 0;
         for (const e of explore(a, "edge")) {

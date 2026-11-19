@@ -337,3 +337,88 @@ function makeLib(wasm: any, simplifier: any): MeshLib {
   }
   return lib;
 }
+
+const BITS = new Float64Array(1);
+const BITS32 = new Uint32Array(BITS.buffer);
+
+/** Mixes one coordinate's bits into a hash; 0 and -0 alike, every NaN alike. */
+function mixBits(h: number, v: number): number {
+  BITS[0] = v === 0 ? 0 : v !== v ? NaN : v;
+  h = Math.imul(h ^ BITS32[0]!, 0x9e3779b1);
+  h = Math.imul(h ^ BITS32[1]!, 0x85ebca77);
+  return h ^ (h >>> 15);
+}
+
+const hash3 = (x: number, y: number, z: number) =>
+  mixBits(mixBits(mixBits(0x811c9dc5, x), y), z);
+
+const same = (a: number, b: number) => a === b || (a !== a && b !== b);
+
+/**
+ * Welds points that are exactly equal, in first-seen order: what a `Map` keyed by
+ * `${x}|${y}|${z}` gives (0 and -0 are one point, every NaN is one value, the coordinates kept
+ * are the first seen), with an open-addressing table on the coordinates' bits instead of strings.
+ */
+export class PointWeld {
+  private xyz: Float64Array;
+  private table: Int32Array;
+  private mask: number;
+  /** Points held. */
+  size = 0;
+
+  constructor(expected = 256) {
+    let cap = 16;
+    while (cap < expected * 2) cap *= 2;
+    this.table = new Int32Array(cap).fill(-1);
+    this.mask = cap - 1;
+    this.xyz = new Float64Array(Math.max(16, expected) * 3);
+  }
+
+  /** The index of the point; a new point gets the next index. */
+  add(x: number, y: number, z: number): number {
+    const t = this.table;
+    const p = this.xyz;
+    for (let s = hash3(x, y, z) & this.mask; ; s = (s + 1) & this.mask) {
+      const i = t[s]!;
+      if (i < 0) {
+        const n = this.size++;
+        if (n * 3 + 3 > p.length) {
+          const g = new Float64Array(p.length * 2);
+          g.set(p);
+          this.xyz = g;
+        }
+        this.xyz[n * 3] = x;
+        this.xyz[n * 3 + 1] = y;
+        this.xyz[n * 3 + 2] = z;
+        t[s] = n;
+        if (this.size * 2 > t.length) this.grow();
+        return n;
+      }
+      if (
+        same(p[i * 3]!, x) &&
+        same(p[i * 3 + 1]!, y) &&
+        same(p[i * 3 + 2]!, z)
+      )
+        return i;
+    }
+  }
+
+  private grow(): void {
+    const cap = this.table.length * 2;
+    const t = new Int32Array(cap).fill(-1);
+    const mask = cap - 1;
+    const p = this.xyz;
+    for (let i = 0; i < this.size; i++) {
+      let s = hash3(p[i * 3]!, p[i * 3 + 1]!, p[i * 3 + 2]!) & mask;
+      while (t[s]! >= 0) s = (s + 1) & mask;
+      t[s] = i;
+    }
+    this.table = t;
+    this.mask = mask;
+  }
+
+  /** The points' coordinates as first seen, x, y, z per point. */
+  coords(): Float64Array {
+    return this.xyz.slice(0, this.size * 3);
+  }
+}
