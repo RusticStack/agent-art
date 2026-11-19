@@ -242,9 +242,10 @@ export function markDisc(
       );
     }
   const ink = colour === FAULT ? WHITE : MARK_TEXT;
-  const p = vfontPixels(String(n), 11, { weight: 0.7 });
+  // 14 px capitals at full weight: at 11 px and 0.7 an 8 read close to a 0
+  const p = vfontPixels(String(n), 14, { weight: 0.55 });
   const left = Math.round(cx - p.width / 2);
-  const top = Math.round(cy + 1 + 5.5 - p.baseline);
+  const top = Math.round(cy + 7 - p.baseline);
   for (let j = 0; j < p.height; j++)
     for (let i = 0; i < p.width; i++)
       blend(t, left + i, top + j, ink, p.mask[j * p.width + i]);
