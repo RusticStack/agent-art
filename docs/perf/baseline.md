@@ -303,3 +303,32 @@ Before (unchanged code) / after, median of 3, `PERF_DIR=C:/dev-overflow/claude-t
 - Weapon statement graph: width 2.51 detailed and 1.62 plain. The best 8-worker speed-up is 2.1 and 1.6 times (handover OPT11).
 
 Corpus: `--check` and `--check --pow-legacy` all same (every case but the two 2000-canvas ones).
+
+## B1: renderer seam, sheet corpus, renderer delta, shadow cost (branch `wp/B1-render`, 2026-11-19)
+
+Browser backend, before (unchanged `renderer.ts`) / after (seam added), median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/B1/perf`. Renderer delta as `render-spec.md` defines it (new harness column). Free memory about 21,000 MB before and 25,000 MB after; another job was running during the before runs, so the before walls are high.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | renderer delta MB |
+|---|---|---|---|---|
+| look-clay | 719 (707-758) / 620 (591-668) | 129.5 / 127.5 | 536.7 (427.4-561.8) / 557.4 (429.4-566.5) | 472.0 (362.7-497.0) / 492.7 (364.9-502.0) |
+| look-colors | 679 (665-810) / 603 (584-618) | 129.9 / 129.9 | 553.0 (507.3-565.9) / 423.0 (421.4-427.1) | 488.2 (442.5-500.9) / 358.5 (356.8-362.5) |
+| look-textured | 2278 (2119-2551) / 1877 (1855-1884) | 300.4 / 282.0 | 715.4 (688.9-725.6) / 689.8 (688.2-731.2) | 448.0 (421.8-457.5) / 443.5 (401.2-445.8) |
+| look-textured-2048 | 5052 (4920-5166) / 4363 (4356-4562) | 682.8 / 684.8 | 941.5 (915.8-991.0) / 910.2 (907.0-996.3) | 562.6 (547.0-625.9) / 545.1 (541.8-629.6) |
+| look-glass (new) | 2862 (2651-3113) / 2437 (2415-2440) | 132.6 / 132.5 | 788.8 (779.7-839.4) / 801.7 (783.2-874.7) | 723.9 (715.0-774.6) / 736.8 (718.4-809.9) |
+| look-weapon (new) | 921 (894-962) / 727 (715-778) | 130.8 / 130.9 | 570.8 (549.9-686.6) / 546.9 (545.9-571.1) | 505.9 (484.9-621.8) / 482.1 (481.0-506.3) |
+| look-head (new) | 1074 (1014-1312) / 890 (876-898) | 139.1 / 138.8 | 749.2 (678.9-778.3) / 679.5 (675.8-698.7) | 684.4 (613.9-713.5) / 614.7 (610.9-633.8) |
+| look-place (new) | 1718 (1592-1963) / 1336 (1327-1339) | 131.6 / 132.5 | 667.4 (610.2-830.7) / 610.0 (609.6-612.4) | 602.5 (545.3-765.5) / 545.1 (544.7-547.5) |
+
+- With the series on, the tree monitor refreshes its process list every 100 ms instead of 300 ms, so short sheets no longer miss Chromium (look-clay's tree peak was 129.5 to 532 MB before that). The monitor's extra CIM queries cost wall time; compare walls only within this table.
+- The renderer delta includes Chromium's start inside `lookSheet`; the bimodal spread (about 360 or 500 MB on clay) is the sampler catching the GPU process or not.
+
+Shadow rays through `native/kernels/src/occl.rs` (unchanged), bench `native/bench` (not shipped), `node scripts/perf/shadow-bench.mjs`. 1024 x 1024 orthographic view (az 45, el 30); p50 of 5 runs, ms per covered megapixel; i7-13700KF, 24 logical CPUs, rustc 1.100.0.
+
+| mesh | covered px | rays | S=4: 1 / 4 / 24 threads | S=16: 1 / 4 / 24 | S=64: 1 / 4 / 24 | Mrays/s at 24 threads (S=4/16/64) |
+|---|---|---|---|---|---|---|
+| weapon, 212,411 tris | 141,571 (62,623 lit) | shadow | 1018 / 372 / 151 | 3712 / 1409 / 388 | 18890 / 4485 / 1220 | 11.7 / 18.3 / 23.2 |
+| weapon | | occlusion | 3056 / 833 / 265 | 10411 / 3188 / 830 | 32560 / 8670 / 2470 | 15.1 / 19.3 / 25.9 |
+| generated, 300,800 tris | 286,325 (216,876 lit) | shadow | 929 / 258 / 92.7 | 3091 / 918 / 265 | 11394 / 3160 / 942 | 32.7 / 45.7 / 51.5 |
+| generated | | occlusion | 1768 / 482 / 141 | 6217 / 1675 / 462 | 21022 / 5748 / 1559 | 28.4 / 34.7 / 41.0 |
+
+Corpus: `--check` all same and `--check --pow-legacy` all same (43 cases each, including the four new look cases recorded on the unchanged code).
