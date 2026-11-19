@@ -70,12 +70,9 @@ test('a failed build leaves no home and no lock', withCache(async (root) => {
   assert.deepEqual(fs.readdirSync(root), []);
 }));
 
-test('the key follows the seed, the pre calls and the sources; canvases keep a narrow key', () => {
+test('the key follows the seed, the pre calls and the sources; every home keys on all of src', () => {
   assert.equal(fixtureKey('canvases-2000', 1), fixtureKey('canvases-2000', 1));
   assert.notEqual(fixtureKey('canvases-2000', 1), fixtureKey('canvases-2000', 2));
   assert.notEqual(fixtureKey('kit', 1), fixtureKey('kit', 1, [{ tool: 'art_list', args: {} }]));
-  const narrow = keySources('canvases-2000');
-  assert.ok(narrow.includes('src/doc.js') && narrow.includes('src/base') && narrow.includes('scripts/perf/fixtures.mjs'));
-  assert.ok(!narrow.includes('src'), 'not every source file');
-  assert.ok(keySources('hard-store').includes('src'));
+  for (const n of ['empty', 'canvases-200', 'canvases-2000', 'kit', 'hard-store']) assert.ok(keySources(n).includes('src') && keySources(n).includes('scripts/perf/fixtures.mjs'), n);
 });

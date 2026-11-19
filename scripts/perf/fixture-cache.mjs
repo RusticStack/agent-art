@@ -6,7 +6,7 @@
 // <tmp>/agent-art-perf-fixtures elsewhere), one folder <fixture>-<seed>[-<pre>]-<key> per home,
 // with <folder>.json beside it (how and when it was built).
 // Key: sha256 of the fixture name, seed, the `pre` calls and profile, the package version, the
-// harness files that build the home, and the source files that decide its stored bytes. A change
+// harness files that build the home, and every file under src and bin. A change
 // to any of them gives a new key, so the home is rebuilt.
 // Build: in <folder>.tmp-<pid>-<rand>, renamed into place when complete. A lock folder
 // <folder>.lock makes a second builder wait for the first instead of building beside it; a lock
@@ -24,22 +24,11 @@ const ROOT = path.resolve(HERE, '..', '..');
 export const CACHE_DIR = () => process.env.PERF_FIXTURE_CACHE
   || (process.platform === 'win32' ? 'C:/dev-overflow/claude-tmp/perf-fixtures' : path.join(os.tmpdir(), 'agent-art-perf-fixtures'));
 
-// The canvas homes keep their key narrow, because canvases-2000 takes many minutes to build: the
-// document, pixel, PNG, save and index path, and the model files of the kit part.
-const CANVAS_SAVE_PATH = [
-  'src/engine.js', 'src/doc.js', 'src/png.js', 'src/color.js', 'src/util.js', 'src/effects.js', 'src/shading.js',
-  'src/iso.js', 'src/pixelops.js', 'src/mcp.js', 'src/zip.js', 'src/base',
-];
-const MODEL_PATH = ['src/modelops.js', 'src/model3d.js', 'src/modelrig.js', 'src/skin3d.js', 'src/skeleton3d.js', 'src/modelkit.js', 'src/modelexport.js'];
-
 /** Source paths (files or folders, from the repository root) whose bytes enter the key of a fixture. */
 export function keySources(name, pre) {
   const harness = ['scripts/perf/fixtures.mjs', 'scripts/perf/fixture-worker.mjs', 'scripts/perf/fixture-cache.mjs'];
-  // a home with `pre` calls, the cheap homes and the hard store: every source file, they rebuild in seconds
-  if (pre?.length || name === 'kit' || name === 'empty') return [...harness, 'src', 'bin'];
-  if (name === 'hard-store') return [...harness, 'scripts/perf/run3d.mjs', 'src'];
-  if (name === 'canvases-200') return [...harness, ...CANVAS_SAVE_PATH];
-  if (name === 'canvases-2000') return [...harness, ...CANVAS_SAVE_PATH, ...MODEL_PATH];
+  // every source file: a stale home could hide an output change from the corpus
+  if (name === 'hard-store') return [...harness, 'scripts/perf/run3d.mjs', 'src', 'bin'];
   return [...harness, 'src', 'bin'];
 }
 

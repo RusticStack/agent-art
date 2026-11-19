@@ -5,7 +5,7 @@ Harness and test tooling only. No product file changed. Numbers in `docs/perf/ba
 ## Fixture cache
 
 - `scripts/perf/fixture-cache.mjs`: `cachedFixture(spec, build)`. Folder `PERF_FIXTURE_CACHE` (default `C:/dev-overflow/claude-tmp/perf-fixtures`), one home per `<fixture>-<seed>[-<pre>]-<key>` with a `.json` manifest beside it. Treat a cached home as read-only: runs copy it.
-- Key: fixture name, seed, `pre` calls and profile, package version, the harness files that build it, and the source files that decide its bytes (`keySources`). canvases-200 and canvases-2000 key on the document, PNG, save and index path (`src/engine.js`, `src/doc.js`, `src/png.js`, `src/base`, ...) and, for 2000, the model files of the kit part; every other home keys on all of `src` (they build in seconds). A change outside the narrow list that changes canvas bytes would not rebuild them: use `PERF_FIXTURE_REBUILD=1`, or add the file to the list.
+- Key: fixture name, seed, `pre` calls and profile, package version, the harness files that build it, and every file under `src` and `bin`, for every home: a stale home could hide an output change from the corpus, and canvases-2000 rebuilds in 155 s.
 - Build: temp folder, renamed into place; lock folder `<home>.lock` with `owner.json`; a waiter polls every 2 s; a lock whose pid is gone, or older than `PERF_FIXTURE_LOCK_MIN` minutes (180), is taken over.
 - Runs: `PERF_DIR/runs/<pid>-<t>/<case>-<i>`, removed on pass (`PERF_KEEP_RUNS=1` keeps it), kept on failure.
 - canvases-2000 builds in worker threads (`scripts/perf/fixture-worker.mjs`; `PERF_FIXTURE_WORKERS`, 0 = old sequential build): 155 s instead of about 16 min, same bytes (see baseline).
