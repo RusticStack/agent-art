@@ -4,18 +4,16 @@
 //
 // Steps:
 // 1. `bun build scripts/standalone/entry.mjs --target=bun` into <out>/stage/: one bundle with every
-//    library (server, both kernels, the simplifier, sharp's JavaScript, playwright), and the two
+//    library (server, both kernels, the simplifier, sharp's JavaScript), and the two
 //    WebAssembly files as assets.
 // 2. Rewrite the bundle so nothing points at this checkout. Bun bakes each module's import.meta.url
 //    into a compiled executable as the build path; here every import.meta.url inside our own modules
 //    (and createRequire(import.meta.url) inside libraries) becomes globalThis.__AA_ROOT_URL + the
-//    module's path, which the entry points at <exe folder>/agent-art-res/. import.meta.resolve("three")
-//    becomes the same folder's node_modules/three.
+//    module's path, which the entry points at <exe folder>/agent-art-res/.
 // 3. `bun build --compile --bytecode` the rewritten bundle for the target. The WebAssembly assets are
 //    embedded (the entry hands their bytes to the loaders).
 // 4. Fill <out>/agent-art-res/ with the files read at run time: package.json, dist/ui (when built),
-//    src/audio/samples, src/audio/elevenlabs-request.js, src/hud/runtime, src/core3d/look/page,
-//    node_modules/three (build/ only), and sharp's native package for the target (when --sharp beside).
+//    src/audio/samples, src/audio/elevenlabs-request.js, src/hud/runtime, and sharp's native package for the target (when --sharp beside).
 //
 // The output never goes into the repository. Native packages for another platform are fetched with
 // `npm pack` into <out>/native/ (no install scripts run).
@@ -52,14 +50,13 @@ const lines = fs.readFileSync(bundleFile, 'utf8').split('\n');
 
 // 2. rewrite
 let mod = '';
-const counts = { own: 0, lib: 0, three: 0 };
+const counts = { own: 0, lib: 0 };
 const ownMod = (m) => /^(src|bin|scripts)\//.test(m) || m === 'package.json';
 const url = (m) => `(globalThis.__AA_ROOT_URL + ${JSON.stringify(m)})`;
 for (let i = 0; i < lines.length; i++) {
   const m = /^\/\/ ((?:src|bin|scripts|node_modules)\/\S+)$/.exec(lines[i]);
   if (m) { mod = m[1]; continue; }
   let l = lines[i];
-  if (l.includes('import.meta.resolve("three")')) { l = l.replace('import.meta.resolve("three")', url('node_modules/three/build/three.module.js')); counts.three++; }
   if (ownMod(mod) && l.includes('import.meta.url') && !mod.startsWith('scripts/')) {
     const n = l.split('import.meta.url').length - 1;
     l = l.replaceAll('import.meta.url', url(mod.replace(/\.ts$/, '.ts')));
@@ -96,7 +93,7 @@ if (SHARP === 'embed') {
   code = code.replace(`sharp = require2("@img/sharp-${plat}/sharp.node");`, `sharp = require(${JSON.stringify(native)});`);
 }
 fs.writeFileSync(bundleFile, code);
-console.log(`rewritten: ${counts.own} own import.meta.url, ${counts.lib} library createRequire, ${counts.three} three resolve, ${counts.baked ?? 0} baked paths`);
+console.log(`rewritten: ${counts.own} own import.meta.url, ${counts.lib} library createRequire, ${counts.baked ?? 0} baked paths`);
 
 // 3. compile
 const exe = path.join(OUT, exeName);
@@ -112,13 +109,6 @@ if (!NO_RES) {
   cp('src/audio/samples');
   cp('src/audio/elevenlabs-request.js');
   cp('src/hud/runtime');
-  cp('src/core3d/look/page');
-  cp('node_modules/playwright-core/package.json');
-  cp('node_modules/playwright-core/browsers.json');
-  cp('node_modules/three/package.json');
-  cp('node_modules/three/build');
-  cp('node_modules/three/examples/jsm/loaders/GLTFLoader.js');
-  cp('node_modules/three/examples/jsm/utils/BufferGeometryUtils.js');
   if (SHARP === 'beside') {
     // the resolver needs the requiring module's folder to exist: sharp's own small JS is the anchor
     cp('node_modules/sharp/package.json');

@@ -7,7 +7,6 @@
 // npm packages stay external: the released server has none, and the 3D libraries are installed
 // by `agent-art setup 3d` and loaded from there at run time.
 // Files the code reads beside itself are copied next to the bundle:
-//   src/core3d/look/page/  -> dist/look/page/    (studio page for headless Chromium)
 //   src/audio/samples/     -> dist/samples/
 //   src/audio/elevenlabs-request.js -> dist/elevenlabs-request.js (child process script)
 // Day-to-day development is unchanged: `node bin/agent-art.js` runs the sources unbuilt.
@@ -44,14 +43,7 @@ if (hasBun()) {
 }
 if (code !== 0) { console.error(`build failed: ${bundler} exited with ${code}`); process.exit(1); }
 
-// The renderer finds its page at <its folder>/../look/page; in the bundle its folder is dist/,
-// and the page sits at dist/look/page. Rewrite that one path (only when the renderer is bundled).
 let js = fs.readFileSync(OUT, 'utf8');
-const pagePath = /(\.join\(\s*\w+\s*,\s*)"\.\."\s*,\s*("look"\s*,\s*"page"\s*\))/g;
-const hits = js.match(pagePath)?.length ?? 0;
-if (hits > 1) { console.error(`build failed: ${hits} studio page paths in the bundle, expected at most 1`); process.exit(1); }
-if (hits === 0 && js.includes('studio.html')) { console.error('build failed: the renderer is bundled but its page path was not found; update scripts/build.mjs'); process.exit(1); }
-js = js.replace(pagePath, '$1$2');
 // No TypeScript import may survive into the built form.
 const tsImport = js.match(/(?:from\s*|import\(\s*)["'][^"']+\.ts["']/);
 if (tsImport) { console.error(`build failed: a .ts import is left in the bundle: ${tsImport[0]}`); process.exit(1); }
@@ -65,9 +57,8 @@ const bootOut = boot.replace(programImport, "await import('./main.js');");
 if (/^\s*import\s[^;]*from\s*['"](?!node:)/m.test(bootOut)) { console.error('build failed: the entry may import only node: built-ins statically'); process.exit(1); }
 fs.writeFileSync(BOOT, bootOut);
 
-fs.cpSync(path.join(ROOT, 'src', 'core3d', 'look', 'page'), path.join(DIST, 'look', 'page'), { recursive: true });
 fs.cpSync(path.join(ROOT, 'src', 'audio', 'samples'), path.join(DIST, 'samples'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'src', 'audio', 'elevenlabs-request.js'), path.join(DIST, 'elevenlabs-request.js'));
 
 const kb = (fs.statSync(OUT).size / 1024).toFixed(0);
-console.log(`build: dist/main.js ${kb} KB with ${bundler} in ${Date.now() - t0} ms, entry dist/agent-art.js; page files, samples and the request helper copied beside it`);
+console.log(`build: dist/main.js ${kb} KB with ${bundler} in ${Date.now() - t0} ms, entry dist/agent-art.js; samples and the request helper copied beside it`);
