@@ -47,6 +47,8 @@ import type {
   WireSheetRequest,
 } from "../backends/renderer.ts";
 import { bytesOf } from "../backends/renderer.ts";
+import { glbLookMesh } from "../backends/gltf.ts";
+import type { GlbLookSurface } from "../backends/gltf.ts";
 
 // Studio constants: the same as studio.js.
 const DARK_SURROUND = "#14171b";
@@ -176,6 +178,8 @@ const KNOWN = new Set([
   "fit",
   "glass",
   "detail",
+  "glb",
+  "glbImages",
 ]);
 
 /** Textured mode's own surround strength (studio.js ENV_INTENSITY). */
@@ -187,7 +191,7 @@ export function cpuUnsupported(req: Req): string | null {
     if (KNOWN.has(k)) continue;
     if (!empty(v)) return k;
   }
-  if (req.textured && !req.texture) return "textured (a .glb file)";
+  if (req.textured && !req.texture && !req.glb) return "textured (a .glb file)";
 
   if (
     req.scale &&
@@ -460,7 +464,42 @@ export function creaseLines(pts: Float64Array, deg: number): Float64Array {
   return Float64Array.from(out);
 }
 
+// ---- a .glb's own surface (the page's GLTFLoader): per corner uv, normals and tangents, a material
+// per triangle, the images decoded (glbImages: by the caller, any format; else PNG here)
+type GlbImage = { width: number; height: number; rgba: Uint8Array };
+const GLB = new WeakMap<object, GlbLookSurface | null>();
+function glbSurface(req: Req): GlbLookSurface | null {
+  if (!req.glb || !req.textured || req.texture) return null;
+  if (!GLB.has(req)) GLB.set(req, glbLookMesh(bytesOf(req.glb as never)).surface);
+  return GLB.get(req) ?? null;
+}
+function glbImage(req: Req, s: GlbLookSurface, tex: number | undefined): GlbImage | null {
+  if (tex === undefined) return null;
+  const im = s.textures[tex];
+  if (im === undefined || im < 0) return null;
+  const given = (req.glbImages as (GlbImage | null)[] | undefined)?.[im];
+  if (given) return given;
+  const src = s.images[im];
+  if (!src) throw new Error(`look: glb image ${im} is not in the file's binary chunk`);
+  if (src.mime !== "image/png")
+    throw new Error(`look: glb image ${im} (${src.mime}) needs decoding first (glbImages)`);
+  const p = rgbaOf(src.data, `glb image ${im}`);
+  return { width: p.w, height: p.h, rgba: p.d };
+}
+
 function buildModel(req: Req): Model {
+  const gs = glbSurface(req);
+  if (gs) {
+    // the file's normals and tangents (three reads them), no feature lines (the page draws none)
+    req = {
+      ...req,
+      normals: gs.normals ? new Uint8Array(gs.normals.buffer) : null,
+      tangents: gs.normals && gs.tangents ? new Uint8Array(gs.tangents.buffer) : null,
+      edges: "none",
+      useColors: false,
+      clay: "#ffffff",
+    } as Req;
+  }
   const pos = f32(req.positions);
   const idx = u32(req.indices);
   const T = idx.length / 3;
@@ -521,14 +560,22 @@ function buildModel(req: Req): Model {
   const lines =
     edges === "feature" ? creaseLines(pts, EDGE_ANGLE) : new Float64Array(0);
   const uvFrom = req.texture ? req.texture.uv : req.detail ? req.detail.uv : null;
-  const uv = uvFrom ? Float64Array.from(f32(uvFrom)) : new Float64Array(0);
+  const uv = gs
+    ? Float64Array.from(gs.uv)
+    : uvFrom
+      ? Float64Array.from(f32(uvFrom))
+      : new Float64Array(0);
   const tan =
-    (req.texture || req.detail) && req.tangents && req.normals
+    (req.texture || req.detail || gs) && req.tangents && req.normals
       ? Float64Array.from(f32(req.tangents))
       : new Float64Array(0);
   // materials: triangles of material i wear entry i (0: the sheet's own); glass regions without
   // materials wear entry 1, a pane (studio.js: the studio tint in clay, the face's own colour)
-  let matOf = req.materials ? u32(req.materials.of) : new Uint32Array(0);
+  let matOf = gs
+    ? gs.matOf
+    : req.materials
+      ? u32(req.materials.of)
+      : new Uint32Array(0);
   if (!req.materials && req.glass) {
     matOf = new Uint32Array(T);
     const gc = linHex(GLASS);
@@ -1099,6 +1146,8 @@ const EMPTY_U8 = new Uint8Array(0);
 type SurfacePlan = {
   /** Material indices that are see-through. */
   glass: Set<number>;
+  /** A stated cut-out (alpha test): the shadow rays test it. */
+  cut: boolean;
   /** A stated surround keeps only the key light. */
   keyOnly: boolean;
   /** The prefiltered surround, or empty. */
@@ -1150,7 +1199,11 @@ function surfaceOf(
   const pane = !ml && !empty(req.glass);
   // detail maps (studio.js withDetail): the normal map, and the occlusion only from the R channel
   const det = !tex && req.detail ? req.detail : null;
-  if (!tex && !ml && !stated && !wantsContact && !pane && !det) return null;
+  const gs = glbSurface(req);
+  if (!tex && !ml && !stated && !wantsContact && !pane && !det && !gs) return null;
+  const glass = new Set<number>();
+  let glbAlpha = -1,
+    glbOcclusion = 0;
   const reflectEx = ex * (stated && L ? (L.exposure ?? 1) : 1);
   const sceneEnv = L ? (L.environment ?? 1) * (L.exposure ?? 1) : 1;
   // the materials table: 0 the sheet's own (textured, clay or colours), then the list
@@ -1163,7 +1216,100 @@ function surfaceOf(
   ];
   const sizes = [0, 0, 0, 0, 0, 0, 0, 0];
   let env: EnvKind | null = null;
-  if (tex) {
+  if (gs) {
+    // the file's materials (glTF core: base colour, metallic-roughness, occlusion, emissive,
+    // normal; clear coat and transmission factors); one set of maps is drawn: the first textured
+    // material's, on every material with the same textures; others take their base image's mean
+    const pbrOf = (m: any) => m?.pbrMetallicRoughness ?? {};
+    const texKey = (m: any) =>
+      JSON.stringify([
+        pbrOf(m).baseColorTexture?.index,
+        pbrOf(m).metallicRoughnessTexture?.index,
+        m?.emissiveTexture?.index,
+        m?.normalTexture?.index,
+        m?.occlusionTexture?.index,
+      ]);
+    const textured = (m: any) =>
+      texKey(m) !== JSON.stringify([null, null, null, null, null].map(() => undefined));
+    const first = gs.materials.find(textured);
+    const setKey = first ? texKey(first) : null;
+    if (first) {
+      const ims = [
+        glbImage(req, gs, pbrOf(first).baseColorTexture?.index),
+        glbImage(req, gs, pbrOf(first).metallicRoughnessTexture?.index),
+        glbImage(req, gs, first.emissiveTexture?.index),
+        glbImage(req, gs, first.normalTexture?.index),
+      ];
+      const occ = glbImage(req, gs, first.occlusionTexture?.index);
+      if (occ) {
+        // occlusion is read from R: put it into the metallic-roughness map (white G and B without one)
+        const mr = ims[1];
+        const w = mr ? mr.width : occ.width,
+          h = mr ? mr.height : occ.height;
+        const d = mr ? Uint8Array.from(mr.rgba) : new Uint8Array(w * h * 4).fill(255);
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const ox = Math.min(occ.width - 1, Math.floor((x * occ.width) / w));
+            const oy = Math.min(occ.height - 1, Math.floor((y * occ.height) / h));
+            d[(y * w + x) * 4] = occ.rgba[(oy * occ.width + ox) * 4];
+          }
+        ims[1] = { width: w, height: h, rgba: d };
+        glbOcclusion = first.occlusionTexture.strength ?? 1;
+      } else if (ims[1]) {
+        const d = Uint8Array.from(ims[1].rgba);
+        for (let i = 0; i < d.length; i += 4) d[i] = 255;
+        ims[1] = { ...ims[1], rgba: d };
+      }
+      ims.forEach((m, k) => {
+        if (!m) return;
+        maps[k] = m.rgba;
+        sizes[k * 2] = m.width;
+        sizes[k * 2 + 1] = m.height;
+      });
+      if (first.alphaMode === "MASK") glbAlpha = first.alphaCutoff ?? 0.5;
+    }
+    const own = stated ? reflectEx : sceneEnv * ex;
+    env = stated ? { kind: "stated", spec: stated } : { kind: "studio" };
+    // 0: triangles without a material (three's default: white, roughness 1, metalness 0)
+    mats.push(2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, own, 0);
+    for (const m of gs.materials) {
+      const p = pbrOf(m);
+      const f = p.baseColorFactor ?? [1, 1, 1, 1];
+      const inSet = setKey !== null && texKey(m) === setKey;
+      let c: V3 = [f[0], f[1], f[2]];
+      if (!inSet && p.baseColorTexture) {
+        // not in the drawn set: the base image's mean colour (linear) times the factor
+        const im = glbImage(req, gs, p.baseColorTexture.index);
+        if (im) {
+          const sum = [0, 0, 0];
+          const n = im.width * im.height;
+          for (let i = 0; i < n; i++)
+            for (let k = 0; k < 3; k++) sum[k] += srgbToLinear(im.rgba[i * 4 + k] / 255);
+          c = [c[0] * (sum[0] / n), c[1] * (sum[1] / n), c[2] * (sum[2] / n)];
+        }
+      }
+      const ext = m.extensions ?? {};
+      const es = ext.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
+      const e = (m.emissiveFactor ?? [0, 0, 0]).map((v: number) => v * es);
+      if (inSet && m.emissiveTexture === undefined) e.fill(0);
+      const tr = ext.KHR_materials_transmission?.transmissionFactor ?? 0;
+      const cc = ext.KHR_materials_clearcoat;
+      mats.push(
+        inSet ? 1 : 2,
+        ...c,
+        p.roughnessFactor ?? 1,
+        p.metallicFactor ?? 1,
+        cc?.clearcoatFactor ?? 0,
+        cc?.clearcoatRoughnessFactor ?? 0,
+        tr,
+        ...(tr > 0 ? c : [0, 0, 0]),
+        ...e,
+        tr > 0 ? own * 0.5 : own,
+        inSet ? 1 : 0,
+      );
+      if (tr > 0) glass.add(mats.length / 17 - 1);
+    }
+  } else if (tex) {
     const keys = [
       tex.baseColor,
       tex.metallicRoughness,
@@ -1230,7 +1376,6 @@ function surfaceOf(
     );
     if (stated) env = { kind: "stated", spec: stated };
   }
-  const glass = new Set<number>();
   if (ml) {
     if (!env) env = { kind: "reflect" };
     ml.list.forEach((w, i) => {
@@ -1272,24 +1417,30 @@ function surfaceOf(
     ? prefiltered(env, raster, { threads: opt.threads }).env
     : new Float32Array(0);
   const modelSpace = !!stated && stated.space === "model";
-  const ownTangents = !!((tex || det) && req.tangents && req.normals);
+  const ownTangents = gs
+    ? !!(gs.normals && gs.tangents)
+    : !!((tex || det) && req.tangents && req.normals);
   return {
     glass,
+    cut: gs ? glbAlpha >= 0 : !!tex && tex.alphaTest !== undefined,
     keyOnly: !!stated && stated.lights === "key",
     envData,
     sceneEnv:
       tex && !stated && tex.environment !== false && env ? sceneEnv * ex : 0,
     scene(model, q, look, tr = [0, 0, 0]) {
       const extra = new Float64Array(EXTRA);
-      extra[0] = tex && tex.metallicRoughness
+      extra[0] = gs
+        ? glbOcclusion
+        : tex && tex.metallicRoughness
         ? tex.occlusion || 0
         : det && maps[1].length
           ? det.occlusion
           : 0;
       extra[1] = ownTangents ? 1 : -1;
       extra[2] = ownTangents ? 1 : 0;
-      extra[3] = tex && tex.repeat ? 1 : 0;
-      extra[4] = tex && tex.alphaTest !== undefined ? tex.alphaTest : -1;
+      // glTF samplers repeat by default
+      extra[3] = (tex && tex.repeat) || gs ? 1 : 0;
+      extra[4] = gs ? glbAlpha : tex && tex.alphaTest !== undefined ? tex.alphaTest : -1;
       // world to the surround's own space (rows): the model's turn undone in model space
       const qi = modelSpace ? qInv(q) : ([0, 0, 0, 1] as Q);
       for (let j = 0; j < 3; j++) {
@@ -1588,7 +1739,7 @@ export function cpuSheet(
       const d = bvh.data();
       tree = { box: d.box, node: d.node, tv: d.tv };
       // a stated cut-out: the shadow rays test its alpha, so they need each item's triangle
-      if (req.texture && req.texture.alphaTest !== undefined)
+      if (surf && surf.cut)
         shadowOf = Int32Array.from(d.items, (i) => solidTri[i * 3] / 3);
       // the cone: the penumbra (2 x length x tan) is the stated softness where the shadow has
       // been cast across the model's size (2 R), as the page blurs its mat shadow to the

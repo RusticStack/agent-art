@@ -2863,6 +2863,26 @@ export interface GlbLookMesh {
   faceColors: Float32Array | null;
   /** A material has a base colour texture. */
   textured: boolean;
+  /** What the cpu renderer draws the textured mode from: per triangle corner, in triangle order. */
+  surface: GlbLookSurface;
+}
+
+/** The surface of a .glb as the look draws it (glTF 2.0 core material, first UV set). */
+export interface GlbLookSurface {
+  /** 6 per triangle (TEXCOORD_0), zeros where a primitive has none. */
+  uv: Float32Array;
+  /** 9 per triangle, world frame, or null when a primitive has no NORMAL. */
+  normals: Float32Array | null;
+  /** 12 per triangle (TANGENT, xyz turned, w kept), or null when a primitive has none. */
+  tangents: Float32Array | null;
+  /** Material per triangle: index + 1, 0 for none. */
+  matOf: Uint32Array;
+  /** The file's materials, as JSON. */
+  materials: any[];
+  /** Texture index to image index. */
+  textures: number[];
+  /** Image bytes and MIME type by image index (null when not in the binary chunk). */
+  images: ({ data: Uint8Array; mime: string } | null)[];
 }
 
 const NORM: Record<number, number> = {
@@ -2984,6 +3004,12 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
   const pos: number[] = [],
     idx: number[] = [],
     cols: number[] = [];
+  const uvs: number[] = [],
+    nrms: number[] = [],
+    tans: number[] = [],
+    matOf: number[] = [];
+  let allNormals = true,
+    allTangents = true;
   let hasColor = false,
     hasTexture = false;
   const visit = (ni: number, parent: M) => {
@@ -3022,6 +3048,59 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
           p.indices !== undefined
             ? read(p.indices).v
             : Array.from({ length: P.count }, (_, i) => i);
+        const UV =
+          p.attributes.TEXCOORD_0 !== undefined
+            ? read(p.attributes.TEXCOORD_0)
+            : null;
+        const N =
+          p.attributes.NORMAL !== undefined ? read(p.attributes.NORMAL) : null;
+        const TG =
+          p.attributes.TANGENT !== undefined ? read(p.attributes.TANGENT) : null;
+        if (!N) allNormals = false;
+        if (!TG) allTangents = false;
+        // the normal matrix: the inverse transpose of the upper 3 x 3
+        const [a0, a1, a2, b0, b1, b2, c0, c1, c2] = [
+          e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10],
+        ];
+        const det =
+          a0 * (b1 * c2 - b2 * c1) -
+          b0 * (a1 * c2 - a2 * c1) +
+          c0 * (a1 * b2 - a2 * b1);
+        const id = det === 0 ? 0 : 1 / det;
+        const nm = [
+          (b1 * c2 - b2 * c1) * id,
+          (b2 * c0 - b0 * c2) * id,
+          (b0 * c1 - b1 * c0) * id,
+          (a2 * c1 - a1 * c2) * id,
+          (a0 * c2 - a2 * c0) * id,
+          (a1 * c0 - a0 * c1) * id,
+          (a1 * b2 - a2 * b1) * id,
+          (a2 * b0 - a0 * b2) * id,
+          (a0 * b1 - a1 * b0) * id,
+        ];
+        const corner = (vi: number) => {
+          if (UV) uvs.push(UV.v[vi * 2], UV.v[vi * 2 + 1]);
+          else uvs.push(0, 0);
+          if (N) {
+            const x = N.v[vi * 3], y = N.v[vi * 3 + 1], z = N.v[vi * 3 + 2];
+            const q = [
+              nm[0] * x + nm[1] * y + nm[2] * z,
+              nm[3] * x + nm[4] * y + nm[5] * z,
+              nm[6] * x + nm[7] * y + nm[8] * z,
+            ];
+            const l = Math.hypot(q[0], q[1], q[2]) || 1;
+            nrms.push(q[0] / l, q[1] / l, q[2] / l);
+          } else nrms.push(0, 0, 1);
+          if (TG) {
+            const x = TG.v[vi * 4], y = TG.v[vi * 4 + 1], z = TG.v[vi * 4 + 2];
+            tans.push(
+              e[0] * x + e[4] * y + e[8] * z,
+              e[1] * x + e[5] * y + e[9] * z,
+              e[2] * x + e[6] * y + e[10] * z,
+              TG.v[vi * 4 + 3],
+            );
+          } else tans.push(1, 0, 0, 1);
+        };
         const mat = p.material !== undefined ? materials[p.material] : null;
         if (mat?.pbrMetallicRoughness?.baseColorTexture) hasTexture = true;
         const f = mat?.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1];
@@ -3032,6 +3111,8 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
             : null;
         for (let t = 0; t + 2 < ind.length; t += 3) {
           idx.push(base + ind[t], base + ind[t + 1], base + ind[t + 2]);
+          for (let k = 0; k < 3; k++) corner(ind[t + k]);
+          matOf.push(p.material !== undefined ? p.material + 1 : 0);
           if (C) {
             hasColor = true;
             const k = ind[t] * C.w;
@@ -3052,5 +3133,19 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
     indices: Uint32Array.from(idx),
     faceColors: hasColor ? Float32Array.from(cols) : null,
     textured: hasTexture,
+    surface: {
+      uv: Float32Array.from(uvs),
+      normals: allNormals && idx.length ? Float32Array.from(nrms) : null,
+      tangents: allTangents && idx.length ? Float32Array.from(tans) : null,
+      matOf: Uint32Array.from(matOf),
+      materials,
+      textures: (json.textures ?? []).map((t: any) => t.source ?? -1),
+      images: (json.images ?? []).map((im: any) => {
+        if (im.bufferView === undefined) return null;
+        const bv = views[im.bufferView];
+        const at = bv.byteOffset ?? 0;
+        return { data: bin.subarray(at, at + bv.byteLength), mime: im.mimeType ?? "image/png" };
+      }),
+    },
   };
 }

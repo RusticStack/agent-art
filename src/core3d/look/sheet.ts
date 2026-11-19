@@ -1502,6 +1502,18 @@ export class Studio {
     const r = await this.#start();
     // the cpu backend draws clay and colour sheets itself; the rest still goes to the browser
     const cpu = r.cpu;
+    // a .glb's own images (any format the file holds), decoded in Node for the cpu renderer
+    const wr = req as { glb?: Uint8Array; textured?: boolean; texture?: unknown; glbImages?: unknown };
+    if (cpu && wr.glb && wr.textured && !wr.texture) {
+      const { glbLookMesh } = await import("../backends/gltf.ts");
+      const { decodeRgba } = await import("../backends/picture.ts");
+      const gs = glbLookMesh(wr.glb).surface;
+      const used = new Set(gs.textures);
+      const ims = gs.images;
+      wr.glbImages = await Promise.all(
+        ims.map((im, i) => (im && used.has(i) ? decodeRgba(im.data) : null)),
+      );
+    }
     const out =
       cpu && cpuUnsupported(req as never) === null
         ? cpuSheet(req as never, cpu)

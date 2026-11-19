@@ -271,9 +271,7 @@ test("prefilter: native threads and WASM give equal floats; a flat surround stay
 
 test("surface sheets: what the CPU does not draw goes to the browser", () => {
   const r = textured() as Record<string, unknown>;
-  assert.equal(
-    cpuUnsupported({ ...r, texture: null, glb: new Uint8Array(4) } as never),
-    "glb",
-  );
+  assert.equal(cpuUnsupported({ ...r, texture: null } as never), "textured (a .glb file)");
+
 
 });
