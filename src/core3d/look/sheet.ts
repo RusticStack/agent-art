@@ -4,8 +4,9 @@
 // Light directions are in picture terms: "left" is the viewer's left.
 import fs from "node:fs";
 import path from "node:path";
-import { Renderer } from "../backends/renderer.ts";
+import { Renderer, bytesOf } from "../backends/renderer.ts";
 import type {
+  Bytes,
   TileRect,
   WireMarks,
   WireMesh,
@@ -702,30 +703,29 @@ export type Sheet = {
 
 const MIN_TILE = 700;
 
-function b64(a: ArrayLike<number>, kind: "f32" | "u32"): string {
+/** Numbers as float32 or uint32 bytes for the studio page (sent as binary by the renderer). */
+function numBytes(a: ArrayLike<number>, kind: "f32" | "u32"): Uint8Array {
   const typed = kind === "f32" ? Float32Array.from(a) : Uint32Array.from(a);
-  return Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength).toString(
-    "base64",
-  );
+  return new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
 }
 
 function toWire(m: Mesh): WireMesh {
   return {
-    positions: b64(m.positions, "f32"),
-    indices: b64(m.indices, "u32"),
-    faceColors: m.faceColors ? b64(m.faceColors, "f32") : null,
+    positions: numBytes(m.positions, "f32"),
+    indices: numBytes(m.indices, "u32"),
+    faceColors: m.faceColors ? numBytes(m.faceColors, "f32") : null,
   };
 }
 
 function fromWire(w: WireMesh): Mesh {
-  const f = (s: string) => {
-    const b = Buffer.from(s, "base64");
+  const f = (s: Bytes) => {
+    const b = bytesOf(s);
     return new Float32Array(
       b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
     );
   };
-  const u = (s: string) => {
-    const b = Buffer.from(s, "base64");
+  const u = (s: Bytes) => {
+    const b = bytesOf(s);
     return new Uint32Array(
       b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
     );
@@ -911,7 +911,7 @@ export class Studio {
     if (meshKind(file) === "glb") {
       const r = await this.#start();
       const bytes = fs.readFileSync(file);
-      const w = await r.loadGlb(bytes.toString("base64"));
+      const w = await r.loadGlb(bytes);
       return {
         ...fromWire(w),
         glb: new Uint8Array(bytes),
@@ -1170,19 +1170,19 @@ export class Studio {
 
     const req: WireSheetRequest & {
       look?: LookLight | null;
-      normals?: string | null;
-      glass?: string | null;
+      normals?: Bytes | null;
+      glass?: Bytes | null;
       materials?: {
         list: ReturnType<typeof materialsOnMesh>["list"];
-        of: string;
+        of: Bytes;
         reflect: number;
       } | null;
-      seams?: string | null;
+      seams?: Bytes | null;
       texture?: {
-        uv: string;
-        baseColor: string;
-        metallicRoughness: string | null;
-        emissive: string | null;
+        uv: Bytes;
+        baseColor: Bytes;
+        metallicRoughness: Bytes | null;
+        emissive: Bytes | null;
         occlusion: number;
         environment: boolean;
       } | null;
@@ -1193,18 +1193,18 @@ export class Studio {
         (mode !== "textured" ||
           (sh.text && !mesh.glb) ||
           (!!mesh.texture?.tangents && !mesh.glb))
-          ? b64(mesh.normals, "f32")
+          ? numBytes(mesh.normals, "f32")
           : null,
-      glass: glassTris.length ? b64(glassTris, "u32") : null,
+      glass: glassTris.length ? numBytes(glassTris, "u32") : null,
       materials: mats
-        ? { list: mats.list, of: b64(mats.of, "u32"), reflect }
+        ? { list: mats.list, of: numBytes(mats.of, "u32"), reflect }
         : null,
       useColors: mode === "colors",
       clay: opts.clay,
       edges,
-      hardEdges: mesh.hardEdges ? b64(mesh.hardEdges, "u32") : null,
+      hardEdges: mesh.hardEdges ? numBytes(mesh.hardEdges, "u32") : null,
       seams: opts.seams?.length
-        ? b64(
+        ? numBytes(
             opts.seams.flatMap((l) =>
               l.slice(1).flatMap((p, i) => [...l[i], ...p]),
             ),
@@ -1213,7 +1213,7 @@ export class Studio {
         : null,
       regions:
         mesh.region && (wireMarks.regions || opts.fit?.length)
-          ? b64(mesh.region, "u32")
+          ? numBytes(mesh.region, "u32")
           : null,
       marks: wireMarks,
       faults: wireFaults,
@@ -1221,33 +1221,28 @@ export class Studio {
       look,
       scale,
       focus: focus ? ({ ...focus, margin } as typeof focus) : null,
-      glb:
-        mode === "textured" && mesh.glb
-          ? Buffer.from(mesh.glb).toString("base64")
-          : undefined,
+      glb: mode === "textured" && mesh.glb ? mesh.glb : undefined,
       textured: mode === "textured",
       texture:
         mode === "textured" && mesh.texture && !mesh.glb
           ? {
-              uv: b64(mesh.texture.uv, "f32"),
-              baseColor: Buffer.from(mesh.texture.baseColor).toString("base64"),
+              uv: numBytes(mesh.texture.uv, "f32"),
+              baseColor: mesh.texture.baseColor,
               metallicRoughness: mesh.texture.metallicRoughness
-                ? Buffer.from(mesh.texture.metallicRoughness).toString("base64")
+                ? mesh.texture.metallicRoughness
                 : null,
-              emissive: mesh.texture.emissive
-                ? Buffer.from(mesh.texture.emissive).toString("base64")
-                : null,
+              emissive: mesh.texture.emissive ? mesh.texture.emissive : null,
               occlusion: mesh.texture.occlusion ?? 0,
               environment: mesh.texture.environment !== false,
               ...(mesh.texture.height
                 ? {
-                    height: Buffer.from(mesh.texture.height).toString("base64"),
+                    height: mesh.texture.height,
                     heightRange: mesh.texture.heightRange ?? 0,
                   }
                 : {}),
               ...(mesh.texture.normal
                 ? {
-                    normal: Buffer.from(mesh.texture.normal).toString("base64"),
+                    normal: mesh.texture.normal,
                   }
                 : {}),
               ...(mesh.texture.repeat ? { repeat: true } : {}),
@@ -1273,7 +1268,7 @@ export class Studio {
         throw new Error(
           `look: texture tangents need 12 values per triangle (${mesh.indices.length * 4}), got ${tangents.length}`,
         );
-      wire.tangents = b64(tangents, "f32");
+      wire.tangents = numBytes(tangents, "f32");
       detailParts.push(
         "stated shading: corner normals and the bake's tangents (the normal map read as the export writes it)",
       );
@@ -1290,12 +1285,10 @@ export class Studio {
         throw new Error(`look: detail occlusion ${ao} must be 0 to 1`);
       if (mode !== "textured")
         wire.detail = {
-          uv: b64(tex.uv, "f32"),
-          normal: Buffer.from(tex.normal).toString("base64"),
+          uv: numBytes(tex.uv, "f32"),
+          normal: tex.normal,
           metallicRoughness:
-            ao > 0 && tex.metallicRoughness
-              ? Buffer.from(tex.metallicRoughness).toString("base64")
-              : null,
+            ao > 0 && tex.metallicRoughness ? tex.metallicRoughness : null,
           occlusion: ao,
         };
       detailParts.push(
@@ -1471,7 +1464,7 @@ export class Studio {
         opacity: ref.opacity,
       };
       req.reference = {
-        data: fs.readFileSync(ref.file).toString("base64"),
+        data: fs.readFileSync(ref.file),
         mime,
         crop: ref.crop,
         flip: ref.flip,
@@ -1518,7 +1511,7 @@ export class Studio {
       (t) => t.mpp && t.name !== "reference" && t.name !== "overlay",
     );
     return {
-      png: new Uint8Array(Buffer.from(out.png, "base64")),
+      png: bytesOf(out.png),
       width: out.width,
       height: out.height,
       tiles: out.tiles,
@@ -1579,11 +1572,11 @@ export class Studio {
     png: Uint8Array,
   ): Promise<{ width: number; height: number; rgba: Uint8Array }> {
     const r = await this.#start();
-    const d = await r.decode(Buffer.from(png).toString("base64"));
+    const d = await r.decode(png);
     return {
       width: d.width,
       height: d.height,
-      rgba: new Uint8Array(Buffer.from(d.rgba, "base64")),
+      rgba: bytesOf(d.rgba),
     };
   }
 
@@ -1594,12 +1587,7 @@ export class Studio {
     rgba: Uint8Array,
   ): Promise<Uint8Array> {
     const r = await this.#start();
-    return new Uint8Array(
-      Buffer.from(
-        await r.encode(width, height, Buffer.from(rgba).toString("base64")),
-        "base64",
-      ),
-    );
+    return bytesOf(await r.encode(width, height, rgba));
   }
 
   async close(): Promise<void> {

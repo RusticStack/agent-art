@@ -288,6 +288,22 @@
    },
    "removed": []
   },
+  "look-textured-2048": {
+   "reply": "4f54f89049d04c32e4055d422fb04df2e6d793d69cef3846089e55d45ae988ee",
+   "files": {
+    "out/sheet-textured-2048.png": "e2f97f0c7008b57772425d201050bbe5a11b890ed682eeed9c1416d3bf77a6d0"
+   },
+   "removed": []
+  },
+  "look-three": {
+   "reply": "ddd5d4a7504caf90f3e2dc042c80ac78559d7a60c4338c586a612162fdad57f5",
+   "files": {
+    "out/sheet-clay.png": "5048bcb6734e025d2caead48b3ebd66d706212ce10372e79027b8608d782cf23",
+    "out/sheet-colors.png": "454e26a4820510e02bf0b8736058ea5bed0def43176590fe168b5727b4cc09c0",
+    "out/sheet-textured.png": "bced937b9978d9de84191e3f50c28e586dd9f7df3b6142617aade218791bac91"
+   },
+   "removed": []
+  },
   "mesh-boolean-loop": {
    "reply": "986d67bea5a39f828b1a7efb51b0cd0d5555b19fe1e985c3f66f89e7e7f4328a",
    "files": {

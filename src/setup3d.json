@@ -10,6 +10,14 @@
     { "name": "sharp", "version": "0.35.5", "for": "reading and writing pictures (references, crops, masks)" },
     { "name": "@huggingface/transformers", "version": "4.3.2", "for": "model runtime (ONNX) for reading references: segmentation, depth, normals" }
   ],
+  "browser": {
+    "about": "The headless browser the look renderer drives, installed by the set-up folder's playwright into <AGENT_ART_HOME>/setup3d/browsers. The headless shell only (about 132 MB download on Windows x64): Playwright runs it for headless launches with no channel.",
+    "name": "chrome-headless-shell",
+    "folder": "chromium_headless_shell-",
+    "licence": "BSD-3-Clause",
+    "install": ["--only-shell", "chromium"],
+    "for": "draws the look sheets (three.js, WebGL 2 on SwiftShader)"
+  },
   "models": {
     "about": "Model files, fetched into <AGENT_ART_HOME>/setup3d/models/<id>/ only when their set is named: `agent-art setup 3d picture`. Each file is checked against its size and sha256. Every model has a row in THIRD-PARTY.md.",
     "sets": [

@@ -218,3 +218,22 @@ Median of 3, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT9/perf`
 | rig-humanoid-animate | 171 (165-180) / 166 (165-177) | 89.5 (89.3-90.1) / 89.9 (89.2-90) | 126.2 (123-127.3) / 129.4 (121.3-132.3) |
 
 Corpus: `--check` and `--check --pow-legacy` all same, 32 of 32 (2000-canvas cases not run).
+
+## OPT12: renderer as a warm service, binary transport (branch `wp/OPT12-renderer`, 2026-11-19)
+
+Before / after, median (min-max) of 3, one case at a time, about 33 GB free. New cases `look-textured-2048` (2048 px maps with a raised decal: normal and height maps) and `look-three` (clay, colors and textured one-shot sheets in one process; after the change the run holds the renderer warm with `holdRenderer`, as a long-lived host would) were recorded in the corpus on the unchanged code.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | tree sum of peaks MB | launches | MB to page / back / page files |
+|---|---|---|---|---|---|---|
+| look-clay | 541 (529-547) / 536 (525-591) | 125.6 / 126.2 | 131.5 (131.4-186.5) / 186.6 (131.7-360.5) | 132.7 / 193.3 | 1 / 1 | 0 / 0.19 / 1.97, same |
+| look-colors | 548 (536-557) / 528 (526-544) | 127.2 / 128.4 | 186.4 (131.8-187.5) / 187.9 (186.7-349.1) | 193.6 / 194.3 | 1 / 1 | 0 / 0.25 / 1.97, same |
+| look-textured | 1801 (1793-1802) / 1754 (1745-1788) | 320.5 / 319.3 | 720.5 (719.4-833.5) / 723.9 (718.9-741.5) | 741.5 / 745.2 | 1 / 1 | 0.03 / 0.28 / 1.97, same |
+| look-textured-2048 | 4578 (4485-4634) / 4449 (4414-4562) | 687.8 / 677.7 | 950.7 (945.8-1006.5) / 921.1 (905.1-940.7) | 1343.6 / 1311.3 | 1 / 1 | 0.13 / 0.29 / 1.97, same |
+| look-three | 2547 (2541-2590) / 2087 (2076-2111) | 334.1 / 330.6 | 732.3 (731.2-752.4) / 826.2 (823.4-837.6) | 1216.5 / 861.1 | 3 / 1 | 0.03 / 0.71 / 5.92 -> 1.98 |
+
+- Bytes are counted at Playwright's client API (`C:\dev-overflow\claude-tmp\OPT12\bytes.mjs`), binary as its base64 text, because both `evaluate` and `route.fulfill` carry binary as base64 on the DevTools pipe (R12). The wire bytes do not change; what goes is the page's own base64 decode and encode loops (`atob` and `charCodeAt`, `toDataURL` text) and the base64 strings in Node.
+- Short cases: the tree monitor often misses the short-lived browser (look-clay min 131 MB is node alone), so their tree peaks spread widely.
+- look-three: one browser instead of three saves 460 ms and 355 MB of summed peaks, but the single warm browser peaks about 90 MB higher than any one of the three short-lived ones did (its GPU process keeps memory from the earlier sheets). Reloading the page between users did not lower it (819 MB, and 100 ms slower), so it is not done.
+- No textured weapon fixture exists in the harness; `look-textured-2048` is the heavy textured case. Its maps are small PNGs (0.13 MB), so transport is not where its time goes.
+
+Corpus: `--check` and `--check --pow-legacy` all same for the five look cases.

@@ -309,18 +309,14 @@ function pickTris(geo, tri, keep) {
   return g;
 }
 
+// Transport: binary fields arrive as Uint8Array (fetched from the route, see unwire) or, from older
+// callers, as base64 text; both read the same bytes.
 function b64ToBytes(b64) {
+  if (b64 instanceof Uint8Array) return b64;
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
-}
-function bytesToB64(bytes) {
-  let s = "";
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step)
-    s += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
-  return btoa(s);
 }
 const f32 = (b64) => {
   const b = b64ToBytes(b64);
@@ -1380,8 +1376,14 @@ async function loadMaps(tex) {
   ]) {
     if (!tex[key]) continue;
     const img = new Image();
-    img.src = `data:image/png;base64,${tex[key]}`;
+    const v = tex[key];
+    const blobUrl =
+      v instanceof Uint8Array
+        ? URL.createObjectURL(new Blob([v], { type: "image/png" }))
+        : null;
+    img.src = blobUrl ?? `data:image/png;base64,${v}`;
     await img.decode();
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
     const t = new THREE.Texture(img);
     t.flipY = false;
     t.colorSpace =
@@ -2638,9 +2640,8 @@ async function sheet(req) {
     model.look && req.look.probe && req.look.probe.normals
       ? lightProbe(scene, rig, model, req.look.probe)
       : null;
-  const url = canvas.toDataURL("image/png");
   return {
-    png: url.slice(url.indexOf(",") + 1),
+    png: await pngBytes(canvas),
     width,
     height,
     tiles,
@@ -2694,11 +2695,9 @@ async function loadGlb(b64) {
     }
   });
   return {
-    positions: bytesToB64(new Uint8Array(new Float32Array(pos).buffer)),
-    indices: bytesToB64(new Uint8Array(new Uint32Array(idx).buffer)),
-    faceColors: hasColor
-      ? bytesToB64(new Uint8Array(new Float32Array(cols).buffer))
-      : null,
+    positions: new Uint8Array(new Float32Array(pos).buffer),
+    indices: new Uint8Array(new Uint32Array(idx).buffer),
+    faceColors: hasColor ? new Uint8Array(new Float32Array(cols).buffer) : null,
     textured: hasTexture,
   };
 }
@@ -2714,7 +2713,7 @@ async function decode(b64, mime) {
   return {
     width: img.width,
     height: img.height,
-    rgba: bytesToB64(new Uint8Array(d.data.buffer)),
+    rgba: new Uint8Array(d.data.buffer),
   };
 }
 
@@ -2729,8 +2728,50 @@ async function encode(width, height, rgbaB64) {
     height,
   );
   ctx.putImageData(data, 0, 0);
-  const url = c.toDataURL("image/png");
-  return url.slice(url.indexOf(",") + 1);
+  return await pngBytes(c);
 }
 
-window.studio = { sheet, loadGlb, decode, encode, ready: true };
+// The canvas as PNG bytes (the same encoder as toDataURL, without the base64 text).
+function pngBytes(canvas) {
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((b) => {
+      if (!b) reject(new Error("studio: the canvas gave no PNG"));
+      else b.arrayBuffer().then((a) => resolve(new Uint8Array(a)), reject);
+    }, "image/png"),
+  );
+}
+
+// Every { $blob: url } in a request becomes the bytes the route serves at that url (fetched in parallel).
+async function unwire(v) {
+  const jobs = [];
+  const walk = (o) => {
+    if (!o || typeof o !== "object") return;
+    for (const k of Object.keys(o)) {
+      const x = o[k];
+      if (x && typeof x === "object" && typeof x.$blob === "string")
+        jobs.push(
+          fetch(x.$blob)
+            .then((r) => {
+              if (!r.ok) throw new Error(`studio: ${x.$blob} answered ${r.status}`);
+              return r.arrayBuffer();
+            })
+            .then((a) => {
+              o[k] = new Uint8Array(a);
+            }),
+        );
+      else walk(x);
+    }
+  };
+  walk(v);
+  await Promise.all(jobs);
+  return v;
+}
+
+// One call from the renderer backend: the arguments' binary fields fetched, then the function run.
+async function call(name, args) {
+  const fn = { sheet, loadGlb, decode, encode }[name];
+  if (!fn) throw new Error(`studio: no function ${name}`);
+  return await fn(...(await unwire(args)));
+}
+
+window.studio = { sheet, loadGlb, decode, encode, call, ready: true };
