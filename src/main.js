@@ -117,8 +117,7 @@ async function makeRunner() {
   const store = callStore();
   const bound = binding().project != null;
   let remote = false;
-  // the server does not serve projects yet: a bound call never goes to it
-  if (!bound) try {
+  try {
     const h = (await getJSON(`http://127.0.0.1:${port}/api/health`, { timeout: 1000 })).body; // node:http: the thin client does not load fetch
     // the CLI is a thin client: it still uses the running server (so the UI and the shared
     // workspace stay in sync) but warns when versions differ
@@ -153,7 +152,8 @@ async function makeRunner() {
   if (remote) {
     return {
       run: async (op, args) => {
-        const r = await (await fetch(`http://127.0.0.1:${port}/api/op`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, args }) })).json();
+        // a bound call names its project; the server keeps one Engine per store
+        const r = await (await fetch(`http://127.0.0.1:${port}/api/op`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(bound ? { op, args, project: binding().project } : { op, args }) })).json();
         if (!r.ok) throw new Error(r.error);
         return r.result;
       },
@@ -177,10 +177,16 @@ async function main() {
     legacyNote();
     const [{ Engine }, { startServer }, { openBrowser }] = await Promise.all([engineMod(), serverMod(), mcpMod()]);
     const engine = new Engine({ home });
-    await startServer(engine, { port });
-    console.log(`Agent Art UI: http://localhost:${port}  (workspace: ${home})`);
-    if (open) openBrowser(`http://localhost:${port}`);
-    const stop = () => { engine.flush(); process.exit(0); };
+    const { EngineHub } = await serverMod();
+    const hub = new EngineHub(engine);
+    await startServer(engine, { port, hub });
+    // the current folder's binding is the project the UI opens on; requests without one stay on the flat home
+    const b = binding();
+    const page = b.project ? `/?project=${encodeURIComponent(b.project)}` : '';
+    if (b.error) console.error(`note: ${b.error}; the UI opens on the flat home`);
+    console.log(`Agent Art UI: http://localhost:${port}${page}  (workspace: ${b.project ? b.store : home})`);
+    if (open) openBrowser(`http://localhost:${port}${page}`);
+    const stop = () => { hub.flush(); process.exit(0); };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
   } else if (cmd === 'mcp') {
@@ -188,7 +194,7 @@ async function main() {
     const [{ runMcp }, { activeProfile }] = await Promise.all([mcpMod(), profilesMod()]);
     const debug = debugLevel(debugFlag); // --debug [full] or AGENT_ART_DEBUG
     const profile = activeProfile(profileFlag).join(','); // an unknown name fails here with the valid ones
-    await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug, profile });
+    await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug, profile, project: projectFlag === true ? undefined : projectFlag, dir: dirFlag === true ? undefined : dirFlag });
   } else if (cmd === 'op') {
     const [op, json] = rest;
     if (!op) throw new Error('usage: agent-art op <op> <json>');
