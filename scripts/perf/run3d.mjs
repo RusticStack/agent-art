@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'look-glass', 'look-weapon', 'look-head', 'look-place', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'look-glass', 'look-weapon', 'look-head', 'look-place', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits', 'pool-start'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -319,6 +319,20 @@ async function meshBooleanLoop() {
   return `mesh boolean loop: 200 x (union + difference), ${rows[0].union} and ${rows[0].difference} triangles`;
 }
 
+/** The hard build's worker pool: the time until 8 workers each have their library instance. */
+async function poolStart() {
+  const { loadCad } = await import('../../src/core3d/backends/cad.ts');
+  const { HardBuilder } = await import('../../src/core3d/hard/build.ts');
+  const cad = await loadCad();
+  const b = new HardBuilder(cad, { workers: 8 });
+  const t = performance.now();
+  const pool = await b.startPool();
+  process.stderr.write(`[run3d] pool of ${pool?.size ?? 0} ready in ${Math.round(performance.now() - t)} ms\n`);
+  const line = `pool start: ${pool?.size ?? 0} workers ready`;
+  b.dispose();
+  return line;
+}
+
 export async function run3d(op) {
   if (op === 'layer-edits') return layerEdits();
   if (op === 'look-textured-2048') return lookTexturedBig();
@@ -334,6 +348,7 @@ export async function run3d(op) {
   if (op === 'grip-male') return grip('male');
   if (op === 'pistol-two') return pistolTwo();
   if (op === 'mesh-boolean-loop') return meshBooleanLoop();
+  if (op === 'pool-start') return poolStart();
   throw new Error(`unknown 3D op "${op}"; known: ${OPS3D.join(', ')}`);
 }
 

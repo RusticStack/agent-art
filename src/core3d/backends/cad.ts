@@ -296,13 +296,38 @@ let loaded: Promise<Cad> | null = null;
  * default is a plain import; the 3D tools pass the set-up loader (`load3d` with the home folder).
  */
 export function loadCad(
-  options: { importer?: Importer; fresh?: boolean } = {},
+  options: {
+    importer?: Importer;
+    fresh?: boolean;
+    /** The library's compiled WebAssembly (`compileCadModule`): instantiated, not compiled again. */
+    module?: WebAssembly.Module;
+  } = {},
 ): Promise<Cad> {
-  if (options.importer) return open(options.importer);
+  if (options.importer) return open(options.importer, options.module);
   // a new library instance with its own memory (after one stopped); it becomes the cached one
-  if (options.fresh) return (loaded = open(defaultImporter));
-  loaded ??= open(defaultImporter);
+  if (options.fresh) return (loaded = open(defaultImporter, options.module));
+  loaded ??= open(defaultImporter, options.module);
   return loaded;
+}
+
+/** Library instances opened with the plain import (a worker thread can open the same library). */
+const plainImport = new WeakSet<object>();
+
+/** True when `cad` was opened with the plain import, so another thread can load the same library. */
+export const cadOfPlainImport = (cad: Cad): boolean => plainImport.has(cad);
+
+/**
+ * The library's WebAssembly compiled once, for library instances in worker threads (each
+ * instantiates it, no compile). Null when the library is not found by the plain import.
+ */
+export async function compileCadModule(): Promise<WebAssembly.Module | null> {
+  try {
+    const url = import.meta.resolve("replicad-opencascadejs/wasm");
+    const fs = await import("node:fs");
+    return await WebAssembly.compile(fs.readFileSync(new URL(url)));
+  } catch {
+    return null;
+  }
 }
 
 const missing = (cause: unknown): Error =>
@@ -312,19 +337,37 @@ const missing = (cause: unknown): Error =>
       String((cause as Error)?.message ?? cause).slice(0, 160),
   );
 
-async function open(importer: Importer): Promise<Cad> {
+async function open(
+  importer: Importer,
+  module?: WebAssembly.Module,
+): Promise<Cad> {
   let OC: any;
   let R: any;
   try {
     const ocModule = await importer("replicad-opencascadejs");
-    // the module finds its WebAssembly file beside itself, wherever it was installed
-    OC = await ocModule.default();
+    // the module finds its WebAssembly file beside itself, wherever it was installed; a module
+    // compiled once (a worker thread's) is instantiated instead
+    OC = await ocModule.default(
+      module
+        ? {
+            instantiateWasm(
+              imports: WebAssembly.Imports,
+              ok: (i: WebAssembly.Instance) => void,
+            ) {
+              void WebAssembly.instantiate(module, imports).then(ok);
+              return {};
+            },
+          }
+        : undefined,
+    );
     R = await importer("replicad");
     R.setOC(OC);
   } catch (e) {
     throw missing(e);
   }
-  return makeCad(OC, R, importer);
+  const cad = makeCad(OC, R, importer);
+  if (importer === defaultImporter) plainImport.add(cad);
+  return cad;
 }
 
 // replicad keeps one library instance for the whole process (setOC): an instance points it at
@@ -761,6 +804,89 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
         for (let t = g.start / 3; t < (g.start + g.count) / 3; t++)
           faceOfTriangle[t] = index;
       }
+      // canonical triangles (OPT11d, see `flipFace` below): per face in its own parameters,
+      // before the weld, where the seams of a closed face are still apart
+      const raw3 = Uint32Array.from(m.triangles);
+      const inSpace: { start: number; count: number }[] = [];
+      const curvedInSpace: { start: number; count: number }[] = [];
+      /**
+       * A flat face goes to the flips in space ("plane"); a curved one is flipped here, in its
+       * own parameters, at ties only. A face whose nodes cannot be read back with their
+       * parameters is left as the library gave it.
+       */
+      const flipCurved = (
+        face: ShapeRef,
+        g: { start: number; count: number },
+      ): "plane" | "space" | "done" => {
+        if (g.count < 6) return "done";
+        const F = raw(face);
+        if (surfaceName(T(new OC.BRepAdaptor_Surface(F, false))) === "PLANE")
+          return "plane";
+        let lo = Infinity,
+          hi = -1;
+        for (let i = g.start; i < g.start + g.count; i++) {
+          const v = raw3[i];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+        const tri = triangulationOf(F);
+        if (!tri || !tri.handle.HasUVNodes()) return "done";
+        const n = tri.handle.NbNodes();
+        // the library writes a face's nodes in order, from `lo`
+        if (n !== hi - lo + 1) return "done";
+        const nodes = new Float64Array(5 * n);
+        for (let i = 0; i < n; i++) {
+          const uv = tri.handle.UVNode(i + 1);
+          nodes[i * 5] = m.vertices[(lo + i) * 3];
+          nodes[i * 5 + 1] = m.vertices[(lo + i) * 3 + 1];
+          nodes[i * 5 + 2] = m.vertices[(lo + i) * 3 + 2];
+          nodes[i * 5 + 3] = uv.X();
+          nodes[i * 5 + 4] = uv.Y();
+          uv.delete(); // freed at once: one per node, no scope entry
+        }
+        for (const i of [0, n - 1]) {
+          const p = T(T(tri.handle.Node(i + 1)).Transformed(tri.trsf));
+          const q = [p.X(), p.Y(), p.Z()];
+          for (let k = 0; k < 3; k++)
+            if (Math.fround(q[k]) !== nodes[i * 5 + k]) return "done";
+        }
+        // the stretch from the border edges (used once), in the order of their ends
+        const uses = new Map<number, number>();
+        for (let i = g.start; i < g.start + g.count; i += 3)
+          for (let k = 0; k < 3; k++) {
+            const x = raw3[i + k] - lo,
+              y = raw3[i + ((k + 1) % 3)] - lo;
+            const key = x < y ? x * n + y : y * n + x;
+            uses.set(key, (uses.get(key) ?? 0) + 1);
+          }
+        const border = [...uses].filter(([, c]) => c === 1).map(([k]) => k);
+        border.sort((p, q) => p - q);
+        const pairs = new Uint32Array(2 * border.length);
+        border.forEach((k, j) => {
+          pairs[2 * j] = Math.floor(k / n);
+          pairs[2 * j + 1] = k % n;
+        });
+        const [su, sv] = stretchOf(nodes, pairs);
+        // nodes inside the border? A face with every node on its border (a strip, a ring round
+        // a hole) is only set at ties: its Delaunay split may run long chords off the surface
+        const onBorder = new Set(pairs);
+        const inside = onBorder.size < n;
+        for (let i = 0; i < n; i++) {
+          nodes[i * 5 + 3] *= su;
+          nodes[i * 5 + 4] *= sv;
+        }
+        flipFaceUV(raw3, g.start, g.count, lo, nodes, !inside);
+        return "done";
+      };
+      local(() => {
+        for (const g of m.faceGroups) {
+          const candidates = byHash.get(g.faceId) ?? [];
+          if (candidates.length !== 1) continue;
+          const way = flipCurved(faces[candidates[0]], g);
+          if (way === "plane") inSpace.push(g);
+          else if (way === "space") curvedInSpace.push(g);
+        }
+      });
       // weld: the library meshes every face on its own but shares the edge polygons,
       // so border vertices coincide exactly
       const nv = m.vertices.length / 3;
@@ -775,8 +901,11 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
       const positions = weld.coords();
       for (let i = 0; i < positions.length; i++) positions[i] /= S;
       const triangles = new Uint32Array(m.triangles.length);
-      for (let i = 0; i < triangles.length; i++)
-        triangles[i] = remap[m.triangles[i]];
+      for (let i = 0; i < triangles.length; i++) triangles[i] = remap[raw3[i]];
+      const rank = rankOf(positions, 3);
+      flipFaces3D(positions, triangles, inSpace, rank);
+      flipFaces3D(positions, triangles, curvedInSpace, rank, true);
+      orderFaces(positions, triangles, m.faceGroups, hashRankOf(positions));
       return { positions, triangles, faceOfTriangle };
     },
     wire(edges) {
@@ -1418,4 +1547,666 @@ function makeCad(OC: any, R0: any, importer: Importer): Cad {
     },
   };
   return cad;
+}
+
+// ---- canonical triangles (OPT11d) ----
+//
+// The library places the same vertices for a shape and for the same shape read back from its
+// bytes (store, workers), but breaks near ties in its triangulation differently when the last
+// digits of the geometry move: one round trip flips some diagonals, a second flips others, a
+// third may flip them back. So the triangles are set again here by a rule that depends only on
+// the vertices and each face's border, never on the library's choice:
+//
+// 1. Per face, in its surface parameters (the library's own (u, v) of each node, scaled by the
+//    surface's stretch along u and along v, fitted from the nodes), the inside edges are flipped
+//    to the constrained Delaunay triangulation of the nodes: the border and the seams stay, every
+//    other edge is a diagonal of the quad its two triangles make, and the quad takes the split
+//    whose circle holds neither other corner. The library triangulates in these parameters too,
+//    so the triangles keep their shape.
+// 2. A near tie (the in-circle test within a relative 1e-9) is no tie: the diagonal through the
+//    quad's first vertex (by x, then y, then z of its position, then u, then v) wins. That is the
+//    Delaunay triangulation of the nodes under a fixed symbolic perturbation, which is unique, so
+//    the flips reach it from any start.
+// 3. A face without parameters for its nodes is flipped in space instead (`flipFaces3D`).
+// 4. Then each triangle starts at its first vertex (same winding), and a face's triangles are
+//    sorted by their vertices in that order (`orderFaces`): the bytes do not depend on the
+//    library's order either.
+
+/** For the quad a, b, c, d (winding order): true keeps diagonal a-c, false takes b-d, null: neither is proper. */
+type Split = (a: number, b: number, c: number, d: number) => boolean | null;
+
+/** Tie bands: the in-circle test in (u, v), relative to the quad's size^4. */
+const TIE_UV = 1e-6;
+/** Tie bands: the cotangent sums in space, relative. */
+const TIE_3D = 1e-6;
+
+/**
+ * Lawson flips over the triangles `tri[start .. start + count)` until `split` keeps every inside
+ * edge (capped at 8 flips per triangle). Edges used once (border, seams) never move. `nv` bounds
+ * the vertex ids. Returns false, unchanged, when the face is not an edge manifold.
+ */
+export function flipFace(
+  tri: Uint32Array,
+  start: number,
+  count: number,
+  nv: number,
+  split: Split,
+  quick = true,
+  noEars = false,
+): boolean {
+  const nt = count / 3;
+  if (nt < 2) return true;
+  if (nt === 2 && quick && !noEars) return flipPair(tri, start, nv, split);
+  const n3 = 3 * nt;
+  if (twin.length < n3) {
+    twin = new Int32Array(2 * n3);
+    stack = new Int32Array(8 * n3);
+  }
+  twin.fill(-1, 0, n3);
+  let cap = 16;
+  while (cap < 2 * n3) cap *= 2;
+  if (edgeA.length < cap) {
+    edgeA = new Int32Array(cap);
+    edgeB = new Int32Array(cap);
+    edgeH = new Int32Array(cap);
+  }
+  fT = tri;
+  fS = start;
+  fN = n3;
+  fMask = cap - 1;
+  if (!fillEdges()) return false; // a directed edge twice: not an edge manifold
+  for (let h = 0; h < n3; h++) {
+    const i = slotOf(tri[start + nextOf(h)]!, tri[start + h]!);
+    if (edgeA[i] !== -1) twin[h] = edgeH[i]!;
+  }
+  let sp = 0;
+  for (let h = n3 - 1; h >= 0; h--) if (twin[h]! > h) stack[sp++] = h;
+  let budget = 8 * nt;
+  while (sp > 0 && budget > 0) {
+    const h = stack[--sp]!;
+    const k = twin[h]!;
+    if (k < 0) continue;
+    // triangle of h: c -> a -> b; triangle of k: a -> c -> d; the quad a, b, c, d
+    const h1 = nextOf(h),
+      h2 = nextOf(h1),
+      k1 = nextOf(k),
+      k2 = nextOf(k1);
+    const c = tri[start + h]!,
+      a = tri[start + h1]!,
+      b = tri[start + h2]!,
+      d = tri[start + k2]!;
+    // a quad with a repeated corner (a welded sliver, two triangles folded on each other) is
+    // never flipped: its "other diagonal" would cut the border
+    if (a === b || b === c || c === d || d === a || a === c || b === d)
+      continue;
+    // with noEars: never make a triangle on two border edges (on a curved face it is a chord
+    // off the surface, and the face across that border may cut the same chord)
+    if (
+      noEars &&
+      ((twin[h2]! < 0 && twin[k1]! < 0) || (twin[k2]! < 0 && twin[h1]! < 0))
+    )
+      continue;
+    if (split(a, b, c, d) !== false) continue;
+    // b-d may be an edge elsewhere already (curved faces): never doubled
+    if (edgeA[slotOf(b, d)] !== -1 || edgeA[slotOf(d, b)] !== -1) continue;
+    budget--;
+    // the table now only answers "is an edge": a-c dies (a dead entry keeps probe chains)
+    let i = slotOf(a, c);
+    if (edgeA[i] !== -1) edgeB[i] = -2;
+    i = slotOf(c, a);
+    if (edgeA[i] !== -1) edgeB[i] = -2;
+    i = slotOf(b, d);
+    edgeA[i] = b;
+    edgeB[i] = d;
+    i = slotOf(d, b);
+    edgeA[i] = d;
+    edgeB[i] = b;
+    const oh1 = twin[h1]!,
+      oh2 = twin[h2]!,
+      ok1 = twin[k1]!,
+      ok2 = twin[k2]!;
+    const th = h - (h % 3),
+      tk = k - (k % 3);
+    // T_h = b, c, d; T_k = d, a, b
+    tri[start + th] = b;
+    tri[start + th + 1] = c;
+    tri[start + th + 2] = d;
+    tri[start + tk] = d;
+    tri[start + tk + 1] = a;
+    tri[start + tk + 2] = b;
+    fUsed += 2;
+    if (2 * fUsed > cap) fillEdges();
+    pairOf(th, oh2); // b -> c
+    pairOf(th + 1, ok1); // c -> d
+    pairOf(th + 2, tk + 2); // d -> b, b -> d
+    pairOf(tk, ok2); // d -> a
+    pairOf(tk + 1, oh1); // a -> b
+    if (sp + 4 > stack.length) {
+      const s2 = new Int32Array(2 * stack.length);
+      s2.set(stack);
+      stack = s2;
+    }
+    if (twin[th]! >= 0) stack[sp++] = th;
+    if (twin[th + 1]! >= 0) stack[sp++] = th + 1;
+    if (twin[tk]! >= 0) stack[sp++] = tk;
+    if (twin[tk + 1]! >= 0) stack[sp++] = tk + 1;
+  }
+  return true;
+}
+
+// flipFace's working state, reused from face to face (one face at a time)
+let twin = new Int32Array(96);
+let stack = new Int32Array(384);
+// directed edges in an open-addressing table: key (edgeA, edgeB), value the half-edge
+let edgeA = new Int32Array(64);
+let edgeB = new Int32Array(64);
+let edgeH = new Int32Array(64);
+let fT: Uint32Array = new Uint32Array(0);
+let fS = 0,
+  fN = 0,
+  fMask = 0,
+  fUsed = 0;
+const nextOf = (h: number) => (h % 3 === 2 ? h - 2 : h + 1);
+const pairOf = (x: number, y: number) => {
+  twin[x] = y;
+  if (y >= 0) twin[y] = x;
+};
+/** The slot of edge x -> y: its entry, or the empty slot where it would go. */
+function slotOf(x: number, y: number): number {
+  let i = (Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca77)) & fMask;
+  while (edgeA[i] !== -1 && (edgeA[i] !== x || edgeB[i] !== y))
+    i = (i + 1) & fMask;
+  return i;
+}
+/** Fills the table from the face's current triangles; false on a directed edge twice. */
+function fillEdges(): boolean {
+  edgeA.fill(-1, 0, fMask + 1);
+  fUsed = fN;
+  for (let h = 0; h < fN; h++) {
+    const x = fT[fS + h]!,
+      y = fT[fS + nextOf(h)]!;
+    const i = slotOf(x, y);
+    if (edgeA[i] !== -1) return false;
+    edgeA[i] = x;
+    edgeB[i] = y;
+    edgeH[i] = h;
+  }
+  return true;
+}
+
+/** `flipFace` for a face of two triangles (a quad): the same result without the tables. */
+function flipPair(
+  tri: Uint32Array,
+  start: number,
+  nv: number,
+  split: Split,
+): boolean {
+  const t = [
+    tri[start]!,
+    tri[start + 1]!,
+    tri[start + 2]!,
+    tri[start + 3]!,
+    tri[start + 4]!,
+    tri[start + 5]!,
+  ];
+  // directed edges must be distinct, and exactly one edge shared (h in the first triangle)
+  let h = -1,
+    k = -1,
+    shared = 0;
+  for (let i = 0; i < 3; i++) {
+    const a = t[i]!,
+      b = t[(i + 1) % 3]!;
+    for (let j = 3; j < 6; j++) {
+      const x = t[j]!,
+        y = t[j === 5 ? 3 : j + 1]!;
+      if (x === a && y === b) return false;
+      if (x === b && y === a) {
+        shared++;
+        h = i;
+        k = j;
+      }
+    }
+  }
+  if (shared !== 1) {
+    // not a plain quad: the general path
+    return flipFace(tri, start, 6, nv, split, false);
+  }
+  const c = t[h]!,
+    a = t[(h + 1) % 3]!,
+    b = t[(h + 2) % 3]!,
+    d = t[k === 3 ? 5 : k === 4 ? 3 : 4]!;
+  if (a === b || b === c || c === d || d === a || a === c || b === d)
+    return true;
+  if (split(a, b, c, d) !== false) return true;
+  tri[start] = b;
+  tri[start + 1] = c;
+  tri[start + 2] = d;
+  tri[start + 3] = d;
+  tri[start + 4] = a;
+  tri[start + 5] = b;
+  return true;
+}
+
+/** Ranks of points by their coordinates in order (`dim` numbers each), ties by index. */
+export function rankOf(coords: ArrayLike<number>, dim: number): Uint32Array {
+  const n = coords.length / dim;
+  const order = new Uint32Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
+  order.sort((a, b) => {
+    for (let k = 0; k < dim; k++) {
+      const d = coords[a * dim + k]! - coords[b * dim + k]!;
+      if (d !== 0) return d < 0 ? -1 : 1;
+    }
+    return a - b;
+  });
+  const rank = new Uint32Array(n);
+  for (let i = 0; i < n; i++) rank[order[i]!] = i;
+  return rank;
+}
+
+/**
+ * Ranks of points by a hash of their coordinates' bits (ties by position): a fixed order with
+ * no direction in space, for the corner each triangle starts at. (Readers that sample a
+ * triangle's first corner, such as how far round a round face goes, keep an even spread.)
+ */
+export function hashRankOf(positions: Float64Array): Uint32Array {
+  const n = positions.length / 3;
+  const bits = new Uint32Array(
+    positions.buffer,
+    positions.byteOffset,
+    positions.length * 2,
+  );
+  const key = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let h = 0x811c9dc5;
+    for (let k = 0; k < 6; k++) h = Math.imul(h ^ bits[i * 6 + k]!, 0x01000193);
+    key[i] = h >>> 0;
+  }
+  const pos = rankOf(positions, 3);
+  const order = new Uint32Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
+  order.sort((a, b) => key[a]! - key[b]! || pos[a]! - pos[b]!);
+  const rank = new Uint32Array(n);
+  for (let i = 0; i < n; i++) rank[order[i]!] = i;
+  return rank;
+}
+
+/**
+ * Sine of the sum of the angle at corner 1 (between vectors p1, q1) and at corner 2 (p2, q2),
+ * both unsigned (0 to half a turn): positive below half a turn, negative above.
+ */
+function sineOfSum(
+  p1x: number,
+  p1y: number,
+  q1x: number,
+  q1y: number,
+  p2x: number,
+  p2y: number,
+  q2x: number,
+  q2y: number,
+): number {
+  const l1 = Math.sqrt((p1x * p1x + p1y * p1y) * (q1x * q1x + q1y * q1y));
+  const l2 = Math.sqrt((p2x * p2x + p2y * p2y) * (q2x * q2x + q2y * q2y));
+  const s1 = Math.abs(p1x * q1y - p1y * q1x) / l1,
+    c1 = (p1x * q1x + p1y * q1y) / l1;
+  const s2 = Math.abs(p2x * q2y - p2y * q2x) / l2,
+    c2 = (p2x * q2x + p2y * q2y) / l2;
+  return s1 * c2 + c1 * s2;
+}
+
+/**
+ * The first tie rule: the shorter diagonal in space (a relative 1e-9 apart), so a ring of points
+ * on one circle is not fanned from one corner (a fan runs a diagonal through the centre).
+ * null when the two are as long.
+ */
+function shorterAC(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+): boolean | null {
+  const ac =
+    (cx - ax) * (cx - ax) + (cy - ay) * (cy - ay) + (cz - az) * (cz - az);
+  const bd =
+    (dx - bx) * (dx - bx) + (dy - by) * (dy - by) + (dz - bz) * (dz - bz);
+  if (ac < bd * (1 - 1e-9)) return true;
+  if (bd < ac * (1 - 1e-9)) return false;
+  return null;
+}
+
+/** The last tie rule: the diagonal through the quad's first vertex by `rank`. */
+const tieAC = (
+  rank: Uint32Array,
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+) => {
+  let first = a;
+  for (const q of [b, c, d]) if (rank[q]! < rank[first]!) first = q;
+  return first === a || first === c;
+};
+
+/**
+ * Step 1 and 2 for one face: `nodes` holds per local node x, y, z (positions, any unit), u, v
+ * (the scaled parameters); the face's triangles are `tri[start .. start + count)` with ids
+ * `base + local node`.
+ */
+export function flipFaceUV(
+  tri: Uint32Array,
+  start: number,
+  count: number,
+  base: number,
+  nodes: Float64Array,
+  tiesOnly = false,
+): boolean {
+  const n = nodes.length / 5;
+  const rank = rankOf(nodes, 5);
+  const U = (i: number) => nodes[(i - base) * 5 + 3]!;
+  const W = (i: number) => nodes[(i - base) * 5 + 4]!;
+  const orient0 = (p: number, q: number, r: number) =>
+    (U(q) - U(p)) * (W(r) - W(p)) - (W(q) - W(p)) * (U(r) - U(p));
+  // a reversed face runs its triangles clockwise in (u, v)
+  let turning = 0;
+  for (let o = start; o < start + count; o += 3)
+    turning += orient0(tri[o]!, tri[o + 1]!, tri[o + 2]!);
+  const sgn = turning < 0 ? -1 : 1;
+  const orient = (p: number, q: number, r: number) => sgn * orient0(p, q, r);
+  const local = (i: number) => i - base;
+  /** Two nodes at one point in space (a seam, a collapsed edge at a pole or corner). */
+  const samePoint = (p: number, q: number) => {
+    const i = (p - base) * 5,
+      j = (q - base) * 5;
+    return (
+      nodes[i] === nodes[j] &&
+      nodes[i + 1] === nodes[j + 1] &&
+      nodes[i + 2] === nodes[j + 2]
+    );
+  };
+  const split: Split = (a, b, c, d) => {
+    // a quad with two corners at one point in space is never flipped: after the weld one of
+    // its splits folds onto the neighbouring face
+    if (
+      samePoint(a, b) ||
+      samePoint(b, c) ||
+      samePoint(c, d) ||
+      samePoint(d, a) ||
+      samePoint(a, c) ||
+      samePoint(b, d)
+    )
+      return true;
+    // a corner triangle thinner than a relative 1e-9 is not proper (parameters move in their
+    // last digits after a round trip; a test at zero would follow them)
+    const L =
+      (U(c) - U(a)) * (U(c) - U(a)) +
+      (W(c) - W(a)) * (W(c) - W(a)) +
+      (U(d) - U(b)) * (U(d) - U(b)) +
+      (W(d) - W(b)) * (W(d) - W(b));
+    const eps = 1e-9 * L;
+    const okAC = orient(a, b, c) > eps && orient(a, c, d) > eps;
+    const okBD = orient(b, c, d) > eps && orient(b, d, a) > eps;
+    if (tiesOnly ? !okAC || !okBD : !okAC)
+      return tiesOnly || !okBD ? true : false;
+    if (!okBD) return true;
+    // Delaunay in (u, v): keep a-c while the corners b and d facing it add up to at most half a
+    // turn (the sine of their sum is not negative); within TIE_UV of half a turn, a tie
+    const sum = sineOfSum(
+      U(a) - U(b),
+      W(a) - W(b),
+      U(c) - U(b),
+      W(c) - W(b),
+      U(c) - U(d),
+      W(c) - W(d),
+      U(a) - U(d),
+      W(a) - W(d),
+    );
+    if (sum > TIE_UV) return true;
+    if (sum < -TIE_UV) return tiesOnly; // a strip keeps the library's split off ties
+    {
+      const la = (a - base) * 5,
+        lb = (b - base) * 5,
+        lc = (c - base) * 5,
+        ld = (d - base) * 5;
+      const pick = shorterAC(
+        nodes[la]!,
+        nodes[la + 1]!,
+        nodes[la + 2]!,
+        nodes[lb]!,
+        nodes[lb + 1]!,
+        nodes[lb + 2]!,
+        nodes[lc]!,
+        nodes[lc + 1]!,
+        nodes[lc + 2]!,
+        nodes[ld]!,
+        nodes[ld + 1]!,
+        nodes[ld + 2]!,
+      );
+      if (pick !== null) return pick;
+    }
+    return tieAC(rank, local(a), local(b), local(c), local(d));
+  };
+  return flipFace(tri, start, count, base + n, split, true, tiesOnly);
+}
+
+/**
+ * Stretch of the parameters: (su, sv) with |dP|^2 ~ su^2 du^2 + sv^2 dv^2 fitted over the node
+ * pairs `pairs` (flat local indices; the face's border edges in a fixed order, so the fit does
+ * not follow the inside triangles) by least squares, no cross term. 1, 1 when not fitted.
+ */
+export function stretchOf(
+  nodes: Float64Array,
+  pairs: ArrayLike<number>,
+): [number, number] {
+  let s11 = 0,
+    s12 = 0,
+    s22 = 0,
+    r1 = 0,
+    r2 = 0;
+  for (let e = 0; e + 1 < pairs.length; e += 2) {
+    const o = pairs[e]! * 5,
+      p = pairs[e + 1]! * 5;
+    const dx = nodes[p]! - nodes[o]!,
+      dy = nodes[p + 1]! - nodes[o + 1]!,
+      dz = nodes[p + 2]! - nodes[o + 2]!;
+    const du = nodes[p + 3]! - nodes[o + 3]!,
+      dv = nodes[p + 4]! - nodes[o + 4]!;
+    const d = dx * dx + dy * dy + dz * dz;
+    const a = du * du,
+      b = dv * dv;
+    s11 += a * a;
+    s12 += a * b;
+    s22 += b * b;
+    r1 += d * a;
+    r2 += d * b;
+  }
+  const det = s11 * s22 - s12 * s12;
+  if (!(det > 1e-12 * s11 * s22)) return [1, 1];
+  const A = (r1 * s22 - r2 * s12) / det;
+  const B = (s11 * r2 - s12 * r1) / det;
+  if (!(A > 0) || !(B > 0)) return [1, 1];
+  return [Math.sqrt(A), Math.sqrt(B)];
+}
+
+/** Step 3: flips in space, for faces without parameters (welded ids into `positions`). */
+export function flipFaces3D(
+  positions: Float64Array,
+  triangles: Uint32Array,
+  groups: readonly { start: number; count: number }[],
+  rank: Uint32Array = rankOf(positions, 3),
+  noEars = false,
+): void {
+  if (!groups.length) return;
+  const nv = positions.length / 3;
+  const P = positions;
+  // corner cotangent: u = p - o, v = q - o; its cross product is the corner triangle's normal
+  // (the same triangle at any of its corners), so it also gives the triangle's turn
+  let cotv = 0,
+    turnv = 0;
+  let n0 = 0,
+    n1 = 0,
+    n2 = 0;
+  /** Sets `cotv` (NaN when degenerate) and `turnv` for the corner o of the triangle o, p, q. */
+  const corner = (o: number, p: number, q: number) => {
+    const ox = P[o * 3]!,
+      oy = P[o * 3 + 1]!,
+      oz = P[o * 3 + 2]!;
+    const ux = P[p * 3]! - ox,
+      uy = P[p * 3 + 1]! - oy,
+      uz = P[p * 3 + 2]! - oz;
+    const vx = P[q * 3]! - ox,
+      vy = P[q * 3 + 1]! - oy,
+      vz = P[q * 3 + 2]! - oz;
+    const cx = uy * vz - uz * vy,
+      cy = uz * vx - ux * vz,
+      cz = ux * vy - uy * vx;
+    const c2 = cx * cx + cy * cy + cz * cz;
+    const uu = ux * ux + uy * uy + uz * uz,
+      vv = vx * vx + vy * vy + vz * vz;
+    turnv = cx * n0 + cy * n1 + cz * n2;
+    cotv =
+      c2 > 1e-24 * uu * vv
+        ? (ux * vx + uy * vy + uz * vz) / Math.sqrt(c2)
+        : NaN;
+  };
+  const split: Split = (a, b, c, d) => {
+    // the quad's normal from its diagonals: the same for both splits
+    const ex = P[c * 3]! - P[a * 3]!,
+      ey = P[c * 3 + 1]! - P[a * 3 + 1]!,
+      ez = P[c * 3 + 2]! - P[a * 3 + 2]!;
+    const fx = P[d * 3]! - P[b * 3]!,
+      fy = P[d * 3 + 1]! - P[b * 3 + 1]!,
+      fz = P[d * 3 + 2]! - P[b * 3 + 2]!;
+    n0 = ey * fz - ez * fy;
+    n1 = ez * fx - ex * fz;
+    n2 = ex * fy - ey * fx;
+    corner(b, c, a); // triangle a, b, c
+    const cb = cotv,
+      tb = turnv;
+    corner(d, a, c); // triangle a, c, d
+    const cd = cotv,
+      td = turnv;
+    corner(a, b, d); // triangle b, d, a
+    const ca = cotv,
+      ta = turnv;
+    corner(c, d, b); // triangle b, c, d
+    const cc = cotv,
+      tc = turnv;
+    const okAC = cb === cb && cd === cd && tb > 0 && td > 0;
+    const okBD = ca === ca && cc === cc && tc > 0 && ta > 0;
+    if (!okAC) return okBD ? false : null;
+    if (!okBD) return true;
+    // a flat face: the split whose opposite corners add up to less (locally Delaunay); a near
+    // tie by the first vertex
+    const sAC = cb + cd,
+      sBD = ca + cc;
+    const tol = TIE_3D * (1 + Math.abs(sAC) + Math.abs(sBD));
+    if (sAC > sBD + tol) return true;
+    if (sBD > sAC + tol) return false;
+    {
+      const pick = shorterAC(
+        P[a * 3]!,
+        P[a * 3 + 1]!,
+        P[a * 3 + 2]!,
+        P[b * 3]!,
+        P[b * 3 + 1]!,
+        P[b * 3 + 2]!,
+        P[c * 3]!,
+        P[c * 3 + 1]!,
+        P[c * 3 + 2]!,
+        P[d * 3]!,
+        P[d * 3 + 1]!,
+        P[d * 3 + 2]!,
+      );
+      if (pick !== null) return pick;
+    }
+    return tieAC(rank, a, b, c, d);
+  };
+  for (const g of groups)
+    if (g.count >= 6)
+      flipFace(triangles, g.start, g.count, nv, split, true, noEars);
+}
+
+/** Step 4: each triangle from its first vertex by position, a face's triangles sorted. */
+export function orderFaces(
+  positions: Float64Array,
+  triangles: Uint32Array,
+  groups: readonly { start: number; count: number }[],
+  rank: Uint32Array = rankOf(positions, 3),
+): void {
+  const nv = rank.length;
+  const byRank = new Uint32Array(nv);
+  for (let i = 0; i < nv; i++) byRank[rank[i]!] = i;
+  // three ranks packed in one exact number while nv^3 < 2^53: a numeric sort, the same order
+  // as comparing rank by rank
+  const packed = nv < 200000;
+  let keys = new Float64Array(64);
+  for (const g of groups) {
+    const nt = g.count / 3;
+    if (nt < 1) continue;
+    if (packed) {
+      if (keys.length < nt) keys = new Float64Array(2 * nt);
+      const k = keys.subarray(0, nt);
+      for (let t = 0; t < nt; t++) {
+        const o = g.start + 3 * t;
+        const r0 = rank[triangles[o]!]!,
+          r1 = rank[triangles[o + 1]!]!,
+          r2 = rank[triangles[o + 2]!]!;
+        k[t] =
+          r0 <= r1 && r0 <= r2
+            ? (r0 * nv + r1) * nv + r2
+            : r1 <= r2
+              ? (r1 * nv + r2) * nv + r0
+              : (r2 * nv + r0) * nv + r1;
+      }
+      k.sort();
+      for (let t = 0; t < nt; t++) {
+        const o = g.start + 3 * t;
+        const x = k[t]!;
+        const r2 = x % nv,
+          q = (x - r2) / nv,
+          r1 = q % nv,
+          r0 = (q - r1) / nv;
+        triangles[o] = byRank[r0]!;
+        triangles[o + 1] = byRank[r1]!;
+        triangles[o + 2] = byRank[r2]!;
+      }
+      continue;
+    }
+    const rows = new Array<[number, number, number]>(nt);
+    for (let t = 0; t < nt; t++) {
+      const o = g.start + 3 * t;
+      const p0 = triangles[o]!,
+        p1 = triangles[o + 1]!,
+        p2 = triangles[o + 2]!;
+      const r0 = rank[p0]!,
+        r1 = rank[p1]!,
+        r2 = rank[p2]!;
+      rows[t] =
+        r0 <= r1 && r0 <= r2
+          ? [p0, p1, p2]
+          : r1 <= r2
+            ? [p1, p2, p0]
+            : [p2, p0, p1];
+    }
+    rows.sort(
+      (x, y) =>
+        rank[x[0]]! - rank[y[0]]! ||
+        rank[x[1]]! - rank[y[1]]! ||
+        rank[x[2]]! - rank[y[2]]!,
+    );
+    for (let t = 0; t < nt; t++) {
+      const o = g.start + 3 * t;
+      triangles[o] = rows[t]![0];
+      triangles[o + 1] = rows[t]![1];
+      triangles[o + 2] = rows[t]![2];
+    }
+  }
 }

@@ -38,9 +38,9 @@ import { surfaceDetailKinds } from "./surface-detail.ts";
 import { profileKinds } from "./profile.ts";
 import { turnedKinds } from "./turned.ts";
 import { roundFeatureKinds } from "./round-features.ts";
-import { withRefs } from "./refs.ts";
+import { refContext, withRefs } from "./refs.ts";
 import { perBody } from "./bodies.ts";
-import type { RefOptions } from "./refs.ts";
+import type { RefContext, RefOptions } from "./refs.ts";
 
 export type { RefOptions };
 
@@ -73,29 +73,28 @@ export const KIND_ORDER = [
 export function buildEvaluator(
   cad: Cad,
   opts: RefOptions = {},
-): Evaluator<HardValue> {
-  const solid = afterFinish(
-    withRefs(
-      cad,
-      perBody({
-        ...exactEvaluator(cad).kinds,
-        ...formKinds(cad),
-        ...profileKinds(cad),
-        ...turnedKinds(cad),
-        ...roundFeatureKinds(cad),
-        ...featureKinds(cad),
-        ...patternKinds(cad),
-        ...roundDetailKinds(cad),
-        ...surfaceDetailKinds(cad),
-        ...cableKinds(cad),
-        ...glassKinds(cad),
-        ...kitKinds(cad),
-        // each finish step runs on a new library instance: the build's instance only grows
-        ...renewedFinishKinds(cad),
-      } as unknown as Parameters<typeof withRefs>[1]),
-      opts,
-    ),
-  ) as unknown as Record<string, Kind>;
+): Evaluator<HardValue> & { refs: RefContext | undefined } {
+  const refd = withRefs(
+    cad,
+    perBody({
+      ...exactEvaluator(cad).kinds,
+      ...formKinds(cad),
+      ...profileKinds(cad),
+      ...turnedKinds(cad),
+      ...roundFeatureKinds(cad),
+      ...featureKinds(cad),
+      ...patternKinds(cad),
+      ...roundDetailKinds(cad),
+      ...surfaceDetailKinds(cad),
+      ...cableKinds(cad),
+      ...glassKinds(cad),
+      ...kitKinds(cad),
+      // each finish step runs on a new library instance: the build's instance only grows
+      ...renewedFinishKinds(cad),
+    } as unknown as Parameters<typeof withRefs>[1]),
+    opts,
+  );
+  const solid = afterFinish(refd) as unknown as Record<string, Kind>;
   const place = placeKind<Part>((p) => partMesh(cad, p)) as unknown as Kind;
   // a step during which the library instance stopped (abort, memory fault) is refused as
   // `library.lost` with its step; the parts of that instance are not read again
@@ -119,6 +118,8 @@ export function buildEvaluator(
     };
   return {
     kinds: guarded,
+    // the parts the refs know (a result made in a worker is recorded as if it ran here)
+    refs: refContext(refd),
     release: (v) => {
       if (!(v instanceof Part)) return;
       try {

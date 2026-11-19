@@ -129,7 +129,10 @@ function parseColourOrThrow(c: Colour, what: string) {
   parseColor(c);
 }
 
-/** The glTF extensions the exporter must write for a material. */
+/**
+ * The glTF extensions the exporter writes for a material (`backends/gltf.ts`). Clear coat:
+ * glTFast on URP reads its factor and roughness only, Godot 4 does not import it.
+ */
 export function materialExtensions(m: Material): string[] {
   const out: string[] = [];
   if (m.emissive !== undefined && (m.emissiveStrength ?? 1) !== 1)
