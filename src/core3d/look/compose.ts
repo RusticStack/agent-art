@@ -470,19 +470,27 @@ type GlbImage = { width: number; height: number; rgba: Uint8Array };
 const GLB = new WeakMap<object, GlbLookSurface | null>();
 function glbSurface(req: Req): GlbLookSurface | null {
   if (!req.glb || !req.textured || req.texture) return null;
-  if (!GLB.has(req)) GLB.set(req, glbLookMesh(bytesOf(req.glb as never)).surface);
+  if (!GLB.has(req))
+    GLB.set(req, glbLookMesh(bytesOf(req.glb as never)).surface);
   return GLB.get(req) ?? null;
 }
-function glbImage(req: Req, s: GlbLookSurface, tex: number | undefined): GlbImage | null {
+function glbImage(
+  req: Req,
+  s: GlbLookSurface,
+  tex: number | undefined,
+): GlbImage | null {
   if (tex === undefined) return null;
   const im = s.textures[tex];
   if (im === undefined || im < 0) return null;
   const given = (req.glbImages as (GlbImage | null)[] | undefined)?.[im];
   if (given) return given;
   const src = s.images[im];
-  if (!src) throw new Error(`look: glb image ${im} is not in the file's binary chunk`);
+  if (!src)
+    throw new Error(`look: glb image ${im} is not in the file's binary chunk`);
   if (src.mime !== "image/png")
-    throw new Error(`look: glb image ${im} (${src.mime}) needs decoding first (glbImages)`);
+    throw new Error(
+      `look: glb image ${im} (${src.mime}) needs decoding first (glbImages)`,
+    );
   const p = rgbaOf(src.data, `glb image ${im}`);
   return { width: p.w, height: p.h, rgba: p.d };
 }
@@ -494,7 +502,8 @@ function buildModel(req: Req): Model {
     req = {
       ...req,
       normals: gs.normals ? new Uint8Array(gs.normals.buffer) : null,
-      tangents: gs.normals && gs.tangents ? new Uint8Array(gs.tangents.buffer) : null,
+      tangents:
+        gs.normals && gs.tangents ? new Uint8Array(gs.tangents.buffer) : null,
       edges: "none",
       useColors: false,
       clay: "#ffffff",
@@ -559,7 +568,11 @@ function buildModel(req: Req): Model {
   const edges = req.edges || "feature";
   const lines =
     edges === "feature" ? creaseLines(pts, EDGE_ANGLE) : new Float64Array(0);
-  const uvFrom = req.texture ? req.texture.uv : req.detail ? req.detail.uv : null;
+  const uvFrom = req.texture
+    ? req.texture.uv
+    : req.detail
+      ? req.detail.uv
+      : null;
   const uv = gs
     ? Float64Array.from(gs.uv)
     : uvFrom
@@ -1200,7 +1213,8 @@ function surfaceOf(
   // detail maps (studio.js withDetail): the normal map, and the occlusion only from the R channel
   const det = !tex && req.detail ? req.detail : null;
   const gs = glbSurface(req);
-  if (!tex && !ml && !stated && !wantsContact && !pane && !det && !gs) return null;
+  if (!tex && !ml && !stated && !wantsContact && !pane && !det && !gs)
+    return null;
   const glass = new Set<number>();
   let glbAlpha = -1,
     glbOcclusion = 0;
@@ -1230,7 +1244,8 @@ function surfaceOf(
         m?.occlusionTexture?.index,
       ]);
     const textured = (m: any) =>
-      texKey(m) !== JSON.stringify([null, null, null, null, null].map(() => undefined));
+      texKey(m) !==
+      JSON.stringify([null, null, null, null, null].map(() => undefined));
     const first = gs.materials.find(textured);
     const setKey = first ? texKey(first) : null;
     if (first) {
@@ -1246,11 +1261,16 @@ function surfaceOf(
         const mr = ims[1];
         const w = mr ? mr.width : occ.width,
           h = mr ? mr.height : occ.height;
-        const d = mr ? Uint8Array.from(mr.rgba) : new Uint8Array(w * h * 4).fill(255);
+        const d = mr
+          ? Uint8Array.from(mr.rgba)
+          : new Uint8Array(w * h * 4).fill(255);
         for (let y = 0; y < h; y++)
           for (let x = 0; x < w; x++) {
             const ox = Math.min(occ.width - 1, Math.floor((x * occ.width) / w));
-            const oy = Math.min(occ.height - 1, Math.floor((y * occ.height) / h));
+            const oy = Math.min(
+              occ.height - 1,
+              Math.floor((y * occ.height) / h),
+            );
             d[(y * w + x) * 4] = occ.rgba[(oy * occ.width + ox) * 4];
           }
         ims[1] = { width: w, height: h, rgba: d };
@@ -1284,7 +1304,8 @@ function surfaceOf(
           const sum = [0, 0, 0];
           const n = im.width * im.height;
           for (let i = 0; i < n; i++)
-            for (let k = 0; k < 3; k++) sum[k] += srgbToLinear(im.rgba[i * 4 + k] / 255);
+            for (let k = 0; k < 3; k++)
+              sum[k] += srgbToLinear(im.rgba[i * 4 + k] / 255);
           c = [c[0] * (sum[0] / n), c[1] * (sum[1] / n), c[2] * (sum[2] / n)];
         }
       }
@@ -1411,7 +1432,25 @@ function surfaceOf(
         : env
           ? ENV_INTENSITY * 1.5 * sceneEnv * ex
           : 0;
-    mats.push(tex ? 4 : 3, 1, 1, 1, 0.15, 0, 0, 0, 1 - op, 1, 1, 1, 0, 0, 0, envAt, tex ? 1 : 0);
+    mats.push(
+      tex ? 4 : 3,
+      1,
+      1,
+      1,
+      0.15,
+      0,
+      0,
+      0,
+      1 - op,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      envAt,
+      tex ? 1 : 0,
+    );
   }
   const envData = env
     ? prefiltered(env, raster, { threads: opt.threads }).env
@@ -1432,15 +1471,19 @@ function surfaceOf(
       extra[0] = gs
         ? glbOcclusion
         : tex && tex.metallicRoughness
-        ? tex.occlusion || 0
-        : det && maps[1].length
-          ? det.occlusion
-          : 0;
+          ? tex.occlusion || 0
+          : det && maps[1].length
+            ? det.occlusion
+            : 0;
       extra[1] = ownTangents ? 1 : -1;
       extra[2] = ownTangents ? 1 : 0;
       // glTF samplers repeat by default
       extra[3] = (tex && tex.repeat) || gs ? 1 : 0;
-      extra[4] = gs ? glbAlpha : tex && tex.alphaTest !== undefined ? tex.alphaTest : -1;
+      extra[4] = gs
+        ? glbAlpha
+        : tex && tex.alphaTest !== undefined
+          ? tex.alphaTest
+          : -1;
       // world to the surround's own space (rows): the model's turn undone in model space
       const qi = modelSpace ? qInv(q) : ([0, 0, 0, 1] as Q);
       for (let j = 0; j < 3; j++) {
@@ -1800,9 +1843,25 @@ export function cpuSheet(
         idsOf(raster, t, pos, tri, null, opt.threads),
       );
       if (hardSegs)
-        drawLines(t, turn(q, tr, hardSegs), overlayRgb(HARD), 1, depth, 0, true);
+        drawLines(
+          t,
+          turn(q, tr, hardSegs),
+          overlayRgb(HARD),
+          1,
+          depth,
+          0,
+          true,
+        );
       if (seamSegs)
-        drawLines(t, turn(q, tr, seamSegs), overlayRgb(SEAM), 0.95, depth, 0, true);
+        drawLines(
+          t,
+          turn(q, tr, seamSegs),
+          overlayRgb(SEAM),
+          0.95,
+          depth,
+          0,
+          true,
+        );
     }
     // fault triangles: red over the model, seen through it
     if (faultTris.length) {

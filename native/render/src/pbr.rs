@@ -708,7 +708,11 @@ pub fn parse_mats(p: &[f64]) -> Result<Vec<Mat>, String> {
     }
     Ok(p.chunks_exact(PER_MAT)
         .map(|m| Mat {
-            base_from: if m[0] >= 3.0 { m[0] as u8 - 3 } else { m[0] as u8 },
+            base_from: if m[0] >= 3.0 {
+                m[0] as u8 - 3
+            } else {
+                m[0] as u8
+            },
             colour: [m[1], m[2], m[3]],
             roughness: m[4],
             metalness: m[5],

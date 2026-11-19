@@ -143,7 +143,13 @@ export class Bvh {
 
   /** The arrays for the occlusion kernel (shared, not copied). */
   data(): BvhData {
-    return { box: this.box, node: this.node, tv: this.tv, nodes: this.nodes, items: this.items };
+    return {
+      box: this.box,
+      node: this.node,
+      tv: this.tv,
+      nodes: this.nodes,
+      items: this.items,
+    };
   }
 
   /**

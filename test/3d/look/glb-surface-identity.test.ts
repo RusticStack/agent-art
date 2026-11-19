@@ -10,15 +10,19 @@ import { cpuSheet, cpuUnsupported } from "../../../src/core3d/look/compose.ts";
 import { forgetEnvironments } from "../../../src/core3d/look/envmap.ts";
 import { decodePNG, encodePNG } from "../../../src/base/png.js";
 
-process.env.AGENT_ART_HOME ??= "C:/dev-overflow/claude-tmp/B6b-render/test-home";
+process.env.AGENT_ART_HOME ??=
+  "C:/dev-overflow/claude-tmp/B6b-render/test-home";
 
-const f32 = (a: ArrayLike<number>) => new Uint8Array(Float32Array.from(a).buffer);
-const u32 = (a: ArrayLike<number>) => new Uint8Array(Uint32Array.from(a).buffer);
+const f32 = (a: ArrayLike<number>) =>
+  new Uint8Array(Float32Array.from(a).buffer);
+const u32 = (a: ArrayLike<number>) =>
+  new Uint8Array(Uint32Array.from(a).buffer);
 
 function png(f: (x: number, y: number) => number[]): Uint8Array {
   const s = 32;
   const d = new Uint8Array(s * s * 4);
-  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) d.set(f(x, y), (y * s + x) * 4);
+  for (let y = 0; y < s; y++)
+    for (let x = 0; x < s; x++) d.set(f(x, y), (y * s + x) * 4);
   return encodePNG(s, s, d);
 }
 
@@ -34,16 +38,44 @@ function glb(): Uint8Array {
     return views.length - 1;
   };
   const acc = (a: number[], type: string, n: number, extra = {}) => {
-    accessors.push({ bufferView: add(f32(a)), componentType: 5126, count: a.length / n, type, ...extra });
+    accessors.push({
+      bufferView: add(f32(a)),
+      componentType: 5126,
+      count: a.length / n,
+      type,
+      ...extra,
+    });
     return accessors.length - 1;
   };
   const quad = (x0: number, mat: number) => {
-    const P = [x0, 0, 0, x0 + 0.1, 0, 0, x0 + 0.1, 0.1, 0, x0, 0, 0, x0 + 0.1, 0.1, 0, x0, 0.1, 0];
+    const P = [
+      x0,
+      0,
+      0,
+      x0 + 0.1,
+      0,
+      0,
+      x0 + 0.1,
+      0.1,
+      0,
+      x0,
+      0,
+      0,
+      x0 + 0.1,
+      0.1,
+      0,
+      x0,
+      0.1,
+      0,
+    ];
     const U = [0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0];
     const N = Array(6).fill([0, 0, 1]).flat();
     return {
       attributes: {
-        POSITION: acc(P, "VEC3", 3, { min: [x0, 0, 0], max: [x0 + 0.1, 0.1, 0] }),
+        POSITION: acc(P, "VEC3", 3, {
+          min: [x0, 0, 0],
+          max: [x0 + 0.1, 0.1, 0],
+        }),
         NORMAL: acc(N, "VEC3", 3),
         TEXCOORD_0: acc(U, "VEC2", 2),
       },
@@ -60,17 +92,36 @@ function glb(): Uint8Array {
     accessors,
     bufferViews: views,
     images: [
-      { bufferView: add(png((x, y) => [x * 8, 120, y * 8, (x >> 2) % 2 ? 255 : 0])), mimeType: "image/png" },
-      { bufferView: add(png((x) => [200, x < 16 ? 230 : 60, x < 16 ? 0 : 255, 255])), mimeType: "image/png" },
+      {
+        bufferView: add(
+          png((x, y) => [x * 8, 120, y * 8, (x >> 2) % 2 ? 255 : 0]),
+        ),
+        mimeType: "image/png",
+      },
+      {
+        bufferView: add(
+          png((x) => [200, x < 16 ? 230 : 60, x < 16 ? 0 : 255, 255]),
+        ),
+        mimeType: "image/png",
+      },
     ],
     textures: [{ source: 0 }, { source: 1 }],
     materials: [
       {
-        pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1 } },
+        pbrMetallicRoughness: {
+          baseColorTexture: { index: 0 },
+          metallicRoughnessTexture: { index: 1 },
+        },
         occlusionTexture: { index: 1 },
         alphaMode: "MASK",
       },
-      { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.1, 0.05, 1], metallicFactor: 0, roughnessFactor: 0.4 } },
+      {
+        pbrMetallicRoughness: {
+          baseColorFactor: [0.8, 0.1, 0.05, 1],
+          metallicFactor: 0,
+          roughnessFactor: 0.4,
+        },
+      },
     ],
     buffers: [{ byteLength: 0 }],
   };
@@ -121,13 +172,21 @@ test("glb surface: the file's maps and materials are read in Node", () => {
   assert.equal(s.uv.length, 4 * 6);
   assert.deepEqual([...s.matOf], [1, 1, 2, 2]);
   assert.equal(s.images.length, 2);
-  assert.ok(s.normals && Math.abs(Math.abs(s.normals[1]) - 0.7071) < 1e-3, `normal turned with the node: ${s.normals?.slice(0, 3)}`);
+  assert.ok(
+    s.normals && Math.abs(Math.abs(s.normals[1]) - 0.7071) < 1e-3,
+    `normal turned with the node: ${s.normals?.slice(0, 3)}`,
+  );
 });
 
 test("glb sheets: native threads and WASM give equal RGBA", (t) => {
   const nat = loadKernels("native");
   const wasm = loadKernels("wasm");
-  if (typeof nat === "string" || typeof wasm === "string" || !nat.raster || !wasm.raster) {
+  if (
+    typeof nat === "string" ||
+    typeof wasm === "string" ||
+    !nat.raster ||
+    !wasm.raster
+  ) {
     t.skip("native renderer not built");
     return;
   }
@@ -140,5 +199,6 @@ test("glb sheets: native threads and WASM give equal RGBA", (t) => {
       .digest("hex");
   };
   const want = hash(wasm.raster, 1);
-  for (const th of [1, 4, 24]) assert.equal(hash(nat.raster, th), want, `${th} threads`);
+  for (const th of [1, 4, 24])
+    assert.equal(hash(nat.raster, th), want, `${th} threads`);
 });

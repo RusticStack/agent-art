@@ -179,7 +179,8 @@ function aaLines(
         for (const [sx, sy] of AA_SAMPLES) {
           const px = x + sx - a[0],
             py = y + sy - a[1];
-          const f = len2 > 0 ? Math.min(1, Math.max(0, (px * dx + py * dy) / len2)) : 0;
+          const f =
+            len2 > 0 ? Math.min(1, Math.max(0, (px * dx + py * dy) / len2)) : 0;
           const ex = px - dx * f,
             ey = py - dy * f;
           if (ex * ex + ey * ey <= 0.25) inside++;
@@ -188,7 +189,8 @@ function aaLines(
         if (depth) {
           const cx = x + 0.5 - a[0],
             cy = y + 0.5 - a[1];
-          const f = len2 > 0 ? Math.min(1, Math.max(0, (cx * dx + cy * dy) / len2)) : 0;
+          const f =
+            len2 > 0 ? Math.min(1, Math.max(0, (cx * dx + cy * dy) / len2)) : 0;
           const z = a[2] + (b[2] - a[2]) * f;
           if (!(z <= depth[y * t.w + x] + bias)) continue;
         }

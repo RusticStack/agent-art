@@ -3055,12 +3055,22 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
         const N =
           p.attributes.NORMAL !== undefined ? read(p.attributes.NORMAL) : null;
         const TG =
-          p.attributes.TANGENT !== undefined ? read(p.attributes.TANGENT) : null;
+          p.attributes.TANGENT !== undefined
+            ? read(p.attributes.TANGENT)
+            : null;
         if (!N) allNormals = false;
         if (!TG) allTangents = false;
         // the normal matrix: the inverse transpose of the upper 3 x 3
         const [a0, a1, a2, b0, b1, b2, c0, c1, c2] = [
-          e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10],
+          e[0],
+          e[1],
+          e[2],
+          e[4],
+          e[5],
+          e[6],
+          e[8],
+          e[9],
+          e[10],
         ];
         const det =
           a0 * (b1 * c2 - b2 * c1) -
@@ -3082,7 +3092,9 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
           if (UV) uvs.push(UV.v[vi * 2], UV.v[vi * 2 + 1]);
           else uvs.push(0, 0);
           if (N) {
-            const x = N.v[vi * 3], y = N.v[vi * 3 + 1], z = N.v[vi * 3 + 2];
+            const x = N.v[vi * 3],
+              y = N.v[vi * 3 + 1],
+              z = N.v[vi * 3 + 2];
             const q = [
               nm[0] * x + nm[1] * y + nm[2] * z,
               nm[3] * x + nm[4] * y + nm[5] * z,
@@ -3092,7 +3104,9 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
             nrms.push(q[0] / l, q[1] / l, q[2] / l);
           } else nrms.push(0, 0, 1);
           if (TG) {
-            const x = TG.v[vi * 4], y = TG.v[vi * 4 + 1], z = TG.v[vi * 4 + 2];
+            const x = TG.v[vi * 4],
+              y = TG.v[vi * 4 + 1],
+              z = TG.v[vi * 4 + 2];
             tans.push(
               e[0] * x + e[4] * y + e[8] * z,
               e[1] * x + e[5] * y + e[9] * z,
@@ -3144,7 +3158,10 @@ export function glbLookMesh(bytes: Uint8Array): GlbLookMesh {
         if (im.bufferView === undefined) return null;
         const bv = views[im.bufferView];
         const at = bv.byteOffset ?? 0;
-        return { data: bin.subarray(at, at + bv.byteLength), mime: im.mimeType ?? "image/png" };
+        return {
+          data: bin.subarray(at, at + bv.byteLength),
+          mime: im.mimeType ?? "image/png",
+        };
       }),
     },
   };

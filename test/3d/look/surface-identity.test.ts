@@ -146,7 +146,8 @@ function pane(colours: boolean) {
   const of = new Uint32Array((r.materials as { of: Uint8Array }).of.buffer);
   const tris = [...Array(T).keys()].filter((t) => of[t] === 2);
   const fc: number[] = [];
-  for (let t = 0; t < T; t++) fc.push(...(of[t] === 2 ? [0.3, 0.7, 0.4] : [0.8, 0.3, 0.2]));
+  for (let t = 0; t < T; t++)
+    fc.push(...(of[t] === 2 ? [0.3, 0.7, 0.4] : [0.8, 0.3, 0.2]));
   return {
     ...r,
     materials: null,
@@ -167,8 +168,13 @@ function withDetail(r: Record<string, unknown>) {
     ...r,
     detail: {
       uv: f32(uv),
-      normal: map((x) => [128 + Math.round(70 * Math.sin(x / 3)), 128, 220, 255]),
-      metallicRoughness: map((x, y) => [y < 20 ? 60 : 255, 128, 0, 255]),
+      normal: map((x) => [
+        128 + Math.round(70 * Math.sin(x / 3)),
+        128,
+        220,
+        255,
+      ]),
+      metallicRoughness: map((_x, y) => [y < 20 ? 60 : 255, 128, 0, 255]),
       occlusion: 0.8,
     },
   } as never;
@@ -219,7 +225,8 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
         r.texture = {
           ...r.texture,
           baseColor: map((x, y) => {
-            const dx = (x % 16) - 8, dy = (y % 16) - 8;
+            const dx = (x % 16) - 8,
+              dy = (y % 16) - 8;
             return [90, 160, 80, dx * dx + dy * dy < 25 ? 0 : 255];
           }),
           alphaTest: 0.5,
@@ -234,7 +241,10 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
       {
         ...(glass() as object),
         environment: { ...wireEnvironment("shop"), backdrop: { blur: 0.3 } },
-        views: [...views, { name: "persp", camera: { fov: 50, az: 30, el: 20, distance: 0.4 } }],
+        views: [
+          ...views,
+          { name: "persp", camera: { fov: 50, az: 30, el: 20, distance: 0.4 } },
+        ],
       } as never,
     ],
   ] as const) {
@@ -271,7 +281,8 @@ test("prefilter: native threads and WASM give equal floats; a flat surround stay
 
 test("surface sheets: what the CPU does not draw goes to the browser", () => {
   const r = textured() as Record<string, unknown>;
-  assert.equal(cpuUnsupported({ ...r, texture: null } as never), "textured (a .glb file)");
-
-
+  assert.equal(
+    cpuUnsupported({ ...r, texture: null } as never),
+    "textured (a .glb file)",
+  );
 });

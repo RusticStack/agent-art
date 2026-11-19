@@ -811,7 +811,13 @@ fn hit_of(
 /// to a unit box round it. In perspective that is the ray; in an orthographic view the ray starts
 /// beside the camera's axis, so the direction is that offset plus half a metre along the ray.
 /// `axis`: a point on the orthographic camera's axis (None in perspective).
-fn backdrop_of(env: &pbr::Env, axis: Option<[f64; 3]>, o: [f64; 3], v: [f64; 3], blur: f64) -> [f64; 3] {
+fn backdrop_of(
+    env: &pbr::Env,
+    axis: Option<[f64; 3]>,
+    o: [f64; 3],
+    v: [f64; 3],
+    blur: f64,
+) -> [f64; 3] {
     let d = [-v[0], -v[1], -v[2]];
     let Some(c) = axis else {
         return env.radiance(d, blur);
@@ -828,7 +834,14 @@ fn backdrop_of(env: &pbr::Env, axis: Option<[f64; 3]>, o: [f64; 3], v: [f64; 3],
 
 /// Open rays of each frame (as `kernels::occl::occlusion_into`, the same frames and order), where a
 /// hit counts only when the surface's cut-out test keeps that point of the triangle.
-fn occlusion_cut(t: &Tree, frames: &[f64], dirs: &[f64], dist: f64, open: &mut [u32], sf: &Surface) {
+fn occlusion_cut(
+    t: &Tree,
+    frames: &[f64],
+    dirs: &[f64],
+    dist: f64,
+    open: &mut [u32],
+    sf: &Surface,
+) {
     let rays = dirs.len() / 3;
     let mut st: Vec<i32> = Vec::with_capacity(64);
     for (k, out) in open.iter_mut().enumerate() {
