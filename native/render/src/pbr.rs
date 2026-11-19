@@ -839,6 +839,8 @@ pub struct Surface<'a> {
     pub normal: Option<Map<'a>>,
     pub env: Option<Env<'a>>,
     pub contact: &'a [f32],
+    /// The triangle of each shadow tree item (empty: the shadow rays see whole triangles).
+    pub shadow_of: &'a [i32],
     pub lut: [f64; 256],
 }
 
@@ -852,6 +854,7 @@ pub struct SurfaceIn<'a> {
     pub maps: [&'a [u8]; 4],
     pub env: &'a [f32],
     pub contact: &'a [f32],
+    pub shadow_of: &'a [i32],
 }
 
 impl<'a> Surface<'a> {
@@ -924,6 +927,7 @@ impl<'a> Surface<'a> {
             normal,
             env,
             contact: s.contact,
+            shadow_of: s.shadow_of,
             lut,
         })
     }
@@ -949,6 +953,25 @@ impl<'a> Surface<'a> {
             && self.mats[0].clearcoat == 0.0
             && self.mats[0].transmission == 0.0
             && self.mats[0].emissive == [0.0; 3]
+    }
+
+    /// A stated cut-out: the shadow rays pass where the base colour's alpha is under the test.
+    pub fn cuts_shadows(&self) -> bool {
+        self.extra.alpha_test >= 0.0 && self.base.is_some() && !self.shadow_of.is_empty()
+    }
+
+    /// Whether shadow tree item item stops a ray at its barycentrics (u, v) (corners b, c).
+    pub fn blocks(&self, item: usize, u: f64, v: f64) -> bool {
+        let t = self.shadow_of[item] as usize;
+        let m = self.mat(t);
+        let (Some(b), true) = (&self.base, m.maps) else {
+            return true;
+        };
+        let q = t * 6;
+        let w = [1.0 - u - v, u, v];
+        let su = self.uv[q] * w[0] + self.uv[q + 2] * w[1] + self.uv[q + 4] * w[2];
+        let sv = self.uv[q + 1] * w[0] + self.uv[q + 3] * w[1] + self.uv[q + 5] * w[2];
+        b.sample(&self.lut, su, sv, [0.0; 2], [0.0; 2])[3] >= self.extra.alpha_test
     }
 
     pub fn is_glass(&self, t: usize) -> bool {

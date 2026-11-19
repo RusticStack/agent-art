@@ -826,6 +826,106 @@ fn backdrop_of(env: &pbr::Env, axis: Option<[f64; 3]>, o: [f64; 3], v: [f64; 3],
     env.radiance(norm(dir), blur)
 }
 
+/// Open rays of each frame (as `kernels::occl::occlusion_into`, the same frames and order), where a
+/// hit counts only when the surface's cut-out test keeps that point of the triangle.
+fn occlusion_cut(t: &Tree, frames: &[f64], dirs: &[f64], dist: f64, open: &mut [u32], sf: &Surface) {
+    let rays = dirs.len() / 3;
+    let mut st: Vec<i32> = Vec::with_capacity(64);
+    for (k, out) in open.iter_mut().enumerate() {
+        let f = &frames[k * 14..k * 14 + 14];
+        let o = [f[0], f[1], f[2]];
+        let (cs, sn) = (f[12], f[13]);
+        let mut n_open = 0u32;
+        for r in 0..rays {
+            let u = dirs[r * 3] * cs - dirs[r * 3 + 1] * sn;
+            let v = dirs[r * 3] * sn + dirs[r * 3 + 1] * cs;
+            let w = dirs[r * 3 + 2];
+            let d = [
+                f[6] * u + f[9] * v + f[3] * w,
+                f[7] * u + f[10] * v + f[4] * w,
+                f[8] * u + f[11] * v + f[5] * w,
+            ];
+            if !hit_cut(t, &mut st, o, d, dist, sf) {
+                n_open += 1;
+            }
+        }
+        *out = n_open;
+    }
+}
+
+/// Any hit before `tmax` that the cut-out keeps (the walk of `kernels::occl`, every hit tested).
+fn hit_cut(t: &Tree, st: &mut Vec<i32>, o: [f64; 3], d: [f64; 3], tmax: f64, sf: &Surface) -> bool {
+    let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
+    let b = t.boxes;
+    let nd = t.node;
+    let tv = t.tv;
+    st.clear();
+    st.push(0);
+    while let Some(n) = st.pop() {
+        let n = n as usize;
+        let bo = n * 6;
+        let mut t0 = f64::NEG_INFINITY;
+        let mut t1 = f64::INFINITY;
+        for a in 0..3 {
+            let (lo, hi) = if inv[a] >= 0.0 {
+                (b[bo + a], b[bo + 3 + a])
+            } else {
+                (b[bo + 3 + a], b[bo + a])
+            };
+            let ta = (lo - o[a]) * inv[a];
+            let tb = (hi - o[a]) * inv[a];
+            if a == 0 || ta > t0 {
+                t0 = ta;
+            }
+            if a == 0 || tb < t1 {
+                t1 = tb;
+            }
+        }
+        if t0 > t1 + 1e-9 * (t1.abs() + 1e-6) || t1 < 0.0 || t0 > tmax {
+            continue;
+        }
+        let c = nd[n * 4 + 1] as usize;
+        if c != 0 {
+            let first = nd[n * 4] as usize;
+            for i in first..first + c {
+                let q = i * 9;
+                let e1 = [tv[q + 3], tv[q + 4], tv[q + 5]];
+                let e2 = [tv[q + 6], tv[q + 7], tv[q + 8]];
+                let p = cross(d, e2);
+                let det = dot(e1, p);
+                if det > -1e-18 && det < 1e-18 {
+                    continue;
+                }
+                let id = 1.0 / det;
+                let s0 = [o[0] - tv[q], o[1] - tv[q + 1], o[2] - tv[q + 2]];
+                let u = dot(s0, p) * id;
+                if u < 0.0 || u > 1.0 {
+                    continue;
+                }
+                let qv = cross(s0, e1);
+                let v = dot(d, qv) * id;
+                if v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
+                let s = dot(e2, qv) * id;
+                if s > 0.0 && s < tmax && sf.blocks(i, u, v) {
+                    return true;
+                }
+            }
+        } else {
+            let ax = nd[n * 4 + 3] as usize;
+            let (under, top) = if d[ax.min(2)] < 0.0 {
+                (nd[n * 4], nd[n * 4 + 2])
+            } else {
+                (nd[n * 4 + 2], nd[n * 4])
+            };
+            st.push(under);
+            st.push(top);
+        }
+    }
+    false
+}
+
 /// Draws one lit picture into `out` (w x h RGBA, rows top down). Returns the covered samples.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
@@ -1027,13 +1127,15 @@ pub fn draw(
                         continue;
                     }
                     let mut open = vec![0u32; which.len()];
-                    kernels::occl::occlusion_into(
-                        t,
-                        &frames,
-                        &all[k * per * 3..(k + 1) * per * 3],
-                        l.dist,
-                        &mut open,
-                    );
+                    let dirs = &all[k * per * 3..(k + 1) * per * 3];
+                    match surf {
+                        // a stated cut-out: the rays pass its cut part (the page's shadow map
+                        // takes the alpha test too)
+                        Some(sf) if sf.cuts_shadows() => {
+                            occlusion_cut(t, &frames, dirs, l.dist, &mut open, sf)
+                        }
+                        _ => kernels::occl::occlusion_into(t, &frames, dirs, l.dist, &mut open),
+                    }
                     for (j, &b) in which.iter().enumerate() {
                         vis[(b * 4 + k) * nl + li] = open[j] as f64 / per as f64;
                     }

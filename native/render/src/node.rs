@@ -154,7 +154,8 @@ pub fn shade_lit(
 
 /// The lit pass with a surface (pbr.rs): uv, tangents, material per triangle, the materials,
 /// `extra` as `pbr::Extra::parse` reads it, four maps (RGBA bytes, borrowed; empty: none), the
-/// prefiltered environment (empty: none) and the contact grid (empty: none).
+/// prefiltered environment (empty: none), the contact grid (empty: none) and the triangle of each
+/// shadow tree item (empty: whole triangles cast).
 #[napi]
 #[allow(clippy::too_many_arguments)]
 pub fn shade_surface(
@@ -179,6 +180,7 @@ pub fn shade_surface(
     map_normal: &[u8],
     env: &[f32],
     contact: &[f32],
+    shadow_of: &[i32],
     w: u32,
     h: u32,
     tile: u32,
@@ -212,6 +214,7 @@ pub fn shade_surface(
             maps: [map_base, map_mr, map_emissive, map_normal],
             env,
             contact,
+            shadow_of,
         },
         tri.len() / 3,
     )

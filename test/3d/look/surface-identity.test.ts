@@ -212,6 +212,21 @@ test("surface sheets: native threads and WASM give equal RGBA", (t) => {
     ["glass", glass()],
     ["pane", pane(false)],
     ["pane in colours", pane(true)],
+    [
+      "cut-out casting shadows",
+      (() => {
+        const r = textured() as { texture: Record<string, unknown> };
+        r.texture = {
+          ...r.texture,
+          baseColor: map((x, y) => {
+            const dx = (x % 16) - 8, dy = (y % 16) - 8;
+            return [90, 160, 80, dx * dx + dy * dy < 25 ? 0 : 255];
+          }),
+          alphaTest: 0.5,
+        };
+        return r as never;
+      })(),
+    ],
     ["detail on clay", withDetail(pane(false))],
     ["detail on materials", withDetail(glass())],
     [

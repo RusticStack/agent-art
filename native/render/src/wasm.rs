@@ -193,9 +193,9 @@ pub unsafe extern "C" fn shade_lit(
 }
 
 /// # Safety
-/// `a` holds 42 (pointer, count) pairs as numbers in the order of the native `shade_surface`
+/// `a` holds 44 (pointer, count) pairs as numbers in the order of the native `shade_surface`
 /// inputs before w: pos, tri, nrm, col, lines, view_proj, params, boxes, node, tv, uv, tan,
-/// mat_of, mats, extra, four maps, env, contact; `out` holds w * h * 4 bytes. Returns the
+/// mat_of, mats, extra, four maps, env, contact, shadow_of; `out` holds w * h * 4 bytes. Returns the
 /// covered samples, or -1 when the arrays do not fit together.
 #[no_mangle]
 pub unsafe extern "C" fn shade_surface(
@@ -205,7 +205,7 @@ pub unsafe extern "C" fn shade_surface(
     tile: u32,
     out: *mut u8,
 ) -> f64 {
-    let a = rd(a, 42);
+    let a = rd(a, 44);
     let p = |i: usize| (a[i * 2] as usize, a[i * 2 + 1] as usize);
     let f64s = |i: usize| {
         let (ptr, n) = p(i);
@@ -259,6 +259,10 @@ pub unsafe extern "C" fn shade_surface(
             maps: [u8s(15), u8s(16), u8s(17), u8s(18)],
             env: f32s(19),
             contact: f32s(20),
+            shadow_of: {
+                let (sp, sn) = p(21);
+                rd(sp as *const i32, sn)
+            },
         },
         m.tri.len() / 3,
     ) else {

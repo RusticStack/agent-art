@@ -15,6 +15,8 @@ export interface BvhData {
   /** Per item (leaf order): a xyz, b - a, c - a. */
   tv: Float64Array;
   nodes: number;
+  /** Per item (leaf order): its triangle in the list the tree was built from. */
+  items: Int32Array;
 }
 
 export class Bvh {
@@ -141,7 +143,7 @@ export class Bvh {
 
   /** The arrays for the occlusion kernel (shared, not copied). */
   data(): BvhData {
-    return { box: this.box, node: this.node, tv: this.tv, nodes: this.nodes };
+    return { box: this.box, node: this.node, tv: this.tv, nodes: this.nodes, items: this.items };
   }
 
   /**

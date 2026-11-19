@@ -105,6 +105,8 @@ export interface SurfaceScene {
   env: Float32Array;
   /** The contact grid, or empty. */
   contact: Float32Array;
+  /** The triangle of each shadow tree item, for a cut-out's shadow test (empty: whole triangles). */
+  shadowOf?: Int32Array;
 }
 
 /** The largest outline gap of two masks (studio.js `largestGap`). */
@@ -416,6 +418,7 @@ function nativeRaster(addon: NativeAddon): RasterKernels {
           ...f.maps,
           f.env,
           f.contact,
+          f.shadowOf ?? EMPTY_I32,
           w,
           h,
           opt.tile ?? 0,
@@ -718,10 +721,11 @@ function loadWasm(): Kernels {
               ...f.maps,
               f.env,
               f.contact,
+              f.shadowOf ?? EMPTY_I32,
             ];
             const covered = call(ins, [rgba], (ptrs, [o]) => {
               // the (pointer, count) table, itself in the module's memory
-              const tab = new Float64Array(42);
+              const tab = new Float64Array(44);
               ptrs.forEach((p, i) => {
                 tab[i * 2] = p;
                 tab[i * 2 + 1] = ins[i].length;

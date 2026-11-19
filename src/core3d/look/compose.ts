@@ -189,14 +189,6 @@ export function cpuUnsupported(req: Req): string | null {
   }
   if (req.textured && !req.texture) return "textured (a .glb file)";
 
-  // the shadow rays (kernels occl.rs) see whole triangles: a cut-out would cast from its cut half
-  if (
-    req.texture &&
-    req.texture.alphaTest !== undefined &&
-    req.look &&
-    req.look.shadows !== false
-  )
-    return "texture.alphaTest (a cut-out casting shadows)";
   if (
     req.scale &&
     req.scale.mode !== "fit" &&
@@ -1586,6 +1578,7 @@ export function cpuSheet(
     const lights = lt.lights;
     let mat: { p: V3; n: V3; op: number } | null = null;
     let tree: LitScene["tree"] = null;
+    let shadowOf: Int32Array | undefined;
     let tanCone = 0,
       dist = 0,
       bias = 0;
@@ -1594,6 +1587,9 @@ export function cpuSheet(
       const bvh = new Bvh(pos, solidTri);
       const d = bvh.data();
       tree = { box: d.box, node: d.node, tv: d.tv };
+      // a stated cut-out: the shadow rays test its alpha, so they need each item's triangle
+      if (req.texture && req.texture.alphaTest !== undefined)
+        shadowOf = Int32Array.from(d.items, (i) => solidTri[i * 3] / 3);
       // the cone: the penumbra (2 x length x tan) is the stated softness where the shadow has
       // been cast across the model's size (2 R), as the page blurs its mat shadow to the
       // softness (B5; B3 reached it at R / 4, 8 times wider, so a hard key was not hard)
@@ -1640,7 +1636,7 @@ export function cpuSheet(
       viewProj: vp,
       params,
       tree,
-      surface: surf ? surf.scene(model, q, look, tr) : null,
+      surface: surf ? { ...surf.scene(model, q, look, tr), shadowOf } : null,
     };
     const { rgba } = raster.shade(s, tw, th, { threads: opt.threads });
     const t: Tile = { rgba, w: tw, h: th, vp };
