@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { threadId } from 'node:worker_threads';
 
 /** @typedef {{ size: number, mtimeMs: number, sha1: string, data: any }} IndexEntry */
 
@@ -106,7 +107,7 @@ export class FileIndex {
     if (!this.dirty) return;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.${process.pid}.tmp`;
+      const tmp = `${this.file}.${process.pid}.${threadId}.tmp`; // broker threads share the pid
       fs.writeFileSync(tmp, JSON.stringify({ version: this.version, entries: this.entries }));
       fs.renameSync(tmp, this.file);
       this.dirty = false;
