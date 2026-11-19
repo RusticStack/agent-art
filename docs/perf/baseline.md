@@ -332,7 +332,3 @@ Shadow rays through `native/kernels/src/occl.rs` (unchanged), bench `native/benc
 | generated | | occlusion | 1768 / 482 / 141 | 6217 / 1675 / 462 | 21022 / 5748 / 1559 | 28.4 / 34.7 / 41.0 |
 
 Corpus: `--check` all same and `--check --pow-legacy` all same (43 cases each, including the four new look cases recorded on the unchanged code).
-
-## OPT11d: canonical CAD triangles
-
-Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/core3d` 9612ab7b. Wall ms before / after: hard-build-cold 465 (456-495) / 474 (462-485); hard-build-store 233 (223-237) / 221 (217-228); bake-1024 4188 (4183-4197) / 3989 (3988-4006); look-textured 1836 (1800-1860) / 1818 (1799-1827). Compact weapon mesh step (private runner, cold high / stored high): 6994 / 10570 ms before, 7495 / 10969 ms after (about 5 % slower; breakdown in the OPT11d handover).

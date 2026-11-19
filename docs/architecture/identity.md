@@ -54,26 +54,3 @@ Rules every kernel keeps, so the three modes give the same bits:
 - `x ** 2` in the TypeScript is `x * x` in a kernel: `Math.pow(x, 2)` is exact in both the default and the legacy `pow`.
 
 Proof: `test/3d/kernel/native-kernels.test.ts` runs TypeScript, WASM and native on seeded inputs and compares every number by its bits (weld map, crossing pairs with flags and points, `checkMesh` and `selfCrossings` reports, two-set crossings, subset and whole-mesh skinning); `test/3d/surface/occlusion-kernels.test.ts` compares the ray tree with the one it replaced (`bvh-reference.ts`) and the occlusion counts and every baked map in TypeScript, WASM and native on 1, 4 and 24 threads. A mode whose file is not built is skipped with its reason; `AGENT_ART_KERNELS_REQUIRE=1` makes that a failure (the native workflow sets it). The corpus passes in the default mode (native when built).
-
-## CAD mesh triangles (OPT11d)
-
-A part read back from its bytes (`cad.toBytes` / `cad.fromBytes`: the build store, later the workers) is the same shape, and the library places the same vertices for it, but its triangulation breaks near ties differently: the last digits of the geometry move in the round trip, and a diagonal flips. One round trip flips some, a second others, a third can flip them back, so meshing the read-back shape is no fix. Measured on the compact weapon: 4-sided flat faces, flat polygons with up to 44 border nodes, cylinder strips and torus faces of the cable.
-
-Decision: `cad.mesh` keeps the library's vertices and each face's border, and sets the inside edges itself (`src/core3d/backends/cad.ts`, from `flipFace`):
-
-- A curved face with nodes inside its border is flipped in its own parameters (the library's (u, v) per node, scaled by the surface's stretch along u and v fitted from the nodes) to the constrained Delaunay triangulation, before the weld, so seams stay apart. A corner triangle thinner than a relative 1e-9 in (u, v) counts as improper, because (u, v) moves in its last digits.
-- Every other face (flat faces, strips with all nodes on the border, faces without parameters) is flipped in space on the welded positions, which are the same bits after a round trip: each inside edge takes the diagonal whose two opposite angles add up to less (cotangents, no trigonometry), never a split that folds or leaves a degenerate triangle. A flat quad therefore takes its shorter diagonal.
-- A near tie (relative 1e-9 for the in-circle test, 1e-6 for the cotangent sums) is decided by the quad's first vertex (x, then y, then z, then u, v): the diagonal through it wins. On a flat face this is Delaunay under a fixed symbolic perturbation, which is unique, so the flips reach it from any start.
-- Then each triangle starts at its first vertex (same winding) and each face's triangles are sorted, so the output order does not follow the library's order either.
-
-Proof: `test/3d/kernel/canonical-mesh.test.ts` (in memory, after one and after two round trips, same arrays; same triangles from different starts and orders). The compact weapon's stored build equals its cold build byte for byte (private runner), and every part meshed after 0, 1, 2 and 3 round trips gives the same mesh.
-
-Corpus update (owner approval 2026-11-19, one update): the rows below changed, each because a CAD mesh in the case now has other triangles (same vertices, same triangle count). Every other row is unchanged.
-
-| row | why |
-|---|---|
-| hard-build-cold, hard-build-store | `result.json` holds the meshed build: positions equal, 136 triangles before and after, 68 of them now split on the other diagonal and in sorted order |
-| bake-1024, bake-2048, bake-occlusion | the baked maps raster the same CAD mesh: other triangles move texels on their edges (same reply text) |
-| look-textured, look-textured-2048, look-three | the textured sheet renders a CAD-meshed part (its bake); the clay and colour sheets of look-three are unchanged |
-
-Rows with no CAD mesh (2D, audio, kits, rigs, wear, the mesh-library loop, look-weapon, look-clay and the rest) are the same. Cost: the canonical pass adds about 5 % to the CAD mesh step on the compact weapon (see the OPT11d handover); faces of the weapon store: 193 thousand faces and 1.4 million triangles through the flips in space, the rest in parameters.
