@@ -13,8 +13,10 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
+// --root <checkout>: measure another checkout (its src, bin and dist/ui) with this script; --tag names its fixture copy
+const ROOT = path.resolve(arg('--root', path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')));
+const TAG = arg('--tag', '');
 const PER = Number(arg('--per', 200));
 const RUNS = Number(arg('--runs', 3));
 const PERF_DIR = process.env.PERF_DIR || path.join(os.tmpdir(), 'agent-art-perf');
@@ -22,7 +24,7 @@ if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync('C:\\dev-overflow')) 
 
 /** Fixture: flat home with 2*PER canvases, spaces/a and spaces/b with PER each. Built once. */
 async function fixture() {
-  const dir = path.join(PERF_DIR, 'fixtures', `ui-projects-${PER}`);
+  const dir = path.join(PERF_DIR, 'fixtures', `ui-projects-${PER}${TAG ? '-' + TAG : ''}`);
   if (fs.existsSync(path.join(dir, 'done'))) return dir;
   fs.rmSync(dir, { recursive: true, force: true });
   const { Engine } = await import(pathToFileURL(path.join(ROOT, 'src', 'engine.js')).href);
@@ -109,12 +111,14 @@ async function runOne(browser, home, query) {
   const done = async (r) => { inflight.delete(r); try { const s = await r.sizes(); tally.bytes += s.responseBodySize + s.responseHeadersSize; } catch { /* aborted */ } };
   page.on('requestfinished', done);
   page.on('requestfailed', (r) => inflight.delete(r));
-  const snap = async () => { await sleep(250); const c = await readCounts(counts); return { requests: tally.req, kb: +(tally.bytes / 1024).toFixed(1), opened: c }; };
+  // opened: canvas files opened since the server was up (server start excluded); thumbs: canvases whose PNG the page asked for
+  const snap = async () => { await sleep(250); const c = await readCounts(counts); const thumbs = new Set(tally.urls.map((u) => u.match(/^\/api\/canvas\/([^/?]+)\/png/)?.[1]).filter(Boolean)).size; return { requests: tally.req, kb: +(tally.bytes / 1024).toFixed(1), opened: Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v - (base[k] || 0)])), thumbs }; };
   const t0 = performance.now();
   await page.goto(`http://127.0.0.1:${port}/${query}`);
   await page.waitForSelector('#graphBtn');
+  const paint = Math.round(performance.now() - t0);
   await quiet(inflight);
-  const start = { ...(await snap()), ms: Math.round(performance.now() - t0) };
+  const start = { ...(await snap()), ms: Math.round(performance.now() - t0), paint };
   await page.click('#graphBtn');
   await page.locator('.vtoolbar').filter({ hasText: /\d+ nodes/ }).first().waitFor({ timeout: 30000 });
   await quiet(inflight);
@@ -138,13 +142,13 @@ for (const [label, query] of [['unbound', ''], ['bound-a', '?project=a']]) {
   for (let i = 0; i < RUNS; i++) runs.push(await runOne(browser, home, query));
   const pick = (f) => median(runs.map(f));
   out[label] = {
-    start: { requests: pick((r) => r.start.requests), kb: pick((r) => r.start.kb), ms: pick((r) => r.start.ms), opened: runs[0].start.opened },
-    graph: { requests: pick((r) => r.graph.requests), kb: pick((r) => r.graph.kb), nodes: pick((r) => r.graph.nodes), opened: runs[0].graph.opened },
+    start: { requests: pick((r) => r.start.requests), kb: pick((r) => r.start.kb), ms: pick((r) => r.start.ms), msAll: runs.map((r) => r.start.ms), paint: pick((r) => r.start.paint), paintAll: runs.map((r) => r.start.paint), opened: runs[0].start.opened, thumbs: runs[0].start.thumbs },
+    graph: { requests: pick((r) => r.graph.requests), kb: pick((r) => r.graph.kb), nodes: pick((r) => r.graph.nodes), opened: runs[0].graph.opened, thumbs: runs[0].graph.thumbs },
     serverStartOpened: runs[0].base, live: runs[0].live,
     apiUrls: [...new Set(runs[0].urls.filter((u) => u.startsWith('/api/')).map((u) => u.replace(/\/api\/canvas\/[^/?]+/, '/api/canvas/*')))].slice(0, 30),
   };
 }
 await browser.close();
-const json = JSON.stringify({ per: PER, runs: RUNS, home, out }, null, 2);
+const json = JSON.stringify({ per: PER, runs: RUNS, root: ROOT, home, out }, null, 2);
 if (arg('--json')) fs.writeFileSync(arg('--json'), json);
 console.log(json);
