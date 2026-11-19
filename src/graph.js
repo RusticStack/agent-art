@@ -63,11 +63,11 @@ export class Graph {
     const [owner, sub] = n.includes('/') ? [n.slice(0, n.indexOf('/')), n.slice(n.indexOf('/') + 1)] : [n, null];
     switch (k) {
       case 'canvas': return e.docs.has(n);
-      case 'layer': return !!e.docs.get(owner)?.layers.some((l) => l.name === sub);
-      case 'anim': return !!e.docs.get(owner)?.animations[sub];
-      case 'frame': { const d = e.docs.get(owner); return !!d && Number(sub) >= 0 && Number(sub) < d.frames; }
-      case 'rig': return !!e.docs.get(`${n}_parts`)?.meta?.rig;
-      case 'rigpart': return !!e.docs.get(`${owner}_parts`)?.meta?.rig?.parts?.[sub];
+      case 'layer': return !!e.canvasView(owner)?.layers.some((l) => l.name === sub);
+      case 'anim': return !!e.canvasView(owner)?.animations[sub];
+      case 'frame': { const d = e.canvasView(owner); return !!d && Number(sub) >= 0 && Number(sub) < d.frames; }
+      case 'rig': return !!e.canvasView(`${n}_parts`)?.meta?.rig;
+      case 'rigpart': return !!e.canvasView(`${owner}_parts`)?.meta?.rig?.parts?.[sub];
       case 'model': return !!this.models().get(n);
       case 'modelpart': return !!this.models().get(owner)?.parts?.some((p) => p?.name === sub);
       case 'palette': return e.projects.has(n) || e.docs.has(n);
@@ -116,7 +116,7 @@ export class Graph {
   derived() {
     const e = this.engine, out = [];
     const add = (from, rel, to, attrs) => out.push({ from, rel, to, ...(attrs ? { attrs } : {}), derived: true });
-    for (const d of e.docs.values()) {
+    for (const d of e.canvasViews()) {
       const c = `canvas:${d.name}`;
       if (d.project) {
         add(c, 'part_of', `project:${d.project}`);
@@ -465,12 +465,12 @@ export class Graph {
   /** Every node id the graph knows (assets + stored + edge endpoints). */
   allIds() {
     const e = this.engine, ids = new Set();
-    for (const d of e.docs.values()) ids.add(`canvas:${d.name}`);
+    for (const d of e.canvasViews()) ids.add(`canvas:${d.name}`);
     for (const p of e.projects.values()) ids.add(`project:${p.name}`);
     for (const m of this.models().values()) ids.add(`model:${m.name}`);
     for (const n of this.audio()?.defs.keys() || []) ids.add(`audio:${n}`);
     for (const g of Object.keys(this.data.groups)) ids.add(`group:${g}`);
-    for (const d of e.docs.values()) if (/_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object') ids.add(`rig:${d.name.slice(0, -6)}`);
+    for (const d of e.canvasViews()) if (/_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object') ids.add(`rig:${d.name.slice(0, -6)}`);
     for (const k of extraKinds()) { try { for (const n of assetType(k).list(e)) ids.add(`${k}:${n}`); } catch { /* skip */ } }
     for (const id of Object.keys(this.data.nodes)) ids.add(id);
     for (const ed of this.all().edges) { ids.add(ed.from); ids.add(ed.to); }
@@ -554,7 +554,7 @@ export class Graph {
       return this.cap(lines, max_chars);
     }
     const e = this.engine;
-    const rigs = [...e.docs.values()].filter((d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object').length;
+    const rigs = [...e.canvasViews()].filter((d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object').length;
     lines.push(`workspace: ${e.docs.size} canvases, ${rigs} rigs, ${this.models().size} models, ${this.audio()?.defs.size || 0} audio, ${e.projects.size} projects, ${Object.keys(this.data.groups).length} groups, ${this.data.edges.filter((x) => !x.auto).length} links, ${Object.keys(this.data.nodes).length} tagged/noted`);
     for (const [n, g] of Object.entries(this.data.groups)) if (!g.parent) tree(n, '');
     const projects = [...e.projects.values()].map((p) => `project:${p.name} (${e.projectDocs(p.name).length})`);
@@ -585,7 +585,7 @@ export class Graph {
       if (flags?.superseded.has(id)) out.superseded = true;
       if (flags?.orphans.has(id)) out.orphan = true;
       if (k === 'group') { const g = this.data.groups[nameOf(id)]; if (g?.note) out.note = g.note; if (g?.parent) out.parent = `group:${g.parent}`; }
-      if (k === 'canvas') { const d = e.docs.get(nameOf(id)); if (d) out.version = `${d.version}-${d.updated}`; else out.missing = true; }
+      if (k === 'canvas') { const d = e.canvasView(nameOf(id)); if (d) out.version = `${d.version}-${d.updated}`; else out.missing = true; }
       else if (['model', 'audio', 'project', 'rig'].includes(k) && !this.exists(id)) out.missing = true;
       return out;
     });

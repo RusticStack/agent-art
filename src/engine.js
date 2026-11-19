@@ -91,7 +91,7 @@ export class Engine extends EventEmitter {
     this.loadedAt = Date.now();
     this.activeOps = 0;
     this.docs = this.lazy ? new LazyMap((name, stub) => this.loadStub(name, stub)) : new Map();
-    this.canvasIndex = this.lazy ? new FileIndex(path.join(this.home, 'cache', 'canvas-index.json'), 1) : null;
+    this.canvasIndex = this.lazy ? new FileIndex(path.join(this.home, 'cache', 'canvas-index.json'), 2) : null;
     this.projects = new Map();
     this.jars = new Map();
     this.log = [];
@@ -153,6 +153,23 @@ export class Engine extends EventEmitter {
       process.stderr.write(`[agent-art] could not load ${s.file}: ${e.message}\n`);
       return null;
     }
+  }
+
+  /**
+   * Read-only view of a canvas: the doc when it is loaded, else its index fields (name, project,
+   * width, height, frameHeight, frames, layers [{name, visible}], animations and meta as key sets,
+   * version, updated) without opening the file. An entry from an older index is read.
+   */
+  canvasView(name) {
+    const v = this.docs.raw ? this.docs.raw(name) : this.docs.get(name);
+    if (!(v instanceof Stub)) return v;
+    const i = v.info, l = i?.lite;
+    if (!l) return this.docs.get(name);
+    return { name, project: i.project, width: i.width, height: i.height, frameHeight: l.frameHeight, frames: i.frames, layers: l.layers, animations: l.animations, meta: l.meta, version: v.version, updated: v.updated };
+  }
+  /** canvasView of every canvas, in workspace order. */
+  *canvasViews() {
+    for (const name of [...this.docs.keys()]) { const d = this.canvasView(name); if (d) yield d; }
   }
 
   /** Listing fields of a canvas without reading its file when it is not loaded yet. */
@@ -328,10 +345,35 @@ function canvasEntry(j) {
   Doc.fromJSON(j, { lazy: true });
   const canonical = checkCanvasJSON(j);
   const fh = j.frameHeight && j.frameHeight < j.height ? j.frameHeight : null;
-  return { name: j.name, project: j.project || null, width: j.width, height: j.height, frames: fh ? Math.floor(j.height / fh) : 1, layers: j.layers.length, texture: j.meta?.texture, canonical };
+  return { name: j.name, project: j.project || null, width: j.width, height: j.height, frames: fh ? Math.floor(j.height / fh) : 1, layers: j.layers.length, texture: j.meta?.texture, canonical,
+    lite: canvasLite({ meta: j.meta, animations: j.animations, layers: j.layers.map((l) => ({ name: l.name, visible: l.visible !== false })), frameHeight: fh }) };
 }
 /** The same fields of a loaded doc (its layers are not decoded). */
-const docEntry = (d) => ({ name: d.name, project: d.project, width: d.width, height: d.height, frames: d.frames, layers: d.layers.length, texture: d.meta?.texture });
+const docEntry = (d) => ({ name: d.name, project: d.project, width: d.width, height: d.height, frames: d.frames, layers: d.layers.length, texture: d.meta?.texture, lite: canvasLite(d) });
+
+/** Object with the keys of o (values 1): what readers of a view test with Object.keys / [key]. */
+const keysOf = (o) => Object.fromEntries(Object.keys(o).map((k) => [k, 1]));
+/**
+ * Index version 2: the fields the read-only workspace views (web UI asset index, graph derived
+ * edges and nodes, cleanup lists) read from a canvas, so they need not open its file. Only the
+ * meta keys those readers use are kept (rig, renders models, normal_map_of, ctm base and method,
+ * texture, anchors names), with the same truthiness and key order.
+ */
+function canvasLite(c) {
+  const m = c.meta || {}, meta = {};
+  if (m.rig !== undefined) {
+    const r = m.rig;
+    meta.rig = r && typeof r === 'object'
+      ? { frame: r.frame, views: r.views, template: r.template, mirror: keysOf(r.mirror || {}), parts: keysOf(r.parts || {}), poses: keysOf(r.poses || {}), presets: keysOf(r.presets || {}) }
+      : r;
+  }
+  if (m.renders !== undefined) meta.renders = m.renders && typeof m.renders === 'object' ? Object.fromEntries(Object.entries(m.renders).map(([k, v]) => [k, v && typeof v === 'object' ? { model: v.model } : v])) : m.renders;
+  if (m.normal_map_of !== undefined) meta.normal_map_of = m.normal_map_of;
+  if (m.ctm !== undefined) meta.ctm = m.ctm && typeof m.ctm === 'object' ? { base: m.ctm.base, method: m.ctm.method } : m.ctm;
+  if (m.texture !== undefined) meta.texture = m.texture;
+  if (m.anchors !== undefined) meta.anchors = m.anchors ? keysOf(m.anchors) : m.anchors;
+  return { frameHeight: c.frameHeight || null, layers: c.layers.map((l) => ({ name: l.name, visible: l.visible })), animations: keysOf(c.animations || {}), meta };
+}
 
 const isRigPartsDoc = (d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object';
 

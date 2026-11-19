@@ -39,8 +39,9 @@ function canvasKind(d) {
   return 'canvas';
 }
 
+// canvases come from engine.canvasViews(): index fields, no canvas file is opened
 export function assetIndex(engine) {
-  const canvases = [...engine.docs.values()].sort((a, b) => a.name.localeCompare(b.name, 'en')).map((d) => ({
+  const canvases = [...engine.canvasViews()].sort((a, b) => a.name.localeCompare(b.name, 'en')).map((d) => ({
     name: d.name, project: d.project, width: d.width, height: d.frameHeight || d.height, frames: d.frames,
     layers: d.layers.map((l) => ({ name: l.name, visible: l.visible })), animations: Object.keys(d.animations || {}),
     version: `${d.version}-${d.updated}`, updated: d.updated, kind: canvasKind(d),
@@ -48,12 +49,12 @@ export function assetIndex(engine) {
     model: d.meta?.renders ? Object.values(d.meta.renders).map((r) => r?.model).find(Boolean) : undefined,
     texture: d.meta?.texture, anchors: d.meta?.anchors ? Object.keys(d.meta.anchors) : undefined,
   }));
-  const rigs = [...engine.docs.values()].filter((d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object').map((d) => {
+  const rigs = [...engine.canvasViews()].filter((d) => /_parts$/.test(d.name) && d.meta?.rig && typeof d.meta.rig === 'object').map((d) => {
     const name = d.name.slice(0, -6), r = d.meta.rig;
     return {
       name, canvas: d.name, project: d.project, frame: r.frame, views: r.views, mirror: Object.keys(r.mirror || {}),
       parts: Object.keys(r.parts || {}), poses: Object.keys(r.poses || {}), presets: Object.keys(r.presets || {}), template: r.template,
-      outputs: [...engine.docs.values()].filter((o) => o.meta?.rig === name).map((o) => o.name),
+      outputs: [...engine.canvasViews()].filter((o) => o.meta?.rig === name).map((o) => o.name),
       version: `${d.version}-${d.updated}`,
     };
   }).sort((a, b) => a.name.localeCompare(b.name, 'en'));
