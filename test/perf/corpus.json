@@ -277,79 +277,79 @@
   "look-clay": {
    "reply": "dbe521c33705de1b7cd7804f8f7af05b588a080de6fc9b44ddacb7112f022b8b",
    "files": {
-    "out/sheet-clay.png": "5048bcb6734e025d2caead48b3ebd66d706212ce10372e79027b8608d782cf23"
+    "out/sheet-clay.png": "47a276882da6ad8abe63c9e19bfbd2819b90d7363e96a7262eef6ad0b632e4da"
    },
    "removed": []
   },
   "look-colors": {
    "reply": "abdfb8ba6fb2f2b3f1b5f7568f4cde3f8fe611f7086bbe38057c37fccd4837c1",
    "files": {
-    "out/sheet-colors.png": "454e26a4820510e02bf0b8736058ea5bed0def43176590fe168b5727b4cc09c0"
+    "out/sheet-colors.png": "356db160a52e9502f6ada66574fa2c037cdf4d7aa5f77023cf275f79be3759ea"
    },
    "removed": []
   },
   "look-glass": {
    "reply": "8bb30a53de5e46804627506d7e7487abec25509087d65343ddda1b9e29a2879e",
    "files": {
-    "out/sheet-glass.png": "050345848bc224d8dc561c64df3e0503c68b9016d37350bf59f3365b2807eb93"
+    "out/sheet-glass.png": "e5d564eab927177d56182546277403addda33770f1304effe9295f62342a1f16"
    },
    "removed": []
   },
   "look-head": {
    "reply": "17dece04b263b017a8aab763fce72d021bc4fa33006a31b9888071736e806ca9",
    "files": {
-    "out/sheet-head.png": "14a19b9c0f1bd621340e74f3cb7c4679f7efe55fa1244d3912b16d408b43275e"
+    "out/sheet-head.png": "010722b750e75a0b191ab267e6c4a98265c44d3875e4f7b5e13e114a55abee6c"
    },
    "removed": []
   },
   "look-maps": {
    "reply": "fd65a0fd387f497800e9b6187a0c84dcde86750cfd6b962f3f58967b4c3e775c",
    "files": {
-    "out/sheet-maps.png": "10e7b68b86747f1cb7536e442468306055575c6bd9527156f89858a73744feea"
+    "out/sheet-maps.png": "95d4bb3ba65f82b0db4f0003c2cca6c2fbcade6f9e486aa97e5f80ad4e71589d"
    },
    "removed": []
   },
   "look-maps-tiled": {
    "reply": "d3f9ca59adf0c39008e58e5fe704e488e055228753d8b5de43e58bd308c6da3a",
    "files": {
-    "out/sheet-maps-tiled.png": "162d1f36e7bb1358c82428eb89531e9d2ccebf069f42c27ac99f940a936832d0"
+    "out/sheet-maps-tiled.png": "2309c660874aa5bf18b457e8310d0ca2b4d4dcd9a84ad4c37c369fc874652055"
    },
    "removed": []
   },
   "look-place": {
    "reply": "8225788d86e56a5c7a84cffdf04855ea835e29c2355e9d248506246abc67b234",
    "files": {
-    "out/sheet-place.png": "84b308a941bb64308ca0e32a719eafd79440393a31bd090f7fc895ddf4299529"
+    "out/sheet-place.png": "78cf5ee57839a98b337e920fad35b370c8b7381bd37ef90983545b8e7c0c8e68"
    },
    "removed": []
   },
   "look-textured": {
    "reply": "e395796289fe79bed89ff441a0bd43b2f8dab3da7304e3fbd48ff205a9d244c9",
    "files": {
-    "out/sheet-textured.png": "bced937b9978d9de84191e3f50c28e586dd9f7df3b6142617aade218791bac91"
+    "out/sheet-textured.png": "264bee733cbaa3497422650b7550675c1930601eed6489d25efb032ad73a4ad5"
    },
    "removed": []
   },
   "look-textured-2048": {
    "reply": "4f54f89049d04c32e4055d422fb04df2e6d793d69cef3846089e55d45ae988ee",
    "files": {
-    "out/sheet-textured-2048.png": "e2f97f0c7008b57772425d201050bbe5a11b890ed682eeed9c1416d3bf77a6d0"
+    "out/sheet-textured-2048.png": "63f41872d7586d9d920be34a94aa2321e27bd9ae103f2f4128999d9faba7c23e"
    },
    "removed": []
   },
   "look-three": {
    "reply": "ddd5d4a7504caf90f3e2dc042c80ac78559d7a60c4338c586a612162fdad57f5",
    "files": {
-    "out/sheet-clay.png": "5048bcb6734e025d2caead48b3ebd66d706212ce10372e79027b8608d782cf23",
-    "out/sheet-colors.png": "454e26a4820510e02bf0b8736058ea5bed0def43176590fe168b5727b4cc09c0",
-    "out/sheet-textured.png": "bced937b9978d9de84191e3f50c28e586dd9f7df3b6142617aade218791bac91"
+    "out/sheet-clay.png": "47a276882da6ad8abe63c9e19bfbd2819b90d7363e96a7262eef6ad0b632e4da",
+    "out/sheet-colors.png": "356db160a52e9502f6ada66574fa2c037cdf4d7aa5f77023cf275f79be3759ea",
+    "out/sheet-textured.png": "264bee733cbaa3497422650b7550675c1930601eed6489d25efb032ad73a4ad5"
    },
    "removed": []
   },
   "look-weapon": {
    "reply": "ca56d053d526585f1a0b1e24960185f328822db10484def9a76f2df7efea6e13",
    "files": {
-    "out/sheet-weapon.png": "af7b7e6eecd2418779441c423d5c37e2b258ee97514c446927d1972d98f5cfda"
+    "out/sheet-weapon.png": "2f61fe69935290ed407bfb6c9b45bff60067b647f0e5d412916393eb1a98b810"
    },
    "removed": []
   },

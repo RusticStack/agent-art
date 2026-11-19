@@ -54,3 +54,17 @@ Rules every kernel keeps, so the three modes give the same bits:
 - `x ** 2` in the TypeScript is `x * x` in a kernel: `Math.pow(x, 2)` is exact in both the default and the legacy `pow`.
 
 Proof: `test/3d/kernel/native-kernels.test.ts` runs TypeScript, WASM and native on seeded inputs and compares every number by its bits (weld map, crossing pairs with flags and points, `checkMesh` and `selfCrossings` reports, two-set crossings, subset and whole-mesh skinning); `test/3d/surface/occlusion-kernels.test.ts` compares the ray tree with the one it replaced (`bvh-reference.ts`) and the occlusion counts and every baked map in TypeScript, WASM and native on 1, 4 and 24 threads. A mode whose file is not built is skipped with its reason; `AGENT_ART_KERNELS_REQUIRE=1` makes that a failure (the native workflow sets it). The corpus passes in the default mode (native when built).
+
+## The cpu renderer of record (B5)
+
+From package B5 the look sheets are drawn by the Rust CPU renderer (`native/render`) whenever it loads; `AGENT_ART_RENDERER=browser` keeps the page. Sheets the cpu path cannot draw (`cpuUnsupported` in `src/core3d/look/compose.ts`: references, marks, fit, faults, perspective cameras, hard edges, a blurred surround backdrop, a .glb's own textures, a cut-out casting shadows) still go to the page. Native, WASM and 1, 4, 24 threads give the same RGBA (`test/3d/look/lit-identity.test.ts`, `surface-identity.test.ts`, `probe-identity.test.ts`).
+
+One approved corpus update (the owner accepted the cpu pictures in B3 and B4): the eleven lit-sheet rows below changed; every other row is the same, also with `--pow-legacy`. Replies did not change, only the sheet PNGs.
+
+| row | reason |
+|---|---|
+| look-clay, look-colors, look-three (its three sheets) | drawn by the cpu backend (B3 lighting, linear resolve, vector labels) |
+| look-textured, look-textured-2048 | cpu backend (B4 maps, prefilter, split sum) |
+| look-glass | cpu backend (thin glass, clear coat, stated surround) |
+| look-weapon, look-head, look-place | cpu backend; with shadows they also take the B5 shadow changes (the mat's key shadow darkened on encoded values as the page does; cone penumbra = the softness over 2 R) |
+| look-maps, look-maps-tiled (new in B5, first recorded on the browser) | cpu backend; tiled also takes the file-tangent fix (tangents turn with the model) |
