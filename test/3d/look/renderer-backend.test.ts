@@ -1,5 +1,6 @@
-// The renderer seam (OPT18 plan, package B1): AGENT_ART_RENDERER names the backend; unset, empty
-// or "browser" is the headless browser, any other name is refused before a browser starts.
+// The renderer seam (OPT18 plan, packages B1 and B5): AGENT_ART_RENDERER names the backend; unset
+// or empty is the cpu renderer (B5) when it is built, "browser" the headless browser, any other
+// name is refused before a browser starts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -9,11 +10,11 @@ import {
   rendererState,
 } from "../../../src/core3d/backends/renderer.ts";
 
-test("renderer backend: unset, empty and browser give the browser backend", () => {
+test("renderer backend: unset and empty give the cpu backend (built), browser the browser", () => {
   assert.deepEqual([...RENDERER_BACKENDS], ["browser", "cpu"]);
   assert.equal(rendererBackend({ AGENT_ART_RENDERER: "CPU" }), "cpu");
-  assert.equal(rendererBackend({}), "browser");
-  assert.equal(rendererBackend({ AGENT_ART_RENDERER: "" }), "browser");
+  assert.equal(rendererBackend({}), "cpu");
+  assert.equal(rendererBackend({ AGENT_ART_RENDERER: "" }), "cpu");
   assert.equal(rendererBackend({ AGENT_ART_RENDERER: " Browser " }), "browser");
 });
 

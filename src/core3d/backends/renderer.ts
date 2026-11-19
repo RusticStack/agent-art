@@ -365,20 +365,23 @@ async function loadStudio(page: Page): Promise<void> {
 }
 
 /**
- * The renderer backends by name. "browser" (the default): headless Chromium drawing with three.js.
- * "cpu": the Rust CPU renderer (native/render, OPT18 plan section B) as far as it goes; today the
- * browser still draws the pictures, and the id and mask passes and the numbers measured on them
- * (outline, distance transform, largest gap) run in Node in native/render.
+ * The renderer backends by name. "cpu" (the default, package B5): the Rust CPU renderer
+ * (native/render, OPT18 plan section B) draws clay, colour, textured and materials sheets and the
+ * look's probes, and runs the id and mask passes and their numbers; a sheet it cannot draw
+ * (`cpuUnsupported`) still opens the browser. "browser": headless Chromium drawing with three.js.
  */
 export const RENDERER_BACKENDS = ["browser", "cpu"] as const;
 export type RendererBackend = (typeof RENDERER_BACKENDS)[number];
 
-/** The backend named by AGENT_ART_RENDERER (unset or empty: "browser"); an unknown name throws. */
+/**
+ * The backend named by AGENT_ART_RENDERER; unset or empty: "cpu" when the native renderer (or its
+ * WASM file) loads, else "browser". An unknown name throws.
+ */
 export function rendererBackend(
   env: Record<string, string | undefined> = process.env,
 ): RendererBackend {
   const v = (env.AGENT_ART_RENDERER ?? "").trim().toLowerCase();
-  if (!v) return "browser";
+  if (!v) return kernels()?.raster ? "cpu" : "browser";
   const known = RENDERER_BACKENDS.find((b) => b === v);
   if (!known)
     throw new Error(

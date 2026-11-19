@@ -131,18 +131,25 @@ export function baseCube(e: EnvKind): Float32Array {
 
 const memo = new Map<string, Float32Array>();
 
-/** Folder of the prefilter cache: the shared home's cache (AGENT_ART_HOME, else ~/.agent-art). */
-function cacheDir(): string {
-  const home =
-    process.env.AGENT_ART_HOME ?? path.join(os.homedir(), ".agent-art");
-  return path.join(home, "cache", "render-env");
+/**
+ * <home>/cache/render-env: home from the argument (the Engine's `sharedHome`, A1's store seam:
+ * the prefilter belongs to the top home, never to a project's store), else AGENT_ART_HOME,
+ * else ~/.agent-art, as the other core3d caches (surface, hard-build).
+ */
+export function renderEnvDir(home?: string): string {
+  const h =
+    home ?? process.env.AGENT_ART_HOME ?? path.join(os.homedir(), ".agent-art");
+  return path.join(h, "cache", "render-env");
 }
 
-/** The prefiltered surround, from memory, the disk cache or a new prefilter (then stored). */
+/**
+ * The prefiltered surround, from memory, the disk cache or a new prefilter (then stored).
+ * `home`: the shared home whose cache holds it (default as `renderEnvDir`).
+ */
 export function prefiltered(
   e: EnvKind,
   raster: RasterKernels,
-  opt: { threads?: number; disk?: boolean } = {},
+  opt: { threads?: number; disk?: boolean; home?: string } = {},
 ): { env: Float32Array; cold: boolean } {
   const key = createHash("sha256")
     .update(JSON.stringify({ e, v: ENV_VERSION, abi: RENDER_ABI }))
@@ -150,7 +157,7 @@ export function prefiltered(
     .slice(0, 24);
   const m = memo.get(key);
   if (m) return { env: m, cold: false };
-  const file = path.join(cacheDir(), `${key}.f32`);
+  const file = path.join(renderEnvDir(opt.home), `${key}.f32`);
   const disk = opt.disk !== false;
   if (disk && fs.existsSync(file)) {
     const b = fs.readFileSync(file);
