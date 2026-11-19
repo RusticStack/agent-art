@@ -183,3 +183,20 @@ The compose alone (run3d's `compose + report` line, median of 3 or 5), pairs run
 The pistol's wall-time row is worse: that run was under the heavier load. In the back-to-back pair the pistol's native and js runs are within noise, and the grip gains 8 to 25 %. Allocation (independent of load) halved on every case. The native step gives the pistol under 20 % over step 3. That is the brief's stop rule: stopped there.
 
 Corpus: `--check` and `--check --pow-legacy` all same (2000-canvas cases not run).
+
+## OPT6 broker per home (branch `wp/OPT6-broker`, 2026-11-19)
+
+`node scripts/perf/pipelines.mjs --mode in-process|broker [--pipelines 4]`, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT6/perf`. Four (or eight) pipelines of 20 `art_model render` calls each (`kit_rig`, clip `sway`, 16 frames, 160x120) run at the same time on one home: `canvases-200` plus the kit models. Each call is a fresh `agent-art tool` process. "Total" is the sum over pipelines of each pipeline's largest client peak RSS (the clients alive at one time) plus the broker's own peak RSS (`process.resourceUsage().maxRSS`, all its threads). Before = `next/core3d` 7f4b9a53 in a side worktree; after = this branch with its defaults (2 threads on 24 logical cores, young generation 8 MB per thread). Runs alternated before / after, back to back, 31 to 33 GB free.
+
+| pipelines | wall ms before | after | total peak MB before | after | client peak MB before | after | broker peak MB |
+|---|---|---|---|---|---|---|---|
+| 4 x 20 | 7928 (7833-7985) | 7300 (7233-7383) | 539 (538-540) | 504 (497-508) | 131 | 66 | 240 (233-243) |
+| 8 x 20 (one run each) | 11723 | 14332 | 1092 | 775 | 132 | 66 | 246 |
+
+Replies (paths normalised) and every file of the home are the same bytes in both modes, in every run (`replies_sha`, `files_sha`).
+
+Other broker settings on 4 x 20 (one run each, same session): 1 thread 10761 ms / 493 MB; 2 threads with the default young generation 7368 ms / 587 MB; 4 threads 6878 to 7599 ms / 857 to 901 MB (8 MB young: 7834 ms / 678 MB). Each thread holds its own copy of the program, so the memory is saved only while there are fewer threads than callers; with 8 callers on 2 threads the calls queue and the wall time is 22 % longer. `AGENT_ART_BROKER_THREADS` sets the count.
+
+The in-process path of this branch (`AGENT_ART_NO_BROKER=1`), 4 x 20: 7554 ms, 537 MB, client 132 MB (same as before).
+
+Corpus: `--check`, `--check --pow-legacy` and `--check --broker` (every tool case through a broker started by the call) all same, 34 of 34 cases.
