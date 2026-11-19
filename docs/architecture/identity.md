@@ -97,3 +97,11 @@ Rows with no CAD mesh (2D, audio, kits, rigs, wear, the mesh-library loop, look-
 ## B6: rows re-recorded after merging B5 with OPT11d
 
 look-textured, look-textured-2048 and look-three were changed by both B5 (cpu backend) and OPT11d (canonical CAD mesh in the textured case's bake). They are recorded once on the merged code, so they carry both changes. Every other row is the one from the side that changed it. B6's moved sheet kinds (cameras, shadow length, marks, faults, fit, hard edges, seams) appear in no corpus case, so no row changed because of them.
+
+## B6b: rows changed by the moved kinds
+
+| row | why |
+|---|---|
+| look-glass | the see-through material is drawn in two layers (back faces, then front faces), as the page's double-sided transmission is; the pane is darker and bluer, closer to the page |
+
+Every other row is the same on `--check` and `--check --pow-legacy` (all cases, including the two 2000 cases). No other corpus case uses glass regions, a blurred surround backdrop, detail maps, a bump, a cut-out with shadows or a .glb's own textures.
