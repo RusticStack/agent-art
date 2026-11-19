@@ -1,6 +1,24 @@
 // Contact sheets: lay out many images in a labelled grid (project review, animation filmstrips).
 import { FONT, FONT_H, textWidth, MAX_PIXELS } from './doc.js';
-import { blendOver } from './color.js';
+const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+const BG = [32, 35, 42, 255], CHECK_DARK = [56, 60, 68, 255], CHECK_LIGHT = [72, 76, 86, 255];
+
+/** blendOver(out[o..o+3], [r, g, b, a]) written back into out, with no arrays made (same arithmetic). */
+function blendInto(out, o, r, g, b, a) {
+  const sa = (a / 255) * 1;
+  if (sa <= 0) return;
+  const da = out[o + 3] / 255;
+  const oa = sa + da * (1 - sa);
+  if (oa <= 0) {
+    out[o] = out[o + 1] = out[o + 2] = out[o + 3] = 0;
+    return;
+  }
+  const r0 = out[o], g0 = out[o + 1], b0 = out[o + 2];
+  out[o] = clamp255((r * sa + r0 * da * (1 - sa)) / oa);
+  out[o + 1] = clamp255((g * sa + g0 * da * (1 - sa)) / oa);
+  out[o + 2] = clamp255((b * sa + b0 * da * (1 - sa)) / oa);
+  out[o + 3] = clamp255(oa * 255);
+}
 
 /** Nearest-neighbour resize of an RGBA image to fit inside boxW x boxH (keeps aspect). */
 function fitImage(img, boxW, boxH = boxW) {
@@ -10,7 +28,11 @@ function fitImage(img, boxW, boxH = boxW) {
   const out = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const sx = Math.min(img.width - 1, Math.floor(x / f)), sy = Math.min(img.height - 1, Math.floor(y / f));
-    out.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * w + x) * 4);
+    const s = (sy * img.width + sx) * 4, o = (y * w + x) * 4;
+    out[o] = img.data[s];
+    out[o + 1] = img.data[s + 1];
+    out[o + 2] = img.data[s + 2];
+    out[o + 3] = img.data[s + 3];
   }
   return { width: w, height: h, data: out };
 }
@@ -48,21 +70,43 @@ export function packImages(items, { cell, columns, labels = true, padding = 6, c
   const { W, H, cols, cellW, cellH, labelH, fits } = packSize(items.length, boxW, boxH, { columns, labels, lines, padding });
   if (!fits) throw new Error(`Sheet would be ${W}x${H}; lower scale/cell or use limit/offset paging`);
   const out = new Uint8ClampedArray(W * H * 4);
-  for (let i = 0; i < out.length; i += 4) out.set([32, 35, 42, 255], i);
+  out.set(BG, 0);
+  for (let n = 4; n < out.length; n *= 2) out.copyWithin(n, 0, Math.min(n, out.length - n));
   const put = (x, y, c) => {
     if (x < 0 || y < 0 || x >= W || y >= H) return;
-    const o = (y * W + x) * 4;
-    out.set(blendOver([out[o], out[o + 1], out[o + 2], out[o + 3]], c), o);
+    blendInto(out, (y * W + x) * 4, c[0], c[1], c[2], c[3]);
   };
   items.forEach((it, i) => {
     const cx = padding + (i % cols) * (cellW + padding), cy = padding + Math.floor(i / cols) * (cellH + padding);
     const img = fitImage(it.img, boxW, boxH);
-    const ox = cx + Math.floor((cellW - img.width) / 2), oy = cy + Math.floor((boxH - img.height) / 2);
-    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
-      const p = (y * img.width + x) * 4;
-      const c = [img.data[p], img.data[p + 1], img.data[p + 2], img.data[p + 3]];
-      const bg = checker ? (((x >> 2) + (y >> 2)) & 1 ? [56, 60, 68, 255] : [72, 76, 86, 255]) : [32, 35, 42, 255];
-      put(ox + x, oy + y, blendOver(bg, c));
+    const iw = img.width, ih = img.height, d = img.data;
+    const ox = cx + Math.floor((cellW - iw) / 2), oy = cy + Math.floor((boxH - ih) / 2);
+    for (let y = 0; y < ih; y++) {
+      const py = oy + y;
+      if (py < 0 || py >= H) continue;
+      for (let x = 0; x < iw; x++) {
+        const px = ox + x;
+        if (px < 0 || px >= W) continue;
+        const p = (y * iw + x) * 4;
+        const bg = checker ? (((x >> 2) + (y >> 2)) & 1 ? CHECK_DARK : CHECK_LIGHT) : BG;
+        // blendOver(bg, c), in scalars with the same arithmetic
+        const sr = d[p], sg = d[p + 1], sb = d[p + 2];
+        const sa = (d[p + 3] / 255) * 1;
+        let r, g, b, a;
+        if (sa <= 0) (r = bg[0]), (g = bg[1]), (b = bg[2]), (a = bg[3]);
+        else {
+          const da = bg[3] / 255;
+          const oa = sa + da * (1 - sa);
+          if (oa <= 0) r = g = b = a = 0;
+          else {
+            r = clamp255((sr * sa + bg[0] * da * (1 - sa)) / oa);
+            g = clamp255((sg * sa + bg[1] * da * (1 - sa)) / oa);
+            b = clamp255((sb * sa + bg[2] * da * (1 - sa)) / oa);
+            a = clamp255(oa * 255);
+          }
+        }
+        blendInto(out, (py * W + px) * 4, r, g, b, a);
+      }
     }
     if (labels) {
       [it.label, it.sub].forEach((t, k) => {
