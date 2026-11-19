@@ -784,8 +784,9 @@ fn hit_of(
         };
     }
     if let Some((mp, mn, _)) = l.mat {
+        // one-sided, as the page's mat (front side only): seen from below it is not there
         let den = dot(d, mn);
-        if den != 0.0 {
+        if den < 0.0 {
             let tt = dot(sub(mp, o), mn) / den;
             if tt > 0.0 {
                 let p = [o[0] + d[0] * tt, o[1] + d[1] * tt, o[2] + d[2] * tt];
@@ -1036,7 +1037,14 @@ pub fn draw(
                             None => 0.0,
                         };
                         // blended over the encoded value, as the page's sheet blends
-                        let mut c = [bg[0] * f, bg[1] * f, bg[2] * f];
+                        // the key's shadow too: the page's shadow catcher darkens the encoded
+                        // backdrop by its opacity (B5; B3 darkened linear light, a lighter shadow)
+                        let mut c = bg;
+                        if f < 1.0 {
+                            for v in c.iter_mut() {
+                                *v = srgb_to_linear(linear_to_srgb(*v) * f);
+                            }
+                        }
                         if a > 0.0 {
                             for v in c.iter_mut() {
                                 *v = srgb_to_linear(linear_to_srgb(clamp01(*v)) * (1.0 - a));

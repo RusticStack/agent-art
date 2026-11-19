@@ -22,6 +22,8 @@ import type {
   SurfaceScene,
 } from "../backends/kernels.ts";
 import { prefiltered } from "./envmap.ts";
+import { lumOf, probeFrame, rowsTimes } from "./probe.ts";
+import type { ProbeInput } from "./probe.ts";
 import type { EnvKind } from "./envmap.ts";
 import type { WireEnvironment } from "./environment.ts";
 import type { WireMaterial } from "./materials.ts";
@@ -162,12 +164,18 @@ export function cpuUnsupported(req: Req): string | null {
     "blur" in req.environment.backdrop
   )
     return "environment.backdrop (the surround blurred)";
+  // the shadow rays (kernels occl.rs) see whole triangles: a cut-out would cast from its cut half
+  if (
+    req.texture &&
+    req.texture.alphaTest !== undefined &&
+    req.look &&
+    req.look.shadows !== false
+  )
+    return "texture.alphaTest (a cut-out casting shadows)";
   if (req.edges === "hard" || req.edges === "both") return "edges";
   if (req.views.some((v) => v.camera)) return "views (camera)";
   const L = req.look;
   if (L) {
-    if (L.check && L.check.length) return "look.check";
-    if (L.probe) return "look.probe";
     if (L.shadow_length !== undefined) return "look.shadow_length";
   }
   if (
@@ -777,6 +785,7 @@ function orthoViewProj(
 }
 
 type LightOut = { dir: V3; col: V3; shadow: boolean };
+type ViewLights = { lights: LightOut[]; up: V3; sky: V3; ground: V3 };
 
 /** The lit params of one view (shade.rs `Lit::parse`). */
 function paramsOf(o: {
@@ -820,6 +829,122 @@ function paramsOf(o: {
 }
 
 const scale3 = (c: V3, k: number): V3 => [c[0] * k, c[1] * k, c[2] * k];
+const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** A probe colour ("#rrggbb", "#rgb" or [r, g, b] 0..1, sRGB) in linear light (three's Color). */
+const colourLin = (c: string | number[]): V3 =>
+  Array.isArray(c) ? linRgb(c) : linHex(c);
+
+/** The probe's inputs in its own frame: the view's lights and up turned so `n` is +z. */
+function probeInput(
+  lt: ViewLights,
+  n: V3,
+  colour: V3,
+  roughness: number,
+  metalness: number,
+  env: number,
+  envData: Float32Array,
+  tone: number,
+): ProbeInput {
+  const fr = probeFrame(n);
+  // probe frame to the surround's space: the frame's rows as columns (the studio surround is
+  // in world axes)
+  const envRot = [
+    fr[0][0],
+    fr[1][0],
+    fr[2][0],
+    fr[0][1],
+    fr[1][1],
+    fr[2][1],
+    fr[0][2],
+    fr[1][2],
+    fr[2][2],
+  ];
+  return {
+    lights: lt.lights.map((l) => ({ dir: rowsTimes(fr, l.dir), col: l.col })),
+    up: rowsTimes(fr, lt.up),
+    sky: lt.sky,
+    ground: lt.ground,
+    colour,
+    roughness,
+    metalness,
+    env: envData.length ? env : 0,
+    envData,
+    envRot,
+    tone,
+  };
+}
+
+const PROBE_POS = Float64Array.from([
+  -2, -2, 0, 2, -2, 0, 2, 2, 0, -2, -2, 0, 2, 2, 0, -2, 2, 0,
+]);
+const PROBE_TRI = Uint32Array.from([0, 1, 2, 3, 4, 5]);
+const PROBE_NRM = Float64Array.from([
+  0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+]);
+// orthographic, looking down -z over x, y in -1..1: the eye ray is exactly (0, 0, -1)
+const PROBE_VP = Float64Array.from([
+  1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -0.5, 0, 0, 0, 0, 1,
+]);
+
+/** One probe drawn by the renderer: a 4 x 4 picture of the square, its pixel (1, 1). */
+export function cpuProbe(raster: RasterKernels, p: ProbeInput): V3 {
+  const extra = new Float64Array(EXTRA);
+  extra[1] = -1;
+  for (let i = 0; i < 9; i++) extra[5 + i] = p.envRot[i];
+  extra[14] = p.env > 0 ? 1 : 0;
+  const s: LitScene = {
+    pos: PROBE_POS,
+    tri: PROBE_TRI,
+    nrm: PROBE_NRM,
+    col: new Float64Array(6),
+    lines: new Float64Array(0),
+    viewProj: PROBE_VP,
+    params: paramsOf({
+      bg: [0, 0, 0],
+      roughness: 0.85,
+      up: p.up,
+      sky: p.sky,
+      ground: p.ground,
+      tone: p.tone,
+      samples: 0,
+      tanCone: 0,
+      dist: 0,
+      bias: 0,
+      mat: null,
+      lights: p.lights.map((l) => ({ dir: l.dir, col: l.col, shadow: false })),
+    }),
+    tree: null,
+    surface: {
+      uv: new Float64Array(0),
+      tan: new Float64Array(0),
+      matOf: new Uint32Array(0),
+      mats: Float64Array.from([
+        2,
+        ...p.colour,
+        p.roughness,
+        p.metalness,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        p.env,
+        0,
+      ]),
+      extra,
+      maps: [EMPTY_U8, EMPTY_U8, EMPTY_U8, EMPTY_U8],
+      env: p.env > 0 ? p.envData : new Float32Array(0),
+      contact: new Float32Array(0),
+    },
+  };
+  const { rgba } = raster.shade(s, 4, 4, { threads: 1 });
+  const i = (1 * 4 + 1) * 4;
+  return [rgba[i], rgba[i + 1], rgba[i + 2]];
+}
 const linRgb = (c: number[]): V3 => [
   srgbToLinear(c[0]),
   srgbToLinear(c[1]),
@@ -835,6 +960,14 @@ type SurfacePlan = {
   glass: Set<number>;
   /** A stated surround keeps only the key light. */
   keyOnly: boolean;
+  /** The prefiltered surround, or empty. */
+  envData: Float32Array;
+  /**
+   * The textured mode's own studio as the scene's surround (studio.js `scene.environment`), at
+   * the look's environment times the exposures: the probes' surround strength before their own
+   * material's; 0 without it.
+   */
+  sceneEnv: number;
   scene(model: Model, q: Q, look: LookFrame | null): SurfaceScene;
 };
 
@@ -970,6 +1103,9 @@ function surfaceOf(
   return {
     glass,
     keyOnly: !!stated && stated.lights === "key",
+    envData,
+    sceneEnv:
+      tex && !stated && tex.environment !== false && env ? sceneEnv * ex : 0,
     scene(model, q, look) {
       const extra = new Float64Array(EXTRA);
       extra[0] = tex && tex.metallicRoughness ? tex.occlusion || 0 : 0;
@@ -1084,6 +1220,75 @@ export function cpuSheet(
   }
   const fillDir: V3 = unit([k0[0] <= 0 ? 0.8 : -0.8, -0.1, 0.45]);
   const rimDir: V3 = unit([0.2, 0.5, -0.8]);
+  // the lights of one view (the model turned by q): the studio's or the look's, exposure applied
+  const lightsAt = (q: Q): ViewLights => {
+    const lights: LightOut[] = [];
+    let up: V3 = [0, 1, 0],
+      sky: V3 = [1, 1, 1],
+      ground: V3 = linHex("#9aa0a8"),
+      hemi = 0.55 / rest;
+    if (!L) {
+      const kd = keyWorld ? qRot(q, keyWorld) : keyDir;
+      lights.push({
+        dir: kd,
+        col: [KEY_STRENGTH, KEY_STRENGTH, KEY_STRENGTH],
+        shadow: false,
+      });
+      lights.push({
+        dir: fillDir,
+        col: scale3([1, 1, 1], FILL_STRENGTH / rest),
+        shadow: false,
+      });
+      lights.push({
+        dir: rimDir,
+        col: scale3([1, 1, 1], 0.35 / rest),
+        shadow: false,
+      });
+      lights.push({
+        dir: qRot(q, [0, -1, 0]),
+        col: scale3([1, 1, 1], BOUNCE_STRENGTH / rest),
+        shadow: false,
+      });
+    } else {
+      const lx = L.exposure ?? 1;
+      const lf = look!;
+      const kd = unit(qRot(q, lf.keyModel));
+      const ks = (L.key ?? KEY_STRENGTH) * lx;
+      lights.push({
+        dir: kd,
+        col: scale3(linHex(L.key_colour ?? "#ffffff"), ks),
+        shadow: L.shadows !== false,
+      });
+      if ((L.top ?? 0) > 0)
+        lights.push({
+          dir: unit(qRot(q, lf.upM)),
+          col: scale3([1, 1, 1], L.top! * lx),
+          shadow: false,
+        });
+      lights.push({
+        dir: fillDir,
+        col: scale3([1, 1, 1], (L.fill ?? 0.25) * lx),
+        shadow: false,
+      });
+      lights.push({
+        dir: rimDir,
+        col: scale3([1, 1, 1], (L.rim ?? 0.2) * lx),
+        shadow: false,
+      });
+      up = unit(qRot(q, lf.upM));
+      sky = linHex(L.sky ?? "#ffffff");
+      ground = linHex(L.underside ?? "#2a2e34");
+      hemi = (L.ambient ?? 0.55) * lx;
+    }
+    // a stated surround is the soft light: only the key stays
+    if (surf && surf.keyOnly) {
+      lights.splice(1);
+      hemi = 0;
+    }
+    for (const l of lights) l.col = scale3(l.col, ex);
+    hemi *= ex;
+    return { lights, up, sky: scale3(sky, hemi), ground: scale3(ground, hemi) };
+  };
   for (const [i, view] of views.entries()) {
     const c = i % cols,
       rr = Math.floor(i / cols);
@@ -1119,100 +1324,39 @@ export function cpuSheet(
       depth * 4 + 1,
       b.z1 + depth + 0.5,
     );
-    const lights: LightOut[] = [];
-    let up: V3 = [0, 1, 0],
-      sky: V3 = [1, 1, 1],
-      ground: V3 = linHex("#9aa0a8"),
-      hemi = 0.55 / rest;
+    const lt = lightsAt(q);
+    const lights = lt.lights;
     let mat: { p: V3; n: V3; op: number } | null = null;
     let tree: LitScene["tree"] = null;
     let tanCone = 0,
       dist = 0,
       bias = 0;
-    if (!L) {
-      const kd = keyWorld ? qRot(q, keyWorld) : keyDir;
-      lights.push({
-        dir: kd,
-        col: [KEY_STRENGTH, KEY_STRENGTH, KEY_STRENGTH],
-        shadow: false,
-      });
-      lights.push({
-        dir: fillDir,
-        col: scale3([1, 1, 1], FILL_STRENGTH / rest),
-        shadow: false,
-      });
-      lights.push({
-        dir: rimDir,
-        col: scale3([1, 1, 1], 0.35 / rest),
-        shadow: false,
-      });
-      lights.push({
-        dir: qRot(q, [0, -1, 0]),
-        col: scale3([1, 1, 1], BOUNCE_STRENGTH / rest),
-        shadow: false,
-      });
-    } else {
-      const lx = L.exposure ?? 1;
+    if (L && L.shadows !== false) {
       const lf = look!;
-      const shadows = L.shadows !== false;
-      const kd = unit(qRot(q, lf.keyModel));
-      const ks = (L.key ?? KEY_STRENGTH) * lx;
-      lights.push({
-        dir: kd,
-        col: scale3(linHex(L.key_colour ?? "#ffffff"), ks),
-        shadow: shadows,
-      });
-      if ((L.top ?? 0) > 0)
-        lights.push({
-          dir: unit(qRot(q, lf.upM)),
-          col: scale3([1, 1, 1], L.top! * lx),
-          shadow: false,
-        });
-      lights.push({
-        dir: fillDir,
-        col: scale3([1, 1, 1], (L.fill ?? 0.25) * lx),
-        shadow: false,
-      });
-      lights.push({
-        dir: rimDir,
-        col: scale3([1, 1, 1], (L.rim ?? 0.2) * lx),
-        shadow: false,
-      });
-      up = unit(qRot(q, lf.upM));
-      sky = linHex(L.sky ?? "#ffffff");
-      ground = linHex(L.underside ?? "#2a2e34");
-      hemi = (L.ambient ?? 0.55) * lx;
-      if (shadows) {
-        const bvh = new Bvh(pos, solidTri);
-        const d = bvh.data();
-        tree = { box: d.box, node: d.node, tv: d.tv };
-        // the cone: the stated softness reached a quarter of R from the caster
-        tanCone = Math.min(0.2, Math.max(0.002, lf.soft / (0.25 * lf.R)));
-        dist = 4 * lf.R;
-        bias = Math.max(lf.R * 5e-4, 1e-5);
-        if (L.ground) {
-          const p0 = qRot(lf.qUp, [0, lf.minY - lf.R * 0.0045, 0]);
-          mat = {
-            p: qRot(q, p0),
-            n: unit(qRot(q, lf.upM)),
-            op: L.shadow ?? 0.35,
-          };
-        }
+      const bvh = new Bvh(pos, solidTri);
+      const d = bvh.data();
+      tree = { box: d.box, node: d.node, tv: d.tv };
+      // the cone: the penumbra (2 x length x tan) is the stated softness where the shadow has
+      // been cast across the model's size (2 R), as the page blurs its mat shadow to the
+      // softness (B5; B3 reached it at R / 4, 8 times wider, so a hard key was not hard)
+      tanCone = Math.min(0.2, Math.max(0.0005, lf.soft / (4 * lf.R)));
+      dist = 4 * lf.R;
+      bias = Math.max(lf.R * 5e-4, 1e-5);
+      if (L.ground) {
+        const p0 = qRot(lf.qUp, [0, lf.minY - lf.R * 0.0045, 0]);
+        mat = {
+          p: qRot(q, p0),
+          n: unit(qRot(q, lf.upM)),
+          op: L.shadow ?? 0.35,
+        };
       }
     }
-    // a stated surround is the soft light: only the key stays
-    if (surf && surf.keyOnly) {
-      lights.splice(1);
-      hemi = 0;
-    }
-    for (const l of lights) l.col = scale3(l.col, ex);
-    hemi *= ex;
     const params = paramsOf({
       bg: bgLinNow,
       roughness: 0.85,
-      up,
-      sky: scale3(sky, hemi),
-      ground: scale3(ground, hemi),
+      up: lt.up,
+      sky: lt.sky,
+      ground: lt.ground,
       tone: req.tone != null ? req.tone : -1,
       samples: tree ? SHADOW_SAMPLES : 0,
       tanCone,
@@ -1258,14 +1402,86 @@ export function cpuSheet(
   const statedBg = !!(req.environment && req.environment.backdrop);
   const backdrop =
     L || req.surround === "dark" || statedBg ? bg.toLowerCase() : BACKDROP;
+  // the look's probes: the model unturned (studio.js resets the model and the rig)
+  let values: unknown[] | null = null;
+  let probe: V3[] | null = null;
+  if (L && look) {
+    const lt = lightsAt([0, 0, 0, 1]);
+    const envData = surf ? surf.envData : new Float32Array(0);
+    const sceneEnv = surf ? surf.sceneEnv : 0;
+    const tone = req.tone != null ? req.tone : -1;
+    const at = (
+      n: V3,
+      colour: V3,
+      roughness: number,
+      metalness: number,
+      envMul: number,
+    ) =>
+      cpuProbe(
+        raster,
+        probeInput(
+          lt,
+          n,
+          colour,
+          roughness,
+          metalness,
+          sceneEnv * envMul,
+          envData,
+          tone,
+        ),
+      );
+    if (L.check && L.check.length) {
+      const up = look.upM;
+      const kd = look.keyModel;
+      const kup = dot3(kd, up);
+      let side: V3 = [
+        kd[0] - up[0] * kup,
+        kd[1] - up[1] * kup,
+        kd[2] - up[2] * kup,
+      ];
+      if (dot3(side, side) < 1e-6)
+        side = [1 - up[0] * up[0], -up[1] * up[0], -up[2] * up[0]];
+      side = unit(side);
+      const dirs: [string, V3][] = [
+        ["top", up],
+        ["lit", side],
+        ["far", [-side[0], -side[1], -side[2]]],
+        ["under", [-up[0], -up[1], -up[2]]],
+      ];
+      values = L.check.map((c) => {
+        const row: Record<string, unknown> = { colour: c };
+        for (const [k, n] of dirs)
+          row[k] = lumOf(at(n, colourLin(c), 0.7, 0, ENV_INTENSITY));
+        return row;
+      });
+    }
+    const pr = L.probe as
+      | {
+          normals?: number[][];
+          colour?: string | number[];
+          roughness?: number;
+          metalness?: number;
+        }
+      | undefined;
+    if (pr && pr.normals)
+      probe = pr.normals.map((v) =>
+        at(
+          unit(v as V3),
+          colourLin(pr.colour ?? "#ffffff"),
+          pr.roughness ?? 1,
+          pr.metalness ?? 0,
+          1,
+        ),
+      );
+  }
   return {
     png: encodePNG(width, height, cv.rgba),
     width,
     height,
     tiles,
     backdrop,
-    values: null,
-    probe: null,
+    values,
+    probe,
     overlay: null,
     outlineKey: [],
   } as WireSheet;
