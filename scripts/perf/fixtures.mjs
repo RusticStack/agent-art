@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import { Worker } from 'node:worker_threads';
 
 export const FIXTURES = ['empty', 'canvases-200', 'canvases-2000', 'kit', 'hard-store'];
 
@@ -60,17 +62,21 @@ export async function buildFixture(name, home, seed = 1) {
       // 2,000 canvases, made 100 at a time in a side home each (one home slows every call down
       // with its size), then moved into the fixture's canvases folder. Same seed sequence.
       const main = engine;
-      const side = path.join(home, '..', `${path.basename(home)}-side`);
-      await canvases(tool, r, 2000, (i) => {
-        if (i % 100) return;
-        if (engine !== main) { engine.flush(); moveCanvases(side, home); }
+      const workers = fixtureWorkers();
+      if (workers > 0) calls += await canvasesParallel(home, r, 2000, workers);
+      else {
+        const side = path.join(home, '..', `${path.basename(home)}-side`);
+        await canvases(tool, r, 2000, (i) => {
+          if (i % 100) return;
+          if (engine !== main) { engine.flush(); moveCanvases(side, home); }
+          fs.rmSync(side, { recursive: true, force: true });
+          engine = new Engine({ home: side });
+        });
+        engine.flush();
+        moveCanvases(side, home);
         fs.rmSync(side, { recursive: true, force: true });
-        engine = new Engine({ home: side });
-      });
-      engine.flush();
-      moveCanvases(side, home);
-      fs.rmSync(side, { recursive: true, force: true });
-      engine = main;
+        engine = main;
+      }
       // one start on the full home, so its canvas index (when the engine keeps one) is in the fixture
       new Engine({ home }).flush();
     }
@@ -87,6 +93,68 @@ function moveCanvases(from, to) {
   const src = path.join(from, 'canvases'), dst = path.join(to, 'canvases');
   fs.mkdirSync(dst, { recursive: true });
   for (const f of fs.readdirSync(src)) if (f.endsWith('.json')) fs.renameSync(path.join(src, f), path.join(dst, f));
+}
+
+/** Worker threads for the canvases-2000 build: PERF_FIXTURE_WORKERS (0 = the sequential build in
+ *  this thread), else one per free core, at most one per 700 MB of free memory, at most 8. */
+export function fixtureWorkers() {
+  const e = process.env.PERF_FIXTURE_WORKERS;
+  if (e !== undefined && e !== '') return Math.max(0, Math.floor(Number(e)) || 0);
+  const byMem = Math.floor(os.freemem() / (700 * 1048576));
+  return Math.max(1, Math.min(8, os.availableParallelism() - 1, byMem));
+}
+
+/** The same 2,000 canvases as the sequential build: the calls are planned from the same seed
+ *  sequence first (no call's reply feeds the generator), then each batch of 100 runs in a worker
+ *  in its own side home with a fresh engine, as the sequential build does, and is moved in. */
+async function canvasesParallel(home, r, n, workers) {
+  const batches = [];
+  await canvases(async (t, args) => {
+    if (t === 'art_create_canvas' && Number(args.name.slice(1)) % 100 === 0) batches.push([]);
+    batches.at(-1).push([t, args]);
+  }, r, n);
+  const calls = batches.reduce((s, b) => s + b.length, 0);
+  const pool = Array.from({ length: Math.min(workers, batches.length) }, () => new Worker(new URL('./fixture-worker.mjs', import.meta.url)));
+  let next = 0;
+  const index = {};
+  try {
+    await Promise.all(pool.map(async (w, k) => {
+      while (next < batches.length) {
+        const b = next++;
+        const side = path.join(home, '..', `${path.basename(home)}-side${k}`);
+        const res = await new Promise((resolve, reject) => {
+          w.once('message', resolve);
+          w.once('error', reject);
+          w.postMessage({ side, calls: batches[b] });
+        });
+        w.removeAllListeners('error');
+        if (!res.ok) throw new Error(`canvases-2000 batch ${b}: ${res.error}`);
+        moveCanvases(side, home);
+        takeIndex(side, index);
+        fs.rmSync(side, { recursive: true, force: true });
+      }
+    }));
+  } finally {
+    await Promise.all(pool.map((w) => w.terminate()));
+  }
+  mergeIndex(home, index);
+  return calls;
+}
+
+// Each worker's engine indexed its canvases as it saved them (size, mtime, sha1, listing fields);
+// a rename keeps the mtime, so those entries stay fresh in the fixture's index and the final start
+// on the full home reads only what is not in it, instead of decoding and re-encoding every canvas.
+function takeIndex(side, into) {
+  const p = path.join(side, 'cache', 'canvas-index.json');
+  if (!fs.existsSync(p)) return;
+  Object.assign(into, JSON.parse(fs.readFileSync(p, 'utf8')).entries);
+}
+function mergeIndex(home, entries) {
+  const p = path.join(home, 'cache', 'canvas-index.json');
+  if (!fs.existsSync(p) || !Object.keys(entries).length) return;
+  const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+  j.entries = { ...j.entries, ...entries };
+  fs.writeFileSync(p, JSON.stringify(j));
 }
 
 async function canvases(tool, r, n, before = null) {
