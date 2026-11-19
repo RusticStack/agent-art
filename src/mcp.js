@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Engine } from './engine.js';
-import { startServer, APP_ID, packResult, uiBuildNote } from './server.js';
+import { startServer, APP_ID, packResult, uiBuildNote, EngineHub } from './server.js';
+import { resolveBinding, changeNote, storePath, validSlug, CONFIG_NAME, CONFIG_VERSION, FLAT } from './project.js';
 import { COMMAND_NAMES } from './doc.js';
 import { drawDescription, helpText, TOPICS } from './docs.js';
 import { SKILLS, skillText, skillList } from './skills.js';
@@ -632,9 +633,13 @@ export class Backend {
     this.open = !!open;
     this.home = path.resolve(home);
     this.engine = null;
+    this.hub = null;
     this.remote = false;
     this.server = null;
+    this.project = null; // the session's bound project (null: the flat home); sent with every call
   }
+  /** The Engine of this session's store when hosting (the flat home's when unbound). */
+  local() { return this.project ? this.hub.get(this.project) : this.engine; }
   async init() {
     const pr = await probe(this.port);
     if (pr.ok === true) {
@@ -657,12 +662,13 @@ export class Backend {
     if (!this.engine || !sameHome(this.engine.home, this.home)) {
       this.engine?.flush();
       this.engine = new Engine({ home: this.home });
+      this.hub = new EngineHub(this.engine);
     }
     // the UI always runs with the MCP: if another app holds the port, use the next free one
     const first = this.port;
     for (let port = first; port < first + this.span; port++) {
       try {
-        this.server = await startServer(this.engine, { port });
+        this.server = await startServer(this.engine, { port, hub: this.hub });
         this.port = port;
         log(`UI running at http://localhost:${port}${port !== first ? ` (port ${first} was taken)` : ''} (workspace: ${this.home})`);
         if (this.open) openBrowser(this.uiUrl());
@@ -707,13 +713,13 @@ export class Backend {
   }
   /** ctx (optional): {call, tool} of the MCP tool call the op belongs to (web UI activity timeline). */
   async call(op, args, retry = true, ctx = null) {
-    if (!this.remote) return packResult(await this.engine.run(op, args, 'agent', ctx));
+    if (!this.remote) return packResult(await this.local().run(op, args, 'agent', ctx));
     let r;
     try {
       r = await fetch(`http://127.0.0.1:${this.port}/api/op`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ op, args, source: 'agent', ...(ctx ? { trace: ctx } : {}) }),
+        body: JSON.stringify({ op, args, source: 'agent', ...(ctx ? { trace: ctx } : {}), ...(this.project ? { project: this.project } : {}) }),
       });
     } catch (e) {
       if (!retry) throw e;
@@ -729,14 +735,15 @@ export class Backend {
     try {
       if (!this.remote) {
         if (!this.engine) return;
-        if (ev.phase === 'end') this.engine.activity.toolEnd(ev); else this.engine.activity.toolStart(ev);
+        const e = this.local();
+        if (ev.phase === 'end') e.activity.toolEnd(ev); else e.activity.toolStart(ev);
         return;
       }
-      await fetch(`http://127.0.0.1:${this.port}/api/trace`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ev), signal: AbortSignal.timeout(1500) });
+      await fetch(`http://127.0.0.1:${this.port}/api/trace`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(this.project ? { ...ev, project: this.project } : ev), signal: AbortSignal.timeout(1500) });
     } catch { /* the timeline is best effort */ }
   }
   close() {
-    this.engine?.flush();
+    if (this.hub) this.hub.flush(); else this.engine?.flush();
     if (!this.server) return Promise.resolve();
     const srv = this.server;
     this.server = null;
@@ -782,7 +789,13 @@ export class PendingRequests {
   }
 }
 
-export async function runMcp({ port, home, open, debug = null, profile = 'default' }) {
+/** `art_project where`: the session's binding as text. */
+export function whereText(b, home) {
+  const store = b.error ? null : b.project ? storePath(home, b.project) : path.resolve(home);
+  return [`project: ${b.project ?? FLAT}`, `store: ${store ?? '(none)'}`, `start: ${b.start} (rule: ${b.rule})`, `config: ${b.config ?? '(none)'}`, ...(b.error ? [`error: ${b.error}`] : [])].join('\n');
+}
+
+export async function runMcp({ port, home, open, debug = null, profile = 'default', project, dir, env = process.env, cwd = process.cwd() }) {
   resolveProfile(profile); // an unknown profile fails before the handshake, with the valid names
   const backend = new Backend({ port, home, open });
   // Loading the workspace + starting the web UI is synchronous work that takes seconds on a big
@@ -794,6 +807,21 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
   let idle = setTimeout(start, 400);
   const poke = () => { if (ready) return; clearTimeout(idle); idle = setTimeout(start, 250); };
   let callSeq = 0;
+  // project per folder: bound once, at the first tool call; rebinds only through art_project use
+  let binding = null;
+  const bind = (b) => { binding = b; backend.project = b.error ? null : b.project; return b; };
+  const bound = () => binding ?? bind(resolveBinding({ home, project, dir, env, cwd, client: 'mcp' }));
+  /** art_project where / use: answered here (they work while the config is bad). */
+  const projectAction = (a) => {
+    const b = bound();
+    if (a.action === 'where') return { text: whereText(b, backend.home) };
+    const name = a.name;
+    if (typeof name !== 'string' || (name !== FLAT && !validSlug(name))) throw new Error(`project ${JSON.stringify(name)} is not a valid name ([a-z0-9][a-z0-9._-]{0,63}) or (home)`);
+    const file = path.join(b.start, CONFIG_NAME);
+    if (name === FLAT) fs.rmSync(file, { force: true });
+    else fs.writeFileSync(file, JSON.stringify({ version: CONFIG_VERSION, project: name }) + '\n');
+    return { text: whereText(bind(resolveBinding({ home, dir: b.start, env: {}, cwd: b.start, client: 'mcp' })), backend.home) };
+  };
   // debug: one JSONL usage record per session / list / tool call (agent-art usage reads them)
   const usage = debug ? new UsageLog({ file: usageFile(home), level: debug, version: VERSION }) : null;
   if (usage) log(`debug: logging tool usage (${debug}) to ${usage.file}`);
@@ -860,8 +888,14 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
             break;
           }
           // every tool call is one timeline entry in the web UI; its engine ops attach to it
-          const traceId = `c${process.pid.toString(36)}-${(++callSeq).toString(36)}`;
           const args = params.arguments || {};
+          const b = bound();
+          if (tool.name === 'art_project' && (args.action === 'where' || args.action === 'use')) {
+            try { result = { content: toContent(projectAction(args)) }; } catch (e) { result = { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true }; }
+            break;
+          }
+          if (b.error) { result = { content: [{ type: 'text', text: `Error: ${b.error}` }], isError: true }; break; }
+          const traceId = `c${process.pid.toString(36)}-${(++callSeq).toString(36)}`;
           const t0 = performance.now();
           await backend.trace({ phase: 'start', call: traceId, tool: tool.name, args: summarizeArgs(args) });
           let mutated = false;
@@ -889,6 +923,9 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
             await backend.trace({ phase: 'end', call: traceId, ok: false, error: e.message, ms: performance.now() - t0 });
             usage?.call({ tool: tool.name, args, content: result.content, ms: performance.now() - t0, ok: false, error: e.message, ops });
           }
+          // the bound config changed: one line, once per change; the binding stays
+          const note = changeNote(b);
+          if (note) result.content.push({ type: 'text', text: note });
           break;
         }
         default:
@@ -929,7 +966,7 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
     await queue;
     clearTimeout(idle);
     if (ready) await ready;
-    backend.engine?.flush();
+    if (backend.hub) backend.hub.flush(); else backend.engine?.flush();
     process.exit(0);
   });
 }
