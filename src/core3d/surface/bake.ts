@@ -254,8 +254,12 @@ export function bake(
   const S = layout.size;
   const N = S * S;
   const topo = topology(m);
-  const cov = cover(layout);
-  const tri = cov.tri;
+  // the coverage's weights are read by the position stage only: held in locals and dropped after
+  // it, so they do not stay alive through occlusion, curvature and padding (8 bytes a texel)
+  let w = null as { b1: Float32Array; b2: Float32Array } | null;
+  const { tri, thin, overlaps } = ((c) => ((w = { b1: c.b1, b2: c.b2 }), c))(
+    cover(layout),
+  );
   const covered = new Uint8Array(N);
   for (let i = 0; i < N; i++) covered[i] = tri[i] >= 0 ? 1 : 0;
   const bodies = [
@@ -283,8 +287,8 @@ export function bake(
   for (let i = 0; i < N; i++) {
     const t = tri[i];
     if (t < 0) continue;
-    const w1 = cov.b1[i],
-      w2 = cov.b2[i],
+    const w1 = w!.b1[i],
+      w2 = w!.b2[i],
       w0 = 1 - w1 - w2;
     const a = tr[t * 3] * 3,
       b = tr[t * 3 + 1] * 3,
@@ -310,6 +314,7 @@ export function bake(
     nl = Math.sqrt(nl) || 1;
     for (let k = 0; k < 3; k++) normal[i * 3 + k] /= nl;
   }
+  w = null;
   ms.position = performance.now() - t0;
 
   // occlusion
@@ -568,7 +573,9 @@ export function bake(
   const pad = Math.max(0, Math.round(opts.pad ?? 16));
   // one breadth-first pass finds each padded texel's source; every map copies from it
   const src = padSources(covered, S, pad);
-  const triPad = tri.slice();
+  // padded in place: padding reads only filled texels (their source is themselves), so the copy
+  // the map was padded from held the same values where it was read
+  const triPad = tri;
   padFrom(triPad, 1, src);
   const face = new Int32Array(N).fill(-1);
   const region = new Int32Array(N).fill(-1);
@@ -599,8 +606,8 @@ export function bake(
     curvature,
     pad,
     ms,
-    thin: cov.thin,
-    overlaps: cov.overlaps,
+    thin,
+    overlaps,
     settings: {
       rays:
         opts.occlusion === false

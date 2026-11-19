@@ -57,13 +57,18 @@ const G = {
   '"': [0.36, '0,7 0,10|10,7 10,10', ''],
   '#': [0.74, '3,0 3,10|7,0 7,10|0,3 10,3|0,7 10,7', ''],
   '%': [0.74, '0,0 10,10|0,10|10,0', ''],
-  '(': [0.34, '10,11 0,10,4 0,0,4 10,-1', ''],
-  ')': [0.34, '0,11 10,10,4 10,0,4 0,-1', ''],
+  '(': [0.34, '10,11 0,5,9 10,-1', ''],
+  ')': [0.34, '0,11 10,5,9 0,-1', ''],
   '=': [0.62, '0,3 10,3|0,7 10,7', ''],
   _: [0.62, '0,-1 10,-1', ''],
   '*': [0.56, '5,3 5,10|0,8 10,5|0,5 10,8', ''],
   '<': [0.6, '10,10 0,5 10,0', ''],
   '>': [0.6, '0,10 10,5 0,0', ''],
+  // degree sign: a small ring at the cap line
+  '°': [0.36, '5,10 0,10,3 0,6,3 10,6,3 10,10,3 z', ''],
+  // micro sign: text is upper-cased first and U+00B5 upper-cases to U+039C, so the micro sign's
+  // shape (a u with a stem down on the left) sits under that key
+  'Μ': [0.66, '0,7 0,-3|0,7 0,0,3 10,0,3 10,7|10,7 10,0', ''],
 };
 export const VFONTS = ['sans', 'sans_stencil'];
 export const VFONT_CHARS = Object.keys(G).join('');
@@ -85,7 +90,7 @@ function glyph(ch) {
 }
 /** Stroke width (cap heights) from weight 0..1 (0.6 default: heavy). */
 export const strokeOf = (weight) => 0.1 + 0.16 * Math.max(0, Math.min(1, Number.isFinite(weight) ? weight : 0.6));
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1]], len = (a) => Math.hypot(a[0], a[1]);
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]], len = (a) => Math.sqrt(a[0] * a[0] + a[1] * a[1]);
 const unit2 = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l]; };
 /** A path's centre line in cap units with its fillets expanded (quadratic arcs, 8 steps). */
 function centreLine(path, sw, W) {

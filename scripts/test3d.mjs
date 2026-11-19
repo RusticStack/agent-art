@@ -2,16 +2,16 @@
 // Use: node scripts/test3d.mjs [file|folder ...] [--jobs N] [--memory-mb M] [--list]
 //      npm run t3d -- test/3d/look test/3d/hard/border.test.ts
 //   No path = test/3d. Every file runs in its own test process (node --test with the test preload),
-//   except the look folder: its files run together in one process with --test-isolation=none and
-//   one renderer held for the whole run (scripts/test3d-hold.mjs, a silent reporter), so one browser serves them all
-//   instead of one per file. The files in SOLO stay in their own process (they test the browser's
-//   own launch and close).
+//   except the look folder: its files run together in one process with --test-isolation=none in
+//   chunks of LOOK_CHUNK files, one process start per chunk instead of per file. The files in SOLO stay
+//   in their own process (none since the browser backend left, OPT18 B6c).
 //   Memory: each job is given the memory class of its folder (CLASSES, measured peak of the whole
 //   process tree, docs/perf/test-memory.md). Jobs start, heaviest first, while their classes fit in
 //   the budget: --memory-mb, else TEST3D_MEMORY_MB, else 75 % of the free memory at start
 //   (os.freemem, process.availableMemory) less 1 GB. A job also waits while the machine's free
 //   memory is below its class plus 1 GB (other processes), unless nothing of ours runs.
-//   At most --jobs (default: cores - 1) at once. Output of a passing job is one line; a failing job
+//   At most --jobs (default: cores - 1) at once, and of those at most LOOK_JOBS look chunks
+//   (TEST3D_LOOK_JOBS, default 2: B7). Output of a passing job is one line; a failing job
 //   prints its whole output. Exit 1 when any job fails.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,11 +28,15 @@ export const CLASSES = {
   'look-shared': 2700, look: 900, compare: 900, surface: 700, hard: 500, kernel: 500, soft: 500, human: 500,
   fit: 500, place: 500, rig: 500, ref: 500, fixed: 400, export: 400, doc: 300, default: 500,
 };
-export const SOLO = new Set(['test/3d/look/renderer-warm.test.ts']);
+export const SOLO = new Set();
 /** Look files per shared process. The look tests close their Studio in a top-level after(), which in
- *  one process runs only when the whole process ends, so every file keeps its page (a renderer
- *  process of the browser) until then: a chunk bounds that. TEST3D_LOOK_CHUNK overrides. */
+ *  one process runs only when the whole process ends, so every file keeps what it holds until then:
+ *  a chunk bounds that. TEST3D_LOOK_CHUNK overrides. */
 export const LOOK_CHUNK = Math.max(1, Number(process.env.TEST3D_LOOK_CHUNK) || 6);
+/** Shared look jobs at once, at most. Each one draws with the native renderer on every core
+ *  (kernelThreads), so more at once only share the cores and add a process each (about 300 to
+ *  450 MB at peak, docs/perf/baseline.md B7). TEST3D_LOOK_JOBS overrides. */
+export const LOOK_JOBS = Math.max(1, Number(process.env.TEST3D_LOOK_JOBS) || 2);
 const TEST_FILE = /\.test\.(m?js|ts)$/;
 
 const rel = (p) => path.relative(ROOT, path.resolve(ROOT, p)).split(path.sep).join('/');
@@ -80,7 +84,7 @@ export function budgetMb(opt) {
 
 function runJob(job) {
   const args = ['--import', pathToFileURL(path.join(ROOT, 'scripts', 'preload.mjs')).href, '--test', '--test-reporter=spec', '--test-reporter-destination=stdout'];
-  if (job.shared) args.push('--test-isolation=none', `--test-reporter=${pathToFileURL(path.join(ROOT, 'scripts', 'test3d-hold.mjs')).href}`, '--test-reporter-destination=stdout');
+  if (job.shared) args.push('--test-isolation=none');
   args.push(...job.files);
   const t0 = performance.now();
   return new Promise((resolve) => {
@@ -92,23 +96,32 @@ function runJob(job) {
   });
 }
 
+/** Whether `job` may start now: under the look cap, and (unless nothing of ours runs) within the
+ *  budget and the machine's free memory. */
+export function canStart(job, { running, used, looks, budget, free, lookJobs = LOOK_JOBS }) {
+  if (job.shared && looks >= lookJobs) return false;
+  return running === 0 || (used + job.mb <= budget && free >= job.mb + 1024);
+}
+
 export async function run(files, { jobs: maxJobs = Math.max(1, os.availableParallelism() - 1), memoryMb, log = console.log } = {}) {
   const queue = plan(files);
   const budget = budgetMb(memoryMb);
   log(`test3d: ${files.length} file(s) in ${queue.length} job(s); budget ${budget} MB, free ${freeMb()} MB, at most ${maxJobs} at once`);
   const running = new Set();
-  let used = 0, failed = 0;
+  let used = 0, failed = 0, looks = 0;
   const results = [];
   await new Promise((done) => {
     const tick = () => {
       while (queue.length && running.size < maxJobs) {
-        const i = queue.findIndex((j) => running.size === 0 || (used + j.mb <= budget && freeMb() >= j.mb + 1024));
+        const i = queue.findIndex((j) => canStart(j, { running: running.size, used, looks, budget, free: freeMb() }));
         if (i < 0) break;
         const [job] = queue.splice(i, 1);
         used += job.mb;
+        if (job.shared) looks++;
         const p = runJob(job).then((r) => {
           running.delete(p);
           used -= job.mb;
+          if (job.shared) looks--;
           results.push(r);
           if (r.code !== 0) { failed++; log(`FAIL ${job.name} (${r.ms} ms)\n${r.out}`); } else log(`ok   ${job.name} (${r.ms} ms)`);
           if (!queue.length && !running.size) done(); else tick();

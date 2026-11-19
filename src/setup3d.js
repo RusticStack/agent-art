@@ -50,7 +50,7 @@ function run(cmd, args, log, env) {
 
 /**
  * The set-up steps, in order. Each has an id, check(home) -> rows, install(home, log). Later packages add
- * steps here (the browser, model files); this package implements the libraries step only.
+ * steps here; there are two: the libraries and the model files. The look sheets need no browser (OPT18 B6c).
  */
 export const STEPS = [
   {
@@ -71,17 +71,6 @@ export const STEPS = [
     },
   },
   {
-    id: 'browser',
-    // the headless browser the look renderer drives, after the libraries (it uses their playwright)
-    check(home) {
-      return [browserRow(home)];
-    },
-    async install(home, log) {
-      const c = browserCommand(home);
-      await run(c.cmd, c.args, log, { ...process.env, ...c.env });
-    },
-  },
-  {
     id: 'models',
     // only the named sets (`agent-art setup 3d picture`); never by default
     check(home) {
@@ -92,25 +81,6 @@ export const STEPS = [
     },
   },
 ];
-
-/** <home>/setup3d/browsers: where the browser step installs the browser (PLAYWRIGHT_BROWSERS_PATH). */
-export function browsersDir(home) {
-  return path.join(setupDir(home), 'browsers');
-}
-
-/** The command that installs the browser: the set-up folder's playwright, the headless shell only. */
-export function browserCommand(home) {
-  const cli = path.join(setupDir(home), 'node_modules', 'playwright', 'cli.js');
-  return { cmd: process.execPath, args: [cli, 'install', ...MANIFEST.browser.install], env: { PLAYWRIGHT_BROWSERS_PATH: browsersDir(home) } };
-}
-
-/** The browser row: present when a folder of the browser's kind is in <home>/setup3d/browsers. */
-export function browserRow(home) {
-  const b = MANIFEST.browser;
-  let dir = null;
-  try { dir = fs.readdirSync(browsersDir(home)).find((n) => n.startsWith(b.folder)) ?? null; } catch { /* none */ }
-  return { name: b.name, licence: b.licence, present: !!dir, bytes: dir ? dirSize(path.join(browsersDir(home), dir)) : 0 };
-}
 
 /** The model sets the manifest names ("picture"). */
 export const MODEL_SETS = [...new Set(MANIFEST.models.sets.map((s) => s.set))];
@@ -177,9 +147,8 @@ export async function fetchModel(home, m, log = () => {}, fetchImpl = globalThis
 export function checkSetup(home) {
   const libraries = STEPS.find((s) => s.id === 'libraries').check(home);
   const models = STEPS.find((s) => s.id === 'models').check(home);
-  const [browser] = STEPS.find((s) => s.id === 'browser').check(home);
   const dir = setupDir(home);
-  return { dir, libraries, browser, models, bytes: fs.existsSync(dir) ? dirSize(dir) : 0 };
+  return { dir, libraries, models, bytes: fs.existsSync(dir) ? dirSize(dir) : 0 };
 }
 
 export function formatCheck(r) {
@@ -189,9 +158,7 @@ export function formatCheck(r) {
     const state = l.present ? 'present' : l.version ? 'wrong' : 'missing';
     lines.push(`${state.padEnd(8)} ${l.name.padEnd(28)} ${l.want.padEnd(9)}${l.version && !l.present ? ` (found ${l.version})` : ''}${l.present ? ` ${mb(l.bytes)}` : ''}`);
   }
-  if (r.browser) lines.push(`${(r.browser.present ? 'present' : 'missing').padEnd(8)} browser ${r.browser.name}${r.browser.present ? ` ${mb(r.browser.bytes)}` : ''}`);
   if (have < r.libraries.length) lines.push('Next: run `agent-art setup 3d` to install the missing libraries.');
-  else if (r.browser && !r.browser.present) lines.push('Next: run `agent-art setup 3d` to install the browser.');
   for (const m of r.models ?? []) {
     lines.push(`${(m.present ? 'present' : 'missing').padEnd(8)} model ${m.name.padEnd(22)} ${m.licence.padEnd(11)} ${mb(m.bytes)} (set "${m.set}": \`agent-art setup 3d ${m.set}\`)`);
   }

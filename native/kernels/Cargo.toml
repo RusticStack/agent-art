@@ -22,10 +22,4 @@ napi-derive = { version = "3", optional = true }
 [build-dependencies]
 napi-build = { version = "2", optional = true }
 
-[profile.release]
-# Stable Rust has no fast-math; these settings only shrink the file. Panics unwind, so napi-rs
-# turns one into a JavaScript error instead of ending the process.
-opt-level = 3
-lto = true
-codegen-units = 1
-strip = true
+# Member of the workspace in native/Cargo.toml, which holds the release profile and Cargo.lock.

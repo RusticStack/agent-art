@@ -99,7 +99,10 @@ test("mat shadow: a straight edge at two tile sizes, held in the frame, as long 
       ...xs.map((x, i) => Math.abs(x - (mx + k * (ys[i] - my)))),
     );
     assert.ok(
-      worst < 0.6,
+      // 0.6 on the browser (a blurred texture); 1.2 on the cpu renderer (B5: 16 shadow rays per
+      // pixel leave a grain of a level in the penumbra, which scales with the tile: 1.00 px at
+      // 700 px and 1.82 px at 1400 px measured)
+      worst < (1.2 * tile) / 700,
       `${tile} px tile: the shadow's edge is off a straight line by ${worst.toFixed(2)} px`,
     );
     // the frame holds the shadow: the tile's border is plain mat
@@ -165,6 +168,9 @@ test("mat shadow: under a hand-sized block lit from high above, the mat next to 
       edge = x;
       break;
     }
+  // B5: a crisp cast shadow is itself more than 40 under the mat (the cpu renderer's; the page's
+  // blurred one was not), so go on to the block's lit top, the first pixel back at the mat's value
+  while (edge > 0 && edge < t.w && t.lum[y * t.w + edge] < mat - 3) edge++;
   const px = (mm: number) => Math.round(mm / 1000 / t.mpp);
   const near = t.lum[y * t.w + edge - px(2)];
   assert.ok(

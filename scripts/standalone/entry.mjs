@@ -4,13 +4,12 @@
 // What it adds over bin/agent-art.js:
 // - the WebAssembly of the CAD kernel and of the mesh kernel embedded in the executable and handed to
 //   their loaders (instantiateWasm), so no file is looked up beside a module that no longer exists;
-// - the resource folder: files the server reads at run time (package.json, web UI, audio samples, the
-//   studio page, three) sit in `agent-art-res/` beside the executable. The build rewrites every baked
+// - the resource folder: files the server reads at run time (package.json, web UI, audio samples)
+//   sit in `agent-art-res/` beside the executable. The build rewrites every baked
 //   module URL in the bundle to globalThis.__AA_ROOT_URL, set here before the server is loaded;
 // - `selftest <cad|mesh|picture|sheet|where>`: the smallest real operation per library, because the
 //   3d profile registers no tool yet.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ocWasmFile from '../../node_modules/replicad-opencascadejs/dist/replicad_single.wasm' with { type: 'file' };
@@ -57,7 +56,7 @@ async function selftest(what, args) {
     const req = createRequire(globalThis.__AA_ROOT_URL + 'node_modules/sharp/dist/sharp.mjs');
     const nat = `@img/sharp-${process.platform}-${process.arch}/sharp.node`;
     const natAbs = path.join(RES, 'node_modules', '@img', `sharp-${process.platform}-${process.arch}`, 'index.cjs');
-    for (const [name, load] of [[nat, async () => req(nat)], [natAbs, async () => req(natAbs)],['sharp', () => import('sharp')],['playwright', () => import('playwright')]]) {
+    for (const [name, load] of [[nat, async () => req(nat)], [natAbs, async () => req(natAbs)],['sharp', () => import('sharp')]]) {
       try { await load(); console.log(`probe ${name}: loaded`); } catch (e) { console.log(`probe ${name}: ${String(e?.stack ?? e).split('\n').slice(0, 12).join(' / ')}`); }
     }
     return;
@@ -99,13 +98,7 @@ async function selftest(what, args) {
     return;
   }
   if (what === 'sheet') {
-    // one studio sheet of a block, from the resource folder's page and three, with the browser
-    // found through PLAYWRIGHT_BROWSERS_PATH or <AGENT_ART_HOME>/setup3d/browsers
-    const home = process.env.AGENT_ART_HOME || path.join(os.homedir(), '.agent-art');
-    if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-      const own = path.join(home, 'setup3d', 'browsers');
-      if (fs.existsSync(own)) process.env.PLAYWRIGHT_BROWSERS_PATH = own;
-    }
+    // one look sheet of a block, drawn by the CPU renderer (native addon or its WASM file)
     const out = args[0] || path.join(process.cwd(), 'sheet.png');
     const { lookSheet } = await import('../../src/core3d/look/sheet.ts');
     const positions = [];
@@ -119,7 +112,6 @@ async function selftest(what, args) {
       console.log(`sheet ok: ${r.width}x${r.height} px -> ${out}; ${ms(t0)}`);
     } catch (e) {
       console.log(`sheet failed: ${String(e?.message ?? e).split('\n')[0]}`);
-      if (/not installed|missing/i.test(String(e?.message))) console.log('Fix: run `agent-art setup 3d` (installs the browser into <AGENT_ART_HOME>/setup3d/browsers).');
       process.exitCode = 1;
     }
     return;

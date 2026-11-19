@@ -1,6 +1,6 @@
 // Perf harness: runs named cases (test/perf/cases/*.json) in a child process and records
 // wall time, peak RSS / heap / external / array buffers, user and system CPU (preload
-// probe.mjs), the peak working set of the whole process tree including Chromium, and GPU
+// probe.mjs), the peak working set of the whole process tree, and GPU
 // utilisation and dedicated memory from the Windows counters (treemon.ps1).
 //
 // Use: node scripts/perf/measure.mjs [case ...] [--runs 3] [--json out.json] [--table]

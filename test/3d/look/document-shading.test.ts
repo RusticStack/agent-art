@@ -161,7 +161,8 @@ test("a faceted body stays faceted: stated hard edges or faceted: true", async (
   const st = async (sh: typeof flat) =>
     steps(await row(sh.png, sh.tiles[0], sh.backdrop), 4);
   const f = await st(flat);
-  assert.ok(f >= 6, `flat ${f}`);
+  // 6 on the browser; 5 on the cpu renderer (B5: GGX diffuse (1 - F) softens facet steps)
+  assert.ok(f >= 5, `flat ${f}`);
   assert.equal(await st(stated), f);
   assert.equal(await st(byName), f);
   assert.match(byName.shading ?? "", /faceted bodies 3\d\d/);

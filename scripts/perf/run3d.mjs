@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'look-glass', 'look-weapon', 'look-head', 'look-place', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits', 'pool-start'];
+export const OPS3D = ['look-clay', 'look-colors', 'look-textured', 'look-textured-2048', 'look-three', 'look-glass', 'look-weapon', 'look-head', 'look-place', 'look-maps', 'look-maps-tiled', 'hard-cold', 'hard-store', 'bake', 'bake-1024', 'bake-2048','wear-fit', 'grip', 'grip-male', 'pistol-two', 'mesh-boolean-loop', 'layer-edits', 'pool-start'];
 
 const home = () => {
   const h = process.env.AGENT_ART_HOME;
@@ -81,18 +81,11 @@ async function lookTexturedBig() {
   return `look sheet textured 2048: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
 }
 
-/** Three one-shot sheets in one process (clay, colors, textured), each through lookSheet, the browser
- * held warm between them as a long-lived host would (when the renderer offers a hold). */
+/** Three one-shot sheets in one process (clay, colors, textured), each through lookSheet. */
 async function lookThree() {
-  const r = await import('../../src/core3d/backends/renderer.ts');
-  const hold = r.holdRenderer ? r.holdRenderer() : null;
-  try {
-    const lines = [];
-    for (const m of ['clay', 'colors', 'textured']) lines.push(await look(m));
-    return lines.join(' | ');
-  } finally {
-    await hold?.release();
-  }
+  const lines = [];
+  for (const m of ['clay', 'colors', 'textured']) lines.push(await look(m));
+  return lines.join(' | ');
 }
 
 async function look(mode) {
@@ -333,10 +326,100 @@ async function poolStart() {
   return line;
 }
 
+// ---- visible maps (package B5): a box whose every face carries the whole 512 px map set, so each
+// map reads on the sheet: a checker base colour with a red disc and a yellow triangle as a logo,
+// bare metal strips beside rough paint (metallic-roughness), V grooves and a row of rivets (normal
+// map, glTF tangent space), an emissive patch. `tiled`: the top face's UVs run 0..2 with the maps
+// repeating (the look has no KHR_texture_transform field; scaled UVs with repeat stand for one),
+// and the box carries its own corner normals and tangents, so the normal map is read in the file's
+// frame instead of the screen's.
+function mapSet(S) {
+  const base = new Uint8ClampedArray(S * S * 4), mr = new Uint8ClampedArray(S * S * 4);
+  const nrm = new Uint8ClampedArray(S * S * 4), em = new Uint8ClampedArray(S * S * 4);
+  const c = S / 2;
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const i = (y * S + x) * 4, u = x / S, v = y / S;
+      let col = ((x >> 6) + (y >> 6)) & 1 ? [228, 214, 182] : [38, 62, 120];
+      const dx = x - c, dy = y - c;
+      if (dx * dx + dy * dy < (S * 0.2) ** 2) col = [200, 30, 30];
+      if (dy > -S * 0.12 && dy < S * 0.1 && Math.abs(dx) < (dy + S * 0.12) * 0.6) col = [250, 210, 40];
+      base.set([...col, 255], i);
+      const metal = Math.floor(u * 6) % 2 === 0;
+      mr.set([255, metal ? 38 : 230, metal ? 255 : 0, 255], i);
+      let nx = 0, ny = 0;
+      const g = (v * 4) % 1;
+      if (g > 0.45 && g < 0.55) ny = g < 0.5 ? 0.7 : -0.7;
+      for (let k = 0; k < 6; k++) {
+        const rx = x - (S * (k + 0.5)) / 6, ry = y - S * 0.92, R = S * 0.03;
+        if (rx * rx + ry * ry < R * R) { nx = (rx / R) * 0.8; ny = (-ry / R) * 0.8; }
+      }
+      const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+      nrm.set([Math.round((nx * 0.5 + 0.5) * 255), Math.round((ny * 0.5 + 0.5) * 255), Math.round((nz * 0.5 + 0.5) * 255), 255], i);
+      em.set(u > 0.72 && u < 0.94 && v > 0.06 && v < 0.24 ? [40, 230, 255, 255] : [0, 0, 0, 255], i);
+    }
+  return { base, mr, nrm, em };
+}
+
+function mapBox(tiled) {
+  const h = [0.1, 0.06, 0.08];
+  // face: normal, u axis, image-up axis (cross(n, u)); the bitangent cross(n, t) points up the image (-v)
+  const faces = [
+    [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+    [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+    [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+  ];
+  const pos = [], idx = [], uv = [], nor = [], tan = [];
+  const ext = (a) => Math.abs(a[0]) * h[0] + Math.abs(a[1]) * h[1] + Math.abs(a[2]) * h[2];
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (const [n, U, W] of faces) {
+    const k = tiled && n[1] === 1 ? 2 : 1;
+    const hu = ext(U), hw = ext(W), hn = ext(n);
+    const b = pos.length / 3;
+    for (const [s, t] of corners) for (let j = 0; j < 3; j++) pos.push(n[j] * hn + U[j] * hu * s + W[j] * hw * t);
+    for (const tri of [[0, 1, 2], [0, 2, 3]])
+      for (const q of tri) {
+        const [s, t] = corners[q];
+        idx.push(b + q);
+        uv.push(((s + 1) / 2) * k, ((1 - t) / 2) * k);
+        nor.push(...n);
+        tan.push(...U, 1);
+      }
+  }
+  return { positions: Float64Array.from(pos), indices: Uint32Array.from(idx), region: new Uint32Array(idx.length / 3), regionNames: ['box'], uv: Float32Array.from(uv), normals: Float32Array.from(nor), tangents: Float32Array.from(tan) };
+}
+
+async function lookMaps(tiled) {
+  const { encodePNG } = await import('../../src/base/png.js');
+  const S = 512;
+  const m = mapSet(S);
+  const b = mapBox(tiled);
+  const mesh = {
+    positions: b.positions,
+    indices: b.indices,
+    region: b.region,
+    regionNames: b.regionNames,
+    ...(tiled ? { normals: b.normals } : {}),
+    texture: {
+      uv: b.uv,
+      baseColor: encodePNG(S, S, m.base),
+      metallicRoughness: encodePNG(S, S, m.mr),
+      emissive: encodePNG(S, S, m.em),
+      normal: encodePNG(S, S, m.nrm),
+      ...(tiled ? { tangents: b.tangents, repeat: true } : {}),
+    },
+  };
+  const name = tiled ? 'maps-tiled' : 'maps';
+  const s = await sheetOf(mesh, { tile: 700, mode: 'textured', look: { preset: 'flat_studio', ground: false } });
+  fs.writeFileSync(path.join(outDir(), `sheet-${name}.png`), s.png);
+  return `look sheet ${name}: ${s.width} x ${s.height} px, ${s.tiles.length} tiles`;
+}
+
 export async function run3d(op) {
   if (op === 'layer-edits') return layerEdits();
   if (op === 'look-textured-2048') return lookTexturedBig();
   if (op === 'look-three') return lookThree();
+  if (op === 'look-maps' || op === 'look-maps-tiled') return lookMaps(op === 'look-maps-tiled');
   if (['look-glass', 'look-weapon', 'look-head', 'look-place'].includes(op)) return lookMore(op.slice(5));
   if (op.startsWith('look-')) return look(op.slice(5));
   if (op === 'hard-cold' || op === 'hard-store') return hardBuild();
