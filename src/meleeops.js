@@ -15,7 +15,7 @@ import { encodePNG } from './png.js';
 import { packImages } from './sheet.js';
 import { socketOf } from './weaponassets.js';
 
-const libDir = (e, ...p) => path.join(e.home, 'library', ...p);
+const libDir = (e, ...p) => path.join(e.sharedHome, 'library', ...p);
 const readJSON = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 const writeJSON = (f, o) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o, null, 1)); };
 const r1 = (v) => Math.round(v * 10) / 10;
