@@ -68,7 +68,7 @@ export function forwardedFlags(execArgv = process.execArgv) {
 }
 
 /** Environment that can change what an op does: it must match between the client and the broker. */
-const STAMP_ENV = /^(AGENT_ART_(?!HOME$|PORT$|DEBUG|NO_BROKER$|BROKER_|OPEN$|PROFILE$).*|NODE_OPTIONS|PLAYWRIGHT_BROWSERS_PATH|EYE_DEBUG|TZ|LANG|LC_ALL)$/;
+const STAMP_ENV = /^(AGENT_ART_(?!HOME$|PORT$|DEBUG|NO_BROKER$|BROKER_|OPEN$|PROFILE$|PROJECT$).*|NODE_OPTIONS|PLAYWRIGHT_BROWSERS_PATH|EYE_DEBUG|TZ|LANG|LC_ALL)$/;
 
 /**
  * What a client and a broker must agree on: package version and folder, the program's code (in a
@@ -317,8 +317,9 @@ export async function runBroker({ home, version, root, stamp, entry = process.ar
   const threads = fixed || Math.max(1, Math.min(Math.floor(os.availableParallelism() / 3), Math.floor(budgetMb / CLASS_MB.render)));
   const adm = new Admission({ budgetMb, threads, perThread: fixed ? 1 : 2 });
   // a small young generation per thread: about 50 MB less resident memory per thread, measured
-  // one write phase (canvas files, the index) at a time across the threads
-  const writeLock = new Int32Array(new SharedArrayBuffer(4));
+  // one write phase (canvas files, the index) at a time per store across the threads: each store
+  // hashes to one of LOCK_SLOTS slots (two stores on one slot only share a lock)
+  const writeLock = new Int32Array(new SharedArrayBuffer(4 * LOCK_SLOTS));
   const idle = [];
   const workers = new Set();
   let seq = 0, calls = 0, lastActive = Date.now();
@@ -419,21 +420,41 @@ export function saveBatchImage(result, file, cwd) {
   return { ...result, image: `written to ${abs}` };
 }
 
+/** Write-lock slots of the broker: one per store, by hash. */
+export const LOCK_SLOTS = 64;
+/** The lock slot of a store folder. */
+export function lockSlot(store) {
+  return crypto.createHash('sha256').update(same(store)).digest().readUInt32LE(0) % LOCK_SLOTS;
+}
+
+/**
+ * The store a call runs on: the top home, or <home>/spaces/<project> when the client bound one
+ * (the client resolved and checked the binding; the name is checked again here).
+ */
+export function callStore(home, project) {
+  if (project == null) return home;
+  if (typeof project !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(project)) throw new Error(`project ${JSON.stringify(project)} is not a valid name ([a-z0-9][a-z0-9._-]{0,63})`);
+  return path.join(home, 'spaces', project);
+}
+
 /** Worker thread side: run calls one at a time, each on a fresh Engine, as a fresh CLI process would. */
 export async function workerMain({ workerData, parentPort }) {
   const { home, writeLock } = workerData;
   const [{ Engine }, { runTool }, { packResult }, { activeProfile }] = await Promise.all([
     import('./engine.js'), import('./mcp.js'), import('./server.js'), import('./profiles.js'),
   ]);
-  const lock = () => { while (Atomics.compareExchange(writeLock, 0, 0, 1) !== 0) Atomics.wait(writeLock, 0, 1, 50); };
-  const unlock = () => { Atomics.store(writeLock, 0, 0); Atomics.notify(writeLock, 0, 1); };
+  const lock = (i) => { while (Atomics.compareExchange(writeLock, i, 0, 1) !== 0) Atomics.wait(writeLock, i, 1, 50); };
+  const unlock = (i) => { Atomics.store(writeLock, i, 0); Atomics.notify(writeLock, i, 1); };
   // what the call writes to stdout / stderr goes back to its client, in order
   const out = { stdout: '', stderr: '' };
   const capture = (stream, key) => { stream.write = (chunk, enc, cb) => { out[key] += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof enc === 'string' ? enc : 'utf8'); if (typeof enc === 'function') enc(); else if (typeof cb === 'function') cb(); return true; }; };
   capture(process.stdout, 'stdout');
   capture(process.stderr, 'stderr');
   const runOne = async (call) => {
-    const engine = new Engine({ home, cwd: call.cwd });
+    // unbound: Engine({ home, cwd }) exactly as before; bound: the project's store, shared files in the top home
+    const store = callStore(home, call.project);
+    const engine = call.project == null ? new Engine({ home, cwd: call.cwd }) : new Engine({ home: store, sharedHome: home, cwd: call.cwd });
+    const slot = lockSlot(store);
     const run = async (op, a) => packResult(await engine.run(op, a));
     const ops = [];
     const timed = call.timing ? async (op, a) => { const t = performance.now(); try { return await run(op, a); } finally { ops.push({ op, ms: Math.round(performance.now() - t) }); } } : run;
@@ -453,8 +474,8 @@ export async function workerMain({ workerData, parentPort }) {
     } catch (e) {
       return { ok: false, error: e.message, ops };
     } finally {
-      lock();
-      try { engine.flush(); } finally { unlock(); }
+      lock(slot);
+      try { engine.flush(); } finally { unlock(slot); }
     }
   };
   parentPort.on('message', async ({ id, call }) => {
