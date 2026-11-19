@@ -397,3 +397,12 @@ CPU time is several times higher on the cpu backend (all cores shade); memory fa
 ## OPT11d: canonical CAD triangles
 
 Median of 3, `PERF_DIR=C:/dev-overflow/claude-tmp/OPT11d/perf`, before = `next/core3d` 9612ab7b. Wall ms before / after: hard-build-cold 465 (456-495) / 474 (462-485); hard-build-store 233 (223-237) / 221 (217-228); bake-1024 4188 (4183-4197) / 3989 (3988-4006); look-textured 1836 (1800-1860) / 1818 (1799-1827). Compact weapon mesh step (private runner, cold high / stored high): 6994 / 10570 ms before, 7975 / 11669 ms after the fixed rule (single run; about 14 / 10 % slower). The harness rows above were measured on the first version.
+
+## B6: look folder test run (`npm run t3d -- test/3d/look`, scripts/perf/treepeak.mjs, one run each)
+
+| run | wall s | tree peak WS MB | free MB at start |
+|---|---|---|---|
+| before (B5 with next/core3d merged) | 36.0 | 7,368 | 29,684 |
+| after (cameras, shadow length, marks, faults, fit, hard edges, seams on the cpu) | 34.5 | 5,686 | 29,519 |
+
+These are single runs, and the scheduler's parallelism makes the peak noisy. The browser is still started for the kinds left on the page (chrome-headless-shell sum of process peaks 10.4 GB after).
