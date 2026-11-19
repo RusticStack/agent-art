@@ -50,6 +50,31 @@ export async function encodePng(r: Raster, out?: string): Promise<Uint8Array> {
 }
 
 /**
+ * Decode a picture to RGBA rows in sRGB (the look service's `decode`, package B5: in Node instead
+ * of the studio page's canvas). Alpha is kept (255 where the file has none).
+ */
+export async function decodeRgba(
+  input: Uint8Array,
+): Promise<{ width: number; height: number; rgba: Uint8Array }> {
+  const { data, info } = await sharp(input)
+    .toColourspace("srgb")
+    .ensureAlpha()
+    .raw({ depth: "uchar" })
+    .toBuffer({ resolveWithObject: true });
+  return { width: info.width, height: info.height, rgba: new Uint8Array(data) };
+}
+
+/** RGBA rows as PNG bytes (the look service's `encode`, package B5: `src/base/png.js`, no page). */
+export async function encodeRgba(
+  width: number,
+  height: number,
+  rgba: Uint8Array,
+): Promise<Uint8Array> {
+  const { encodePNG } = await import("../../base/png.js");
+  return encodePNG(width, height, rgba) as Uint8Array;
+}
+
+/**
  * Crop `rect` of the picture, scale it by `zoom`, add a dark margin (left, top) for labels,
  * draw `svg` (in output pixels, margin included) over it and write a PNG.
  */

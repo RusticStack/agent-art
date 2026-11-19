@@ -4,7 +4,7 @@
 // Light directions are in picture terms: "left" is the viewer's left.
 import fs from "node:fs";
 import path from "node:path";
-import { Renderer, bytesOf } from "../backends/renderer.ts";
+import { Renderer, bytesOf, rendererBackend } from "../backends/renderer.ts";
 import { cpuSheet, cpuUnsupported } from "./compose.ts";
 import type {
   Bytes,
@@ -910,8 +910,20 @@ export class Studio {
   async readMesh(file: string): Promise<Mesh> {
     if (!fs.existsSync(file)) throw new Error(`look: no file at ${file}`);
     if (meshKind(file) === "glb") {
-      const r = await this.#start();
       const bytes = fs.readFileSync(file);
+      // the cpu backend reads the file in Node (backends/gltf.ts), the page's loader otherwise
+      if (rendererBackend() === "cpu") {
+        const { glbLookMesh } = await import("../backends/gltf.ts");
+        const g = glbLookMesh(new Uint8Array(bytes));
+        return {
+          positions: g.positions,
+          indices: g.indices,
+          faceColors: g.faceColors,
+          glb: new Uint8Array(bytes),
+          textured: g.textured,
+        };
+      }
+      const r = await this.#start();
       const w = await r.loadGlb(bytes);
       return {
         ...fromWire(w),
@@ -1577,6 +1589,11 @@ export class Studio {
   async decode(
     png: Uint8Array,
   ): Promise<{ width: number; height: number; rgba: Uint8Array }> {
+    // the cpu backend decodes in Node (backends/picture.ts), the page otherwise
+    if (rendererBackend() === "cpu") {
+      const { decodeRgba } = await import("../backends/picture.ts");
+      return await decodeRgba(png);
+    }
     const r = await this.#start();
     const d = await r.decode(png);
     return {
@@ -1592,6 +1609,10 @@ export class Studio {
     height: number,
     rgba: Uint8Array,
   ): Promise<Uint8Array> {
+    if (rendererBackend() === "cpu") {
+      const { encodeRgba } = await import("../backends/picture.ts");
+      return encodeRgba(width, height, rgba);
+    }
     const r = await this.#start();
     return bytesOf(await r.encode(width, height, rgba));
   }
