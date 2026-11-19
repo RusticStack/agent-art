@@ -288,6 +288,27 @@
    },
    "removed": []
   },
+  "look-glass": {
+   "reply": "8bb30a53de5e46804627506d7e7487abec25509087d65343ddda1b9e29a2879e",
+   "files": {
+    "out/sheet-glass.png": "050345848bc224d8dc561c64df3e0503c68b9016d37350bf59f3365b2807eb93"
+   },
+   "removed": []
+  },
+  "look-head": {
+   "reply": "17dece04b263b017a8aab763fce72d021bc4fa33006a31b9888071736e806ca9",
+   "files": {
+    "out/sheet-head.png": "14a19b9c0f1bd621340e74f3cb7c4679f7efe55fa1244d3912b16d408b43275e"
+   },
+   "removed": []
+  },
+  "look-place": {
+   "reply": "8225788d86e56a5c7a84cffdf04855ea835e29c2355e9d248506246abc67b234",
+   "files": {
+    "out/sheet-place.png": "84b308a941bb64308ca0e32a719eafd79440393a31bd090f7fc895ddf4299529"
+   },
+   "removed": []
+  },
   "look-textured": {
    "reply": "e395796289fe79bed89ff441a0bd43b2f8dab3da7304e3fbd48ff205a9d244c9",
    "files": {
@@ -308,6 +329,13 @@
     "out/sheet-clay.png": "5048bcb6734e025d2caead48b3ebd66d706212ce10372e79027b8608d782cf23",
     "out/sheet-colors.png": "454e26a4820510e02bf0b8736058ea5bed0def43176590fe168b5727b4cc09c0",
     "out/sheet-textured.png": "bced937b9978d9de84191e3f50c28e586dd9f7df3b6142617aade218791bac91"
+   },
+   "removed": []
+  },
+  "look-weapon": {
+   "reply": "ca56d053d526585f1a0b1e24960185f328822db10484def9a76f2df7efea6e13",
+   "files": {
+    "out/sheet-weapon.png": "af7b7e6eecd2418779441c423d5c37e2b258ee97514c446927d1972d98f5cfda"
    },
    "removed": []
   },
