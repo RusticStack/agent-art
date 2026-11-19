@@ -4,17 +4,21 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
-import { Engine, OP_NAMES } from '../src/engine.js';
-import { helpText, TOPICS } from '../src/docs.js';
-import { SKILLS, skillFile, skillText } from '../src/skills.js';
-import { startServer, APP_ID, packResult, VERSION } from '../src/server.js';
-import { runMcp, openBrowser, runTool, INSTRUCTIONS } from '../src/mcp.js';
+import { isMainThread, workerData, parentPort } from 'node:worker_threads';
 import { resolveHome, batchOutPath } from '../src/cli.js';
-import { activeProfile, listFor, toolsFor } from '../src/profiles.js';
-import { checkSetup, formatCheck, runSetup } from '../src/setup3d.js';
 import { debugLevel, readUsage, summarizeUsage, formatUsage, transcriptUsage, formatTranscript, UsageLog, usageFile } from '../src/usage.js';
+import { brokerOff, brokerStamp, findBroker, brokerCall, runBroker, stopBroker, brokerStatus, workerMain, getJSON } from '../src/broker.js';
+// The program's modules are loaded on first use, so a call that the broker runs (tool, op, batch)
+// starts a thin client: these few modules and node built-ins only.
+const engineMod = () => import('../src/engine.js');
+const serverMod = () => import('../src/server.js');
+const mcpMod = () => import('../src/mcp.js');
+const profilesMod = () => import('../src/profiles.js');
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+// the same values as server.js VERSION and APP_ID, without loading the server
+const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const APP_ID = 'agent-art';
 const argv = process.argv.slice(2);
 const flag = (name) => {
   const i = argv.indexOf(`--${name}`);
@@ -32,6 +36,8 @@ const legacyNote = () => {
   if (fs.existsSync(legacy) && path.resolve(legacy) !== home) console.error(`note: ${legacy} is no longer used implicitly (since 0.3.0); the workspace is ${home}. Pass --home "${legacy}" to use it.`);
 };
 const open = flag('open');
+// --in-process (a switch, never takes a value) or AGENT_ART_NO_BROKER=1: tool / op / batch run in this process
+const inProcess = (() => { const i = argv.indexOf('--in-process'); if (i < 0) return false; argv.splice(i, 1); return true; })() || brokerOff();
 const profileFlag = flag('profile'); // --profile / AGENT_ART_PROFILE: which tools mcp, tools and tool offer
 // --debug [full|on|off]: only those words are its value, so `--debug mcp` still runs mcp
 const debugFlag = (() => {
@@ -44,7 +50,7 @@ const debugFlag = (() => {
 })();
 const [cmd = 'help', ...rest] = argv;
 
-const USAGE = `agent-art — pixel art editor for AI agents, with a live web UI
+const usageText = (OP_NAMES) => `agent-art — pixel art editor for AI agents, with a live web UI
 
   agent-art serve [--port 7420] [--home DIR] [--open]   run the web UI + API
   agent-art mcp   [--port 7420] [--home DIR] [--open] [--debug [full]] [--profile P]   MCP stdio server; always runs the web UI
@@ -66,6 +72,8 @@ const USAGE = `agent-art — pixel art editor for AI agents, with a live web UI
   agent-art setup 3d [--check]          install the 3D profile's libraries into <home>/setup3d (--check: list present / missing, installs nothing)
   agent-art setup 3d picture            also fetch the picture models (cut-out and part masks, about 1.9 GB, size and sha256 checked)
   agent-art skills [--out DIR]         write the agent skills as <DIR>/<name>/SKILL.md (default ./agent-art-skills)
+  agent-art broker [status|stop]       the home's broker: tool, op and batch calls run in it (started on first use,
+        stops after 10 idle minutes). --in-process / AGENT_ART_NO_BROKER=1: run the call in the calling process
 
 Tip (Windows / any shell): avoid quoting problems by piping JSON on stdin:
   node bin/agent-art.js op draw - <<'EOF'
@@ -99,7 +107,7 @@ function parseArgs(json) {
 async function makeRunner() {
   let remote = false;
   try {
-    const h = await (await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1000) })).json();
+    const h = (await getJSON(`http://127.0.0.1:${port}/api/health`, { timeout: 1000 })).body; // node:http: the thin client does not load fetch
     // the CLI is a thin client: it still uses the running server (so the UI and the shared
     // workspace stay in sync) but warns when versions differ
     remote = h.app === APP_ID;
@@ -108,6 +116,28 @@ async function makeRunner() {
     if (remote && h.home && same(h.home) !== same(home)) { if (!flag('home')) console.error(`note: the server on port ${port} uses ${h.home}; this call runs in-process on ${home}`); remote = false; }
     if (remote && h.version !== VERSION) console.error(`note: server on port ${port} is Agent Art ${h.version || '<0.2.1'}, this CLI is ${VERSION}; ops run on the server's version`);
   } catch { /* not running */ }
+  if (!remote && !inProcess) {
+    // the home's broker (started on first use); any reason it cannot serve this call is one note
+    // on stderr and the call runs in-process, as before
+    const found = await findBroker({ home, version: VERSION, root: ROOT, stamp: brokerStamp({ root: ROOT, version: VERSION }) });
+    if (found.broker) {
+      const b = found.broker;
+      const send = async (call) => {
+        const r = await brokerCall(b, { ...call, cwd: process.cwd() });
+        if (r.stdout) process.stdout.write(r.stdout);
+        if (r.stderr) process.stderr.write(r.stderr);
+        return r;
+      };
+      return {
+        broker: true,
+        run: async (op, args) => { const r = await send({ kind: 'op', name: op, args }); if (!r.ok) throw new Error(r.error); return r.result; },
+        batch: async (items, keepGoing) => { const r = await send({ kind: 'batch', items, keepGoing: !!keepGoing }); if (!r.ok) throw new Error(r.error); return r.results; },
+        tool: async (name, args, timing) => send({ kind: 'tool', name, args, profile: profileFlag, profileEnv: process.env.AGENT_ART_PROFILE, timing: !!timing }),
+        close: () => {},
+      };
+    }
+    console.error(found.note);
+  }
   if (remote) {
     return {
       run: async (op, args) => {
@@ -118,6 +148,7 @@ async function makeRunner() {
       close: () => {},
     };
   }
+  const [{ Engine }, { packResult }] = await Promise.all([engineMod(), serverMod()]);
   const engine = new Engine({ home });
   return { run: async (op, args) => packResult(await engine.run(op, args)), close: () => engine.flush() };
 }
@@ -132,6 +163,7 @@ function saveImage(result, file) {
 async function main() {
   if (cmd === 'serve') {
     legacyNote();
+    const [{ Engine }, { startServer }, { openBrowser }] = await Promise.all([engineMod(), serverMod(), mcpMod()]);
     const engine = new Engine({ home });
     await startServer(engine, { port });
     console.log(`Agent Art UI: http://localhost:${port}  (workspace: ${home})`);
@@ -141,6 +173,7 @@ async function main() {
     process.on('SIGTERM', stop);
   } else if (cmd === 'mcp') {
     legacyNote();
+    const [{ runMcp }, { activeProfile }] = await Promise.all([mcpMod(), profilesMod()]);
     const debug = debugLevel(debugFlag); // --debug [full] or AGENT_ART_DEBUG
     const profile = activeProfile(profileFlag).join(','); // an unknown name fails here with the valid ones
     await runMcp({ port, home, open: open || /^(1|true|yes)$/i.test(process.env.AGENT_ART_OPEN || ''), debug, profile });
@@ -168,6 +201,32 @@ async function main() {
     });
     const runner = await makeRunner();
     let failed = 0;
+    if (runner.broker) {
+      // the whole batch runs on one Engine in the broker, as it would in this process
+      const calls = [];
+      let bad = null;
+      for (const it of items) {
+        try { calls.push({ op: it.op, args: it.args ?? Object.fromEntries(Object.entries(it).filter(([k]) => k !== 'op' && k !== 'out')) }); } catch (e) { bad = e; break; }
+      }
+      const results = await runner.batch(calls, keepGoing);
+      for (const [i, res] of results.entries()) {
+        const { op } = calls[i];
+        try {
+          if (!res.ok) throw new Error(res.error);
+          let r = res.result;
+          if (r && r.image) r = saveImage(r, batchOutPath(outDir, items[i].out, i));
+          const short = JSON.stringify(r);
+          console.log(`[${i}] ${op} ok ${short.length > 300 ? short.slice(0, 300) + '…' : short}`);
+        } catch (e) {
+          failed++;
+          console.log(`[${i}] ${op} FAILED: ${e.message}`);
+          if (!keepGoing) { console.log(`stopped at item ${i} of ${items.length}`); process.exitCode = 1; break; }
+        }
+      }
+      if (bad && (keepGoing || !failed)) throw bad;
+      if (failed) process.exitCode = 1;
+      return;
+    }
     try {
       for (const [i, it] of items.entries()) {
         const op = it.op;
@@ -188,6 +247,7 @@ async function main() {
     }
     if (failed) process.exitCode = 1;
   } else if (cmd === 'tools') {
+    const [{ INSTRUCTIONS }, { activeProfile, listFor, toolsFor }] = await Promise.all([mcpMod(), profilesMod()]);
     const cliNote = 'CLI bridge: agent-art tool <art_tool> <json|-> [--out view.png]. --out is only written when the reply has an image (default <home>/views/view.png). A server already on the port is used only when it serves the same workspace (--home / AGENT_ART_HOME). Use forward slashes in JSON paths (C:/x/y.png: a backslash must be escaped in JSON). Each call is a fresh process: art_undo history only survives between calls while "agent-art serve" is running (same AGENT_ART_HOME / port).\n';
     const text = [`${INSTRUCTIONS}\n`, cliNote, ...toolsFor(activeProfile(profileFlag)).map((t) => `${t.name}: ${t.description}\n  args: ${Object.keys(t.inputSchema.properties || {}).join(', ')}\n`)].join('\n');
     console.log(text);
@@ -203,9 +263,11 @@ async function main() {
     const args = parseArgs(json);
     const ops = [];
     const run = !usage ? runner.run : async (op, a) => { const o0 = performance.now(); try { return await runner.run(op, a); } finally { ops.push({ op, ms: Math.round(performance.now() - o0) }); } };
+    // through the broker the whole call runs there (same runTool on a fresh Engine); its op timings come back
+    const viaBroker = async () => { const r = await runner.tool(name, args, !!usage); ops.push(...(r.ops || [])); if (!r.ok) throw new Error(r.error); return r.content; };
     const t0 = performance.now();
     try {
-      const content = await runTool(name, args, run, undefined, activeProfile(profileFlag).join(','));
+      const content = runner.broker ? await viaBroker() : await (await mcpMod()).runTool(name, args, run, undefined, (await profilesMod()).activeProfile(profileFlag).join(','));
       usage?.call({ tool: name, args, content, ms: performance.now() - t0, ok: true, ops });
       for (const c of content) {
         if (c.type === 'text') console.log(c.text);
@@ -218,6 +280,7 @@ async function main() {
       runner.close();
     }
   } else if (cmd === 'help' && rest[0]) {
+    const [{ helpText, TOPICS }, { SKILLS, skillText }] = await Promise.all([import('../src/docs.js'), import('../src/skills.js')]);
     const full = rest.includes('--full');
     const [what, section] = rest.filter((r) => r !== '--full');
     if (SKILLS[what]) console.log(skillText(what, { full: true }));
@@ -242,6 +305,7 @@ async function main() {
     const check = rest.includes('--check') || flag('check');
     const [what, ...sets] = rest.filter((r) => r !== '--check');
     if (what !== '3d') throw new Error('usage: agent-art setup 3d [picture] [--check]');
+    const { checkSetup, formatCheck, runSetup } = await import('../src/setup3d.js');
     if (check) console.log(formatCheck(checkSetup(home)));
     else {
       const t0 = performance.now();
@@ -250,6 +314,7 @@ async function main() {
       console.log(`setup 3d took ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     }
   } else if (cmd === 'skills') {
+    const { SKILLS, skillFile } = await import('../src/skills.js');
     const out = path.resolve(String(flag('out') || 'agent-art-skills'));
     for (const name of Object.keys(SKILLS)) {
       const dir = path.join(out, `agent-art-${name}`);
@@ -257,12 +322,24 @@ async function main() {
       fs.writeFileSync(path.join(dir, 'SKILL.md'), skillFile(name));
     }
     console.log(`wrote ${Object.keys(SKILLS).length} skills to ${out}`);
+  } else if (cmd === 'broker') {
+    // the broker of this home: run it here (how the CLI starts it), or ask its status / stop it
+    const [what] = rest;
+    if (what === 'stop') console.log((await stopBroker(home)) ? `stopped the broker of ${home}` : `no broker runs for ${home}`);
+    else if (what === 'status') { const h = await brokerStatus(home); console.log(h ? JSON.stringify(h) : `no broker runs for ${home}`); }
+    else if (what) throw new Error('usage: agent-art broker [status|stop]');
+    else await runBroker({ home, version: VERSION, root: ROOT, stamp: brokerStamp({ root: ROOT, version: VERSION }) });
   } else {
-    console.log(USAGE);
+    console.log(usageText((await engineMod()).OP_NAMES));
   }
 }
 
-main().catch((e) => {
-  console.error(`error: ${e.message}`);
-  process.exit(1);
-});
+// a broker thread is started through the entry (compile cache), and runs calls instead of the CLI
+if (!isMainThread && workerData?.agentArtBroker) {
+  await workerMain({ workerData, parentPort });
+} else {
+  main().catch((e) => {
+    console.error(`error: ${e.message}`);
+    process.exit(1);
+  });
+}
