@@ -423,3 +423,16 @@ Single sheet processes, median of 3, one case at a time (before / after):
 |---|---|---|---|---|
 | look-glass | 1567 / 1096 | 306.3 / 169.4 | 222.2 / 164.8 | 167.9 / 110.4 |
 | look-textured-2048 | 4794 / 4747 | 675.0 / 676.9 | 667.3 / 668.1 | 140.8 / 104.5 |
+
+## NB: textured build memory (branch `wp/NB-surface`, 2026-11-19)
+
+Median of 3, alternated before / after, one case at a time, `PERF_DIR=C:/dev-overflow/claude-tmp/NB/perf`. Before: `wp/B7-render`. Breakdown: `docs/plans/3d-replan/handover/NB.md`.
+
+| case | wall ms before / after | node peak RSS MB before / after | tree peak WS MB before / after |
+|---|---|---|---|
+| look-textured | 1818 (1774-1949) / 1802 (1777-1805) | 313.0 / 312.4 | 319.5 / 315.9 |
+| look-textured-2048 | 4659 (4633-4726) / 4537 (4507-4584) | 681.6 / 583.1 | 673.4 / 584.8 |
+| bake-1024 | 935 (933-951) / 946 (943-950) | 269.9 / 266.6 | 276.4 / 269.9 |
+| bake-2048 | 2339 (2315-2405) / 2375 (2350-2453) | 466.1 / 423.3 | 468.9 / 421.9 |
+
+`npm run t3d -- test/3d/look` tree peak median 829.7 / 822.6 MB, wall 28.4 / 28.3 s.
