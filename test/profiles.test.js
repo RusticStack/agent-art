@@ -56,7 +56,7 @@ test('profiles: size of each profile list is under its own limit', () => {
     assert.ok(typeof PROFILE_LIMITS[p] === 'number', `${p} has a limit`);
     assert.ok(size < PROFILE_LIMITS[p], `${p}: tool list ${size} chars, limit ${PROFILE_LIMITS[p]}`);
   }
-  assert.equal(PROFILE_LIMITS.default, 44000, 'the released limit');
+  assert.equal(PROFILE_LIMITS.default, 44500, 'the released limit (44000 before OPT18 A5)');
 });
 
 test('profiles: the CLI bridge goes through the same lookup', async () => {

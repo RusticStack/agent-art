@@ -24,6 +24,7 @@ import { storePath, validSlug, FLAT } from './project.js';
 export class EngineHub {
   constructor(engine, { idleMs = 10 * 60 * 1000 } = {}) {
     this.main = engine;
+    engine.peerHook = (p) => this.get(p); // art_project import / adopt reach other stores through the live Engines
     this.top = engine.sharedHome ?? engine.home;
     this.idleMs = idleMs;
     this.projects = new Map(); // project -> { engine, last, listeners }
@@ -38,6 +39,7 @@ export class EngineHub {
       const store = storePath(this.top, project); // checks the slug
       e = { engine: new this.main.constructor({ home: store, sharedHome: this.top }), last: Date.now(), listeners: 0 };
       e.engine.uiPage = `?project=${encodeURIComponent(project)}`; // reply links open this store's page
+      e.engine.peerHook = (p) => this.get(p);
       this.projects.set(project, e);
       this.share();
       this.onEngine?.(project, e.engine);

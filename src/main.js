@@ -81,6 +81,7 @@ const usageText = (OP_NAMES) => `agent-art — pixel art editor for AI agents, w
   agent-art setup 3d picture            also fetch the picture models (cut-out and part masks, about 1.9 GB, size and sha256 checked)
   agent-art skills [--out DIR]         write the agent skills as <DIR>/<name>/SKILL.md (default ./agent-art-skills)
   agent-art project where | use <name>|(home) [--dir DIR]   which store this folder binds to (.agent-art.json); use writes it
+        --adopt: plan moving the flat home's project <name> into its store; --adopt --apply PLAN moves it (restore undoes it)
   agent-art broker [status|stop]       the home's broker: tool, op and batch calls run in it (started on first use,
         stops after 10 idle minutes). --in-process / AGENT_ART_NO_BROKER=1: run the call in the calling process
 
@@ -353,8 +354,20 @@ async function main() {
         if (!validSlug(name)) throw new Error(`project ${JSON.stringify(name)} is not a valid name ([a-z0-9][a-z0-9._-]{0,63})`);
         fs.writeFileSync(file, JSON.stringify({ version: CONFIG_VERSION, project: name }) + '\n');
       }
-      console.log(where(resolveBinding({ home, dir, env: {}, cwd: process.cwd(), client: 'cli' })));
-    } else throw new Error('usage: agent-art project where | use <name>|(home) [--dir DIR]');
+      const nb = resolveBinding({ home, dir, env: {}, cwd: process.cwd(), client: 'cli' });
+      console.log(where(nb));
+      // --adopt: the plan (nothing moves); --adopt --apply <plan_id>: move that flat-home project here
+      const ai = rest.indexOf('--apply');
+      if (rest.includes('--adopt') || ai >= 0) {
+        if (name === FLAT || nb.error) throw new Error('adopt needs a project name');
+        bindingCache = nb;
+        const runner = await makeRunner();
+        try {
+          const r = await runner.run('project_adopt', { name, ...(ai >= 0 ? { plan_id: rest[ai + 1], confirm: true } : {}) });
+          console.log(`adopt: ${JSON.stringify(r)}`);
+        } finally { runner.close(); }
+      }
+    } else throw new Error('usage: agent-art project where | use <name>|(home) [--adopt [--apply PLAN]] [--dir DIR]');
   } else if (cmd === 'broker') {
     // the broker of this home: run it here (how the CLI starts it), or ask its status / stop it
     const [what] = rest;

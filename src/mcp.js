@@ -69,8 +69,8 @@ export const TOOLS = [
   {
     name: 'art_list',
     profile: '2d',
-    description: 'List canvases (optionally of a project), projects and the UI URL. Relations and groups: art_graph.',
-    inputSchema: { type: 'object', properties: { project: { type: 'string' } } },
+    description: 'List canvases (optionally of a project), projects and the UI URL. Relations and groups: art_graph. scope:"all": every store with counts.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string' }, scope: { type: 'string', enum: ['all'] } } },
     run: (call, a) => call('list', a),
   },
   {
@@ -168,13 +168,14 @@ export const TOOLS = [
   {
     name: 'art_project',
     profile: '2d',
-    description: 'Projects group canvases (sprite set, tileset, pack) with a shared palette and style notes. create {name, palette?, notes?, meta?}; update {name, notes?|append_notes?, meta?}; list; info {name}; delete {name, delete_canvases?}.',
+    description: 'Projects group canvases (sprite set, tileset, pack) with a shared palette and style notes. create {name, palette?, notes?, meta?}; update {name, notes?|append_notes?, meta?}; list; info {name}; delete {name, delete_canvases?}. Folder store: where; use {name, adopt? (plan; plan_id+confirm:true moves the flat-home project here)}; import {from, names}: copy assets + what they need.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['create', 'update', 'list', 'info', 'delete'] }, name: { type: 'string' }, description: { type: 'string' },
+        action: { type: 'string', enum: ['create', 'update', 'list', 'info', 'delete', 'where', 'use', 'import'] }, name: { type: 'string' }, description: { type: 'string' },
         notes: { type: 'string' }, append_notes: { type: 'string' }, palette: { type: 'object', additionalProperties: { type: 'string' } },
         meta: { type: 'object' }, delete_canvases: { type: 'boolean' }, overwrite: { type: 'boolean' },
+        from: { type: 'string' }, names: { type: 'array', items: { type: 'string' } }, adopt: { type: 'boolean' }, plan_id: { type: 'string' }, confirm: { type: 'boolean' },
       },
       required: ['action'],
     },
@@ -818,7 +819,7 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
   const bind = (b) => { binding = b; backend.project = b.error ? null : b.project; return b; };
   const bound = () => binding ?? bind(resolveBinding({ home, project, dir, env, cwd, client: 'mcp' }));
   /** art_project where / use: answered here (they work while the config is bad). */
-  const projectAction = (a) => {
+  const projectAction = async (a) => {
     const b = bound();
     if (a.action === 'where') return { text: whereText(b, backend.home) };
     const name = a.name;
@@ -826,7 +827,12 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
     const file = path.join(b.start, CONFIG_NAME);
     if (name === FLAT) fs.rmSync(file, { force: true });
     else fs.writeFileSync(file, JSON.stringify({ version: CONFIG_VERSION, project: name }) + '\n');
-    return { text: whereText(bind(resolveBinding({ home, dir: b.start, env: {}, cwd: b.start, client: 'mcp' })), backend.home) };
+    const where = whereText(bind(resolveBinding({ home, dir: b.start, env: {}, cwd: b.start, client: 'mcp' })), backend.home);
+    if (!a.adopt) return { text: where };
+    // adopt: plan (nothing moves), then plan_id + confirm:true moves the flat-home project here
+    if (name === FLAT || binding.error) throw new Error(`adopt needs a project name (bound now: ${where.split('\n')[0]})`);
+    const r = await backend.call('project_adopt', { name, plan_id: a.plan_id, confirm: a.confirm }, true, { tool: 'art_project' });
+    return { text: `${where}\nadopt: ${JSON.stringify(r)}` };
   };
   // debug: one JSONL usage record per session / list / tool call (agent-art usage reads them)
   const usage = debug ? new UsageLog({ file: usageFile(home), level: debug, version: VERSION }) : null;
@@ -897,7 +903,7 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
           const args = params.arguments || {};
           const b = bound();
           if (tool.name === 'art_project' && (args.action === 'where' || args.action === 'use')) {
-            try { result = { content: toContent(projectAction(args)) }; } catch (e) { result = { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true }; }
+            try { result = { content: toContent(await projectAction(args)) }; } catch (e) { result = { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true }; }
             break;
           }
           if (b.error) { result = { content: [{ type: 'text', text: `Error: ${b.error}` }], isError: true }; break; }
