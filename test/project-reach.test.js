@@ -2,7 +2,8 @@
 // and folder listings; art_project import copies the named assets and their graph closure;
 // project use --adopt plans then moves a flat-home project into its store, copying what the
 // flat home still uses, and restore in the flat home gives back the same files.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
+import http from 'node:http';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +13,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Engine } from '../src/engine.js';
 import { storePath } from '../src/project.js';
+import { stopBroker } from '../src/broker.js';
+
+const brokerHomes = [];
+after(async () => { for (const h of brokerHomes) await stopBroker(h); });
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-art-reach-'));
 const store = (home, p) => { const s = storePath(home, p); fs.mkdirSync(s, { recursive: true }); return new Engine({ home: s, sharedHome: home }); };
@@ -28,6 +33,7 @@ function flatHome() {
   e.run('graph_link', { from: 'ship_b', rel: 'depends_on', to: 'common' });
   e.run('graph_link', { from: 'ship_a', rel: 'variant_of', to: 'ship_b' });
   e.run('graph_tag', { node: 'ship_a', add: ['hero'] });
+  e.run('graph_group', { name: 'fleet', note: 'capital ships', members: ['ship_b'] });
   e.run('review_add', { asset: 'ship_a', note: 'brighter hull' });
   e.flush();
   return { home, e };
@@ -87,6 +93,9 @@ test('import copies the named asset and its closure; the source is untouched', (
   assert.ok(a.projects.has('ships'));
   assert.ok(a.graph.data.edges.some((ed) => ed.from === 'canvas:ship_b' && ed.rel === 'depends_on' && ed.to === 'canvas:common'));
   assert.ok(!a.graph.data.edges.some((ed) => ed.from === 'canvas:ship_a')); // edge to an asset not carried stays behind
+  // group membership travels with the asset; the group is made here
+  assert.ok(a.graph.data.edges.some((ed) => ed.from === 'canvas:ship_b' && ed.rel === 'part_of' && ed.to === 'group:fleet'));
+  assert.equal(a.graph.data.groups.fleet.note, 'capital ships');
   a.flush();
   for (const f of ['canvases/ship_b.json', 'canvases/common.json', 'projects/ships.json']) {
     assert.equal(fs.readFileSync(path.join(a.home, f), 'utf8'), fs.readFileSync(path.join(home, f), 'utf8'));
@@ -145,10 +154,11 @@ test('adopt: plan, apply, shared asset copied not moved, restore gives the same 
   assert.throws(() => store(home, 'nothing').run('project_adopt', { name: 'nothing' }), /no project "nothing"/);
 });
 
-test('CLI: project use <name> --adopt plans, --apply moves; tool art_list scope all and art_project import', () => {
+for (const broker of [false, true]) test(`CLI${broker ? ' (broker)' : ''}: project use <name> --adopt plans, --apply moves; tool art_list scope all and art_project import`, () => {
   const { home } = flatHome();
+  if (broker) brokerHomes.push(home);
   const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-art.js');
-  const env = { ...process.env, AGENT_ART_HOME: home, AGENT_ART_NO_BROKER: '1', AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '' };
+  const env = { ...process.env, AGENT_ART_HOME: home, AGENT_ART_NO_BROKER: broker ? '' : '1', AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', AGENT_ART_BROKER_IDLE_MS: '30000' };
   delete env.AGENT_ART_PROJECT;
   delete env.CLAUDE_PROJECT_DIR;
   const dir = tmp();
@@ -200,4 +210,75 @@ test('MCP: use {adopt:true} plans, plan_id + confirm moves through the hosted se
   } finally {
     await new Promise((r) => { p.on('close', r); p.stdin.end(); });
   }
+});
+const postJSON = (port, body) => new Promise((resolve, reject) => {
+  const req = http.request({ host: '127.0.0.1', port, path: '/api/op', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => { let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } }); });
+  req.on('error', reject);
+  req.end(JSON.stringify(body));
+});
+
+test('CLI adopt while a server holds the flat home loaded: the move runs in the server, a later save there resurrects nothing', async () => {
+  const { home } = flatHome();
+  const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-art.js');
+  const env = { ...process.env, AGENT_ART_HOME: home, AGENT_ART_NO_BROKER: '1', AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '' };
+  delete env.AGENT_ART_PROJECT;
+  delete env.CLAUDE_PROJECT_DIR;
+  const port = 23000 + Math.floor(Math.random() * 2000);
+  const srv = spawn(process.execPath, [BIN, 'serve', '--port', String(port), '--home', home], { cwd: tmp(), env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  srv.stdout.on('data', (d) => { log += d; });
+  srv.stderr.on('data', (d) => { log += d; });
+  try {
+    for (let k = 0; ; k++) {
+      try { if ((await postJSON(port, { op: 'list', args: {} })).ok) break; } catch { /* not up yet */ }
+      if (k > 400) throw new Error(`server did not start: ${log}`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    // load the project's canvases in the server and leave an edit pending on one of them
+    for (const c of ['ship_a', 'ship_b', 'shared_tex']) assert.ok((await postJSON(port, { op: 'info', args: { canvas: c } })).ok);
+    assert.ok((await postJSON(port, { op: 'draw', args: { canvas: 'ship_a', commands: [{ op: 'rect', x: 1, y: 1, w: 1, h: 1, color: '#ff0000' }] } })).ok);
+    const dir = tmp();
+    const cli = (...args) => new Promise((resolve) => {
+      const c = spawn(process.execPath, [BIN, ...args, '--port', String(port)], { cwd: dir, env, windowsHide: true });
+      let out = '', err = '';
+      c.stdout.on('data', (d) => { out += d; });
+      c.stderr.on('data', (d) => { err += d; });
+      c.on('exit', (status) => resolve({ status, stdout: out, stderr: err }));
+    });
+    const plan = await cli('project', 'use', 'ships', '--adopt');
+    assert.equal(plan.status, 0, plan.stderr);
+    const p = JSON.parse(plan.stdout.split('\nadopt: ')[1]);
+    const r = await cli('project', 'use', 'ships', '--adopt', '--apply', p.plan_id);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"moved":2/);
+    const st = storePath(home, 'ships');
+    // pixels as saved on disk (a fresh Engine reads the files)
+    const px = (h, store, canvas, x) => JSON.stringify(new Engine(store ? { home: storePath(h, store), sharedHome: h } : { home: h }).run('read', { canvas, x, y: x, w: 1, h: 1 })).toLowerCase();
+    // the pending edit went with the canvas (the server's Engine saved it before the move)
+    assert.match(px(home, 'ships', 'ship_a', 1), /ff0000/);
+    const storeBefore = hashes(st);
+    // more work on the server's flat home, then wait past its save debounce
+    assert.ok((await postJSON(port, { op: 'draw', args: { canvas: 'shared_tex', commands: [{ op: 'rect', x: 2, y: 2, w: 1, h: 1, color: '#00ff00' }] } })).ok);
+    assert.ok(!(await postJSON(port, { op: 'draw', args: { canvas: 'ship_a', commands: [{ op: 'rect', x: 3, y: 3, w: 1, h: 1, color: '#0000ff' }] } })).ok); // gone from the flat home
+    await new Promise((res) => setTimeout(res, 2500));
+    assert.ok(!fs.existsSync(path.join(home, 'canvases', 'ship_a.json')));
+    assert.ok(!fs.existsSync(path.join(home, 'canvases', 'ship_b.json')));
+    assert.deepEqual(hashes(st), storeBefore); // the store's copies are not overwritten
+    assert.match(px(home, null, 'shared_tex', 2), /00ff00/); // the flat home's own copy saved its edit
+    assert.doesNotMatch(px(home, 'ships', 'shared_tex', 2), /00ff00/);
+  } finally {
+    srv.kill();
+    await new Promise((r) => srv.on('close', r));
+  }
+});
+
+test('broker: import / adopt name their second store (both write-lock slots are held)', async () => {
+  const { reachStore } = await import('../src/reach.js');
+  const h = path.resolve('/h');
+  assert.equal(reachStore(h, { kind: 'op', name: 'project_adopt', args: { name: 'x' } }), h);
+  assert.equal(reachStore(h, { kind: 'op', name: 'project_import', args: { from: '(home)' } }), h);
+  assert.equal(reachStore(h, { kind: 'tool', name: 'art_project', args: { action: 'import', from: 'beta' } }), storePath(h, 'beta'));
+  assert.equal(reachStore(h, { kind: 'batch', items: [{ op: 'list' }, { op: 'project_import', args: { from: 'b' } }] }), storePath(h, 'b'));
+  assert.equal(reachStore(h, { kind: 'op', name: 'draw', args: {} }), null);
+  assert.equal(reachStore(h, { kind: 'op', name: 'list', args: { scope: 'all' } }), null);
 });

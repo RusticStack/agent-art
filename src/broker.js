@@ -440,8 +440,8 @@ export function callStore(home, project) {
 /** Worker thread side: run calls one at a time, each on a fresh Engine, as a fresh CLI process would. */
 export async function workerMain({ workerData, parentPort }) {
   const { home, writeLock } = workerData;
-  const [{ Engine }, { runTool }, { packResult }, { activeProfile }] = await Promise.all([
-    import('./engine.js'), import('./mcp.js'), import('./server.js'), import('./profiles.js'),
+  const [{ Engine }, { runTool }, { packResult }, { activeProfile }, { reachStore }] = await Promise.all([
+    import('./engine.js'), import('./mcp.js'), import('./server.js'), import('./profiles.js'), import('./reach.js'),
   ]);
   const lock = (i) => { while (Atomics.compareExchange(writeLock, i, 0, 1) !== 0) Atomics.wait(writeLock, i, 1, 50); };
   const unlock = (i) => { Atomics.store(writeLock, i, 0); Atomics.notify(writeLock, i, 1); };
@@ -455,6 +455,10 @@ export async function workerMain({ workerData, parentPort }) {
     const store = callStore(home, call.project);
     const engine = call.project == null ? new Engine({ home, cwd: call.cwd }) : new Engine({ home: store, sharedHome: home, cwd: call.cwd });
     const slot = lockSlot(store);
+    // import / adopt write (or read) a second store: both slots for the whole call, lower slot first
+    const other = reachStore(home, call);
+    const held = other ? [...new Set([slot, lockSlot(other)])].sort((x, y) => x - y) : null;
+    if (held) for (const i of held) lock(i);
     const run = async (op, a) => packResult(await engine.run(op, a));
     const ops = [];
     const timed = call.timing ? async (op, a) => { const t = performance.now(); try { return await run(op, a); } finally { ops.push({ op, ms: Math.round(performance.now() - t) }); } } : run;
@@ -474,8 +478,11 @@ export async function workerMain({ workerData, parentPort }) {
     } catch (e) {
       return { ok: false, error: e.message, ops };
     } finally {
-      lock(slot);
-      try { engine.flush(); } finally { unlock(slot); }
+      if (held) { try { engine.flush(); } finally { for (const i of [...held].reverse()) unlock(i); } }
+      else {
+        lock(slot);
+        try { engine.flush(); } finally { unlock(slot); }
+      }
     }
   };
   parentPort.on('message', async ({ id, call }) => {

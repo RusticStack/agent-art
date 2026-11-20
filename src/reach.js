@@ -35,7 +35,14 @@ export function peerOf(e, project) {
   const dir = want === FLAT ? e.sharedHome : storePath(e.sharedHome, want);
   if (want !== FLAT && !fs.existsSync(dir)) throw new Error(`no store "${want}" (art_list {scope:"all"} lists them)`);
   if (e.peerHook) return e.peerHook(want);
-  return new e.constructor({ home: dir, sharedHome: e.sharedHome, cwd: e.cwd });
+  // no server: a fresh Engine for this call, flushed when the op ends (flushPeers)
+  e.peerCache ??= new Map();
+  if (!e.peerCache.has(want)) e.peerCache.set(want, new e.constructor({ home: dir, sharedHome: e.sharedHome, cwd: e.cwd }));
+  return e.peerCache.get(want);
+}
+/** Save what the fresh peer Engines of a call wrote (none in a server: its live Engines save themselves). */
+export function flushPeers(e) {
+  for (const p of e.peerCache?.values() || []) p.flush();
 }
 
 // ---------- scope: "all" ----------
@@ -125,6 +132,17 @@ function copyInto(S, T, ids, source) {
     tg.reviews.push(rec);
     notes++;
   }
+  // group membership (asset part_of group:g) of carried assets; the group is made here when missing
+  for (const ed of sg.edges) {
+    if (ed.rel !== 'part_of' || !ed.to?.startsWith?.('group:')) continue;
+    const f = own(ed.from);
+    if (!f || !carried.has(f) || have.has(key(ed))) continue;
+    const gname = nameOf(ed.to);
+    if (!tg.groups[gname]) { const sgrp = sg.groups[gname] || {}; tg.groups[gname] = { created: sgrp.created ?? Date.now(), ...(sgrp.note ? { note: sgrp.note } : {}) }; }
+    tg.edges.push({ ...ed });
+    have.add(key(ed));
+    edges++;
+  }
   if (copied.length) T.graph.save({ action: 'imported', from: storeName(S), count: copied.length });
   return { copied, kept, edges, notes };
 }
@@ -141,7 +159,8 @@ function project_import(a = {}, source = 'agent') {
   if (clash.length) throw new Error(`refused, nothing copied: ${short(clash).join(', ')} already in this store (rename or remove it here first)`);
   const { fwd } = depMaps(S);
   const set = closure(fwd, picked);
-  const r = copyInto(S, this, set, source);
+  let r;
+  try { r = copyInto(S, this, set, source); } finally { flushPeers(this); }
   const named = new Set(picked);
   return {
     imported: r.copied.length, from: storeName(S),
@@ -187,8 +206,11 @@ function project_adopt(a = {}, source = 'agent') {
   }
   if (a.plan_id !== p.id) throw new Error(`refused, nothing moved: ${a.plan_id ? `plan ${a.plan_id} is out of date (the flat home changed; this plan is ${p.id})` : 'apply needs the plan_id of the plan'}; run the plan again`);
   if (p.clash.length) throw new Error(`refused, nothing moved: ${short(p.clash).join(', ')} already in this store`);
-  const r = copyInto(S, this, p.set, source);
-  const batch = p.move.length ? S.cleanup.removeAssets(p.move.map((id) => ({ id })), { source, via: 'project adopt', full: true }) : null;
+  let r, batch;
+  try {
+    r = copyInto(S, this, p.set, source);
+    batch = p.move.length ? S.cleanup.removeAssets(p.move.map((id) => ({ id })), { source, via: 'project adopt', full: true }) : null;
+  } finally { flushPeers(this); }
   return {
     adopted: name, moved: p.move.length, copied: p.copy.length, ...(r.kept.length ? { kept: short(r.kept) } : {}),
     ...(r.edges || r.notes ? { also: `${r.edges} graph edge(s), ${r.notes} review note(s)` } : {}),
@@ -197,3 +219,16 @@ function project_adopt(a = {}, source = 'agent') {
 }
 
 export const REACH_OPS = { project_import, project_adopt };
+
+/**
+ * The other store a reach call writes or reads besides its own (broker lock: both stores' slots
+ * are held for the whole call). Null for every other call.
+ */
+export function reachStore(home, call) {
+  const a = call.args || {};
+  const op = call.kind === 'op' ? call.name : call.kind === 'tool' && call.name === 'art_project' ? `project_${a.action}` : null;
+  if (call.kind === 'batch') { for (const it of call.items || []) { const s = reachStore(home, { kind: 'op', name: it.op, args: it.args }); if (s) return s; } return null; }
+  if (op === 'project_adopt') return home;
+  if (op === 'project_import' && typeof a.from === 'string') return a.from === FLAT ? home : validSlug(a.from) ? storePath(home, a.from) : null;
+  return null;
+}
