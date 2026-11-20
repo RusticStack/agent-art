@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Engine } from './engine.js';
 import { startServer, APP_ID, packResult, uiBuildNote, EngineHub } from './server.js';
-import { resolveBinding, changeNote, storePath, validSlug, CONFIG_NAME, CONFIG_VERSION, FLAT } from './project.js';
+import { resolveBinding, changeNote, whereText, projectAction as projectActionFor } from './project.js';
 import { COMMAND_NAMES } from './doc.js';
 import { drawDescription, helpText, TOPICS } from './docs.js';
 import { SKILLS, skillText, skillList } from './skills.js';
@@ -796,11 +796,7 @@ export class PendingRequests {
   }
 }
 
-/** `art_project where`: the session's binding as text. */
-export function whereText(b, home) {
-  const store = b.error ? null : b.project ? storePath(home, b.project) : path.resolve(home);
-  return [`project: ${b.project ?? FLAT}`, `store: ${store ?? '(none)'}`, `start: ${b.start} (rule: ${b.rule})`, `config: ${b.config ?? '(none)'}`, ...(b.error ? [`error: ${b.error}`] : [])].join('\n');
-}
+export { whereText };
 
 export async function runMcp({ port, home, open, debug = null, profile = 'default', project, dir, env = process.env, cwd = process.cwd() }) {
   resolveProfile(profile); // an unknown profile fails before the handshake, with the valid names
@@ -819,21 +815,7 @@ export async function runMcp({ port, home, open, debug = null, profile = 'defaul
   const bind = (b) => { binding = b; backend.project = b.error ? null : b.project; return b; };
   const bound = () => binding ?? bind(resolveBinding({ home, project, dir, env, cwd, client: 'mcp' }));
   /** art_project where / use: answered here (they work while the config is bad). */
-  const projectAction = async (a) => {
-    const b = bound();
-    if (a.action === 'where') return { text: whereText(b, backend.home) };
-    const name = a.name;
-    if (typeof name !== 'string' || (name !== FLAT && !validSlug(name))) throw new Error(`project ${JSON.stringify(name)} is not a valid name ([a-z0-9][a-z0-9._-]{0,63}) or (home)`);
-    const file = path.join(b.start, CONFIG_NAME);
-    if (name === FLAT) fs.rmSync(file, { force: true });
-    else fs.writeFileSync(file, JSON.stringify({ version: CONFIG_VERSION, project: name }) + '\n');
-    const where = whereText(bind(resolveBinding({ home, dir: b.start, env: {}, cwd: b.start, client: 'mcp' })), backend.home);
-    if (!a.adopt) return { text: where };
-    // adopt: plan (nothing moves), then plan_id + confirm:true moves the flat-home project here
-    if (name === FLAT || binding.error) throw new Error(`adopt needs a project name (bound now: ${where.split('\n')[0]})`);
-    const r = await backend.call('project_adopt', { name, plan_id: a.plan_id, confirm: a.confirm }, true, { tool: 'art_project' });
-    return { text: `${where}\nadopt: ${JSON.stringify(r)}` };
-  };
+  const projectAction = (a) => projectActionFor(a, { home: backend.home, binding: bound(), rebind: bind, adopt: (x) => backend.call('project_adopt', x, true, { tool: 'art_project' }) });
   // debug: one JSONL usage record per session / list / tool call (agent-art usage reads them)
   const usage = debug ? new UsageLog({ file: usageFile(home), level: debug, version: VERSION }) : null;
   if (usage) log(`debug: logging tool usage (${debug}) to ${usage.file}`);

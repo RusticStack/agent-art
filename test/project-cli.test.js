@@ -11,6 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stopBroker, lockFile } from '../src/broker.js';
 import { normalize } from '../scripts/perf/measure.mjs';
+import { resolveBinding, whereText } from '../src/project.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'agent-art.js');
@@ -174,4 +175,37 @@ test('a bad config refuses tool calls and never falls back to the flat home; whe
   // use repairs it
   assert.equal(runSync(home, ['project', 'use', 'fixed'], { cwd: dir }).code, 0);
   assert.equal(runSync(home, ['tool', 'art_list', '{}'], { cwd: dir }).code, 0);
+});
+
+test('art_project where / use through the CLI tool bridge, in-process and with the broker: the MCP reply text', () => {
+  for (const broker of [false, true]) {
+    const home = tmp();
+    homes.push(home);
+    const dir = tmp('agent-art-proj-cwd-');
+    // where: the folder's binding; use: rebound from its start folder, as the MCP server does
+    const expect = (used) => whereText(resolveBinding({ home, ...(used ? { dir } : {}), env: {}, cwd: dir, client: 'cli' }), home);
+    let r = runSync(home, ['tool', 'art_project', '{"action":"where"}'], { cwd: dir, broker });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.trimEnd(), expect());
+    assert.match(r.out, /^project: \(home\)/);
+    r = runSync(home, ['tool', 'art_project', '{"action":"use","name":"gamma"}'], { cwd: dir, broker });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.agent-art.json'), 'utf8')), { version: 1, project: 'gamma' });
+    assert.equal(r.out.trimEnd(), expect(true));
+    assert.match(r.out, /^project: gamma/);
+    r = runSync(home, ['tool', 'art_project', '{"action":"use","name":"Bad Name"}'], { cwd: dir, broker });
+    assert.notEqual(r.code, 0);
+    assert.match(r.err, /not a valid name/);
+    // a bad config: where still answers, use repairs it
+    fs.writeFileSync(path.join(dir, '.agent-art.json'), '{ not json');
+    r = runSync(home, ['tool', 'art_project', '{"action":"where"}'], { cwd: dir, broker });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.trimEnd(), expect());
+    assert.match(r.out, /error: project config/);
+    r = runSync(home, ['tool', 'art_project', '{"action":"use","name":"(home)"}'], { cwd: dir, broker });
+    assert.equal(r.code, 0, r.err);
+    assert.ok(!fs.existsSync(path.join(dir, '.agent-art.json')));
+    assert.equal(r.out.trimEnd(), expect(true));
+    assert.ok(!fs.existsSync(path.join(home, 'canvases')), 'nothing written to the flat home');
+  }
 });

@@ -7,7 +7,7 @@ import os from 'node:os';
 import { isMainThread, workerData, parentPort } from 'node:worker_threads';
 import { resolveHome, batchOutPath } from '../src/cli.js';
 import { debugLevel, readUsage, summarizeUsage, formatUsage, transcriptUsage, formatTranscript, UsageLog, usageFile } from '../src/usage.js';
-import { resolveBinding, startFolder, validSlug, CONFIG_NAME, CONFIG_VERSION, FLAT } from '../src/project.js';
+import { resolveBinding, startFolder, validSlug, CONFIG_NAME, CONFIG_VERSION, FLAT, projectAction } from '../src/project.js';
 import { brokerOff, brokerStamp, findBroker, brokerCall, runBroker, stopBroker, brokerStatus, workerMain, getJSON } from '../src/broker.js';
 // The program's modules are loaded on first use, so a call that the broker runs (tool, op, batch)
 // starts a thin client: these few modules and node built-ins only.
@@ -276,10 +276,19 @@ async function main() {
   } else if (cmd === 'tool') {
     const [name, json] = rest;
     if (!name) throw new Error('usage: agent-art tool <art_tool> <json>');
+    const pa = name === 'art_project' ? parseArgs(json) : null;
+    if (pa && (pa.action === 'where' || pa.action === 'use')) {
+      // the binding is this client's (folder, --project, --dir): answered here, the same way the
+      // MCP server answers it, in-process and with a broker alike; it works while the config is bad
+      const adopt = async (x) => { const runner = await makeRunner(); try { return await runner.run('project_adopt', x); } finally { runner.close(); } };
+      const r = await projectAction(pa, { home, binding: binding(), rebind: (b) => (bindingCache = b), adopt, client: 'cli' });
+      console.log(r.text);
+      return;
+    }
     const out = flag('out') || path.join(callStore(), 'views', 'view.png'); // never litter the current folder
     const runner = await makeRunner();
     const usage = cliUsage();
-    const args = parseArgs(json);
+    const args = pa ?? parseArgs(json);
     const ops = [];
     const run = !usage ? runner.run : async (op, a) => { const o0 = performance.now(); try { return await runner.run(op, a); } finally { ops.push({ op, ms: Math.round(performance.now() - o0) }); } };
     // through the broker the whole call runs there (same runTool on a fresh Engine); its op timings come back
