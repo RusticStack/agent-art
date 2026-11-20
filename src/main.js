@@ -308,11 +308,11 @@ async function main() {
       runner.close();
     }
   } else if (cmd === 'help' && rest[0]) {
-    const [{ helpText, TOPICS, EXTRA_TOPICS }, { allSkillNames, skillText }] = await Promise.all([import('../src/docs.js'), import('../src/skills.js')]);
+    const [{ helpText, TOPICS }, { SKILLS, skillText }] = await Promise.all([import('../src/docs.js'), import('../src/skills.js')]);
     const full = rest.includes('--full');
     const [what, section] = rest.filter((r) => r !== '--full');
-    if (allSkillNames().includes(what)) console.log(skillText(what, { full: true }));
-    else if (TOPICS[what] || EXTRA_TOPICS[what] || what === 'index' || what === 'ops') console.log(helpText({ topic: what, section, full }));
+    if (SKILLS[what]) console.log(skillText(what, { full: true }));
+    else if (TOPICS[what] || what === 'index' || what === 'ops') console.log(helpText({ topic: what, section, full }));
     else console.log(helpText({ op: what }));
   } else if (cmd === 'usage') {
     const opt = (n) => { const v = flag(n); return v === true ? undefined : v; };
@@ -342,14 +342,14 @@ async function main() {
       console.log(`setup 3d took ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     }
   } else if (cmd === 'skills') {
-    const { allSkillNames, skillFile } = await import('../src/skills.js');
+    const { SKILLS, skillFile } = await import('../src/skills.js');
     const out = path.resolve(String(flag('out') || 'agent-art-skills'));
-    for (const name of allSkillNames()) {
+    for (const name of Object.keys(SKILLS)) {
       const dir = path.join(out, `agent-art-${name}`);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'SKILL.md'), skillFile(name));
     }
-    console.log(`wrote ${allSkillNames().length} skills to ${out}`);
+    console.log(`wrote ${Object.keys(SKILLS).length} skills to ${out}`);
   } else if (cmd === 'project') {
     // where: the binding of this folder; use <name>|(home): write or remove this folder's config
     const [what, name] = rest;

@@ -283,24 +283,18 @@ Keep pieces light (< 500 tris), reuse a few textures, characters stay 2D billboa
   },
 };
 
-Object.assign(SKILLS, AUDIO_SKILLS, PLANET_SKILLS, FX_SKILLS);
-export { SKILLS3D };
-
-/** A skill of SKILLS or of SKILLS3D (the 3d profile's, outside the default art_help schema), else undefined. */
-const skillOf = (name) => (Object.hasOwn(SKILLS, name) ? SKILLS[name] : Object.hasOwn(SKILLS3D, name) ? SKILLS3D[name] : undefined);
-/** Every skill name: SKILLS, then SKILLS3D (CLI help, `agent-art skills`, llms-full). */
-export const allSkillNames = () => [...Object.keys(SKILLS), ...Object.keys(SKILLS3D)];
+Object.assign(SKILLS, AUDIO_SKILLS, PLANET_SKILLS, FX_SKILLS, SKILLS3D);
 
 /** art_help {skill:"list"}: one line per skill. */
-export const skillList = () => `Skills (art_help {skill:"<name>"}):\n${Object.entries(SKILLS).map(([n, x]) => `- ${n}: ${x.title}`).join('\n')}${Object.entries(SKILLS3D).map(([n, x]) => `\n- ${n} (3d profile): ${x.title}`).join('')}`;
+export const skillList = () => `Skills (art_help {skill:"<name>"}):\n${Object.entries(SKILLS).map(([n, x]) => `- ${n}: ${x.title}`).join('\n')}`;
 
 /**
  * A skill's text. Skills with long code (sections) answer with the steps + a section index; opts
  * {section:"a,b"} = those sections, {full:true} = steps + every section (SKILL.md files, llms-full).
  */
 export function skillText(name, opts = {}) {
-  const s = skillOf(name);
-  if (!s) throw new Error(`Unknown skill "${name}". Skills: ${allSkillNames().join(', ')}`);
+  const s = SKILLS[name];
+  if (!s) throw new Error(`Unknown skill "${name}". Skills: ${Object.keys(SKILLS).join(', ')}`);
   const secs = Object.entries(s.sections || {});
   if (opts.section && secs.length) {
     const want = [].concat(opts.section).flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean);
@@ -319,13 +313,13 @@ export function skillText(name, opts = {}) {
  * trigger words an agent harness matches on), else the title + when.
  */
 export function skillDescription(name) {
-  const s = skillOf(name);
+  const s = SKILLS[name];
   return `${s.desc || `${s.title}. ${s.when}`} Uses the Agent Art MCP tools (art_*).`;
 }
 
 /** SKILL.md file content (Claude Code / Agent Skills format) for a skill. */
 export function skillFile(name) {
-  if (!skillOf(name)) skillText(name); // throws the "Unknown skill" error with the list
+  if (!SKILLS[name]) skillText(name); // throws the "Unknown skill" error with the list
   // JSON string = a valid YAML double-quoted scalar, so colons and quotes in the text are safe
   return `---\nname: agent-art-${name}\ndescription: ${JSON.stringify(skillDescription(name))}\n---\n\n${skillText(name, { full: true })}\n`;
 }

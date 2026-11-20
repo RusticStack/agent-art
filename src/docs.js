@@ -416,12 +416,12 @@ MATERIALS V2: the mask channels are meant to drive material blends (scorch -> ro
 
 SPRITES: art_draw damage {amount, seed, kinds?:[scratches,dents,holes,cracks,scorch], on?:[plate colours], palette?, mirror?, region?} paints damage onto existing pixel art using only palette colours; same seed = same relative spots in every frame / view (armour plates, helmets, 2D props).`;
 
-Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS);
+Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS, HELP3D); // HELP3D: art_solid, art_surface, art_look
 /**
- * Guides of tools outside the default profile (art_hud; solid, surface, look of the 3d profile). helpText serves them, but they stay out of TOPICS so the
+ * Guides of tools outside the default profile (art_hud). helpText serves them, but they stay out of TOPICS so the
  * default art_help schema, the index and the server instructions keep their released text.
  */
-export const EXTRA_TOPICS = { hud: HUD_TEXT, ...HELP3D }; // HELP3D: art_solid / art_surface / art_look (3d profile)
+export const EXTRA_TOPICS = { hud: HUD_TEXT };
 /** Their sections, kept beside them: TOPIC_SECTIONS holds only the sections of TOPICS (test/hud.test.js checks hud's). */
 export const EXTRA_TOPIC_SECTIONS = { hud: HUD_SECTIONS }; // art_hud (src/hud/help.js)
 

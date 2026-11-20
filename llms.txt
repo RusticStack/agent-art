@@ -61,6 +61,9 @@ Each is returned by `art_help {topic:"<name>"}` and is included in full in llms-
 - graph: `art_graph` asset graph
 - cleanup: `art_cleanup` retiring assets
 - projects: project folders (.agent-art.json, where / use / import, adopt)
+- solid: `art_solid` hard-surface recipes to one mesh
+- surface: `art_surface` materials, colour layers, wear, bake
+- look: `art_look` sheets, check, .glb export for Unity
 
 ## Skills
 
@@ -87,10 +90,11 @@ Each is returned by `art_help {skill:"<name>"}`, served as an MCP prompt, and wr
 - music-track: loopable game music checked with the listener report
 - planets-space: planets, terrain, skyboxes, asteroid fields
 - combat-fx: muzzle flashes, impacts, explosions and other combat VFX
+- polish-3d: an old art_model asset or a brief to one clean, stylized textured mesh for Unity
 
-## 3D profile (beta)
+## New 3D tools (beta)
 
-Start the server with `--profile 3d` (or `default,3d`) for `art_solid` (recipe to one hard-surface mesh), `art_surface` (materials, wear, bake) and `art_look` (sheets, check, .glb export for Unity glTFast / URP). Guides: art_help topics solid, surface, look. Skill polish-3d: an old `art_model` asset or a brief to one textured mesh (worked example: a mine entrance). Not in beta 2: humans, rigs, scenes, sculpt, reference pictures.
+`art_solid` (recipe to one hard-surface mesh), `art_surface` (materials, colour layers, wear, bake) and `art_look` (sheets, check, .glb export for Unity glTFast / URP). Guides: art_help topics solid, surface, look. Skill polish-3d: stylized cel-shaded target, mine entrance worked example. Not in beta 2: humans, rigs, scenes, sculpt, reference pictures.
 
 ## Optional
 

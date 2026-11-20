@@ -1,11 +1,10 @@
-// Guides of the beta-2 3D tools (art_solid, art_surface, art_look; `3d` profile only). Served by art_help
-// {topic:"solid"|"surface"|"look"} through EXTRA_TOPICS, so the default art_help schema keeps its released text.
-// Plain text only: this file sits outside the 3D zones and imports nothing from them.
+// Guides of the beta-2 3D tools (art_solid, art_surface, art_look), merged into TOPICS by src/docs.js:
+// art_help {topic:"solid"|"surface"|"look"}. Plain text only: this file sits outside the 3D zones and imports nothing from them.
 
 const J = (o) => JSON.stringify(o);
 
 export const HELP3D = {
-  solid: `ART_SOLID: a hard-surface asset as one mesh, built from a recipe (3d profile: --profile 3d, or default,3d)
+  solid: `ART_SOLID: a hard-surface asset as one mesh, built from a recipe
 Units metres, Y up, front +Z. asset = a stored document name (letter first; letters, digits, _ -; at most 48).
 create {asset, recipe:[{id, kind, params?, inputs?:[id], stage?:"form"|"features"|"finish"}], one_mesh?} replaces any doc of that name.
 edit {asset, patch:[{id, params?|inputs?|kind?} | {add:<op>, after?|before?} | {remove:id}]}: fix by op id, never by rewriting the recipe.
@@ -22,19 +21,19 @@ The ops a building-scale prop needs:
 - pattern: one feature repeated over a face. ${J({ id: 'planks', kind: 'pattern', inputs: ['door'], params: { on: 'wall:front', feature: { kind: 'pocket', outline: { rect: [0.02, 2.8] }, depth: 0.01 }, layout: { type: 'across', count: 16 } } })}
 - union: ${J({ id: 'all', kind: 'union', inputs: ['wall', 'roof'], params: {} })}
 - finish: bevel the edges. ${J({ id: 'fin', kind: 'finish', inputs: ['all'], params: { clamp: true, rules: [{ chamfer: 0.02, edges: 'outer' }] } })}
-Building-scale sizes: bevel / chamfer 0.01-0.03, plank 0.15-0.25 wide, gap groove 0.01-0.02 wide and deep, beam 0.2-0.3, wall 0.2-0.4.
+Building-scale sizes, stylized (chunky, outlines from the game shader): bevel 0.04-0.1, plank 0.25-0.4, groove 0.04-0.08, beam 0.3-0.4, wall 0.3-0.5; skip details under 5 cm. Realistic: bevel 0.01-0.03, plank 0.15-0.25, groove 0.01-0.02.
 Large form in geometry; fine detail (grain, cracks, bolts under 2 cm) in art_surface layers and the bake.
 Refusals carry a fix: apply it with edit. Common: a feature centre off its face (move "at" by the amount stated, or name the face it lands on); a chamfer larger than the edge allows (clamp:true or a smaller chamfer); a union that fails names the losing body (fix that body, or leave one_mesh:true off it).
 Not in beta 2: picture outlines {ref}, place, structures, sculpt, humans, rigs. Rocks and organic props stay on art_model.`,
 
-  surface: `ART_SURFACE: texture an art_solid asset (3d profile)
+  surface: `ART_SURFACE: texture an art_solid asset
 set {asset, unwrap?, bake?, defaults?, materials?, assign?, layers?, remove?, detail?}: applies the statements, rebuilds, evaluates and writes the maps. info; undo {asset, steps?}.
-unwrap {density?: texels per metre | size?: map side, margin?, angle?}. Props of 2-10 m: density 128-256, size 2048.
+unwrap {density?: texels per metre | size?: map side, margin?, angle?}. Props of 2-10 m: stylized flat colour density 48-96; realistic 128-256, size 2048.
 materials {<name>: {colour, roughness, metallic, emissive?, glass?, coat?, from?}}.
 assign [{id, material, body?|region?|face?|kind?|role?|name?}]: name takes globs and | ("frame:*|lintel:*"). Later rows win.
 layers [{id, kind, on?, ...}]: kinds fill paint stamp mask decal edges wear pattern baked + finishes (wood rust coat deposit polymer marks ...). The same id patches that layer, a new id goes on top; remove:[ids] drops layers or assign rows.
-- grime by facing: ${J({ id: 'dust', kind: 'fill', colour: '#4a4236', mask: { facing: { direction: [0, 1, 0], from_deg: 25, to_deg: 55, noise: { degrees: 12, scale_mm: 300 } } } })}
-- wood: ${J({ id: 'grain', kind: 'wood', on: { name: 'frame:*' }, wood: { species: 'oiled_dark', grain: { direction: [0, 1, 0] } } })}
+- colour by facing (grass on tops, a darker tone under overhangs; grime in a realistic style): ${J({ id: 'dust', kind: 'fill', colour: '#4a4236', mask: { facing: { direction: [0, 1, 0], from_deg: 25, to_deg: 55, noise: { degrees: 12, scale_mm: 300 } } } })}
+- wood grain (realistic; a stylized look keeps flat colour): ${J({ id: 'grain', kind: 'wood', on: { name: 'frame:*' }, wood: { species: 'oiled_dark', grain: { direction: [0, 1, 0] } } })}
 - edge lines from curvature: ${J({ id: 'lines', kind: 'edges', edges: { convex: { width_mm: 8, strength: 0.5 }, concave: false } })}
 - wear (needs scuffs, dust or smudges): ${J({ id: 'worn', kind: 'wear', wear: { strength: 0.3, scuffs: true, dust: true } })}
 - lettering: kind decal with decal {face, text, height_mm}.
@@ -43,7 +42,7 @@ detail {features:["<op>"|"<op>.<key>"], cage_mm?}: those art_solid ops are baked
 Reply: charts, size, materials, layers, skipped (layers that did not apply, with why), maps {base, orm, normal, emissive} paths, warnings.
 A line under one texel wide does not read: widen it or raise unwrap.density.`,
 
-  look: `ART_LOOK: look, check and export an asset (3d profile)
+  look: `ART_LOOK: look, check and export an asset
 sheet {asset, mode?:"clay"|"colors"|"textured", views?:[name|"az:el"], close?:{region?:[names], box?:[[x,y,z],[x,y,z]]}, marks?}: PNG path + facts. Open the PNG and judge it before the next call.
 turntable {asset, mode?}: 8 azimuths in one sheet.
 check {asset}: build refusals, open edges, glb read problems, warnings (a list, no score). Read it first after every fix round.
