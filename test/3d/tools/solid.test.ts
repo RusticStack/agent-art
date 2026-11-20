@@ -55,3 +55,63 @@ test("art_solid: a two-body recipe builds as one mesh; edit, check and undo work
     await s.close();
   }
 });
+
+test("art_solid chord_mm: a coarser mesh tolerance gives fewer triangles on a round body, and is kept for later calls", async () => {
+  const s = new Server();
+  try {
+    const KEG = [
+      {
+        id: "keg",
+        kind: "turned",
+        params: {
+          axis: [
+            [0, 0, 0],
+            [0, 0.8, 0],
+          ],
+          stations: [
+            { at: 0, d: 0.5 },
+            { at: 0.4, d: 0.66 },
+            { at: 0.8, d: 0.5 },
+          ],
+        },
+      },
+    ];
+    const fine = await s.call("art_solid", {
+      action: "create",
+      asset: "keg",
+      recipe: KEG,
+    });
+    const coarse = await s.call("art_solid", {
+      action: "create",
+      asset: "keg",
+      chord_mm: 30,
+      recipe: KEG,
+    });
+    assert.equal(coarse.ok, true);
+    assert.ok(
+      coarse.tris * 4 < fine.tris,
+      `${coarse.tris} against ${fine.tris}`,
+    );
+    assert.deepEqual(coarse.bounds_m.size[1], 0.8);
+    const again = await s.call("art_solid", {
+      action: "edit",
+      asset: "keg",
+      patch: [{ id: "keg", params: { ...KEG[0]!.params } }],
+    });
+    assert.equal(again.tris, coarse.tris);
+    const back = await s.call("art_solid", {
+      action: "info",
+      asset: "keg",
+      chord_mm: 0.2,
+    });
+    assert.ok(back.ops.length === 1);
+    const rebuilt = await s.call("art_solid", {
+      action: "edit",
+      asset: "keg",
+      patch: [{ id: "keg", params: { ...KEG[0]!.params } }],
+    });
+    assert.equal(rebuilt.tris, fine.tris);
+  } finally {
+    await s.close();
+  }
+});
