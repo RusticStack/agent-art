@@ -67,6 +67,8 @@ export interface Asset {
 
 interface Meta {
   one_mesh: boolean;
+  /** Mesh tolerance, metres (default 0.0002): curved and twisted faces are split until they lie this near. */
+  chord?: number;
   history: History;
 }
 
@@ -252,7 +254,7 @@ export async function build(
   const meshes = top
     .map((id) => report.results.get(id))
     .filter((v) => v instanceof Part)
-    .map((p) => partMesh(c, p as PartT, 0.0002));
+    .map((p) => partMesh(c, p as PartT, a.meta.chord ?? 0.0002));
   return { report, mesh: meshes.length ? join(meshes) : null, top };
 }
 

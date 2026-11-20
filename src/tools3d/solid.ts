@@ -93,7 +93,7 @@ export const SOLID_TOOL: Tool3D = {
   name: "art_solid",
   profile: "3d",
   description:
-    'Hard-surface 3D asset from a recipe, built as one mesh (metres, Y up, front +Z). create {asset, recipe:[{id, kind, params, inputs?, stage?}]} (stage default: form, features when it has inputs, finish for kind finish); edit {asset, patch:[{id, params?|inputs?|kind?} | {add:op, after?|before?} | {remove:id}]}; check {asset} (refusals only, no mesh); info; undo {steps?}. one_mesh (default true) unions every top-level body into one mesh ("one_mesh" op). Reply: ok, bodies, tris, bounds_m, faces (region names to select in art_surface), refusals [{id, code, cause, place, fix}]. Per-kind params: art_help {topic:"solid"}. Then art_surface (textures) and art_look (sheets, check, .glb export).',
+    'Hard-surface 3D asset from a recipe, built as one mesh (metres, Y up, front +Z). create {asset, recipe:[{id, kind, params, inputs?, stage?}]} (stage default: form, features when it has inputs, finish for kind finish); edit {asset, patch:[{id, params?|inputs?|kind?} | {add:op, after?|before?} | {remove:id}]}; check {asset} (refusals only, no mesh); info; undo {steps?}. one_mesh (default true) unions every top-level body into one mesh ("one_mesh" op). chord_mm: mesh tolerance (default 0.2; 20-50 for building-size low-poly). Reply: ok, bodies, tris, bounds_m, faces (region names to select in art_surface), refusals [{id, code, cause, place, fix}]. Per-kind params: art_help {topic:"solid"}. Then art_surface (textures) and art_look (sheets, check, .glb export).',
   inputSchema: {
     type: "object",
     properties: {
@@ -102,6 +102,7 @@ export const SOLID_TOOL: Tool3D = {
       recipe: { type: "array", items: OP },
       patch: { type: "array", items: { type: "object" } },
       one_mesh: { type: "boolean" },
+      chord_mm: { type: "number", minimum: 0.05, maximum: 100 },
       steps: { type: "integer", minimum: 1 },
     },
     required: ["action", "asset"],
@@ -116,9 +117,26 @@ export const SOLID_TOOL: Tool3D = {
         createAsset(name, args.recipe),
         args.one_mesh !== false,
       );
+      if (typeof args.chord_mm === "number") {
+        a.meta.chord = args.chord_mm / 1000;
+        commit(a, {
+          doc: a.doc,
+          change: { edit: "chord", ids: [], text: `chord ${args.chord_mm} mm` },
+        });
+      }
       return reply(a, false);
     }
     const a = openAsset(be, name);
+    if (
+      typeof args.chord_mm === "number" &&
+      args.chord_mm / 1000 !== a.meta.chord
+    ) {
+      a.meta.chord = args.chord_mm / 1000;
+      commit(a, {
+        doc: a.doc,
+        change: { edit: "chord", ids: [], text: `chord ${args.chord_mm} mm` },
+      });
+    }
     if (
       typeof args.one_mesh === "boolean" &&
       args.one_mesh !== a.meta.one_mesh
