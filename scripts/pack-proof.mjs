@@ -54,6 +54,11 @@ const installed = walk(pkgDir).map((f) => path.relative(pkgDir, f).replace(/\\/g
 const ts = installed.filter((f) => /\.(ts|mts|cts)$/.test(f));
 if (ts.length) fail(`TypeScript files in the package: ${ts.join(', ')}`);
 if (installed.some((f) => f.startsWith('src/'))) fail('the package holds src/');
+// The prebuilt kernels and renderer (dist/native, built by scripts/build-native.mjs before packing):
+// the WASM file for every platform and the addon for the platform packing it.
+const nativeFiles = installed.filter((f) => f.startsWith('dist/native/'));
+if (!nativeFiles.includes('dist/native/kernels.wasm')) fail('the package lacks dist/native/kernels.wasm (run node scripts/build-native.mjs before packing)');
+if (!nativeFiles.some((f) => /^dist\/native\/kernels\.[^/]+\.node$/.test(f))) fail('the package lacks a native addon dist/native/kernels.<platform>.node (run node scripts/build-native.mjs before packing)');
 const built = path.join(pkgDir, 'dist', 'agent-art.js');
 for (const f of ['dist/agent-art.js', 'dist/main.js']) if (!installed.includes(f)) fail(`the package lacks ${f}`);
 if (!/await import\('\.\/main\.js'\)/.test(fs.readFileSync(built, 'utf8'))) fail('dist/agent-art.js does not import ./main.js');
@@ -89,6 +94,7 @@ if (!(warm < first)) fail(`a warm start (${warm} ms, median) is not faster than 
 
 const kb = (n) => `${(n / 1024).toFixed(0)} KB`;
 console.log(`pack proof passed: ${info.filename} ${kb(info.size)} packed, ${kb(info.unpackedSize)} unpacked, ${files.length} files; no .ts, no src/`);
+console.log(`native: ${nativeFiles.join(', ')}`);
 console.log(`default profile: ${def.tools.length} tools, sha256 matches the released list`);
 console.log(`3d profile: ${p3.tools.length} tools [${p3.tools.map((t) => t.name).join(', ')}]`);
 console.log(`start to tools/list, unbuilt: ${before.join(', ')} ms; built: ${after.join(', ')} ms`);

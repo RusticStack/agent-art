@@ -242,7 +242,9 @@ test('ui: sources load three.js from the npm package through the bundler (no ven
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(pkg.dependencies || {}, {});
   assert.ok(pkg.devDependencies.three && pkg.files.includes('dist/ui/') && !pkg.files.includes('public/'));
-  assert.equal(pkg.scripts.prepack, 'npm run build:ui');
+  assert.equal(pkg.scripts.prepack, 'npm run build:ui && npm run build');
+  // OPT15: the prebuilt kernels and renderer ship (dist/native), and nothing gates the server build on npm_command
+  assert.ok(pkg.files.includes('dist/native/') && !pkg.scripts['postbuild:ui']);
   assert.ok(!pkg.scripts.postinstall && !pkg.scripts.prepare);
 });
 
@@ -448,7 +450,7 @@ test('ui: pack checks (plan 7.2) on a package file list', async () => {
     'playwright.config.ts', 'vite.config.js', 'svelte.config.js', 'tsconfig.json', 'dist/ui/assets/index-Ab1.js.map', 'src/meshfixtures.js'], pkg);
   assert.equal(extra.length, 13);
   const bad = packProblems(good, { ...pkg, dependencies: { three: '1' }, scripts: { ...pkg.scripts, postinstall: 'x', prepack: 'vite build' }, files: ['src/'] });
-  assert.deepEqual(bad, ['package.json dependencies must be empty', 'no postinstall / prepare script allowed', 'files must list dist/ui/', 'prepack must be npm run build:ui']);
+  assert.deepEqual(bad, ['package.json dependencies must be empty', 'no postinstall / prepare script allowed', 'files must list dist/ui/', 'prepack must be npm run build:ui && npm run build']);
   // npm may print lines before the JSON
   const out = 'npm notice something\n' + JSON.stringify([{ name: 'x', files: [{ path: 'dist\\ui\\index.html' }, { path: 'README.md' }] }]);
   assert.deepEqual(packFileList(out), ['dist/ui/index.html', 'README.md']);

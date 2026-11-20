@@ -11,6 +11,7 @@
     "dist/agent-art.js",
     "dist/main.js",
     "dist/samples/",
+    "dist/native/",
     "dist/elevenlabs-request.js",
     "README.md",
     "LICENSE",
@@ -37,8 +38,7 @@
     "perf": "node scripts/perf/measure.mjs",
     "build": "node scripts/build.mjs",
     "pack:proof": "node scripts/pack-proof.mjs",
-    "prepack": "npm run build:ui",
-    "postbuild:ui": "node scripts/build.mjs --after-ui",
+    "prepack": "npm run build:ui && npm run build",
     "docs:llms": "node scripts/build-llms.js"
   },
   "keywords": [
