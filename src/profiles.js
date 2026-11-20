@@ -16,12 +16,12 @@ const DEFAULT_HOMES = ['2d', 'audio', 'legacy3d'];
 
 /**
  * Size limit of each profile's tools/list JSON, in characters. The one place for these limits.
- * default: the released limit (43960 measured at 1.0.1; 44379 with OPT18 A5's art_list scope and art_project where/use/import). 3d: a first value, raised once, deliberately,
+ * default: the released limit (43960 measured at 1.0.1; 44379 with OPT18 A5's art_list scope and art_project where/use/import; 44390 with A6's help topic projects). 3d: a first value, raised once, deliberately,
  * when the new tools land (architecture.md section 5). all: default + 3d.
  */
 export const PROFILE_LIMITS = {
   default: 44500,
-  '2d': 30500, // 28634 measured at 1.0.1; 29626 with art_hud; +419 with OPT18 A5
+  '2d': 30500, // 28634 measured at 1.0.1; 29626 with art_hud; +344 with OPT18 A5; 29981 with A6 (help topic projects)
   audio: 2500, // 2190 measured
   legacy3d: 13500, // 13138 measured
   '3d': 12000, // 2 measured (empty)

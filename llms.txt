@@ -30,6 +30,7 @@ Workflow for a sprite: `art_palette ramp` -> flat silhouettes with `art_draw` ->
 - [Sound effects and music](https://github.com/RusticStack/agent-art/blob/main/docs/audio/README.md): `art_audio` SFX, music notation, analysis and listener reports, export
 - [Web UI](https://github.com/RusticStack/agent-art/blob/main/docs/ui/README.md): timeline, viewers, layers view, asset graph, review notes
 - [Cleanup](https://github.com/RusticStack/agent-art/blob/main/docs/cleanup/README.md): `art_cleanup` plans, trash, restore, and the asset-type registration hook
+- [Project folders](https://github.com/RusticStack/agent-art/blob/main/docs/projects/README.md): one store per repository folder, `.agent-art.json`, the binding chain, `where` / `use` / `import`, adopt, the web UI picker
 - [Debug and usage logging](https://github.com/RusticStack/agent-art/blob/main/docs/debug/README.md): `mcp --debug` per-call usage log (estimated tokens, time, errors) and the `agent-art usage` report
 
 ## Help topics
@@ -59,6 +60,7 @@ Each is returned by `art_help {topic:"<name>"}` and is included in full in llms-
 - fp: `art_fp` first-person viewmodels
 - graph: `art_graph` asset graph
 - cleanup: `art_cleanup` retiring assets
+- projects: project folders (.agent-art.json, where / use / import, adopt)
 
 ## Skills
 

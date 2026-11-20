@@ -185,6 +185,10 @@ More: [docs/audio/README.md](docs/audio/README.md).
 
 More: [docs/ui/README.md](docs/ui/README.md), [docs/cleanup/README.md](docs/cleanup/README.md).
 
+### Project folders
+
+Each repository or game folder can keep its own assets. Put `.agent-art.json` with `{"version":1,"project":"my-game"}` in the folder (or run `agent-art project use my-game` there) and every client started in it uses the store `<workspace>/spaces/my-game`: its own canvases, models, audio, graph, reviews and trash. Without the file nothing changes: the flat workspace is used as before. `art_project {action:"where"}` says which store a session uses and why; `art_list {scope:"all"}` counts every store; `art_project import` copies assets from another store; `agent-art project use my-game --adopt` moves an existing flat-workspace project into the store. The web UI has a store picker in the top bar. More: [docs/projects/README.md](docs/projects/README.md), `art_help {topic:"projects"}`.
+
 ### Minecraft resource packs: `art_minecraft`
 
 Optional: real vanilla texture names and sizes per Minecraft Java version (references only), canvases tagged with `meta.texture`, animated textures, and `build` to write the pack and zip it. Skill: `minecraft-pack`.
@@ -204,7 +208,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `art_layer` | Layers with blend modes, opacity, order, merge, flatten | `add` `remove` `select` `rename` `visibility` `opacity` `blend` `move` `duplicate` `merge_down` `flatten` `stamp_visible` |
 | `art_canvas` | Canvas changes: metadata, resize, crop, scale (`nearest` or `scale2x`), frames, normal map | `meta` `delete` `duplicate` `resize` `scale` `crop` `set_frames` `add_frame` `normal_map` |
 | `art_animation` | Frame strip animation: tags with per-frame durations, forward / reverse / pingpong, filmstrip, GIF / spritesheet export | `list` `tag` `untag` `insert` `duplicate` `move` `delete` `set_frame_size` `filmstrip` `export` |
-| `art_project` | Group assets with a shared palette and style notes | `create` `update` `list` `info` `delete` |
+| `art_project` | Group assets with a shared palette and style notes; the folder store this session uses | `create` `update` `list` `info` `delete` `where` `use` `import` |
 | `art_sheet` | Many canvases in one labelled contact sheet, to check a set for consistency | |
 | `art_rig` | Multi-view, multi-animation characters from parts and poses: templates, presets, IK, foot planting, secondary motion, held weapons, depth order, 2D skinning | `create` `info` `update` `pose` `preview` `animate` `turnaround` `templates` `check` `layers` `explain` `debug_render` `consistency` `derive` `zcheck` `skin` `weights` `shapes` `chain` `export` |
 | `art_anim` | Animation library: skeletons, clips, skins, retargeting, batch to game strips + manifest, runtime gun layers, melee | `skeleton` `clip` `skin` `retarget` `render` `batch` `gltf` `list` `info` `weapon` `conform` `weapon_sheet` `composite` `weapon_check` `melee` `melee_check` `melee_sheet` `paired` |
@@ -219,7 +223,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `art_cleanup` | Retire superseded assets: dry-run plan, soft delete to a trash, restore, disk usage; `config` reads the cleanup settings (only the user can change them) | `plan` `apply` `replace` `trash` `restore` `empty` `usage` `config` |
 | `art_minecraft` | Minecraft Java resource packs: vanilla texture names and sizes, pack build and zip | `vanilla` `build` `init` `add` `icon` `info` `zip` |
 | `art_help` | Usage for any draw command (`op`), guides (`topic`) and step-by-step recipes (`skill`) | |
-| `art_list` | Canvases (optionally of one project), projects and the UI URL | |
+| `art_list` | Canvases (optionally of one project), projects and the UI URL; `scope:"all"` = every store with counts | |
 | `art_info` | Canvas details as a summary (`full:true` or `fields` for more) | |
 | `art_undo` | Undo or redo the last N steps of a canvas | |
 | `art_import` | Import a PNG (path or base64) as a canvas or as a layer | |
@@ -255,6 +259,7 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `fp` | `art_fp`: fp v2 contract, sweeps, clips, 2D sources |
 | `graph` | `art_graph` relations and queries |
 | `cleanup` | `art_cleanup` selectors, safety, restore |
+| `projects` | Project folders: `.agent-art.json`, binding, `where` / `use` / `import`, adopt |
 
 `art_help {}` lists the topics and draw commands; `{topic:"ops"}` prints every draw command's usage; `{op:"shade"}` prints one.
 
@@ -301,10 +306,11 @@ EOF
 agent-art op create '{"name":"stone","width":16}'     # one raw engine op (json | @file.json | - for stdin; --out f.png)
 agent-art batch steps.jsonl --out-dir renders         # many ops in order ({"op", "args", "out"} per line; --keep-going)
 agent-art help shade                                  # a draw command, help topic or skill
+agent-art project where | use <name>|(home) [--dir DIR]   # the folder store (.agent-art.json); use --adopt [--apply PLAN] moves a flat-home project in
 agent-art skills --out DIR                            # write the skills as DIR/agent-art-<name>/SKILL.md
 ```
 
-`op`, `batch` and `tool` run through the live server when one is up on the port (so the UI updates), otherwise in-process on the workspace. On Windows or any shell, piping JSON on stdin (`-`) avoids quoting problems.
+`op`, `batch` and `tool` take `--project <name>` or `--dir <folder>` to pick a folder store (default: the nearest `.agent-art.json` above the current folder). They run through the live server when one is up on the port (so the UI updates), otherwise in-process on the workspace. On Windows or any shell, piping JSON on stdin (`-`) avoids quoting problems.
 
 ## Web UI
 
@@ -341,6 +347,7 @@ It is off by default, logs only argument shapes unless you ask for `full`, and n
 | Setting | Flag | Environment | Default |
 | --- | --- | --- | --- |
 | Workspace folder | `--home DIR` | `AGENT_ART_HOME` | `~/.agent-art` |
+| Project folder store | `--project NAME`, `--dir DIR` | `AGENT_ART_PROJECT` (`CLAUDE_PROJECT_DIR` is the start folder for `mcp`) | the nearest `.agent-art.json`, else the flat workspace |
 | Web UI / API port | `--port N` | `AGENT_ART_PORT` | `7420` (`mcp` takes the next free port when it has to host and 7420 is taken) |
 | Open the browser on start | `--open` | `AGENT_ART_OPEN=1` (`mcp` only) | off |
 | ffmpeg for mp3 / ogg / opus export | | `AGENT_ART_FFMPEG` | `ffmpeg` on `PATH` |
@@ -348,7 +355,7 @@ It is off by default, logs only argument shapes unless you ask for `full`, and n
 | Debug log file | | `AGENT_ART_DEBUG_FILE` | `<workspace>/debug/usage-<date>.jsonl` |
 | ElevenLabs API key for voice acting | | `ELEVENLABS_API_KEY`, or that line in a `.env` file | none (voice acting is off) |
 
-The workspace holds `canvases/*.json` (layers stored as PNG), `models/*.json` (3D model definitions), `projects/`, `exports/` and `packs/`, plus `graph.json` (asset graph and review notes), `reviews/` (review note crops), `ui-state.json` (hidden and pinned assets in the UI), `debug/` (usage logs, only with `--debug`), `trash/` (cleanup batches and single deletes, until emptied) and `config.json`. Since 0.3.0 there is no implicit fallback to a `./workspace` folder next to a source checkout, because it silently split work between clients started from different folders. If that folder exists, `serve` and `mcp` print a note; pass `--home ./workspace` to keep using it.
+The workspace holds `canvases/*.json` (layers stored as PNG), `models/*.json` (3D model definitions), `projects/`, `exports/` and `packs/`, plus `graph.json` (asset graph and review notes), `reviews/` (review note crops), `ui-state.json` (hidden and pinned assets in the UI), `debug/` (usage logs, only with `--debug`), `trash/` (cleanup batches and single deletes, until emptied), `config.json` and `spaces/<project>/` (one store per project folder, the same layout inside). Since 0.3.0 there is no implicit fallback to a `./workspace` folder next to a source checkout, because it silently split work between clients started from different folders. If that folder exists, `serve` and `mcp` print a note; pass `--home ./workspace` to keep using it.
 
 `<workspace>/config.json` holds `cleanup.allow_paths` (folders outside `exports/` that cleanup may move files from) and `cleanup.trash_deletes` (`false` makes single deletes hard deletes again). Only the user sets them, in the file or in the web UI under Cleanup › Settings; the agent can read them with `art_cleanup config`.
 

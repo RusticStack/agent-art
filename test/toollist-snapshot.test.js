@@ -18,8 +18,9 @@ export const RELEASED_NAMES = [
   'art_undo', 'art_import', 'art_export', 'art_minecraft', 'art_open_ui',
 ];
 // OPT18 A5: art_list gains scope:"all", art_project gains where / use (adopt, plan_id, confirm) / import (from, names)
-export const RELEASED_SHA256 = 'a1ef93b5d795928f370ce07e39470dc5d75e2f49f9f27e6183d92b96e5b85877';
-export const RELEASED_CHARS = 44379;
+// OPT18 A6: art_help topic enum gains projects (44379 -> 44390)
+export const RELEASED_SHA256 = 'f93e24d1771528a1229d51683b5e03ac0920c430b8773f8f8b97b440055c6aa1';
+export const RELEASED_CHARS = 44390;
 
 /** tools/list of a real `agent-art mcp` process, with extra env and args. */
 export async function listTools(env = {}, args = []) {

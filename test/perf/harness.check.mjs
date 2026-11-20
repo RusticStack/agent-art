@@ -49,4 +49,21 @@ test('diffs name the file that changed; replies drop the run folder', () => {
   const a = { reply: 'r', files: { 'x.png': '1' }, removed: [] };
   assert.deepEqual(diffOutputs(a, { reply: 'r', files: { 'x.png': '2', 'y': '3' }, removed: [] }), ['x.png: bytes differ', 'y: new file']);
   assert.equal(normalize('saved C:\\h\\one\\a.png and C:/h/one/b', 'C:\\h\\one'), 'saved <HOME>\\a.png and <HOME>/b');
+  assert.equal(normalize('in C:\\w\\folder\\x', 'C:\\w\\home', 'C:\\w\\folder'), 'in <DIR>\\x');
+});
+
+test('a bound case runs in a project folder: store copied under spaces/, opens counted per side', async () => {
+  for (const c of loadCases().filter((x) => x.store)) {
+    assert.ok(FIXTURES.includes(c.store.fixture), `${c.name}: store fixture`);
+    assert.match(c.store.project, /^[a-z0-9][a-z0-9._-]{0,63}$/, `${c.name}: store name`);
+  }
+  const r = await runOnce(loadCases(['empty-model-list-bound'])[0], 0);
+  assert.equal(r.code, 0, r.stderr_tail);
+  assert.equal(r.opens_flat, 0, 'a bound call opens no file of the flat home');
+  assert.ok(r.opens_store > 0, `the store is read (${r.opens_store} opens)`);
+  const unbound = await runOnce(loadCases(['empty-model-list'])[0], 0);
+  assert.equal(unbound.opens_flat, undefined, 'existing cases do not count opens');
+  assert.equal(r.outputs.reply, unbound.outputs.reply, 'an empty store answers like an empty flat home');
+  const want = JSON.parse(fs.readFileSync(CORPUS, 'utf8')).cases['empty-model-list-bound'];
+  assert.deepEqual(diffOutputs(want, r.outputs), []);
 });

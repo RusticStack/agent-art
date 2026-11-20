@@ -470,3 +470,18 @@ Median of 3, alternated before / after, one case at a time, `PERF_DIR=C:/dev-ove
 | bake-2048 | 2339 (2315-2405) / 2375 (2350-2453) | 466.1 / 423.3 | 468.9 / 421.9 |
 
 `npm run t3d -- test/3d/look` tree peak median 829.7 / 822.6 MB, wall 28.4 / 28.3 s.
+
+## A6: bound against unbound (project folders, branch `wp/A6-projects`, 2026-11-20)
+
+Median of 3 (min-max), one case at a time, under the benchmark lock; probe 47 ms before and 47 ms after (fast state); free memory about 25.6 GB. `PERF_COUNT_OPENS=1` on every case here, so both sides carry the same open-counting wrapper. A bound case runs in a project folder whose `.agent-art.json` names a store under `spaces/` (`p0`: empty; `p20`: the `canvases-20` fixture) beside the flat home of its fixture. Flat-home opens = files the call opened outside `spaces/`.
+
+| case | wall ms | node peak RSS MB | tree peak WS MB | allocated MB | flat-home opens | store opens |
+|---|---|---|---|---|---|---|
+| empty-model-list | 103 (103-104) | 79 (78.7-79.2) | 78.6 (77.1-78.8) | 104.3 | 3 | 0 |
+| empty-model-list-bound | 104 (102-104) | 79.2 (78.4-79.2) | 85.5 (78.8-86) | 101.2 | 0 | 3 |
+| canvases2000-model-list | 143 | 86.9 (86.6-87.1) | 91.9 (91.5-92.5) | 120.3 | 3 | 0 |
+| canvases2000-model-list-bound | 107 (106-118) | 79.6 (79.6-80) | 85.8 (78.6-86.3) | 107 | 0 | 38 |
+| canvases2000-list | 144 (144-145) | 87.8 (87.2-88) | 90.2 (89.8-91.6) | 123.6 | 2 | 0 |
+| canvases2000-list-bound | 105 (105-108) | 79.7 (79.7-80) | 79 (78.7-85.8) | 107.3 | 0 | 37 |
+
+The bound call in the 20-canvas store beside the 2000-canvas home opens 0 files of the flat home (`test/perf/project-bound.check.mjs`); unbound calls open 2-3 (its index files). New corpus rows: `empty-model-list-bound`, `canvases2000-model-list-bound`, `canvases2000-list-bound`, `canvases2000-list` (its reply key `updated` is the engine start time, hashed as `<T>` through the case's `untime`).

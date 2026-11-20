@@ -1,0 +1,11 @@
+{
+  "name": "canvases2000-list-bound",
+  "fixture": "canvases-2000",
+  "store": {
+    "project": "p20",
+    "fixture": "canvases-20"
+  },
+  "untime": ["updated"],
+  "tool": "art_list",
+  "args": {}
+}
