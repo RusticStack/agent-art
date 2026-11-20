@@ -25,7 +25,13 @@ const zig = args.includes('--zig');
 const out = path.resolve(opt('--out') ?? path.join(ROOT, 'dist', 'native'));
 const crate = path.join(ROOT, 'native', 'render');
 const targetDir = process.env.CARGO_TARGET_DIR ?? (process.platform === 'win32' && fs.existsSync('C:/dev-overflow') ? 'C:/dev-overflow/cargo-target/agent-art-kernels' : path.join(os.tmpdir(), 'agent-art-kernels-target'));
-const env = { ...process.env, CARGO_TARGET_DIR: targetDir };
+// The shipped files must not hold the builder's folders: the panic messages of the crates and the
+// standard library carry source paths, so the cargo and rustup homes are remapped to fixed names.
+const cargoHome = process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
+const rustupHome = process.env.RUSTUP_HOME ?? path.join(os.homedir(), '.rustup');
+const remap = [`--remap-path-prefix=${cargoHome}=/cargo`, `--remap-path-prefix=${rustupHome}=/rustup`, `--remap-path-prefix=${ROOT}=/agent-art`];
+const env = { ...process.env, CARGO_TARGET_DIR: targetDir, CARGO_ENCODED_RUSTFLAGS: [...(process.env.RUSTFLAGS ?? '').split(' ').filter(Boolean), ...remap].join('\x1f') };
+delete env.RUSTFLAGS;
 
 /** napi-rs file tag of a Rust triple (the names the loader looks for). */
 function tagOf(triple) {
