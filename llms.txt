@@ -88,6 +88,10 @@ Each is returned by `art_help {skill:"<name>"}`, served as an MCP prompt, and wr
 - planets-space: planets, terrain, skyboxes, asteroid fields
 - combat-fx: muzzle flashes, impacts, explosions and other combat VFX
 
+## 3D profile (beta)
+
+Start the server with `--profile 3d` (or `default,3d`) for `art_solid` (recipe to one hard-surface mesh), `art_surface` (materials, wear, bake) and `art_look` (sheets, check, .glb export for Unity glTFast / URP). Guides: art_help topics solid, surface, look. Skill polish-3d: an old `art_model` asset or a brief to one textured mesh (worked example: a mine entrance). Not in beta 2: humans, rigs, scenes, sculpt, reference pictures.
+
 ## Optional
 
 - [Upgrading to 0.7](https://github.com/RusticStack/agent-art/blob/main/docs/upgrading-0.7.md): behaviour changes for assets made with 0.6

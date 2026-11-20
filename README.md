@@ -293,6 +293,22 @@ npx -y @rusticstack/agent-art skills --out ~/.claude/skills
 | `planets-space` | Planets, terrain, skyboxes, asteroid fields |
 | `combat-fx` | Muzzle flashes, impacts, explosions and other combat VFX |
 
+## 3D profile (beta)
+
+Three new tools build hard-surface assets as one textured mesh for game engines (checked against Unity glTFast 6.9 / URP). They are listed only in the `3d` tool profile, so the default list stays the released one:
+
+```sh
+claude mcp add agent-art -s user -- npx -y @rusticstack/agent-art mcp --profile default,3d   # or --profile 3d, or AGENT_ART_PROFILE=3d
+```
+
+- `art_solid`: `create` / `edit` / `check` / `info` / `undo` a recipe of hard-builder ops (profiles, openings, pockets, patterns, bevel finish, union) into one mesh. Metres, Y up, front +Z.
+- `art_surface`: `set` / `info` / `undo` unwrap, materials, wood and other finishes, edge lines, wear, dust, decals and the bake (base, ORM, normal maps).
+- `art_look`: `sheet` / `turntable` (clay, colours, textured, close-ups), `check` (refusals, open edges, glb problems) and `export` (.glb with a round-trip check, origin at the base, LOD files, empties).
+
+Guides: `art_help {topic:"solid"|"surface"|"look"}`. Skill: `polish-3d` (`art_help {skill:"polish-3d"}`) takes an old `art_model` asset or a brief through block-out, cuts and union, detail, texture, up to four look-and-check rounds and export, with a mine entrance as the worked example. In Unity keep the default axes, add a LODGroup over the LOD files and a MeshCollider.
+
+Left out of beta 2: humans (bodies, heads, hair, clothing, armour), rigs and animation, scenes, sculpted shapes, building from reference pictures and the structure tool. Rocks and organic props stay on `art_model`.
+
 ## CLI
 
 ```sh

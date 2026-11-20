@@ -10,6 +10,7 @@ import { AUDIO_TOPICS } from './audio/docs.js';
 import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
 import { HUD_TEXT, HUD_SECTIONS } from './hud/index.js';
+import { HELP3D } from './help3d.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -417,10 +418,10 @@ SPRITES: art_draw damage {amount, seed, kinds?:[scratches,dents,holes,cracks,sco
 
 Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS);
 /**
- * Guides of tools outside the default profile (art_hud). helpText serves them, but they stay out of TOPICS so the
+ * Guides of tools outside the default profile (art_hud; solid, surface, look of the 3d profile). helpText serves them, but they stay out of TOPICS so the
  * default art_help schema, the index and the server instructions keep their released text.
  */
-export const EXTRA_TOPICS = { hud: HUD_TEXT };
+export const EXTRA_TOPICS = { hud: HUD_TEXT, ...HELP3D }; // HELP3D: art_solid / art_surface / art_look (3d profile)
 /** Their sections, kept beside them: TOPIC_SECTIONS holds only the sections of TOPICS (test/hud.test.js checks hud's). */
 export const EXTRA_TOPIC_SECTIONS = { hud: HUD_SECTIONS }; // art_hud (src/hud/help.js)
 
