@@ -34,7 +34,7 @@ for (const runtime of ["node", "bun"]) {
       assert.ok(RELEASED_SHA256, "hash found in the snapshot test");
       const r = await listTools({ entry: ENTRY, runtime });
       assert.equal(r.code, 0, r.err);
-      assert.equal(r.tools?.length, 29);
+      assert.equal(r.tools?.length, 32); // 29 released + the 3 beta-2 3D tools
       assert.equal(r.sha, RELEASED_SHA256);
     },
   );

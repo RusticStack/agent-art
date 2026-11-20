@@ -27,7 +27,7 @@ test('profiles: every released tool is in exactly one of 2d, audio, legacy3d; to
   const unreleased = TOOLS.filter((t) => t.inDefault === false).map((t) => t.name);
   assert.deepEqual(unreleased, ['art_hud'], 'tools in a released home that the default list leaves out');
   assert.ok(names('2d').includes('art_hud') && names('all').includes('art_hud') && !names('default').includes('art_hud'));
-  const parts = [...names('2d'), ...names('audio'), ...names('legacy3d')].filter((n) => !unreleased.includes(n));
+  const parts = [...names('2d'), ...names('audio'), ...names('legacy3d'), ...names('3d')].filter((n) => !unreleased.includes(n));
   assert.equal(new Set(parts).size, parts.length, 'no tool in two profiles');
   assert.deepEqual([...parts].sort(), [...RELEASED_NAMES].sort());
   assert.deepEqual(names('default'), RELEASED_NAMES, 'default = the released list in its order');
@@ -56,7 +56,9 @@ test('profiles: size of each profile list is under its own limit', () => {
     assert.ok(typeof PROFILE_LIMITS[p] === 'number', `${p} has a limit`);
     assert.ok(size < PROFILE_LIMITS[p], `${p}: tool list ${size} chars, limit ${PROFILE_LIMITS[p]}`);
   }
-  assert.equal(PROFILE_LIMITS.default, 44500, 'the released limit (44000 before OPT18 A5)');
+  assert.equal(PROFILE_LIMITS.default, 49000, 'beta 2 (44500 before the 3D tools joined the default)');
+  assert.deepEqual(names('3d'), ['art_solid', 'art_surface', 'art_look'], 'beta 2: the three 3D tools');
+  assert.equal(PROFILE_LIMITS['3d'], 4500, '4367 measured at beta 2');
 });
 
 test('profiles: the CLI bridge goes through the same lookup', async () => {

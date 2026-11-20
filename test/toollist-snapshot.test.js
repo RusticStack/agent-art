@@ -1,4 +1,4 @@
-// The default tool profile lists exactly what the released 1.0.1 lists: names, order and the full JSON.
+// The default tool profile lists exactly what the release lists (1.0.1, plus the beta-2 3D tools): names, order and the full JSON.
 // Recorded before tool profiles existed. Change it only when the owner releases a change to the default.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,11 +16,13 @@ export const RELEASED_NAMES = [
   'art_project', 'art_read', 'art_palette', 'art_layer', 'art_canvas', 'art_animation', 'art_rig', 'art_anim',
   'art_model', 'art_audio', 'art_planet', 'art_fp', 'art_fx', 'art_graph', 'art_review', 'art_cleanup',
   'art_undo', 'art_import', 'art_export', 'art_minecraft', 'art_open_ui',
+  'art_solid', 'art_surface', 'art_look', // beta 2: the 3D tools join the default (owner)
 ];
 // OPT18 A5: art_list gains scope:"all", art_project gains where / use (adopt, plan_id, confirm) / import (from, names)
 // OPT18 A6: art_help topic enum gains projects (44379 -> 44390)
-export const RELEASED_SHA256 = 'f93e24d1771528a1229d51683b5e03ac0920c430b8773f8f8b97b440055c6aa1';
-export const RELEASED_CHARS = 44390;
+// beta 2: art_solid, art_surface, art_look join the default (owner; 44390 -> 48756)
+export const RELEASED_SHA256 = '34d280c86915d7c627e5952ba13299a3177b82bc1184f408f99b83bb9cfc0a5a';
+export const RELEASED_CHARS = 48756;
 
 /** tools/list of a real `agent-art mcp` process, with extra env and args. */
 export async function listTools(env = {}, args = []) {
