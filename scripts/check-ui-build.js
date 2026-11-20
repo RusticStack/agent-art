@@ -198,7 +198,7 @@ export function packProblems(list, pkg) {
   if (pkg.dependencies && Object.keys(pkg.dependencies).length) out.push('package.json dependencies must be empty');
   if (pkg.scripts?.postinstall || pkg.scripts?.prepare) out.push('no postinstall / prepare script allowed');
   if (!pkg.files?.includes('dist/ui/')) out.push('files must list dist/ui/');
-  if (pkg.scripts?.prepack !== 'npm run build:ui') out.push('prepack must be npm run build:ui');
+  if (pkg.scripts?.prepack !== 'npm run build:ui && npm run build') out.push('prepack must be npm run build:ui && npm run build');
   return out;
 }
 

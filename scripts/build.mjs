@@ -14,15 +14,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, hasBun, run, binOf } from './tool3d.mjs';
 
-// Hooked in as `postbuild:ui`, because prepack stays `npm run build:ui` (the UI pack guard in
-// scripts/check-ui-build.js). With --after-ui it builds only when npm is packing or publishing,
-// so `npm run build:ui` during development does not need a bundler.
-if (process.argv.includes('--after-ui') && !['pack', 'publish'].includes(process.env.npm_command ?? '')) process.exit(0);
+// Run by prepack (`npm run build:ui && npm run build`). It was a `postbuild:ui` hook gated on
+// npm_command, but npm 12 sets npm_command=run inside the nested `npm run build:ui`, so the hook never
+// built and the tarball shipped without its entry (OPT15).
+// The prebuilt kernels and renderer (dist/native, from scripts/build-native.mjs) are not built here;
+// the build fails when they are missing, so a pack cannot ship without them.
 
 const DIST = path.join(ROOT, 'dist');
 const OUT = path.join(DIST, 'main.js');
 const BOOT = path.join(DIST, 'agent-art.js');
 const t0 = Date.now();
+
+const NATIVE = path.join(DIST, 'native');
+const nativeFiles = fs.existsSync(NATIVE) ? fs.readdirSync(NATIVE) : [];
+if (!nativeFiles.includes('kernels.wasm') || !nativeFiles.some((f) => /^kernels\..+\.node$/.test(f))) {
+  console.error('build failed: dist/native needs kernels.wasm and a kernels.<platform>.node; run node scripts/build-native.mjs first');
+  process.exit(1);
+}
 
 // Only our own outputs are removed; dist/ui (the web UI build) is left alone.
 for (const p of ['agent-art.js', 'main.js', 'look', 'samples', 'elevenlabs-request.js']) fs.rmSync(path.join(DIST, p), { recursive: true, force: true });
