@@ -20,9 +20,9 @@ export const RELEASED_NAMES = [
 ];
 // OPT18 A5: art_list gains scope:"all", art_project gains where / use (adopt, plan_id, confirm) / import (from, names)
 // OPT18 A6: art_help topic enum gains projects (44379 -> 44390)
-// beta 2: art_solid, art_surface, art_look join the default (owner; 44390 -> 48756)
-export const RELEASED_SHA256 = '34d280c86915d7c627e5952ba13299a3177b82bc1184f408f99b83bb9cfc0a5a';
-export const RELEASED_CHARS = 48756;
+// beta 2: art_solid, art_surface, art_look join the default (owner; 44390 -> 48756); art_help skill/topic enums gain polish-3d and solid/surface/look (48756 -> 48793)
+export const RELEASED_SHA256 = '046d218be82735132ffceb98f4694169b1e4b2ad6c55dbee6afd9b8fb225b51a';
+export const RELEASED_CHARS = 48793;
 
 /** tools/list of a real `agent-art mcp` process, with extra env and args. */
 export async function listTools(env = {}, args = []) {
