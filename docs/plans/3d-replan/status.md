@@ -1,4 +1,4 @@
-| | | merged | alice-det-math 20x worse in pow; plan rule corrected. |
+| | | go | packaging fixes merged; CLI where fixed 738c11b9; owner publishes. |
 | OPT11d | Canonical CAD mesh triangles: stored build equals cold build | merged | `e945c385` | | first merge reverted (97ba8bb4, 7 hard tests); fixed: 512 hard and kernel tests pass; one owner-approved corpus update of 8 explained rows (identity.md); weapon mesh step 10 to 14 % slower. |
 | OPT18-A1 | Project per folder: store seam, binding chain | merged | `9612ab7b` | | no behaviour change. |
 | OPT18-A2 | Project per folder: CLI and broker | running | | | |
