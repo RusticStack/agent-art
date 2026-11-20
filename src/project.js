@@ -96,6 +96,33 @@ export function resolveBinding({ home, project, dir, env = process.env, cwd = pr
   }
 }
 
+/** `art_project where`: a binding as text. */
+export function whereText(b, home) {
+  const store = b.error ? null : b.project ? storePath(home, b.project) : path.resolve(home);
+  return [`project: ${b.project ?? FLAT}`, `store: ${store ?? '(none)'}`, `start: ${b.start} (rule: ${b.rule})`, `config: ${b.config ?? '(none)'}`, ...(b.error ? [`error: ${b.error}`] : [])].join('\n');
+}
+
+/**
+ * `art_project where` / `use`, for every client (MCP, CLI tool in-process or through the broker):
+ * they work while the config is bad. `binding` is the client's current binding; `rebind(b)` stores
+ * the new one after `use` and returns it; `adopt(args)` runs the project_adopt op on the new store.
+ */
+export async function projectAction(a, { home, binding, rebind, adopt, client = 'mcp' }) {
+  if (a.action === 'where') return { text: whereText(binding, home) };
+  const name = a.name;
+  if (typeof name !== 'string' || (name !== FLAT && !validSlug(name))) throw new Error(`project ${JSON.stringify(name)} is not a valid name ([a-z0-9][a-z0-9._-]{0,63}) or (home)`);
+  const file = path.join(binding.start, CONFIG_NAME);
+  if (name === FLAT) fs.rmSync(file, { force: true });
+  else fs.writeFileSync(file, JSON.stringify({ version: CONFIG_VERSION, project: name }) + '\n');
+  const nb = rebind(resolveBinding({ home, dir: binding.start, env: {}, cwd: binding.start, client }));
+  const where = whereText(nb, home);
+  if (!a.adopt) return { text: where };
+  // adopt: plan (nothing moves), then plan_id + confirm:true moves the flat-home project here
+  if (name === FLAT || nb.error) throw new Error(`adopt needs a project name (bound now: ${where.split('\n')[0]})`);
+  const r = await adopt({ name, plan_id: a.plan_id, confirm: a.confirm });
+  return { text: `${where}\nadopt: ${JSON.stringify(r)}` };
+}
+
 /**
  * The per-call change check: one stat of the bound config. Returns null when nothing changed or
  * the file names the same project, else the one reply line (once per change). The binding never
