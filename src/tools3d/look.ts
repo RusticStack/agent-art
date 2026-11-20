@@ -172,7 +172,9 @@ async function exportGlb(a: Asset, args: Obj) {
 }
 
 async function check(a: Asset, args: Obj) {
-  const c = await build(a, { check: true });
+  // the full build (cached), not check mode: check mode cannot see faces made by a union
+  // (a pattern on a unioned body's face was refused here though the build makes it)
+  const c = await build(a);
   const out: Obj = { asset: a.doc.name, refusals: refusalsOf(c.report) };
   if (c.report.refusals.some((x) => x.class === "refused"))
     return { ...out, text: "fix the refusals first (art_solid edit)" };

@@ -30,7 +30,7 @@ Not in beta 2: picture outlines {ref}, place, structures, sculpt, humans, rigs. 
 set {asset, unwrap?, bake?, defaults?, materials?, assign?, layers?, remove?, detail?}: applies the statements, rebuilds, evaluates and writes the maps. info; undo {asset, steps?}.
 unwrap {density?: texels per metre | size?: map side, margin?, angle?}. Props of 2-10 m: stylized flat colour density 48-96; realistic 128-256, size 2048.
 materials {<name>: {colour, roughness, metallic, emissive?, glass?, coat?, from?}}.
-assign [{id, material, body?|region?|face?|kind?|role?|name?}]: name takes globs and | ("frame:*|lintel:*"). Later rows win.
+assign [{id, material, body?|region?|face?|kind?|role?|name?}]: name takes globs, several as a list (["frame:*","lintel:*"]; "|" inside one string is not "or": finish faces use it in their names). Later rows win.
 layers [{id, kind, on?, ...}]: kinds fill paint stamp mask decal edges wear pattern baked + finishes (wood rust coat deposit polymer marks ...). The same id patches that layer, a new id goes on top; remove:[ids] drops layers or assign rows.
 - colour by facing (grass on tops, a darker tone under overhangs; grime in a realistic style): ${J({ id: 'dust', kind: 'fill', colour: '#4a4236', mask: { facing: { direction: [0, 1, 0], from_deg: 25, to_deg: 55, noise: { degrees: 12, scale_mm: 300 } } } })}
 - wood grain (realistic; a stylized look keeps flat colour): ${J({ id: 'grain', kind: 'wood', on: { name: 'frame:*' }, wood: { species: 'oiled_dark', grain: { direction: [0, 1, 0] } } })}
