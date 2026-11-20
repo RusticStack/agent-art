@@ -1,0 +1,8 @@
+{
+  "name": "canvases2000-list",
+  "fixture": "canvases-2000",
+  "count_opens": true,
+  "untime": ["updated"],
+  "tool": "art_list",
+  "args": {}
+}

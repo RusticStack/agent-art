@@ -1,0 +1,12 @@
+{
+  "name": "empty-model-list-bound",
+  "fixture": "empty",
+  "store": {
+    "project": "p0",
+    "fixture": "empty"
+  },
+  "tool": "art_model",
+  "args": {
+    "action": "list"
+  }
+}

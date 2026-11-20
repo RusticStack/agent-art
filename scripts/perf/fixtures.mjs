@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 
-export const FIXTURES = ['empty', 'canvases-200', 'canvases-2000', 'kit', 'hard-store'];
+export const FIXTURES = ['empty', 'canvases-20', 'canvases-200', 'canvases-2000', 'kit', 'hard-store'];
 
 /** mulberry32: small seeded PRNG. */
 export function rng(seed) {
@@ -50,6 +50,7 @@ export async function buildFixture(name, home, seed = 1) {
   };
   const r = rng(seed);
   try {
+    if (name === 'canvases-20') await canvases(tool, r, 20); // a small project store (case store.fixture)
     if (name === 'canvases-200') await canvases(tool, r, 200);
     // canvases-2000 also holds the kit models, so the kit cases run on a big home
     if (name === 'canvases-2000') {

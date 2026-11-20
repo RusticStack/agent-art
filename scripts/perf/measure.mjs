@@ -11,6 +11,13 @@
 // A case file: {name, fixture: "empty"|"canvases-200"|"canvases-2000"|"kit"|"hard-store", seed?,
 //   profile?, pre?: [{tool, args}] (unmeasured, after the fixture), and either
 //   tool + args (one `agent-art tool` call) or op3d (scripts/perf/run3d.mjs op)}.
+// untime?: [key]: reply keys holding a wall-clock stamp (art_list "updated" = the engine start), hashed as <T>.
+// store?: {project, fixture, seed?} makes a bound case (the store copy always keeps its file times): the fixture home of store.fixture is copied
+//   to <home>/spaces/<project>, and the call runs in a project folder whose .agent-art.json names
+//   the project (a small project folder beside the flat home of c.fixture).
+// A bound case, a case with count_opens:true, or any case under PERF_COUNT_OPENS=1 counts the files
+//   the call opens in the flat home (outside spaces/) and in the stores (probe.mjs, PROBE_OPENS):
+//   a bound call opens none of the flat home's.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,14 +87,15 @@ export function hashTree(dir) {
 }
 
 /** Reply text with the run's own folders replaced, so two runs compare. */
-export function normalize(text, home) {
+export function normalize(text, home, folder = null) {
   let t = text.replace(/\r\n/g, '\n');
-  for (const p of [home, ROOT]) {
+  for (const p of [home, ROOT, ...(folder ? [folder] : [])]) {
     const bs = path.resolve(p).split('/').join('\\');
+    const to = p === home ? '<HOME>' : p === folder ? '<DIR>' : '<ROOT>';
     // JSON-escaped backslashes first, then plain backslashes, then forward slashes
     for (const v of [bs.split('\\').join('\\\\'), bs, bs.split('\\').join('/')]) {
-      t = t.split(v).join(p === home ? '<HOME>' : '<ROOT>');
-      t = t.split(v.toLowerCase()).join(p === home ? '<HOME>' : '<ROOT>');
+      t = t.split(v).join(to);
+      t = t.split(v.toLowerCase()).join(to);
     }
   }
   return t;
@@ -170,6 +178,16 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   fs.rmSync(work, { recursive: true, force: true });
   const home = path.join(work, 'home');
   fs.cpSync(fix, home, { recursive: true });
+  // a bound case: the project store beside the flat home, and the project folder the call starts in
+  let folder = null, out = path.join(home, 'views', 'view.png');
+  if (c.store) {
+    const store = path.join(home, 'spaces', c.store.project);
+    fs.cpSync(await fixtureHome({ fixture: c.store.fixture, seed: c.store.seed }), store, { recursive: true, preserveTimestamps: true });
+    folder = path.join(work, 'folder');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, '.agent-art.json'), JSON.stringify({ version: 1, project: c.store.project }));
+    out = path.join(store, 'views', 'view.png');
+  }
   const before = hashTree(home);
   const probeOut = path.join(work, 'probe.jsonl');
   const go = path.join(work, 'go');
@@ -178,7 +196,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   else {
     const argsFile = path.join(work, 'args.json');
     fs.writeFileSync(argsFile, JSON.stringify(c.args ?? {}));
-    argv = [path.join(ROOT, 'bin', 'agent-art.js'), 'tool', c.tool, '@' + argsFile, '--port', '1', '--out', path.join(home, 'views', 'view.png')];
+    argv = [path.join(ROOT, 'bin', 'agent-art.js'), 'tool', c.tool, '@' + argsFile, '--port', '1', '--out', out];
     if (c.profile) argv.push('--profile', c.profile);
   }
   const freeMb = Math.round(os.freemem() / 1048576);
@@ -186,9 +204,9 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   // cases run in the measured process (AGENT_ART_NO_BROKER=1) unless the caller asks for the broker (corpus --broker)
   const seriesOut = path.join(work, 'series.txt');
   const marksOut = path.join(work, 'marks.jsonl');
-  const env = { ...process.env, PERF_SERIES_OUT: seriesOut, PERF_MARKS: marksOut, AGENT_ART_HOME: home, PROBE_OUT: probeOut, PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, AGENT_ART_NO_BROKER: '1', ...extraEnv };
+  const env = { ...process.env, PERF_SERIES_OUT: seriesOut, PERF_MARKS: marksOut, AGENT_ART_HOME: home, PROBE_OUT: probeOut, ...(c.store || c.count_opens || process.env.PERF_COUNT_OPENS ? { PROBE_OPENS: home } : {}), PERF_GO: go, AGENT_ART_DEBUG: '', AGENT_ART_OPEN: '', NODE_COMPILE_CACHE: COMPILE_CACHE, AGENT_ART_NO_BROKER: '1', AGENT_ART_PROJECT: '', ...extraEnv };
   delete env.NODE_DISABLE_COMPILE_CACHE;
-  const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(HERE, 'probe.mjs')).href, ...argv], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(HERE, 'probe.mjs')).href, ...argv], { cwd: folder ?? ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let stdout = '', stderr = '';
   child.stdout.on('data', (d) => (stdout += d));
   child.stderr.on('data', (d) => (stderr += d));
@@ -209,7 +227,8 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
   if (!env.AGENT_ART_NO_BROKER) { const { stopBroker } = await import('../../src/broker.js'); if (await stopBroker(home)) await waitGone(home); }
   const files = Object.fromEntries(Object.entries(after).filter(([k, v]) => before[k] !== v));
   const removed = Object.keys(before).filter((k) => !(k in after));
-  const reply = untimed(normalize(stdout, home));
+  let reply = untimed(normalize(stdout, home, folder));
+  for (const k of c.untime ?? []) reply = reply.replace(new RegExp(`"${k}":\\s*\\d+`, 'g'), `"${k}":<T>`);
   if (code === 0 && !process.env.PERF_KEEP_RUNS) fs.rmSync(work, { recursive: true, force: true });
   return {
     case: c.name, run: i, cold, code, free_mb_at_start: freeMb, wall_ms: wall, ...probe, ...tree, renderer_delta_mb,
@@ -220,7 +239,7 @@ export async function runOnce(c, i = 0, { timeoutMs = 30 * 60_000, env: extraEnv
 
 const r1 = (x) => Math.round(x * 10) / 10;
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
-const METRICS = [['wall_ms', 'wall ms'], ['peak_rss_mb', 'node peak RSS MB'], ['tree_peak_ws_mb', 'tree peak WS MB'], ['tree_sum_own_peak_mb', 'tree sum of peaks MB'], ['renderer_delta_mb', 'renderer delta MB'], ['peak_heap_mb', 'heap MB'], ['peak_external_mb', 'external MB'], ['allocated_mb', 'allocated MB'], ['cpu_user_ms', 'CPU user ms'], ['cpu_sys_ms', 'CPU sys ms'], ['gpu_util_peak_pct', 'GPU peak %'], ['gpu_dedicated_peak_mb', 'GPU ded. MB']];
+const METRICS = [['wall_ms', 'wall ms'], ['peak_rss_mb', 'node peak RSS MB'], ['tree_peak_ws_mb', 'tree peak WS MB'], ['tree_sum_own_peak_mb', 'tree sum of peaks MB'], ['renderer_delta_mb', 'renderer delta MB'], ['peak_heap_mb', 'heap MB'], ['peak_external_mb', 'external MB'], ['allocated_mb', 'allocated MB'], ['cpu_user_ms', 'CPU user ms'], ['cpu_sys_ms', 'CPU sys ms'], ['gpu_util_peak_pct', 'GPU peak %'], ['gpu_dedicated_peak_mb', 'GPU ded. MB'], ['opens_flat', 'flat-home opens'], ['opens_store', 'store opens']];
 
 /** Median and spread (min-max) of each metric over a case's runs. */
 export function summarize(runs) {
