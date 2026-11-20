@@ -8,6 +8,7 @@ import { compactInfo, compactRig } from './compact.js';
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { Engine } from './engine.js';
 import { startServer, APP_ID, packResult, uiBuildNote, EngineHub } from './server.js';
@@ -568,7 +569,10 @@ export function openBrowser(url) {
 }
 
 /** Run one MCP tool outside MCP (CLI `agent-art tool`): returns MCP content blocks. */
-export async function runTool(name, args, call, backend = { remote: false, uiUrl: () => '', engine: null }, profile = 'default') {
+/** The 3D libraries for the tools3d entries: the plain import, else <home>/setup3d (`agent-art setup 3d`). */
+const load3dFor = (home) => async (name) => (await import('./setup3d.js')).load3d(name, { home: home ?? process.env.AGENT_ART_HOME ?? path.join(os.homedir(), '.agent-art') });
+
+export async function runTool(name, args, call, backend = { remote: false, uiUrl: () => '', engine: null, load3d: load3dFor() }, profile = 'default') {
   const tool = findTool(name, profile); // the same lookup as tools/list and tools/call
   // same reply as the MCP server: plus the one-line review hint when the touched asset has notes
   let mutated = false;
@@ -645,6 +649,8 @@ export class Backend {
     this.server = null;
     this.project = null; // the session's bound project (null: the flat home); sent with every call
   }
+  /** A 3D library for the tools3d entries (the plain import, else <home>/setup3d). */
+  load3d(name) { return load3dFor(this.home)(name); }
   /** The Engine of this session's store when hosting (the flat home's when unbound). */
   local() { return this.project ? this.hub.get(this.project) : this.engine; }
   async init() {

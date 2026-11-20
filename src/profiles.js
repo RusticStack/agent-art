@@ -12,7 +12,7 @@ export const HOME_PROFILES = ['2d', 'audio', 'legacy3d', '3d'];
  * What the default profile lists: exactly the released 1.0.1 list. New 3D tools join only when released. A tool in
  * one of these homes that is not released yet carries inDefault: false (art_hud): its home profile and all list it.
  */
-const DEFAULT_HOMES = ['2d', 'audio', 'legacy3d'];
+const DEFAULT_HOMES = ['2d', 'audio', 'legacy3d', '3d']; // 3d joined at beta 2 (owner): art_solid, art_surface, art_look
 
 /**
  * Size limit of each profile's tools/list JSON, in characters. The one place for these limits.
@@ -20,12 +20,12 @@ const DEFAULT_HOMES = ['2d', 'audio', 'legacy3d'];
  * when the new tools land (architecture.md section 5). all: default + 3d.
  */
 export const PROFILE_LIMITS = {
-  default: 44500,
+  default: 49000, // 48756 measured at beta 2 with art_solid, art_surface, art_look (was 44500 at 44390)
   '2d': 30500, // 28634 measured at 1.0.1; 29626 with art_hud; +344 with OPT18 A5; 29981 with A6 (help topic projects)
   audio: 2500, // 2190 measured
   legacy3d: 13500, // 13138 measured
-  '3d': 12000, // 2 measured (empty)
-  all: 56500, // default + 3d
+  '3d': 4500, // 4367 measured with art_solid, art_surface, art_look (beta 2)
+  all: 50000, // 49673 measured at beta 2 (was 56500)
 };
 
 /** Every registered tool: released first (in their order), then the new 3D tools. */
