@@ -1,10 +1,19 @@
 // Picture backend: the only file that imports the picture library (sharp).
 // Decode to a pixel buffer, encode PNG, crop, scale, draw an SVG layer on top.
-import sharp from "sharp";
+import type SharpT from "sharp";
 
 // libvips keeps up to 50 MB of finished operations for reuse by default. Every call here is a
 // one-shot decode or encode of new bytes, so the cache only holds memory: it is off.
-sharp.cache(false);
+// Loaded on first use, so the server bundle does not import it at start (the package does not ship it;
+// `agent-art setup 3d` or a development checkout provides it).
+let lib: typeof SharpT | null = null;
+async function sharpLib(): Promise<typeof SharpT> {
+  if (!lib) {
+    lib = (await import("sharp")).default;
+    lib.cache(false);
+  }
+  return lib;
+}
 
 /** Interleaved 8-bit pixels, row by row. */
 export type Raster = {
@@ -19,7 +28,9 @@ export type Rect = { x: number; y: number; w: number; h: number };
 
 /** Decode any picture file (or encoded buffer) to RGB pixels. */
 export async function decode(input: string | Uint8Array): Promise<Raster> {
-  const { data, info } = await sharp(input)
+  const { data, info } = await (
+    await sharpLib()
+  )(input)
     .removeAlpha()
     .toColourspace("srgb")
     .raw()
@@ -36,13 +47,13 @@ export async function decode(input: string | Uint8Array): Promise<Raster> {
 export async function size(
   input: string,
 ): Promise<{ width: number; height: number }> {
-  const m = await sharp(input).metadata();
+  const m = await (await sharpLib())(input).metadata();
   return { width: m.width ?? 0, height: m.height ?? 0 };
 }
 
 /** Encode a raster as PNG, to a file or to a buffer. */
 export async function encodePng(r: Raster, out?: string): Promise<Uint8Array> {
-  const img = sharp(Buffer.from(r.data), {
+  const img = (await sharpLib())(Buffer.from(r.data), {
     raw: {
       width: r.width,
       height: r.height,
@@ -60,7 +71,9 @@ export async function encodePng(r: Raster, out?: string): Promise<Uint8Array> {
 export async function decodeRgba(
   input: Uint8Array,
 ): Promise<{ width: number; height: number; rgba: Uint8Array }> {
-  const { data, info } = await sharp(input)
+  const { data, info } = await (
+    await sharpLib()
+  )(input)
     .toColourspace("srgb")
     .ensureAlpha()
     .raw({ depth: "uchar" })
@@ -93,7 +106,9 @@ export async function renderCrop(
 ): Promise<{ width: number; height: number }> {
   const w = Math.round(rect.w * zoom);
   const h = Math.round(rect.h * zoom);
-  const crop = await sharp(input)
+  const crop = await (
+    await sharpLib()
+  )(input)
     .removeAlpha()
     .extract({ left: rect.x, top: rect.y, width: rect.w, height: rect.h })
     .resize(w, h, { kernel: smooth ? "lanczos3" : "nearest" })
@@ -108,7 +123,9 @@ export async function renderCrop(
     .toBuffer();
   const W = w + margin.left;
   const H = h + margin.top;
-  await sharp(crop)
+  await (
+    await sharpLib()
+  )(crop)
     .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
     .png()
     .toFile(out);

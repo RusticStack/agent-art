@@ -10,6 +10,7 @@ import { AUDIO_TOPICS } from './audio/docs.js';
 import { PLANET_TOPICS } from './space/docs.js';
 import { FX_TOPICS } from './fx/docs.js';
 import { HUD_TEXT, HUD_SECTIONS } from './hud/index.js';
+import { HELP3D } from './help3d.js';
 import { estimateTokens } from './usage.js';
 
 /** op -> [signature, short purpose]. Field names are exact; "?" = optional. */
@@ -415,7 +416,7 @@ MATERIALS V2: the mask channels are meant to drive material blends (scorch -> ro
 
 SPRITES: art_draw damage {amount, seed, kinds?:[scratches,dents,holes,cracks,scorch], on?:[plate colours], palette?, mirror?, region?} paints damage onto existing pixel art using only palette colours; same seed = same relative spots in every frame / view (armour plates, helmets, 2D props).`;
 
-Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS);
+Object.assign(TOPICS, AUDIO_TOPICS, PLANET_TOPICS, FX_TOPICS, HELP3D); // HELP3D: art_solid, art_surface, art_look
 /**
  * Guides of tools outside the default profile (art_hud). helpText serves them, but they stay out of TOPICS so the
  * default art_help schema, the index and the server instructions keep their released text.

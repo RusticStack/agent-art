@@ -260,6 +260,9 @@ Optional: real vanilla texture names and sizes per Minecraft Java version (refer
 | `graph` | `art_graph` relations and queries |
 | `cleanup` | `art_cleanup` selectors, safety, restore |
 | `projects` | Project folders: `.agent-art.json`, binding, `where` / `use` / `import`, adopt |
+| `solid` | `art_solid`: hard-surface recipes to one mesh, op shapes, sizes, refusals |
+| `surface` | `art_surface`: unwrap, materials, colour layers, edge wear, bake |
+| `look` | `art_look`: sheets, turntables, check, .glb export for Unity glTFast |
 
 `art_help {}` lists the topics and draw commands; `{topic:"ops"}` prints every draw command's usage; `{op:"shade"}` prints one.
 
@@ -292,6 +295,19 @@ npx -y @rusticstack/agent-art skills --out ~/.claude/skills
 | `music-track` | Loopable game music checked with the listener report |
 | `planets-space` | Planets, terrain, skyboxes, asteroid fields |
 | `combat-fx` | Muzzle flashes, impacts, explosions and other combat VFX |
+| `polish-3d` | An old `art_model` asset or a brief to one clean, stylized textured mesh for Unity (mine entrance example) |
+
+## New 3D tools (beta)
+
+Three tools build hard-surface assets as one textured mesh for game engines (checked against Unity glTFast 6.9 / URP). Metres, Y up, front +Z.
+
+- `art_solid`: `create` / `edit` / `check` / `info` / `undo` a recipe of hard-builder ops (profiles, openings, pockets, patterns, bevel finish, union) into one mesh.
+- `art_surface`: `set` / `info` / `undo` unwrap, materials, colour layers by facing, edge wear, decals and the bake (base, ORM, normal maps).
+- `art_look`: `sheet` / `turntable` (clay, colours, textured, close-ups), `check` (refusals, open edges, glb problems) and `export` (.glb with a round-trip check, origin at the base, LOD files, empties).
+
+Guides: `art_help {topic:"solid"|"surface"|"look"}`. The `polish-3d` skill takes an old `art_model` asset or a brief through block-out, cuts and union, detail, texture, up to four look-and-check rounds and export, aimed at a stylized cel-shaded look (chunky bevelled forms, flat warm colours, outlines from the game's shader), with a mine entrance as the worked example and one line on a realistic variant. In Unity keep the default axes, add a LODGroup over the LOD files and a MeshCollider.
+
+Left out of beta 2: humans (bodies, heads, hair, clothing, armour), rigs and animation, scenes, sculpted shapes, building from reference pictures and the structure tool. Rocks and organic props stay on `art_model`.
 
 ## CLI
 

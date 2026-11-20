@@ -6,6 +6,7 @@
 import { AUDIO_SKILLS } from './audio/docs.js';
 import { PLANET_SKILLS } from './space/docs.js';
 import { FX_SKILLS } from './fx/docs.js';
+import { SKILLS3D } from './skills3d.js';
 
 const J = (o) => JSON.stringify(o);
 
@@ -282,7 +283,7 @@ Keep pieces light (< 500 tris), reuse a few textures, characters stay 2D billboa
   },
 };
 
-Object.assign(SKILLS, AUDIO_SKILLS, PLANET_SKILLS, FX_SKILLS);
+Object.assign(SKILLS, AUDIO_SKILLS, PLANET_SKILLS, FX_SKILLS, SKILLS3D);
 
 /** art_help {skill:"list"}: one line per skill. */
 export const skillList = () => `Skills (art_help {skill:"<name>"}):\n${Object.entries(SKILLS).map(([n, x]) => `- ${n}: ${x.title}`).join('\n')}`;
