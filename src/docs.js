@@ -468,6 +468,21 @@ prune_manifest:{file, keys?:["sprites.marine_idle"]} also removes entries from a
 usage = disk use by kind, project and group, biggest offenders, trash size. Replies are compact (counts + first N; limit, full:true).
 art_canvas/art_model/art_audio/art_project delete also move the files to the trash (graph and notes unchanged, as before); cleanup.trash_deletes:false in config.json restores hard deletes.`;
 
+TOPICS.projects = `PROJECT FOLDERS (one store per folder): each repository or game folder keeps its own assets
+A store is <workspace>/spaces/<name>: its own canvases, models, audio, graph, reviews and trash. The library (skeletons, clips) is shared by all. With no config and no name, every tool uses the flat home <workspace>, exactly as before.
+Binding, first match wins: --project <name> or AGENT_ART_PROJECT (no file needed) -> --dir <folder> -> CLAUDE_PROJECT_DIR (MCP only) -> the current folder; from that start folder the nearest .agent-art.json walking up names the store. The MCP server binds once, at the first tool call.
+.agent-art.json: {"version":1,"project":"<name>"}; name = [a-z0-9][a-z0-9._-]{0,63}. Commit it with the repository so every client in the folder lands in the same store. A bad file (bad JSON, other version, bad name) refuses every tool except art_project where / use, and never falls back to the flat home.
+- art_project {action:"where"} = project, store, start folder (rule), config file, error. Run it first when assets seem missing.
+- art_project {action:"use", name} writes .agent-art.json in the start folder and rebinds the session; name "(home)" removes the file.
+- Config edited by hand while bound: the next reply carries one line "project: config now names X; still bound to Y; art_project use X to switch". The session never rebinds silently.
+Every tool acts on the bound store only. The ways out copy, nothing is linked live:
+- art_list {scope:"all"} = every store with counts (canvases, models, audio, projects), from folder listings only.
+- art_project {action:"import", from:"<store>"|"(home)", names:[...]} copies the assets and what they need (graph closure: project, palette, textures, depends_on), with edges, tags, notes and review notes. A name that already exists here refuses the call; an existing dependency is kept.
+- art_project {action:"use", name, adopt:true} = plan moving the flat home's art_project <name> into this store (moves, copies with reasons, clashes; nothing changes). Then {action:"use", name, adopt:true, plan_id, confirm:true} moves it. An asset that something outside the project uses is copied, not moved. Moved originals go to the flat home's trash: art_cleanup restore there undoes it.
+Note: an art_project inside a store (create / info) is still a group of canvases with a palette and notes; the store is the folder.
+CLI: agent-art tool|op|batch ... --project <name> | --dir <folder>; agent-art project where; agent-art project use <name>|(home) [--dir DIR]; agent-art project use <name> --adopt [--apply PLAN].
+Web UI: the picker in the top bar lists (home) and every store; /?project=<name> opens one store, and art_open_ui opens the bound one.`;
+
 /**
  * Sections of the long topics: [id, prefix of the heading line that starts it]. art_help {topic}
  * answers with the text before the first section plus an index, {topic, section} with one or more

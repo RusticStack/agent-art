@@ -15,6 +15,7 @@ The UI shows everything the agent does, live, and lets you steer it.
 - **Compare** (`C`) puts two assets or two states side by side, with linked zoom and an overlay (`D` cycles Difference, Swipe, Blink) that counts the pixels that differ. **Follow** (`F`) switches the viewer to whatever the agent is touching; turn it off to browse while events keep streaming.
 - **Command palette** (`Ctrl+K`): search every asset and action (tabs, tools, shading, view presets, follow / compare / review) and run it from the keyboard; `Alt+Enter` opens an asset in compare.
 - Resizable panes, keyboard shortcuts (`?`) and full keyboard access, dark theme, and a narrow-screen layout with drawers and an overflow menu for the top bar buttons. Confirmations (delete a note, reopen, empty the trash) are styled dialogs, not browser pop-ups. If the server goes away the status shows "disconnected — retrying"; the UI reconnects on its own and catches the timeline up. Thumbnails are cached by version and load lazily, so hundreds of canvases stay fast.
+- Project folders: the picker in the top bar lists `(home)` and every store under `<workspace>/spaces`; `/?project=<name>` opens one store, which then fetches only its own assets and events ([docs/projects/README.md](../projects/README.md)).
 
 The agent's side of the graph and the notes:
 
