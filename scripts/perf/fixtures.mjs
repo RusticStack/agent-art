@@ -50,7 +50,16 @@ export async function buildFixture(name, home, seed = 1) {
   };
   const r = rng(seed);
   try {
-    if (name === 'canvases-20') await canvases(tool, r, 20); // a small project store (case store.fixture)
+    if (name === 'canvases-20') {
+      // a small project store (case store.fixture). Bound cases copy it into their store, and the
+      // canvas index holds every canvas file's mtime: fixed whole-second times keep that index the
+      // same per build (and survive the copy exactly). One start then puts the index in the fixture.
+      await canvases(tool, r, 20);
+      engine.flush();
+      const dir = path.join(home, 'canvases'), t = new Date(1_700_000_000_000);
+      for (const f of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, f), t, t);
+      new Engine({ home }).flush();
+    }
     if (name === 'canvases-200') await canvases(tool, r, 200);
     // canvases-2000 also holds the kit models, so the kit cases run on a big home
     if (name === 'canvases-2000') {

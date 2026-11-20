@@ -42,9 +42,7 @@
   },
   "canvases2000-list-bound": {
    "reply": "73b3fbd5744f2b79bba2a853d08da0034b364187663ece108f660e4a05389673",
-   "files": {
-    "spaces/p20/cache/canvas-index.json": "e4d0426dc72f781c220f7cc305656ad7ca8781483acfc0b9cf2bc2b9dfdab20f"
-   },
+   "files": {},
    "removed": []
   },
   "canvases2000-model-list": {
@@ -54,9 +52,7 @@
   },
   "canvases2000-model-list-bound": {
    "reply": "8f7c281cad1342fe3f4e27a636dac31b325d88e533c1cc453d5d9c71d6691cff",
-   "files": {
-    "spaces/p20/cache/canvas-index.json": "e4d0426dc72f781c220f7cc305656ad7ca8781483acfc0b9cf2bc2b9dfdab20f"
-   },
+   "files": {},
    "removed": []
   },
   "empty-model-list": {
