@@ -1684,10 +1684,11 @@ if (HW29.has("trigger")) {
     washer: { d: 0.0066, h: 0.0005 },
     seat: { type: "counterbore", depth: 0.0005, gap: 0.0003 },
   };
+  // round 1 had the top pair on trigger_housing: off its flat side (they sit on the lower band)
   for (const [id, host, pts] of (HWD.tgScrews ?? [
     [
       "hw_tg_top",
-      "trigger_housing",
+      "lower",
       [
         [592, 368],
         [735, 370],
@@ -1700,8 +1701,16 @@ if (HW29.has("trigger")) {
       ...screw,
       at: pts.map(([x, y]) => onLeft(x, y, 0.015)),
     });
+  // the button sits in its own round-cornered recess beside the slider slot (round 1 put it in
+  // the stand-in slot's floor: too small); the slot moves behind it (the stand-in tg_slot goes)
+  feat("tg_slider", "pocket", "lower", {
+    face: "left",
+    outline: { slot: [0.012, 0.0032] },
+    at: at(681, 357),
+    depth: 0.001,
+  });
   feat("brass_tg_btn", "button", "lower", {
-    face: "tg_slot:floor.left",
+    face: "lower:side_left",
     at: onLeft(HWD.btnAt?.[0] ?? 643, HWD.btnAt?.[1] ?? 356, 0.0142),
     size: HWD.btnSize ?? [0.0056, 0.0056],
     depth: 0.0006,
