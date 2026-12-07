@@ -25,6 +25,8 @@ import {
 } from "./branches.ts";
 import { displaceMesh, type DisplaceSpec } from "./displace.ts";
 import { buildFoliage, type FoliageSpec } from "./foliage.ts";
+import { buildTrunk, type TrunkSpec } from "./conifer.ts";
+import type { CardData } from "./cards.ts";
 import { buildSheets, type SheetSpec } from "./sheet.ts";
 import {
   outlineNumbers,
@@ -168,7 +170,8 @@ export interface CraftBody {
     | "tube"
     | "branches"
     | "sheet"
-    | "foliage";
+    | "foliage"
+    | "trunk";
   spec: Record<string, unknown>;
   /** Also a mirror image across x 0 (built once, joined as two). */
   mirror?: boolean;
@@ -335,6 +338,8 @@ export interface CraftResult extends SoftBody {
     materials: Record<string, MaterialSpec>;
     /** Each branches body's centre lines (with flanges), ready as a bark pattern's `paths`. */
     frames?: Record<string, BranchLines[]>;
+    /** Each card foliage body's cards (mesh, atlas UVs, bent normals, colours, sway): the export's `cards`. */
+    cards?: Record<string, CardData>;
   };
 }
 
@@ -986,9 +991,12 @@ export function buildCraft(
           built,
         );
         break;
+      case "trunk":
+        b = buildTrunk(it.name, s as unknown as TrunkSpec);
+        break;
       default:
         throw fail(
-          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps, rails, tube, branches, sheet, foliage`,
+          `body ${it.name}: kind "${String(it.kind)}" is not one of from_views, planform, canopy, plate, bridge, skin, steps, rails, tube, branches, sheet, foliage, trunk`,
           it.name,
           '{ "kind": "from_views" }',
         );
@@ -1151,7 +1159,7 @@ export function buildCraft(
         lines.push(`  ${it.name}: ${l}`);
     else
       for (const l of b.report.filter((l) =>
-        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?)|branches |not blended: |joints blended: |ground at |displaced?:? |sheet |one sheet |a slab |array: |foliage |grid coarsened|the thinnest wall|flanges: |hollows: |shaped: |plate: |rock )/.test(
+        /^(warning|foot on|base on|height above|root after|facets \(panels|placed by|droop from|station |views: |the front|cut |span: |section |panels: |gap to the smooth skin|strips: |hollow |raised panel |character line |notch |spine |crease |canopy |folds: |lines: |drawn: |rails |shares: |shared by|blend: |folds across|section: |materials?: |least face|folds \(|ends: |stations: |rails run|rails straightened|soft folds|views: |rail |form |stations added for the forms|lip: |run-out: |split: |(front|rear) lobe mouths|lines on |groove |frame |paint edges|guides derived|[\w.-]+: tube along|[\w.-]+ (front|rear): (a disc|\d+ slats?)|branches |not blended: |joints blended: |ground at |displaced?:? |sheet |one sheet |a slab |array: |foliage |trunk |habit: |grid coarsened|the thinnest wall|flanges: |hollows: |shaped: |plate: |rock )/.test(
           l,
         ),
       ))
@@ -1406,6 +1414,11 @@ export function buildCraft(
     const bl = (b as SoftBody & { branchLines?: BranchLines[] }).branchLines;
     if (bl) frames[name] = bl;
   }
+  const cards: Record<string, CardData> = {};
+  for (const [name, b] of built) {
+    const cd = (b as SoftBody & { cards?: CardData }).cards;
+    if (cd) cards[name] = cd;
+  }
   const materials: Record<string, MaterialSpec> = Object.assign(
     {},
     ...[...built.values()].map(
@@ -1420,6 +1433,7 @@ export function buildCraft(
       gaps,
       materials,
       ...(Object.keys(frames).length ? { frames } : {}),
+      ...(Object.keys(cards).length ? { cards } : {}),
     },
     ...(drawn.length ? { drawn } : {}),
   });

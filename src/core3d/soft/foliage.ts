@@ -16,6 +16,7 @@ import { BoxBins, edgesClosed, fieldBody, smin } from "./field-body.ts";
 import { withMaterial } from "./rails-paint.ts";
 import { checkMesh } from "../kernel/mesh/validity.ts";
 import type { SoftBody } from "./types.ts";
+import { buildCards, type CardsSpec } from "./cards.ts";
 
 export interface FoliageSpec {
   /** A branches body built earlier in the craft: its limbs carry the clumps. */
@@ -63,7 +64,7 @@ export interface FoliageSpec {
      * `sheet.tip` (the outer third of each spray, for the lit tips). The reply states the share of
      * the crown's outline left open, seen from straight below and from 45 degrees.
      */
-    shape?: "clump" | "pad" | "mass" | "dome" | "spray";
+    shape?: "clump" | "pad" | "mass" | "dome" | "spray" | "cards";
     /** spray: separate pieces on each side of a spray (default 9). */
     leaves?: number;
     /** spray: length of one piece, metres (default 0.2 sizes). */
@@ -93,6 +94,12 @@ export interface FoliageSpec {
     /** pad: size at the limb's tip as a share of the size at its base (default 0.55): smaller pads toward the ends. */
     taper?: number;
   };
+  /**
+   * shape "cards": spray cards from the conifer spray atlas hung along the live lines of the `on`
+   * body (a `trunk` or `branches` body; its first line is the trunk): soft/cards.ts. The body
+   * carries the cards' UVs, bent normals, colours and sway for the export (`craft.cards`).
+   */
+  cards?: CardsSpec;
   /** Twigs from each limb into each pad: tubes of `radius` metres (built as their own closed pieces). */
   twigs?: { radius: number; material?: string };
   seed?: number;
@@ -824,6 +831,14 @@ export function buildFoliage(
         `${where}: "on" names ${spec.on}, which is not a branches body built before it`,
         where,
         `list a branches body before ${op}, or state "limbs": [{ "name": "l1", "path": [[0, 3, 0], [2, 4, 0]] }]`,
+      );
+    if (cl.shape === "cards")
+      return buildCards(
+        op,
+        { ...(spec.cards ?? {}), ...(spec.branches ? { lines: spec.branches } : {}), size: spec.cards?.size ?? cl.size },
+        b.branchLines,
+        spec.seed ?? 1,
+        spec.material,
       );
     const pick = spec.branches;
     limbs = b.branchLines

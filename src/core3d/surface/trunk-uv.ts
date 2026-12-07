@@ -490,3 +490,147 @@ export function stretchOf(m: RegionMesh, uv: Float32Array, metres: number) {
   }
   return out.sort((a, b) => b.area - a.area);
 }
+
+
+/**
+ * Tiling UVs for a lathe trunk and its swept limbs (soft/conifer.ts): v up each centre line in
+ * metres, u round it, one whole number of tiles round each line for its whole length (from the
+ * column's radius at `breast` metres), so a furrow keeps one u from the root swell to the crown:
+ * on the swell the bark spreads with the wood instead of stepping to another count. Faces of the
+ * regions `trunk` names take the first line; every other face the line whose surface is nearest.
+ */
+export function columnUVs(
+  m: RegionMesh,
+  o: {
+    metres: number;
+    lines: { path: V3[]; radius: number[] }[];
+    trunk: (region: string) => boolean;
+    /** Height on the first line whose radius sets its tile count (default 1.3 m over its foot). */
+    breast?: number;
+  },
+): { uv: Float32Array; words: string } {
+  const M = o.metres;
+  if (!(M > 0)) throw new Error(`columnUVs: metres ${M} must be above 0, e.g. 2`);
+  interface Run { a: V3; d: V3; L: number; U: V3; V: V3; s0: number; ra: number; rb: number; n: number; line: number }
+  const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const crs = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  const runsOf: Run[][] = o.lines.map((ln, li) => {
+    const out: Run[] = [];
+    // the tile count: the radius at breast height on the trunk, the mean radius on a limb
+    let ref = ln.radius.reduce((s, r) => s + r, 0) / ln.radius.length;
+    if (li === 0) {
+      const y = ln.path[0][1] + (o.breast ?? 1.3);
+      for (let j = 1; j < ln.path.length; j++)
+        if (ln.path[j][1] >= y) {
+          const u = (y - ln.path[j - 1][1]) / Math.max(1e-9, ln.path[j][1] - ln.path[j - 1][1]);
+          ref = ln.radius[j - 1] + (ln.radius[j] - ln.radius[j - 1]) * u;
+          break;
+        }
+    }
+    const n = Math.max(1, Math.round((2 * Math.PI * ref) / M));
+    let U: V3 | null = null;
+    let s0 = 0;
+    for (let j = 0; j + 1 < ln.path.length; j++) {
+      const dv = sub(ln.path[j + 1], ln.path[j]);
+      const L = Math.hypot(dv[0], dv[1], dv[2]);
+      if (L < 1e-9) continue;
+      const d = unit(dv);
+      if (!U) U = Math.abs(d[1]) >= 0.9 ? unit([1 - d[0] * d[0], -d[0] * d[1], -d[0] * d[2]]) : unit(crs([0, 1, 0], d));
+      else { const k = dot(U, d); U = unit([U[0] - d[0] * k, U[1] - d[1] * k, U[2] - d[2] * k]); }
+      out.push({ a: ln.path[j], d, L, U, V: crs(d, U), s0, ra: ln.radius[j], rb: ln.radius[j + 1], n, line: li });
+      s0 += L;
+    }
+    return out;
+  });
+  const others = runsOf.slice(1).flat();
+  const T = m.triangles.length / 3;
+  const P = m.positions;
+  const uv = new Float32Array(T * 6);
+  const isTrunk = m.regions.map((r) => o.trunk(r.name));
+  const corner = (t: number, k: number): V3 => { const v = m.triangles[t * 3 + k] * 3; return [P[v], P[v + 1], P[v + 2]]; };
+  const near = (runs: Run[], c: V3) => {
+    let best = Infinity, run = runs[0];
+    for (const r of runs) {
+      const w0 = sub(c, r.a);
+      const h = Math.min(r.L, Math.max(0, dot(w0, r.d)));
+      const w = sub(w0, [r.d[0] * h, r.d[1] * h, r.d[2] * h]);
+      const dd = Math.hypot(w[0], w[1], w[2]) - (r.ra + ((r.rb - r.ra) * h) / r.L);
+      if (dd < best) { best = dd; run = r; }
+    }
+    return run;
+  };
+  for (let t = 0; t < T; t++) {
+    const cs = [0, 1, 2].map((k) => corner(t, k));
+    const c: V3 = [0, 1, 2].map((q) => (cs[0][q] + cs[1][q] + cs[2][q]) / 3) as V3;
+    const runs = isTrunk[m.region[t]] || !others.length ? runsOf[0] : others;
+    const run = near(runs, c);
+    const us: number[] = [], vs: number[] = [];
+    for (const q of cs) {
+      const w1 = sub(q, run.a);
+      const h = dot(w1, run.d);
+      const w = sub(w1, [run.d[0] * h, run.d[1] * h, run.d[2] * h]);
+      us.push((Math.atan2(dot(w, run.V), dot(w, run.U)) / (2 * Math.PI)) * run.n);
+      vs.push((run.s0 + h) / M);
+    }
+    const top = Math.max(...us);
+    for (let k = 0; k < 3; k++) if (top - us[k] > run.n / 2) us[k] += run.n;
+    for (let k = 0; k < 3; k++) { uv[(t * 3 + k) * 2] = us[k]; uv[(t * 3 + k) * 2 + 1] = vs[k]; }
+  }
+  const n0 = runsOf[0][0]?.n ?? 0;
+  return {
+    uv,
+    words: `tiling UVs in metres: one tile per ${M} m; the trunk round its axis ${n0} tiles for its whole height (the furrows keep their place from the root swell up), each limb round its own line, v up each line`,
+  };
+}
+
+/**
+ * How the tiling's v direction turns between neighbouring faces of the regions `keep` names:
+ * the largest angle and the 99th percentile, degrees. A patch turned against its neighbour
+ * shows as a large angle; a continuous field stays small.
+ */
+export function uvTurn(
+  m: RegionMesh,
+  uv: Float32Array,
+  keep: (region: string) => boolean,
+): { max: number; p99: number; pairs: number } {
+  const P = m.positions, TR = m.triangles;
+  const T = TR.length / 3;
+  const ok = m.regions.map((r) => keep(r.name));
+  const vdir = (t: number): [number, number, number] | null => {
+    const p = [0, 1, 2].map((k) => [P[TR[t * 3 + k] * 3], P[TR[t * 3 + k] * 3 + 1], P[TR[t * 3 + k] * 3 + 2]]);
+    const u = [0, 1, 2].map((k) => uv[(t * 3 + k) * 2]);
+    const v = [0, 1, 2].map((k) => uv[(t * 3 + k) * 2 + 1]);
+    const e1 = [0, 1, 2].map((q) => p[1][q] - p[0][q]), e2 = [0, 1, 2].map((q) => p[2][q] - p[0][q]);
+    const du1 = u[1] - u[0], du2 = u[2] - u[0], dv1 = v[1] - v[0], dv2 = v[2] - v[0];
+    const det = du1 * dv2 - du2 * dv1;
+    if (Math.abs(det) < 1e-12) return null;
+    // the direction in space along which v grows (u held): dP/dv
+    const g = [0, 1, 2].map((q) => (-du2 * e1[q] + du1 * e2[q]) / det);
+    const l = Math.hypot(g[0], g[1], g[2]);
+    return l > 0 ? [g[0] / l, g[1] / l, g[2] / l] : null;
+  };
+  const edge = new Map<string, number>();
+  const angles: number[] = [];
+  for (let t = 0; t < T; t++) {
+    if (!ok[m.region[t]]) continue;
+    for (let k = 0; k < 3; k++) {
+      const a = TR[t * 3 + k], b = TR[t * 3 + ((k + 1) % 3)];
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      const o = edge.get(key);
+      if (o === undefined) { edge.set(key, t); continue; }
+      const d1 = vdir(t), d2 = vdir(o);
+      if (!d1 || !d2) continue;
+      const c = Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]));
+      angles.push((Math.acos(c) * 180) / Math.PI);
+    }
+  }
+  angles.sort((x, y) => x - y);
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  return {
+    max: r1(angles[angles.length - 1] ?? 0),
+    p99: r1(angles[Math.floor(angles.length * 0.99)] ?? 0),
+    pairs: angles.length,
+  };
+}

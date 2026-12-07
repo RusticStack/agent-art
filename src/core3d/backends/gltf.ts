@@ -159,11 +159,37 @@ export interface GlbOptions {
   /** true: opaque materials double-sided (default: only when the mesh has one-sheet regions `:sheet.`). */
   doubleSided?: boolean;
   /**
+   * Alpha cut-out cards (foliage sprays, soft/cards.ts `CardData`): each set its own node and
+   * material (alphaMode MASK at `cutoff`, single-sided: every card comes as two faces back to
+   * back), its own atlas (`base` RGBA PNG, `normal` PNG) on TEXCOORD_0, the stated normals,
+   * COLOR_0 (a true colour: tint times the crown's shade, multiplied into the base colour) and
+   * `_SWAY` when given. Arrays are per triangle corner in the mesh's triangle order.
+   */
+  cards?: GlbCards[];
+  /**
    * A skeleton, skin weights and clips (rig/ `glbRig` builds this): written as joint nodes, a
    * skin with inverse bind matrices, JOINTS_0 and WEIGHTS_0, and rotation channels. One map set,
    * merged nodes, nothing turned.
    */
   rig?: GlbRig;
+}
+
+/** One set of alpha cut-out cards for `GlbOptions.cards`. */
+export interface GlbCards {
+  /** Node and material name. */
+  name: string;
+  mesh: { positions: ArrayLike<number>; triangles: ArrayLike<number> };
+  /** Per triangle corner: UV (2), normal (3, toolset frame), colour (3, linear 0..1), sway (1). */
+  uv: ArrayLike<number>;
+  normals: ArrayLike<number>;
+  colours?: ArrayLike<number>;
+  sway?: ArrayLike<number>;
+  /** The atlas: base colour with alpha (PNG, sRGB) and normal map (PNG). */
+  base: Uint8Array;
+  normal?: Uint8Array;
+  /** Alpha cut-off (default 0.5). */
+  cutoff?: number;
+  roughness?: number;
 }
 
 /** A rig as plain data, in the toolset's frame. */
@@ -1561,6 +1587,75 @@ export function writeGlb(
       ...(g?.motion ? { motion: g.motion } : {}),
     });
   });
+  // alpha cut-out cards: one node, mesh and material a set, corners unwelded
+  const cardImages: { png: Uint8Array; name: string }[] = [];
+  for (const cs of opts.cards ?? []) {
+    const TRc = cs.mesh.triangles,
+      Pc = cs.mesh.positions;
+    const nc = TRc.length;
+    if (cs.uv.length !== nc * 2 || cs.normals.length !== nc * 3)
+      throw new Error(
+        `cards "${cs.name}": uv and normals must be per triangle corner (${nc * 2} and ${nc * 3} numbers), got ${cs.uv.length} and ${cs.normals.length}`,
+      );
+    const pos = new Float32Array(nc * 3),
+      nrm = new Float32Array(nc * 3),
+      col = cs.colours ? new Float32Array(nc * 4) : null;
+    const lo = [Infinity, Infinity, Infinity],
+      hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < nc; i++) {
+      const q = outP(Pc, TRc[i] * 3);
+      const n = frame.rot(cs.normals, i * 3);
+      for (let k = 0; k < 3; k++) {
+        pos[i * 3 + k] = q[k];
+        nrm[i * 3 + k] = n[k];
+        lo[k] = Math.min(lo[k], pos[i * 3 + k]);
+        hi[k] = Math.max(hi[k], pos[i * 3 + k]);
+      }
+      if (col && cs.colours) {
+        for (let k = 0; k < 3; k++)
+          col[i * 4 + k] = Math.max(0, Math.min(1, cs.colours[i * 3 + k]));
+        col[i * 4 + 3] = 1;
+      }
+    }
+    const acc = (d: ArrayBufferView, type: string, ct: number, n: number, target: number, extra: object = {}) => {
+      accessors.push({ bufferView: addView(bytesOf(d), target), componentType: ct, count: n, type, ...extra });
+      return accessors.length - 1;
+    };
+    const attributes: Record<string, number> = {
+      POSITION: acc(pos, "VEC3", 5126, nc, 34962, { min: lo, max: hi }),
+      NORMAL: acc(nrm, "VEC3", 5126, nc, 34962),
+      TEXCOORD_0: acc(Float32Array.from(cs.uv), "VEC2", 5126, nc, 34962),
+    };
+    if (col) attributes.COLOR_0 = acc(col, "VEC4", 5126, nc, 34962);
+    if (cs.sway) attributes._SWAY = acc(Float32Array.from(cs.sway), "SCALAR", 5126, nc, 34962);
+    const idx = new Uint32Array(nc).map((_, i) => i);
+    const indices = acc(idx, "SCALAR", 5125, nc, 34963);
+    const bi = images.length + cardImages.length;
+    cardImages.push({ png: cs.base, name: `${cs.name}_base` });
+    if (cs.normal) cardImages.push({ png: cs.normal, name: `${cs.name}_normal` });
+    materials.push({
+      name: cs.name,
+      pbrMetallicRoughness: {
+        baseColorTexture: { index: bi },
+        metallicFactor: 0,
+        roughnessFactor: cs.roughness ?? 0.85,
+      },
+      ...(cs.normal ? { normalTexture: { index: bi + 1 } } : {}),
+      alphaMode: "MASK",
+      alphaCutoff: cs.cutoff ?? 0.5,
+      extras: { kind: "cards" },
+    });
+    matFacts.push({ name: cs.name, kind: "opaque", triangles: nc / 3 });
+    meshes.push({ name: cs.name, primitives: [{ attributes, indices, material: materials.length - 1, mode: 4 }] });
+    nodes.push({ name: cs.name, mesh: meshes.length - 1 });
+    nodeFacts.push({ name: cs.name, triangles: nc / 3, translation: [0, 0, 0] });
+    world.push({ pos, idx, tr: [0, 0, 0] });
+    triangles += nc / 3;
+    vertices += nc;
+    notes.push(
+      `cards "${cs.name}": ${fmtInt(nc / 3)} triangles, alpha cut-out at ${cs.cutoff ?? 0.5} on its own atlas, stated normals${col ? ", COLOR_0 (tint and shade)" : ""}${cs.sway ? ", _SWAY" : ""}`,
+    );
+  }
   // empties: named points, no mesh
   for (const e of empties) {
     const p = outP(point(e.at, `empty "${e.name}" at`));
@@ -1587,7 +1682,8 @@ export function writeGlb(
   const imgView = images.map((i) => addView(i.png));
   // a root node holds the parts, so the asset moves as one
   const rootIndex = nodes.length;
-  const withRoot = mode !== "merged" || empties.length > 0 || !!rig;
+  const withRoot =
+    mode !== "merged" || empties.length > 0 || !!rig || !!opts.cards?.length;
   const sceneNodes = withRoot ? [rootIndex] : [0];
   if (withRoot)
     nodes.push({
@@ -1667,6 +1763,11 @@ export function writeGlb(
     bufferViews: views,
     buffers: [{ byteLength: 0 }],
   };
+  // the cards' own atlases, after the bake's maps (their texture indices were counted so)
+  for (const im of cardImages) {
+    json.images.push({ name: im.name, bufferView: addView(im.png), mimeType: "image/png" });
+    json.textures.push({ name: im.name, sampler: 0, source: json.images.length - 1 });
+  }
   const binLen = len + ((4 - (len % 4)) % 4);
   json.buffers[0].byteLength = binLen;
   const glb = assemble(json, chunks, binLen);
